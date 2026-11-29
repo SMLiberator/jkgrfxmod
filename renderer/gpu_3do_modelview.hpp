@@ -48,6 +48,32 @@ namespace jkgm {
         }
         return true;
     }
+    // Normal directions only depend on the shape of the basis, not its
+    // absolute scale. A uniform-scale orthogonal basis (including mirrors)
+    // is equivalent to its inverse-transpose after normalizing the result.
+    // Accept small native animation/camera drift using the relative Gram
+    // matrix error. Keep the strict unit test above for independent audits.
+    inline constexpr float gpu_3do_normal_basis_tolerance=0.005f;
+    inline bool gpu_3do_normal_basis_fast_path(gpu_3do_matrix34 const &m)
+    {
+        float const aa=m[0]*m[0]+m[1]*m[1]+m[2]*m[2];
+        float const bb=m[3]*m[3]+m[4]*m[4]+m[5]*m[5];
+        float const cc=m[6]*m[6]+m[7]*m[7]+m[8]*m[8];
+        float const mean=(aa+bb+cc)*(1.0f/3.0f);
+        // Extreme/invalid scales retain the existing cofactor/singular
+        // fallback and its normalization guards.
+        if(!std::isfinite(mean) || mean<1e-4f || mean>1e4f)
+            return false;
+        float const limit=mean*gpu_3do_normal_basis_tolerance;
+        if(std::abs(aa-mean)>limit || std::abs(bb-mean)>limit ||
+           std::abs(cc-mean)>limit)
+            return false;
+        float const ab=m[0]*m[3]+m[1]*m[4]+m[2]*m[5];
+        float const ac=m[0]*m[6]+m[1]*m[7]+m[2]*m[8];
+        float const bc=m[3]*m[6]+m[4]*m[7]+m[5]*m[8];
+        return std::abs(ab)<=limit && std::abs(ac)<=limit &&
+               std::abs(bc)<=limit;
+    }
     inline std::array<float,3> gpu_3do_native_transform_point(
         gpu_3do_matrix34 const &m,std::array<float,3> const &v)
     {

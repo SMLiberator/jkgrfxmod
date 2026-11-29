@@ -5659,29 +5659,28 @@ namespace jkgm {
                     lengths2[a]=d;
                     result.norm_error=std::max(result.norm_error,std::abs(d-1.0f));
                 }
-                float raw_dot_error=0.0f;
+                // Report normalized angular error independently of scale.
                 for(size_t a=0;a<3;++a)for(size_t b=a+1;b<3;++b) {
                     float const d=m[a*3]*m[b*3]+m[a*3+1]*m[b*3+1]+
                                   m[a*3+2]*m[b*3+2];
                     if(!std::isfinite(d))return result;
-                    raw_dot_error=std::max(raw_dot_error,std::abs(d));
                     result.orthogonality_error=std::max(
                         result.orthogonality_error,
                         std::abs(d)/(std::sqrt(lengths2[a])*std::sqrt(lengths2[b])));
                 }
                 if(gpu_3do_orthonormal_basis(m,0.0001f))result.category=0;
-                else if(std::max(result.norm_error,raw_dot_error)<=0.001f)
-                    result.category=1;
-                else if(result.orthogonality_error>0.0001f)result.category=4;
-                else {
-                    float const low=*std::min_element(lengths2.begin(),lengths2.end());
-                    float const high=*std::max_element(lengths2.begin(),lengths2.end());
-                    result.category=high-low<=high*0.0001f?2:3;
-                }
+                else if(gpu_3do_normal_basis_fast_path(m))
+                    result.category=result.norm_error<=gpu_3do_normal_basis_tolerance?1:2;
+                else if(result.orthogonality_error>gpu_3do_normal_basis_tolerance)
+                    result.category=4;
+                else result.category=3;
                 return result;
             };
             std::array<uint64_t,6> source_basis_counts{},view_basis_counts{};
             uint64_t audit_examples=0,audit_nonrigid_light=0;
+            uint64_t audit_source_fast=0,audit_view_fast=0;
+            uint64_t audit_triangles=0,audit_requested_triangles=0,
+                     audit_override_triangles=0;
             uint64_t audit_batches=0,audit_batch_all_rigid=0,
                      audit_batch_global_block=0,audit_shader_override=0,
                      audit_direct_nonrigid=0,audit_requested=0,audit_draws=0;
@@ -6026,12 +6025,14 @@ namespace jkgm {
                 auto &context=contexts.emplace_back();
                 context.modelview=modelview;
                 context.rigid_basis=the_config->experimental_gpu_3do_rigid_normals &&
-                    gpu_3do_orthonormal_basis(modelview);
+                    gpu_3do_normal_basis_fast_path(modelview);
                 if(rigid_audit) {
                     auto const source=audit_basis(inst.transform);
                     auto const view=audit_basis(modelview);
                     ++source_basis_counts[source.category];
                     ++view_basis_counts[view.category];
+                    if(gpu_3do_normal_basis_fast_path(inst.transform))++audit_source_fast;
+                    if(context.rigid_basis)++audit_view_fast;
                     if(inst.nonrigid_light_transform)++audit_nonrigid_light;
                     if(!context.rigid_basis && audit_examples++<4U)
                         LOG_INFO("PERF rigid_basis_example id=",inst.id,
@@ -6839,7 +6840,8 @@ namespace jkgm {
             uint64_t hud_draws=0,emission_draws=0,rigid_draws=0;
             uint64_t alpha_instance_calls=0,alpha_instance_ranges=0;
             int last_rigid=-1;
-            // Fast accept for passes containing only near-unit bases.
+            // Fast accept for passes containing only near-orthogonal,
+            // uniform-scale normal bases.
             // Otherwise inspect just the submitted batch, never unrelated
             // HUD, sprite, or affine contexts elsewhere in the pass.
             bool const all_contexts_rigid=the_config->experimental_gpu_3do_rigid_normals &&
@@ -7584,6 +7586,7 @@ namespace jkgm {
                 // a single glDrawElements can replace a multi-draw when
                 // the exact index sequence would remain unchanged.
                 size_t emitted_subranges=1U;
+                bool rigid_requested_for_draw=false;
                 if(the_config->experimental_gpu_3do_rigid_normals) {
                     bool const batched=compact_members || sprite_batch_count>1 ||
                         model_batch_count>1;
@@ -7601,6 +7604,7 @@ namespace jkgm {
                                 }
                         }
                     }
+                    rigid_requested_for_draw=rigid;
                     if(last_rigid!=int(rigid)) {
                         prog.set_rigid_normal_transform(rigid);
                         last_rigid=int(rigid);
@@ -7771,12 +7775,24 @@ namespace jkgm {
                             sprite_batch_count;
                     } else if(emitted_subranges>1U)
                         ++profile_frame.gpu_multidraw_calls;
+                    auto count_rigid_triangles=[&](uint64_t triangles) {
+                        if(!rigid_audit)return;
+                        audit_triangles+=triangles;
+                        if(rigid_requested_for_draw) {
+                            audit_requested_triangles+=triangles;
+                            if(inst.nonrigid_light_transform)
+                                audit_override_triangles+=triangles;
+                        }
+                    };
                     if(compact_members) {
-                        profile_frame.gpu_draw_triangles+=
-                            uint64_t(group.count/3U)*source_count;
+                        uint64_t const triangles=uint64_t(group.count/3U)*source_count;
+                        profile_frame.gpu_draw_triangles+=triangles;
+                        count_rigid_triangles(triangles);
                     } else for(size_t n=draw_start;n<draw_end;n++) {
                         auto const &item=draws[n];
-                        profile_frame.gpu_draw_triangles+=item.group->count/3;
+                        uint64_t const triangles=item.group->count/3U;
+                        profile_frame.gpu_draw_triangles+=triangles;
+                        count_rigid_triangles(triangles);
                         if(post_exempt || decals_only)continue;
                         if(transparent) {
                             if(item.instance->is_sprite_quad) {
@@ -7821,7 +7837,10 @@ namespace jkgm {
                     " camera_norm_error=",std::to_string(camera.norm_error),
                     " camera_dot_error=",std::to_string(camera.orthogonality_error),
                     " nonrigid_light_contexts=",audit_nonrigid_light,
-                    " NOTE=collected_contexts_not_unique_things;near_unit_threshold_0.001_is_accepted;strict_unit_threshold_0.0001");
+                    " source_fast_path=",audit_source_fast,
+                    " view_fast_path=",audit_view_fast,
+                    " relative_gram_tolerance=",std::to_string(gpu_3do_normal_basis_tolerance),
+                    " NOTE=collected_contexts_not_unique_things;near_unit_includes_accepted_drift;strict_unit_threshold_0.0001");
             }
             if(rigid_audit)
                 LOG_INFO("PERF rigid_draw_audit alpha=",transparent?1:0,
@@ -7829,9 +7848,12 @@ namespace jkgm {
                     " draws=",audit_draws," requested=",audit_requested,
                     " shader_override=",audit_shader_override,
                     " direct_nonrigid=",audit_direct_nonrigid,
+                    " triangles=",audit_triangles,
+                    " requested_triangles=",audit_requested_triangles,
+                    " shader_override_triangles=",audit_override_triangles,
                     " batches=",audit_batches," batch_all_rigid=",audit_batch_all_rigid,
                     " batch_global_block_avoided=",audit_batch_global_block,
-                    " NOTE=primary_submission_only;counts_GL_calls_not_vertices;shader_override_subset_of_requested");
+                    " NOTE=primary_submission_only;draws_count_GL_calls;triangles_include_instances;shader_override_subset_of_requested");
             if((simple_program || diffuse_program || ggx_program) && gpu_profiling &&
                gpu_3do_present_serial%120U==0U)
                 LOG_INFO(decals_only?"PERF simple_decal_shader sample simple_draws=":

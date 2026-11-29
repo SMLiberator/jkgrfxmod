@@ -2,6 +2,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <limits>
 static bool close(float a,float b,float e=1e-4f)
 {
     return std::fabs(a-b)<=e;
@@ -61,6 +62,77 @@ int main()
         auto const mid=gpu_3do_native_transform_point(b,p);
         auto const expected=gpu_3do_native_transform_point(a,mid);
         for(unsigned i=0;i<3;++i) assert(close(l[i],expected[i],0.0001f));
+    }
+    // The fast normal path must accept rigid animation drift and uniform
+    // scale, while genuine affine deformation retains the general shader.
+    assert(gpu_3do_normal_basis_fast_path(identity));
+    assert(gpu_3do_normal_basis_fast_path(mirror_view));
+    assert(gpu_3do_normal_basis_fast_path(c));
+    auto drift=identity;
+    drift[0]=1.00075f; drift[4]=0.9997f; drift[3]=0.00032f;
+    assert(!gpu_3do_orthonormal_basis(drift));
+    assert(gpu_3do_normal_basis_fast_path(drift));
+    auto camera_drift=identity;
+    camera_drift[0]=1.00019f; camera_drift[4]=1.00019f;
+    auto animated=gpu_3do_native_modelview(camera_drift,drift);
+    assert(gpu_3do_normal_basis_fast_path(animated));
+    auto uniform=c;
+    for(unsigned i=0;i<9;++i)uniform[i]*=3.0f;
+    assert(gpu_3do_normal_basis_fast_path(uniform));
+    for(unsigned i=0;i<9;++i)uniform[i]*=-0.1f;
+    assert(gpu_3do_normal_basis_fast_path(uniform));
+    auto nonuniform=identity;
+    nonuniform[4]=1.02f;
+    assert(!gpu_3do_normal_basis_fast_path(nonuniform));
+    auto shear=identity;
+    shear[3]=0.02f;
+    assert(!gpu_3do_normal_basis_fast_path(shear));
+    auto singular=identity;
+    singular[0]=0.0f;
+    assert(!gpu_3do_normal_basis_fast_path(singular));
+    auto invalid=identity;
+    invalid[0]=std::numeric_limits<float>::quiet_NaN();
+    assert(!gpu_3do_normal_basis_fast_path(invalid));
+    invalid[0]=std::numeric_limits<float>::infinity();
+    assert(!gpu_3do_normal_basis_fast_path(invalid));
+
+    // Compare normalized fast normals against signed cofactors (the
+    // general shader's inverse-transpose direction), including a
+    // near-limit Gram error and reflected/uniformly scaled bases.
+    using vec=std::array<double,3>;
+    auto cross=[](vec const &x,vec const &y) -> vec {
+        return {{x[1]*y[2]-x[2]*y[1],x[2]*y[0]-x[0]*y[2],
+                 x[0]*y[1]-x[1]*y[0]}};
+    };
+    auto dot=[](vec const &x,vec const &y) {
+        return x[0]*y[0]+x[1]*y[1]+x[2]*y[2];
+    };
+    auto near_limit=identity;
+    near_limit[0]=1.002f; near_limit[4]=0.998f;
+    near_limit[3]=0.0048f; near_limit[6]=-0.0048f;
+    near_limit[7]=0.0048f;
+    for(auto const &basis:std::array<gpu_3do_matrix34,5>{{
+        animated,uniform,mirror_view,c,near_limit
+    }}) {
+        assert(gpu_3do_normal_basis_fast_path(basis));
+        vec const r{{basis[0],basis[1],basis[2]}};
+        vec const f{{basis[3],basis[4],basis[5]}};
+        vec const u{{basis[6],basis[7],basis[8]}};
+        vec const cr=cross(f,u),cf=cross(u,r),cu=cross(r,f);
+        double const sign=dot(r,cr)<0.0?-1.0:1.0;
+        for(int x=-3;x<=3;++x)for(int y=-3;y<=3;++y)
+            for(int z=-3;z<=3;++z) {
+                if(x==0 && y==0 && z==0)continue;
+                vec fast{},exact{};
+                for(unsigned i=0;i<3;++i) {
+                    fast[i]=r[i]*x+f[i]*y+u[i]*z;
+                    exact[i]=sign*(cr[i]*x+cf[i]*y+cu[i]*z);
+                }
+                auto const error=cross(fast,exact);
+                double const angle=std::atan2(std::sqrt(dot(error,error)),
+                                               dot(fast,exact));
+                assert(angle<0.015); // below 0.86 degrees
+            }
     }
     return 0;
 }
