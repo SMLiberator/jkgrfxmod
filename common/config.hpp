@@ -138,7 +138,7 @@ namespace jkgm {
         bool enable_gpu_3do_instancing = false; // opt-in exact opaque 3DO batches
         bool experimental_multithreading = false; // opt-in main-camera CPU-only 3DO visibility workers
         bool experimental_reflection_capture_multithreading = false; // inherits legacy switch unless explicitly configured
-        bool experimental_reflection_capture_whole_mesh_acceptance = false; // conservative full containment for zero-range perspective captures
+        bool experimental_reflection_capture_whole_mesh_acceptance = false; // independent conservative frustum and radial containment for perspective captures
         bool experimental_reflection_capture_reuse_scratch = false; // retain CPU visibility output capacity across captures
         int experimental_render_worker_threads = 2; // background workers, 1..5; render thread participates
         bool experimental_gpu_3do_parallel_weighted_schedule = false; // balance estimated group work across visibility lanes

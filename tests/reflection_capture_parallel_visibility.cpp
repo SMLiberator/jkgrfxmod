@@ -80,8 +80,55 @@ int main() {
             prepare_reflection_capture_parallel_visibility(
                 inst,view,f,hemi,radius,reused,true);
             check(hemi,radius,reused);
-            if(hemi || radius>0.0f)assert(!reused.mesh_inside);
+            if(hemi)assert(!reused.mesh_inside && !reused.mesh_range_inside);
         }
+    }
+    // Exercise all four containment combinations and retained group
+    // rejections, reusing the same output across different radii.
+    {
+        reflection_capture_parallel_visibility reused{};
+        for(bool wide:{false,true}) {
+            auto shape=std::make_shared<gpu_3do_geometry>();
+            shape->groups.resize(2);
+            auto &near_group=shape->groups[0];
+            auto &far_group=shape->groups[1];
+            near_group.count=far_group.count=3U;
+            near_group.bounds_min={{-0.2f,-3.0f,-0.2f}};
+            near_group.bounds_max={{0.2f,-2.0f,0.2f}};
+            far_group.bounds_min={{wide?15.0f:-0.2f,2.0f,-0.2f}};
+            far_group.bounds_max={{wide?16.0f:0.2f,3.0f,0.2f}};
+            auto sample=inst;
+            sample.geometry=shape;
+            for(float radius:{10.0f,100.0f}) {
+                reflection_capture_parallel_visibility baseline{};
+                prepare_reflection_capture_parallel_visibility(
+                    sample,view,f,false,radius,baseline);
+                prepare_reflection_capture_parallel_visibility(
+                    sample,view,f,false,radius,reused,true);
+                assert(reused.ready && reused.mesh==baseline.mesh);
+                assert(reused.groups==baseline.groups);
+                assert(reused.mesh_inside==!wide);
+                assert(reused.mesh_range_inside==(radius==100.0f));
+                assert(reused.group_range_tests_avoided==
+                    (radius==100.0f?2U:0U));
+                assert(reused.group_frustum_tests_avoided==
+                    (wide?0U:(radius==100.0f?2U:1U)));
+                assert(reused.groups[0]==reflection_capture_cull::visible);
+                assert(reused.groups[1]==(radius==10.0f
+                    ?reflection_capture_cull::range
+                    :wide?reflection_capture_cull::frustum
+                         :reflection_capture_cull::visible));
+            }
+        }
+        bool inside=true;
+        std::array<float,3> lo{{0.0f,0.0f,0.0f}},hi=lo;
+        assert(!reflection_probe_bounds_outside_range(modelview,lo,hi,10.0f,&inside));
+        assert(!inside);
+        assert(!reflection_probe_bounds_outside_range(modelview,lo,hi,0.0f,&inside));
+        assert(!inside);
+        hi[0]=std::numeric_limits<float>::quiet_NaN();
+        assert(!reflection_probe_bounds_outside_range(modelview,lo,hi,100.0f,&inside));
+        assert(!inside);
     }
     // Test unchanged per-face ordering and all three visibility modes.
     cpu_render_workers workers;
@@ -159,10 +206,19 @@ int main() {
         assert(accepted.groups==serial.groups);
         prepare_reflection_capture_parallel_visibility(
             test_instance,view,f,false,100.0f,accepted,true);
-        assert(!accepted.mesh_inside && accepted.group_frustum_tests_avoided==0U);
+        assert(accepted.mesh_inside && accepted.mesh_range_inside);
+        assert(accepted.group_frustum_tests_avoided==3U);
+        assert(accepted.group_range_tests_avoided==3U);
+        assert(accepted.groups==serial.groups);
+        prepare_reflection_capture_parallel_visibility(
+            test_instance,view,f,false,10.0f,accepted,true);
+        assert(accepted.mesh_inside && !accepted.mesh_range_inside);
+        assert(accepted.group_range_tests_avoided==0U);
+        assert(accepted.groups==serial.groups);
         prepare_reflection_capture_parallel_visibility(
             test_instance,view,f,false,0.0f,accepted,true,false);
-        assert(accepted.mesh_inside);
+        assert(accepted.mesh_inside && !accepted.mesh_range_inside);
+        assert(accepted.group_range_tests_avoided==0U);
         for(auto reason:accepted.groups)assert(reason==reflection_capture_cull::visible);
         assert(workers.execute([&](unsigned lane) {
             if(lane==0U)prepare_reflection_capture_parallel_visibility(

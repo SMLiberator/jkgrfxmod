@@ -1460,6 +1460,7 @@ namespace jkgm {
             uint64_t visibility_ns=0,visibility_dispatch_us=0;
             uint64_t visibility_dispatches=0,visibility_failures=0;
             uint64_t accepted_meshes=0,frustum_tests_avoided=0;
+            uint64_t range_accepted_meshes=0,range_tests_avoided=0;
             uint64_t reorder_opaque_ranges=0,reorder_barriers=0,reorder_spans=0;
             // Only every 32nd model MultiDraw is clocked, to keep profiler
             // overhead small. This is a sample, not an exact total.
@@ -1925,6 +1926,8 @@ namespace jkgm {
                          " reuse_scratch=",the_config->experimental_reflection_capture_reuse_scratch?1:0,
                          " accepted_meshes_per_refresh=",s.attempts?s.accepted_meshes/s.attempts:0U,
                          " group_frustum_tests_avoided_per_refresh=",s.attempts?s.frustum_tests_avoided/s.attempts:0U,
+                         " range_accepted_meshes_per_refresh=",s.attempts?s.range_accepted_meshes/s.attempts:0U,
+                         " group_range_tests_avoided_per_refresh=",s.attempts?s.range_tests_avoided/s.attempts:0U,
                          " prepass_us_per_refresh=",s.attempts?s.visibility_ns/1000U/s.attempts:0U,
                          " dispatch_us_per_refresh=",s.attempts?s.visibility_dispatch_us/s.attempts:0U,
                          " dispatches=",s.visibility_dispatches,

@@ -1035,10 +1035,12 @@
                 }
                 std::array<float,3> mesh_min{},mesh_max{};
                 bool mesh_inside=parallel && parallel->mesh_inside;
+                bool mesh_range_inside=parallel && parallel->mesh_range_inside;
                 if(!parallel && inst.geometry->cached_group_bounds(mesh_min,mesh_max)) {
                     bool const outside=reflection_capture_bounds_reason(
                         modelview,frustum,paraboloid_mode,model_distance_limit,
-                        mesh_min,mesh_max,accept_whole_mesh?&mesh_inside:nullptr)
+                        mesh_min,mesh_max,accept_whole_mesh?&mesh_inside:nullptr,
+                        accept_whole_mesh?&mesh_range_inside:nullptr)
                         !=reflection_capture_cull::visible;
                     if(outside) {
                         total_model_groups_culled+=inst.geometry->groups.size();
@@ -1050,11 +1052,14 @@
                         return;
                     }
                 }
-                if(profile_shared && mesh_inside) {
-                    ++shared_capture_profile_window.accepted_meshes;
-                    if(parallel)
-                        shared_capture_profile_window.frustum_tests_avoided+=
-                            parallel->group_frustum_tests_avoided;
+                if(profile_shared) {
+                    auto &diag=shared_capture_profile_window;
+                    if(mesh_inside)++diag.accepted_meshes;
+                    if(mesh_range_inside)++diag.range_accepted_meshes;
+                    if(parallel) {
+                        diag.frustum_tests_avoided+=parallel->group_frustum_tests_avoided;
+                        diag.range_tests_avoided+=parallel->group_range_tests_avoided;
+                    }
                 }
                 // Like the main-camera path, transform the local eye once
                 // per model, not once for every opaque material group.
@@ -1093,8 +1098,11 @@
                            model_distance_limit)) {
                         ++total_model_groups_culled;continue;
                     }
+                    bool const accepted_range=mesh_range_inside && group.count!=0U;
+                    if(profile_shared && accepted_range)
+                        ++shared_capture_profile_window.range_tests_avoided;
                     if(!paraboloid_mode &&
-                       model_distance_limit>0.0f &&
+                       model_distance_limit>0.0f && !accepted_range &&
                        reflection_probe_bounds_outside_range(
                            modelview,group.bounds_min,group.bounds_max,
                            model_distance_limit)) {

@@ -24,19 +24,21 @@ inline reflection_capture_cull reflection_capture_bounds_reason(
     gpu_3do_native_frustum const &frustum,
     bool paraboloid,float radius,
     std::array<float,3> const &lo,std::array<float,3> const &hi,
-    bool *fully_inside=nullptr)
+    bool *fully_inside=nullptr,bool *range_inside=nullptr,
+    bool skip_frustum=false,bool skip_range=false)
 {
     if(fully_inside)*fully_inside=false;
+    if(range_inside)*range_inside=false;
     if(paraboloid)
         return dual_paraboloid_bounds_outside(modelview,lo,hi,radius)
             ?reflection_capture_cull::hemisphere
             :reflection_capture_cull::visible;
-    if(radius>0.0f &&
-       reflection_probe_bounds_outside_range(modelview,lo,hi,radius))
+    if(radius>0.0f && !skip_range &&
+       reflection_probe_bounds_outside_range(modelview,lo,hi,radius,range_inside))
         return reflection_capture_cull::range;
-    // A frustum acceptance cannot skip a separate radial range test.
-    if(gpu_3do_batch_outside_frustum(frustum,modelview,lo,hi,
-        radius<=0.0f?fully_inside:nullptr))
+    // Frustum and radial containment are independent.
+    if(!skip_frustum &&
+       gpu_3do_batch_outside_frustum(frustum,modelview,lo,hi,fully_inside))
         return reflection_capture_cull::frustum;
     return reflection_capture_cull::visible;
 }
@@ -45,8 +47,8 @@ struct reflection_capture_parallel_visibility {
     gpu_3do_matrix34 modelview{};
     std::vector<reflection_capture_cull> groups; // native group indices
     reflection_capture_cull mesh=reflection_capture_cull::visible;
-    bool ready=false,mesh_inside=false;
-    size_t group_frustum_tests_avoided=0U;
+    bool ready=false,mesh_inside=false,mesh_range_inside=false;
+    size_t group_frustum_tests_avoided=0U,group_range_tests_avoided=0U;
 };
 
 inline void prepare_reflection_capture_parallel_visibility(
@@ -59,7 +61,9 @@ inline void prepare_reflection_capture_parallel_visibility(
 {
     out.ready=false;
     out.mesh_inside=false;
+    out.mesh_range_inside=false;
     out.group_frustum_tests_avoided=0U;
+    out.group_range_tests_avoided=0U;
     out.mesh=reflection_capture_cull::visible;
     if(!inst.geometry || !gpu_3do_matrix_finite(inst.transform))
         return; // fail open to the original serial collector
@@ -70,7 +74,8 @@ inline void prepare_reflection_capture_parallel_visibility(
     if(geo.cached_group_bounds(lo,hi)) {
         out.mesh=reflection_capture_bounds_reason(
             out.modelview,frustum,paraboloid,thing_radius,lo,hi,
-            accept_whole_mesh?&out.mesh_inside:nullptr);
+            accept_whole_mesh?&out.mesh_inside:nullptr,
+            accept_whole_mesh?&out.mesh_range_inside:nullptr);
         if(out.mesh!=reflection_capture_cull::visible) {
             out.groups.clear();
             out.ready=true;
@@ -83,12 +88,15 @@ inline void prepare_reflection_capture_parallel_visibility(
     out.groups.resize(geo.groups.size());
     for(size_t i=0;i<geo.groups.size();++i) {
         auto const &group=geo.groups[i];
-        bool const accepted=out.mesh_inside && group.count!=0U;
-        if(accepted)++out.group_frustum_tests_avoided;
-        auto reason=accepted?reflection_capture_cull::visible:
-            reflection_capture_bounds_reason(
-                out.modelview,frustum,paraboloid,thing_radius,
-                group.bounds_min,group.bounds_max);
+        bool const accepted_frustum=out.mesh_inside && group.count!=0U;
+        bool const accepted_range=out.mesh_range_inside && group.count!=0U;
+        auto reason=reflection_capture_bounds_reason(
+            out.modelview,frustum,paraboloid,thing_radius,
+            group.bounds_min,group.bounds_max,nullptr,nullptr,
+            accepted_frustum,accepted_range);
+        if(accepted_range)++out.group_range_tests_avoided;
+        if(accepted_frustum && reason!=reflection_capture_cull::range)
+            ++out.group_frustum_tests_avoided;
         if(reason==reflection_capture_cull::visible &&
            has_local_eye && !(group.face_type&0x1U) &&
            group.plane_count>0 &&

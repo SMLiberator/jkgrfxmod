@@ -101,8 +101,9 @@ inline bool dual_paraboloid_outside_distance(
 inline bool reflection_probe_bounds_outside_range(
     gpu_3do_matrix34 const &to_capture,
     std::array<float,3> const &lo,std::array<float,3> const &hi,
-    float radius)
+    float radius,bool *fully_inside=nullptr)
 {
+    if(fully_inside)*fully_inside=false;
     if(!std::isfinite(radius)||radius<=0.0f ||
        !gpu_3do_matrix_finite(to_capture))return false;
     std::array<float,3> midpoint{},half{};
@@ -126,7 +127,24 @@ inline bool reflection_probe_bounds_outside_range(
         nearest2+=a*a;
     }
     double const limit=double(radius)+0.02;
-    return std::isfinite(nearest2)&&nearest2>limit*limit;
+    bool const outside=std::isfinite(nearest2)&&nearest2>limit*limit;
+    if(!outside && fully_inside && std::isfinite(nearest2)) {
+        // Bound subgroup enclosure rounding using source-coordinate
+        // magnitude, and accept strictly inside the authored radius.
+        double farthest2=0.0;
+        for(unsigned axis=0;axis<3U;++axis) {
+            double magnitude=std::fabs(double(m[9U+axis]));
+            for(unsigned k=0;k<3U;++k)
+                magnitude+=std::fabs(double(m[3U*k+axis]))*
+                    std::max(std::fabs(double(lo[k])),std::fabs(double(hi[k])));
+            double const margin=1.e-5*(1.0+magnitude+double(radius));
+            double const far_axis=std::fabs(double(p[axis]))+extent[axis]+margin;
+            farthest2+=far_axis*far_axis;
+        }
+        *fully_inside=std::isfinite(farthest2) &&
+            farthest2<double(radius)*double(radius);
+    }
+    return outside;
 }
 // For a posed mesh or world surface, the same model-to-capture transform
 // used by the capture shader defines the paraboloid camera's Y axis.
