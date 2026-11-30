@@ -1566,12 +1566,6 @@ namespace jkgm {
                          profile_window.native_static_decal_capture_calls/frames,
                          " static_decal_skipped_avg=",
                          profile_window.native_static_decal_capture_skipped/frames); }
-                if(profile_window.native_prepared_hits || profile_window.native_prepared_misses)
-                    { if(the_config->profile_renderer_verbose) LOG_INFO("PERF native_3do prepared_models hits=",
-                        profile_window.native_prepared_hits,
-                        " misses=",profile_window.native_prepared_misses,
-                        " empty_hits=",profile_window.native_prepared_empty_hits,
-                        " NOTE=window_totals;empty_hits_subset_of_hits;frame_local_GeoSet_joint_slots"); }
                 if(profile_window.native_direct_attempts)
                     { if(the_config->profile_renderer_verbose) LOG_INFO("PERF native_3do direct_model_draw attempts=",
                              profile_window.native_direct_attempts,
@@ -5653,7 +5647,6 @@ namespace jkgm {
                 std::array<float,3> local_eye{};
                 bool has_local_eye=false;
                 bool reversed_winding=false;
-                bool rigid_basis=false;
                 gpu_3do_gl_mesh *mesh=nullptr;
             };
             struct pending_draw {
@@ -5705,50 +5698,6 @@ namespace jkgm {
             }
             auto &contexts=ordinary_pass
                 ?ordinary_contexts:isolated_contexts;
-            // Sample only once per 120 frames, never change normal math
-            // or batch eligibility as a side effect of the audit.
-            constexpr bool rigid_audit=false;
-            // unit, near-unit drift, uniform scale, nonuniform scale,
-            // nonorthogonal (shear), nonfinite/degenerate axis.
-            struct basis_audit {
-                size_t category=5;
-                float norm_error=0.0f,orthogonality_error=0.0f;
-            };
-            auto audit_basis=[](gpu_3do_matrix34 const &m) {
-                basis_audit result{};
-                std::array<float,3> lengths2{};
-                for(size_t a=0;a<3;++a) {
-                    float const d=m[a*3]*m[a*3]+m[a*3+1]*m[a*3+1]+
-                                  m[a*3+2]*m[a*3+2];
-                    if(!std::isfinite(d) || d<=1e-12f)return result;
-                    lengths2[a]=d;
-                    result.norm_error=std::max(result.norm_error,std::abs(d-1.0f));
-                }
-                // Report normalized angular error independently of scale.
-                for(size_t a=0;a<3;++a)for(size_t b=a+1;b<3;++b) {
-                    float const d=m[a*3]*m[b*3]+m[a*3+1]*m[b*3+1]+
-                                  m[a*3+2]*m[b*3+2];
-                    if(!std::isfinite(d))return result;
-                    result.orthogonality_error=std::max(
-                        result.orthogonality_error,
-                        std::abs(d)/(std::sqrt(lengths2[a])*std::sqrt(lengths2[b])));
-                }
-                if(gpu_3do_orthonormal_basis(m,0.0001f))result.category=0;
-                else if(gpu_3do_normal_basis_fast_path(m))
-                    result.category=result.norm_error<=gpu_3do_normal_basis_tolerance?1:2;
-                else if(result.orthogonality_error>gpu_3do_normal_basis_tolerance)
-                    result.category=4;
-                else result.category=3;
-                return result;
-            };
-            std::array<uint64_t,6> source_basis_counts{},view_basis_counts{};
-            uint64_t audit_examples=0,audit_nonrigid_light=0;
-            uint64_t audit_source_fast=0,audit_view_fast=0;
-            uint64_t audit_triangles=0,audit_requested_triangles=0,
-                     audit_override_triangles=0;
-            uint64_t audit_batches=0,audit_batch_all_rigid=0,
-                     audit_batch_global_block=0,audit_shader_override=0,
-                     audit_direct_nonrigid=0,audit_requested=0,audit_draws=0;
             draws.clear();
             if(!transparent && ordinary_pass && !decals_only &&
                the_config->experimental_3do_occlusion_culling &&
@@ -6060,27 +6009,6 @@ namespace jkgm {
                 }
                 auto &context=contexts.emplace_back();
                 context.modelview=modelview;
-                context.rigid_basis=false;
-                if(rigid_audit) {
-                    auto const source=audit_basis(inst.transform);
-                    auto const view=audit_basis(modelview);
-                    ++source_basis_counts[source.category];
-                    ++view_basis_counts[view.category];
-                    if(gpu_3do_normal_basis_fast_path(inst.transform))++audit_source_fast;
-                    if(context.rigid_basis)++audit_view_fast;
-                    if(inst.nonrigid_light_transform)++audit_nonrigid_light;
-                    if(!context.rigid_basis && audit_examples++<4U)
-                        LOG_INFO("PERF rigid_basis_example id=",inst.id,
-                            " sprite=",inst.is_sprite_quad?1:0,
-                            " hud=",inst.camera_hud?1:0,
-                            " source_class=",source.category,
-                            " modelview_class=",view.category,
-                            " source_norm_error=",std::to_string(source.norm_error),
-                            " source_dot_error=",std::to_string(source.orthogonality_error),
-                            " view_norm_error=",std::to_string(view.norm_error),
-                            " view_dot_error=",std::to_string(view.orthogonality_error),
-                            " nonrigid_light=",inst.nonrigid_light_transform?1:0);
-                }
                 if(parallel) {
                     context.has_local_eye=parallel->has_local_eye;
                     context.local_eye=parallel->local_eye;
@@ -6867,14 +6795,8 @@ namespace jkgm {
             uint64_t simple_draw_calls=0,full_draw_calls=0,shader_switches=0;
             uint64_t simple_flare_draws=0,simple_fluid_draws=0,diffuse_draws=0;
             uint64_t single_sector_ggx_draws=0;
-            uint64_t hud_draws=0,emission_draws=0,rigid_draws=0;
+            uint64_t hud_draws=0,emission_draws=0;
             uint64_t alpha_instance_calls=0,alpha_instance_ranges=0;
-            int last_rigid=-1;
-            // Fast accept for passes containing only near-orthogonal,
-            // uniform-scale normal bases.
-            // Otherwise inspect just the submitted batch, never unrelated
-            // HUD, sprite, or affine contexts elsewhere in the pass.
-            constexpr bool all_contexts_rigid=false;
             // Filtering is texture-object state, not texture-unit state.
             // Repeated 3DO draw groups often use the exact same GL texture;
             // three glTexParameter calls for every bind become extremely
@@ -7037,7 +6959,6 @@ namespace jkgm {
                         emission_program_initialized=true;
                     }
                     selected_program->use_program();
-                    last_rigid=-1;
                     active_preview_program=selected_program;
                     active_instance=nullptr;
                     // Each program retains its own material uniforms.
@@ -7613,45 +7534,6 @@ namespace jkgm {
                 // a single glDrawElements can replace a multi-draw when
                 // the exact index sequence would remain unchanged.
                 size_t emitted_subranges=1U;
-                bool rigid_requested_for_draw=false;
-                if constexpr(false) {
-                    bool const batched=compact_members || sprite_batch_count>1 ||
-                        model_batch_count>1;
-                    bool rigid=context.rigid_basis;
-                    if(batched && rigid && !all_contexts_rigid) {
-                        if(compact_members) {
-                            for(size_t n=0;n<model_batch_count;++n)
-                                if(!(*compact_members)[compact_offset+n].context->rigid_basis) {
-                                    rigid=false;break;
-                                }
-                        } else {
-                            for(size_t n=draw_start;n<draw_end;++n)
-                                if(!draws[n].context->rigid_basis) {
-                                    rigid=false;break;
-                                }
-                        }
-                    }
-                    rigid_requested_for_draw=rigid;
-                    if(last_rigid!=int(rigid)) {
-                        prog.set_rigid_normal_transform(rigid);
-                        last_rigid=int(rigid);
-                    }
-                    if(rigid && gpu_profiling)++rigid_draws;
-                    if(rigid_audit) {
-                        ++audit_draws;
-                        if(rigid) {
-                            ++audit_requested;
-                            if(inst.nonrigid_light_transform)++audit_shader_override;
-                        }
-                        if(batched) {
-                            ++audit_batches;
-                            if(rigid) {
-                                ++audit_batch_all_rigid;
-                                if(!all_contexts_rigid)++audit_batch_global_block;
-                            }
-                        } else if(!context.rigid_basis)++audit_direct_nonrigid;
-                    }
-                }
                 if(buffered_model_batches && compact_members) {
                     prog.set_buffered_instances(static_cast<int>(
                         model_collector.range(draw.model_batch_group).buffer_offset));
@@ -7802,24 +7684,13 @@ namespace jkgm {
                             sprite_batch_count;
                     } else if(emitted_subranges>1U)
                         ++profile_frame.gpu_multidraw_calls;
-                    auto count_rigid_triangles=[&](uint64_t triangles) {
-                        if(!rigid_audit)return;
-                        audit_triangles+=triangles;
-                        if(rigid_requested_for_draw) {
-                            audit_requested_triangles+=triangles;
-                            if(inst.nonrigid_light_transform)
-                                audit_override_triangles+=triangles;
-                        }
-                    };
                     if(compact_members) {
                         uint64_t const triangles=uint64_t(group.count/3U)*source_count;
                         profile_frame.gpu_draw_triangles+=triangles;
-                        count_rigid_triangles(triangles);
                     } else for(size_t n=draw_start;n<draw_end;n++) {
                         auto const &item=draws[n];
                         uint64_t const triangles=item.group->count/3U;
                         profile_frame.gpu_draw_triangles+=triangles;
-                        count_rigid_triangles(triangles);
                         if(post_exempt || decals_only)continue;
                         if(transparent) {
                             if(item.instance->is_sprite_quad) {
@@ -7843,44 +7714,6 @@ namespace jkgm {
             }
             };
             submit_draws();
-            if(rigid_audit && !reuse_alpha) {
-                auto const camera=audit_basis(native_view);
-                LOG_INFO("PERF rigid_basis_audit alpha=",transparent?1:0,
-                    " hud=",post_exempt?1:0," decals=",decals_only?1:0,
-                    " contexts=",contexts.size(),
-                    " source_unit=",source_basis_counts[0],
-                    " source_near_unit=",source_basis_counts[1],
-                    " source_uniform_scale=",source_basis_counts[2],
-                    " source_nonuniform_scale=",source_basis_counts[3],
-                    " source_shear=",source_basis_counts[4],
-                    " source_invalid=",source_basis_counts[5],
-                    " view_unit=",view_basis_counts[0],
-                    " view_near_unit=",view_basis_counts[1],
-                    " view_uniform_scale=",view_basis_counts[2],
-                    " view_nonuniform_scale=",view_basis_counts[3],
-                    " view_shear=",view_basis_counts[4],
-                    " view_invalid=",view_basis_counts[5],
-                    " camera_class=",camera.category,
-                    " camera_norm_error=",std::to_string(camera.norm_error),
-                    " camera_dot_error=",std::to_string(camera.orthogonality_error),
-                    " nonrigid_light_contexts=",audit_nonrigid_light,
-                    " source_fast_path=",audit_source_fast,
-                    " view_fast_path=",audit_view_fast,
-                    " relative_gram_tolerance=",std::to_string(gpu_3do_normal_basis_tolerance),
-                    " NOTE=collected_contexts_not_unique_things;near_unit_includes_accepted_drift;strict_unit_threshold_0.0001");
-            }
-            if(rigid_audit)
-                LOG_INFO("PERF rigid_draw_audit alpha=",transparent?1:0,
-                    " hud=",post_exempt?1:0," decals=",decals_only?1:0,
-                    " draws=",audit_draws," requested=",audit_requested,
-                    " shader_override=",audit_shader_override,
-                    " direct_nonrigid=",audit_direct_nonrigid,
-                    " triangles=",audit_triangles,
-                    " requested_triangles=",audit_requested_triangles,
-                    " shader_override_triangles=",audit_override_triangles,
-                    " batches=",audit_batches," batch_all_rigid=",audit_batch_all_rigid,
-                    " batch_global_block_avoided=",audit_batch_global_block,
-                    " NOTE=primary_submission_only;draws_count_GL_calls;triangles_include_instances;shader_override_subset_of_requested");
             if((simple_program || diffuse_program || ggx_program) && gpu_profiling &&
                gpu_3do_present_serial%120U==0U)
                 LOG_INFO(decals_only?"PERF simple_decal_shader sample simple_draws=":
@@ -7898,7 +7731,7 @@ namespace jkgm {
                 LOG_INFO("PERF geometry_specializations alpha=",transparent?1:0,
                          " hud_pass=",post_exempt?1:0,
                          " decals=",decals_only?1:0,
-                         " rigid_draws=",rigid_draws," hud_draws=",hud_draws,
+                         " hud_draws=",hud_draws,
                          " emission_draws=",emission_draws,
                          " alpha_instance_calls=",alpha_instance_calls,
                          " alpha_instance_ranges=",alpha_instance_ranges);
@@ -7920,7 +7753,6 @@ namespace jkgm {
                 prog.use_program();
                 active_preview_program=&prog;
                 active_instance=nullptr;
-                last_rigid=-1;
                 prev_specular_active=prev_albedo_transition=
                     prev_advanced_material=prev_parallax=true;
                 auto const dims=make_size(
@@ -16540,9 +16372,6 @@ namespace jkgm {
                 profile_frame.native_direct_pose_refreshes += native.direct_pose_refreshes;
                 profile_frame.native_direct_rollbacks += native.direct_rollbacks;
                 profile_frame.native_direct_queue_ns += native.direct_queue_ns;
-                profile_frame.native_prepared_hits += native.prepared_hits;
-                profile_frame.native_prepared_misses += native.prepared_misses;
-                profile_frame.native_prepared_empty_hits += native.prepared_empty_hits;
                 profile_frame.native_mesh_gpu_calls += native.mesh_gpu_calls;
                 profile_frame.native_mesh_native_calls += native.mesh_native_calls;
                 auto const sprites=consume_native_sprite_sample();

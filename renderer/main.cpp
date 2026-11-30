@@ -198,7 +198,6 @@ namespace {
     struct native_static_receiver_state {
         uint32_t owner=0,signature=0,world=0;
     };
-    struct prepared_native_mesh;
     struct native_camera_light_header {
         uintptr_t camera=0;
         float ambient=0,attenuation=0;
@@ -213,11 +212,6 @@ namespace {
         std::array<float,3> position{};
     };
     struct native_model_mesh_state {
-        prepared_native_mesh *prepared_slot=nullptr;
-        bool prepared_model=false;
-        jkgm::native_draw_memo<std::array<float,3>> colormap;
-        jkgm::native_draw_memo<native_camera_light_header> lighting_header;
-        jkgm::native_draw_list_memo<native_camera_light_record> camera_lights;
         jkgm::native_draw_memo<jkgm::engine_camera> camera;
         jkgm::native_draw_memo<native_mesh_frustum_state> frustum;
         jkgm::native_draw_memo<std::optional<int32_t>> geo_mode,light_mode;
@@ -357,15 +351,6 @@ namespace {
         bool ready_for_frame=false;
     };
     std::unordered_map<void const *,cached_gpu_mesh> gpu_mesh_cache;
-    struct prepared_native_mesh {
-        void const *mesh=nullptr;
-        native_mesh header{};
-        int32_t geo_mode=0;
-        bool empty_source=false;
-        uint64_t id=0,source_signature=0;
-        std::shared_ptr<jkgm::gpu_3do_geometry const> geometry;
-    };
-    jkgm::direct_model_prepared_cache<prepared_native_mesh> prepared_native_models;
     // Shared by Planar/Shared/Hemi/Cube acquisitions; keyed by native model
     // revision and world, never by a particular reflection camera.
     jkgm::planar_reflection_model_topology_cache gpu_offscreen_model_topology;
@@ -684,10 +669,9 @@ namespace {
     }
 
     bool gpu_mesh_outside_native_frustum(native_mesh const &m,void const *matrix,
-                                         jkgm::engine_camera const &camera,
-                                         bool validated_matrix=false)
+                                         jkgm::engine_camera const &camera)
     {
-        if(!validated_matrix && !gpu_span_readable(matrix,12*sizeof(float))) return false;
+        if(!gpu_span_readable(matrix,12*sizeof(float))) return false;
         // Bind directly to the draw-local snapshot when available.
         // The separate fallback storage lives until this mesh test returns.
         native_mesh_frustum_state fallback;
@@ -742,12 +726,7 @@ namespace {
             std::memcpy(&h.attenuation,reinterpret_cast<void const *>(camera+0x45c),4);
             return h;
         };
-        // The active rdCamera header is shared by all nodes of this direct
-        // model. Keep light selection and transforms live per mesh.
-        auto const header=jkgm::native_draw_read(
-            active_model_mesh_state && active_model_mesh_state->prepared_model
-                ?active_model_mesh_state:nullptr,
-            &native_model_mesh_state::lighting_header,read_header);
+        auto const header=read_header();
         uintptr_t const camera=header.camera;
         if(!camera)return false;
         float ambient=header.ambient,attenuation=header.attenuation;
@@ -830,13 +809,8 @@ namespace {
             record.state=R::status::active;
             return record;
         };
-        auto const *shared_lights=active_model_mesh_state &&
-            active_model_mesh_state->prepared_model
-            ?&active_model_mesh_state->camera_lights.get(size_t(count),read_light)
-            :nullptr;
         for(int i=0;i<count;++i) {
-            auto const record=shared_lights?(*shared_lights)[size_t(i)]
-                                           :read_light(size_t(i));
+            auto const record=read_light(size_t(i));
             if(record.state==native_camera_light_record::status::malformed) {
                 ++skipped;continue;
             }
@@ -2709,10 +2683,7 @@ bool submit_gpu_3do_instance(void const *mesh,native_mesh const &m,
         // never inherits the owning sector's CMP/sector color effects.
         // Keep the instance's neutral colormap/tint/sector defaults.
         if(!inst.skybox_vertex_lighting) {
-            inst.colormap_tint=jkgm::native_draw_read(
-                active_model_mesh_state && active_model_mesh_state->prepared_model
-                    ?active_model_mesh_state:nullptr,
-                &native_model_mesh_state::colormap,read_gpu_3do_colormap_tint);
+            inst.colormap_tint=read_gpu_3do_colormap_tint();
             inst.sector_tint=active_native_model_sector_tint;
             inst.sector_tint_valid=active_native_model_sector_tint_valid;
             inst.owning_sector_id=active_native_model_sector_id;
@@ -2812,45 +2783,6 @@ bool jkgm::queue_gpu_3do_mesh(void const *mesh,void const *matrix,
     // Excluded/invisible Things never enter either shadow map; they still
     // render normally through JK or the visible GPU 3DO path.
     if(shadow_only && !casts_sun_shadows)return false;
-    auto *slot=(!shadow_only && !force_shadow_only && active_model_mesh_state)
-        ?active_model_mesh_state->prepared_slot:nullptr;
-    if(slot && mesh && matrix && pending_gpu_instances.size()<16384 &&
-       slot->mesh==mesh && active_model_mesh_state->geo_mode.ready &&
-       active_model_mesh_state->geo_mode.value &&
-       (slot->empty_source ||
-        (slot->geometry && slot->geo_mode==*active_model_mesh_state->geo_mode.value))) {
-        if(the_config->profile_renderer)++native_totals.prepared_hits;
-        if(slot->empty_source) {
-            if(the_config->profile_renderer) {
-                ++gpu_native_stats.empty_mesh_native;
-                ++native_totals.prepared_empty_hits;
-            }
-            return true;
-        }
-        auto const &m=slot->header;
-        if(the_config->profile_renderer)++gpu_native_stats.attempted;
-        // A prepared slot guarantees a live direct-draw scope. Borrow
-        // the immutable camera snapshot instead of copying it per node.
-        auto const &camera=active_model_mesh_state->camera.get_ref([] {
-                if(the_config->profile_renderer)++native_totals.mesh_camera_reads;
-                return jkgm::read_active_render_camera();
-            });
-        if(!camera.valid) {
-            if(the_config->profile_renderer)++gpu_native_stats.lighting_native;
-            gpu_log_fallback(m,"camera_unavailable");
-            return false;
-        }
-        bool const near_shadow=shadow_enabled &&
-            native_mesh_overlaps_shadow_light(m,matrix);
-        if(gpu_mesh_outside_native_frustum(m,matrix,camera,true) && !near_shadow) {
-            if(the_config->profile_renderer)++gpu_native_stats.culled;
-            return true;
-        }
-        if(the_config->profile_renderer)++gpu_native_stats.cache_hits;
-        return submit_gpu_3do_instance(mesh,m,matrix,slot->geo_mode,
-            false,casts_sun_shadows,slot->id,slot->source_signature,slot->geometry);
-    }
-    if(slot && the_config->profile_renderer)++native_totals.prepared_misses;
     if(!the_config || (!the_config->use_gpu_cache && !shadow_only) ||
        !mesh || !matrix || pending_gpu_instances.size()>=16384 ||
        // Single VirtualQuery per candidate, including the optional RGB
@@ -2871,7 +2803,6 @@ bool jkgm::queue_gpu_3do_mesh(void const *mesh,void const *matrix,
             ++gpu_native_stats.empty_mesh_native;
         // JK has no faces or positions to draw for an empty hierarchy node.
         // Avoid revalidating it as broken geometry on every frame.
-        if(slot && !shadow_only)*slot={mesh,m,0,true,0,0,{}};
         return !shadow_only;
     }
     float const *vertex_rgb=nullptr;
@@ -3198,12 +3129,6 @@ bool jkgm::queue_gpu_3do_mesh(void const *mesh,void const *matrix,
             }
         }
         return false;
-    }
-    if(slot && !shadow_only) {
-        // Publish only validated source and current-mode residency. Per-Thing
-        // transforms, culling, lighting and decal identity remain live.
-        *slot={mesh,m,current_geo_mode,false,it->second.id,
-               it->second.source_signature,it->second.geometry};
     }
     return submit_gpu_3do_instance(mesh,m,matrix,current_geo_mode,
         shadow_only,casts_sun_shadows,it->second.id,it->second.source_signature,
@@ -3682,7 +3607,6 @@ void jkgm::reset_gpu_3do_instances()
     gpu_mesh_cache.clear(); // level/renderer reset, never memory-pressure eviction
     gpu_offscreen_model_topology.clear(); // levels can recycle model pointers
     direct_model_topologies.clear();
-    prepared_native_models.clear();
     clear_thing_opacity(); // levels may recycle Thing pointers/signatures
     gpu_mesh_cache_peak=0;
     gpu_mesh_cache_last_trim_frame=0;
