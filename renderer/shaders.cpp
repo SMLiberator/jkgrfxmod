@@ -1874,7 +1874,7 @@ jkgm::shaders::game_post_opaque_composite_shader::game_post_opaque_composite_sha
     fs::path const &data_root,bool half_sun,material_shader_variant variant,
     bool fused_ssao)
     : opengl_shader(half_sun?"game_post_opaque_half_sun":"game_post_opaque_composite",
-                    data_root / "shaders/postprocess.vert",
+                    data_root / (half_sun?"shaders/postprocess.vert":"shaders/post_opaque_composite.vert"),
                     data_root / (half_sun?"shaders/post_sun_visibility_half.frag":
                                           "shaders/post_opaque_composite.frag"),
                     fs::path(),variant,fused_ssao && !half_sun)

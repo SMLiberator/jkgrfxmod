@@ -96,7 +96,7 @@ uniform int blend_mode; // normal=0, additive=1, multiply=2, fluid=3
 uniform sampler2D scene_depth; // resolved opaque R16F depth, JK units 32*Y
 uniform float fluid_thickness; // Beer-Lambert absorption coefficient
 uniform int fluid_debug_mode; // GPU world Fluid diagnostics; 0 preserves ordinary rendering
-uniform vec4 fog_params; // start/end/opacity, w=0 planar linear,1 radial linear,2 radial exp
+uniform vec4 fog_params; // start, end, opacity, exp2 density
 uniform vec3 fog_color;
 #ifdef JKGM_WORLD_SIMPLE
 const int sky_mode=0;
@@ -553,15 +553,11 @@ void main() {
         float depth=32.0/max(gl_FragCoord.w,0.00000001);
         // Radial fog affects ONLY forward shading: don't change scene depth
         // or the camera-ray Fluid absorption against opaque depth.
-        float fog_depth=fog_params.w>0.5
-            ?length(cached_world_position-camera_world_origin)*32.0:depth;
-        float fog_fraction=clamp((fog_depth-fog_params.x)/
-                            max(fog_params.y-fog_params.x,0.0001),0.0,1.0);
-        if(fog_params.w>1.5) {
-            float reach=max(fog_params.y+0.5*max(fog_params.x,0.0),1.0);
-            fog_fraction=1.0-exp(-2.302585093*max(fog_depth,0.0)/reach);
+        float fog=0.0;
+        if(fog_params.z!=0.0) {
+            float fog_depth=length(cached_world_position-camera_world_origin)*32.0;
+            fog=(1.0-exp2(-fog_depth*fog_params.w))*fog_params.z;
         }
-        float fog=fog_fraction*fog_params.z;
         vec3 lit=mix(lit_diffuse,fog_color,fog);
         // MatCap adds authored color but no dynamically evaluated
         // specular highlight; forward fog attenuates the artistic layer.

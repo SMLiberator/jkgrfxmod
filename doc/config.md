@@ -94,9 +94,7 @@ These additional options are also accepted by the configuration parser.
 | `enable_blur` | Enable distance/peripheral spatial blur effects where configured by COG. | `true` |
 
 | `enable_trails` | Enable temporal frame blending/trails where configured by COG. | `true` |
-| `enable_fog` | Enable renderer fog from COG settings. | `true` |
-| `experimental_radial_fog` | Measure fog using camera-to-fragment distance for world, 3DO and compatible transparent geometry. | `false` |
-| `experimental_exponential_fog` | With radial fog, use smooth exponential attenuation rather than a linear fog ramp. | `false` |
+| `enable_fog` | Enable radial exponential fog from COG settings. With start=0, end is the approximately 90% attenuation distance; start increases the soft reach. Orthographic captures use forward distance. | `true` |
 | `retro_mode` | Quantize the final image to the classic CMP palette (without dithering). | `false` |
 | `camera_hud_depth_sort` | Sort translucent Camera-type HUD geometry by depth; disable to preserve authored order for diagnostics. | `true` |
 | `spotlight_shadow_angle_bias_scale` | Increase spotlight shadow receiver bias at grazing angles; `0` uses the base bias. Range `0..2`. | `0.0` |

@@ -26,8 +26,6 @@ namespace jkgm {
         bool enable_blur = true;
         bool enable_trails = true;
         bool enable_fog = true;
-        bool experimental_radial_fog = false; // camera-to-fragment fog distance, not forward depth
-        bool experimental_exponential_fog = false; // smooth radial attenuation with no hard clear radius
         bool enable_post = true;
         bool experimental_bloom_optimization = true; // Bilinear filters, hierarchical accumulation and packed buffers.
         bool enable_hdr = false; // strict master switch for tone mapping, auto exposure and HDR tuning

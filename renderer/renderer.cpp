@@ -5627,10 +5627,7 @@ namespace jkgm {
                 auto const info=fog.info.value(),color=fog.color.value();
                 prog.set_fog(make_point(info[0],info[1],
                                         the_config->enable_fog?info[2]:0.0f,
-                               (the_config->experimental_radial_fog &&
-                                the_config->enable_fog)
-                                   ?(the_config->experimental_exponential_fog?2.0f:1.0f)
-                                   :0.0f),
+                               fog_density(info)),
                              make_point(color[0],color[1],color[2],0.0f));
             }
             };
@@ -7903,10 +7900,7 @@ namespace jkgm {
                     make_point(current_info[0],
                                current_info[1],
                                the_config->enable_fog ? current_info[2] : 0.0f,
-                               (the_config->experimental_radial_fog &&
-                                the_config->enable_fog)
-                                   ?(the_config->experimental_exponential_fog?2.0f:1.0f)
-                                   :0.0f),
+                               fog_density(current_info)),
                     color_rgb(current_color[0], current_color[1], current_color[2]));
             }
 
@@ -12045,8 +12039,7 @@ namespace jkgm {
                 sun_level_has_sky &&
                 std::isfinite(sun_power) && sun_power>0.0f;
             auto const cam=read_active_render_camera();
-            bool const radial_fog_active=the_config->experimental_radial_fog &&
-                                         the_config->enable_fog && cam.valid;
+            bool const radial_fog_active=the_config->enable_fog && cam.valid;
             // Use the very same spotlight snapshot for variant selection and
             // submission. An empty snapshot proves no projector can contribute;
             // a nonempty one keeps the general spotlight path even if every
@@ -12115,6 +12108,12 @@ namespace jkgm {
                 glIsEnabled(GL_BLEND)==GL_FALSE;
             auto *half_sun_shader=half_sun_active
                 ?ogs->game_post_opaque_half_sun_program.get():nullptr;
+            // A missing camera retains forward distance, not a stale FOV.
+            if(!cam.valid)
+                prog.set_projector_camera(make_point(0.0f,0.0f,0.0f,0.0f),
+                    make_point(1.0f,0.0f,0.0f,0.0f),
+                    make_point(0.0f,1.0f,0.0f,0.0f),
+                    make_point(0.0f,0.0f,1.0f,0.0f));
             // Fog needs camera FOV even when spotlights and sunlight are off.
             if(radial_fog_active && !the_config->enable_spotlights && !sun_lit) {
                 float const h=std::tan(cam.fov*(3.14159265358979323846f/360.0f));
@@ -12297,7 +12296,7 @@ namespace jkgm {
                 auto const info=fog.info.value(), rgb=fog.color.value();
                 prog.set_fog(
                     make_point(info[0],info[1],
-                               the_config->enable_fog?info[2]:0.0f,radial_fog_active?(the_config->experimental_exponential_fog?2.0f:1.0f):0.0f),
+                               the_config->enable_fog?info[2]:0.0f,fog_density(info)),
                     color_rgb(rgb[0],rgb[1],rgb[2]));
             }
 
@@ -13989,10 +13988,7 @@ namespace jkgm {
             auto const info=fog.info.value(),color=fog.color.value();
             shader.set_fog(make_point(info[0],info[1],
                                the_config->enable_fog?info[2]:0.0f,
-                               (the_config->experimental_radial_fog &&
-                                the_config->enable_fog)
-                                   ?(the_config->experimental_exponential_fog?2.0f:1.0f)
-                                   :0.0f),
+                               fog_density(info)),
                            make_point(color[0],color[1],color[2]));
             // Diagnostic modes affect only GPU world Fluid in the forward
             // pass. Default 0 retains the normal rendering path.
@@ -14210,10 +14206,7 @@ namespace jkgm {
                     make_point(current_info[0],
                                current_info[1],
                                the_config->enable_fog ? current_info[2] : 0.0f,
-                               (the_config->experimental_radial_fog &&
-                                the_config->enable_fog)
-                                   ?(the_config->experimental_exponential_fog?2.0f:1.0f)
-                                   :0.0f),
+                               fog_density(current_info)),
                     color_rgb(current_color[0], current_color[1], current_color[2]));
             }
             gl::set_active_texture_unit(0);
@@ -15384,7 +15377,7 @@ namespace jkgm {
             auto const fog=get_fog_settings();
             auto const fog_info=fog.info.value(),fog_rgb=fog.color.value();
             shader.set_fog(make_point(fog_info[0],fog_info[1],
-                the_config->enable_fog?fog_info[2]:0.0f,0.0f),
+                the_config->enable_fog?fog_info[2]:0.0f,fog_density(fog_info)),
                 make_point(fog_rgb[0],fog_rgb[1],fog_rgb[2]));
             jk_palette_effect effect{};
             if(native_sector_palette_mode().load(

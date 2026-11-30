@@ -34,7 +34,7 @@ uniform vec4 capture_instance_data[144];
 out vec2 pixel_uv;
 out vec3 baked_light;
 out float clip_side;
-out float capture_forward_depth;
+out vec3 capture_view_position;
 vec3 jk_capture_color(vec3 raw,vec3 cmp,vec3 sector_tint) {
     vec3 initial=raw*cmp;
     vec3 capped=jk_light_limit<=1.0
@@ -81,7 +81,7 @@ void main() {
     else gl_Position=vec4(p.x/half_h,p.z/half_v,
         capture_sky_mode!=0 && is_model==0
             ?p.y*(1.0-0.000002):-projection.z,p.y);
-    capture_forward_depth=p.y;
+    capture_view_position=p;
     vec4 world_d0=vec4(0.0),world_d1=vec4(0.0),world_d2=vec4(0.0);
     if(is_model==0 && world_surface_descriptor_mode!=0) {
         // World cache attribute 8 is the face ID; model attribute 8 is RGB.

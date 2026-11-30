@@ -7,7 +7,7 @@ uniform sampler2D occlusion_image;
 uniform int retain_hom_pixels; // skip unwritten pixels, leaving prior scene buffer
 uniform sampler2D depth_image;
 uniform sampler2D pigment_image; // optional RGB11F unlit pigment
-uniform vec4 fog_params; // x=start, y=end, z=opacity, w=0 planar linear,1 radial linear,2 radial exponential
+uniform vec4 fog_params; // start, end, opacity, exp2 density
 uniform vec3 fog_color;
 
 uniform sampler2D normal_image; // scene normals for MAT spotlights
@@ -15,6 +15,7 @@ uniform vec4 camera_origin;
 uniform vec4 camera_right;       // XYZ world axis, W tan(horizontal_fov/2)
 uniform vec4 camera_forward;
 uniform vec4 camera_up;          // XYZ world axis, W tan(vertical_fov/2)
+in vec2 fog_ray_xy;
 
 // Four independent COG MAT spotlights. Textures occupy units 6-9.
 // Avoid dynamic sampler-array indexing, which GLSL 330 cannot guarantee.
@@ -619,25 +620,9 @@ void main()
     // The G-buffer holds un-fogged pigment. AO applies only to that
     // pigment, never to the intervening fog. Depth=65504 is empty sky.
     float fog = 0.0;
-    if(depth > 0.0 && depth < 65500.0) {
-        float span = max(fog_params.y - fog_params.x, 0.0001);
-        // Camera ray length gives exact radial depth without reconstructing
-        // a world position for every opaque pixel (even when sun is off).
-        float fog_depth=depth;
-        if(fog_params.w>0.5) {
-            vec2 ndc=gl_FragCoord.xy/vec2(textureSize(depth_image,0))*2.0-1.0;
-            fog_depth*=length(vec3(ndc.x*camera_right.w,
-                                   ndc.y*camera_up.w,1.0));
-        }
-        float fog_fraction=clamp((fog_depth-fog_params.x)/span,0.0,1.0);
-        if(fog_params.w>1.5) {
-            // No hard clear-radius: density accumulates from the camera.
-            // SetFog end sets ~90% fog distance (at start=0); start
-            // increases the soft reach instead of creating a hard edge.
-            float reach=max(fog_params.y+0.5*max(fog_params.x,0.0),1.0);
-            fog_fraction=1.0-exp(-2.302585093*max(fog_depth,0.0)/reach);
-        }
-        fog=fog_fraction*fog_params.z;
+    if(fog_params.z!=0.0 && depth>0.0 && depth<65500.0) {
+        float fog_depth=depth*length(vec3(fog_ray_xy,1.0));
+        fog=(1.0-exp2(-fog_depth*fog_params.w))*fog_params.z;
     }
     vec3 surface_rgb=albedo.rgb*occlusion;
     // Blend the new light against the material's UNLIT pigment, not its

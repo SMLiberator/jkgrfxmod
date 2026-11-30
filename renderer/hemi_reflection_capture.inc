@@ -927,7 +927,7 @@
             auto const fog=get_fog_settings();
             auto const fi=fog.info.value(),fc=fog.color.value();
             shader.set_fog(make_point(fi[0],fi[1],
-                the_config->enable_fog?fi[2]:0.0f,0.0f),
+                the_config->enable_fog?fi[2]:0.0f,fog_density(fi)),
                 make_point(fc[0],fc[1],fc[2]));
             jk_palette_effect effect{};
             if(native_sector_palette_mode().load(
