@@ -828,6 +828,11 @@ namespace jkgm {
         // workload. Owned by this renderer, not a function-static DLL
         // singleton, so threads join BEFORE renderer/context teardown.
         std::unique_ptr<cpu_render_workers> cpu_visibility_workers;
+        // CPU-only output storage; no engine or GL references retained.
+        std::vector<reflection_capture_parallel_visibility> probe_visibility_scratch;
+        std::vector<reflection_capture_cull> probe_world_visibility_scratch;
+        std::vector<reflection_capture_parallel_visibility> planar_visibility_scratch;
+        std::vector<uint8_t> planar_world_visibility_scratch;
         // OpenGL buffer sweep diagnostics, separate from native mesh caching.
         struct gpu_gl_sweep_profile {
             uint64_t sweeps=0,scanned=0,evicted=0;
@@ -1454,6 +1459,7 @@ namespace jkgm {
             uint64_t whole_mesh_rejections=0,group_walks_avoided=0;
             uint64_t visibility_ns=0,visibility_dispatch_us=0;
             uint64_t visibility_dispatches=0,visibility_failures=0;
+            uint64_t accepted_meshes=0,frustum_tests_avoided=0;
             uint64_t reorder_opaque_ranges=0,reorder_barriers=0,reorder_spans=0;
             // Only every 32nd model MultiDraw is clocked, to keep profiler
             // overhead small. This is a sample, not an exact total.
@@ -1915,6 +1921,10 @@ namespace jkgm {
                          " active_workers=",cpu_visibility_workers &&
                              cpu_visibility_workers->available()
                              ?cpu_visibility_workers->lane_count()-1U:0U,
+                         " whole_acceptance=",the_config->experimental_reflection_capture_whole_mesh_acceptance?1:0,
+                         " reuse_scratch=",the_config->experimental_reflection_capture_reuse_scratch?1:0,
+                         " accepted_meshes_per_refresh=",s.attempts?s.accepted_meshes/s.attempts:0U,
+                         " group_frustum_tests_avoided_per_refresh=",s.attempts?s.frustum_tests_avoided/s.attempts:0U,
                          " prepass_us_per_refresh=",s.attempts?s.visibility_ns/1000U/s.attempts:0U,
                          " dispatch_us_per_refresh=",s.attempts?s.visibility_dispatch_us/s.attempts:0U,
                          " dispatches=",s.visibility_dispatches,
@@ -15495,9 +15505,13 @@ namespace jkgm {
                 if(!inst.shadow_owner ||
                    !acquired_owners.count(inst.shadow_owner))
                     planar_models.push_back(&inst);
-            std::vector<reflection_capture_parallel_visibility>
-                planar_model_visibility;
-            std::vector<uint8_t> planar_world_rejected;
+            std::vector<reflection_capture_parallel_visibility> local_planar_visibility;
+            std::vector<uint8_t> local_planar_world_rejected;
+            auto &planar_model_visibility=the_config->experimental_reflection_capture_reuse_scratch
+                ?planar_visibility_scratch:local_planar_visibility;
+            auto &planar_world_rejected=the_config->experimental_reflection_capture_reuse_scratch
+                ?planar_world_visibility_scratch:local_planar_world_rejected;
+            bool const accept_whole_mesh=the_config->experimental_reflection_capture_whole_mesh_acceptance;
             bool planar_parallel=false;
             size_t planar_parallel_work=0U;
             uint64_t planar_parallel_wall_us=0U;
@@ -15514,7 +15528,7 @@ namespace jkgm {
                     auto &workers=*cpu_visibility_workers;
                     if(workers.available()) {
                         planar_model_visibility.resize(planar_models.size());
-                        planar_world_rejected.resize(
+                        planar_world_rejected.assign(
                             planar_frame_candidates.size(),0U);
                         auto const &cached_world=*world_cache_target;
                         auto const parallel_started=profile_clock::now();
@@ -15524,7 +15538,8 @@ namespace jkgm {
                                 i+=active_lanes)
                                 prepare_reflection_capture_parallel_visibility(
                                     *planar_models[i],view,reflected_frustum,
-                                    false,0.0f,planar_model_visibility[i]);
+                                    false,0.0f,planar_model_visibility[i],
+                                    accept_whole_mesh,false); // planar serial path uses GL face culling
                             for(size_t i=lane;i<planar_frame_candidates.size();
                                 i+=active_lanes) {
                                 auto const &face=planar_frame_candidates[i];
@@ -15742,12 +15757,14 @@ namespace jkgm {
                     gpu_3do_native_modelview(view,inst.transform);
                 if(!gpu_3do_matrix_finite(modelview))return;
                 std::array<float,3> mesh_min{},mesh_max{};
+                bool mesh_inside=false;
                 if((parallel &&
                     parallel->mesh!=reflection_capture_cull::visible) ||
                    (!parallel &&
                     inst.geometry->cached_group_bounds(mesh_min,mesh_max) &&
                     gpu_3do_batch_outside_frustum(
-                        reflected_frustum,modelview,mesh_min,mesh_max))) {
+                        reflected_frustum,modelview,mesh_min,mesh_max,
+                        accept_whole_mesh?&mesh_inside:nullptr))) {
                     model_culled+=inst.geometry->groups.size();
                     return; // avoid GL cache lookup and every group test
                 }
@@ -15783,7 +15800,8 @@ namespace jkgm {
                     auto const &group=inst.geometry->groups[group_index];
                     if((parallel &&
                         parallel->groups[group_index]!=reflection_capture_cull::visible) ||
-                       (!parallel && gpu_3do_batch_outside_frustum(
+                       (!parallel && !(mesh_inside && group.count!=0U) &&
+                        gpu_3do_batch_outside_frustum(
                            reflected_frustum,modelview,
                            group.bounds_min,group.bounds_max))) {
                         ++model_culled;continue;

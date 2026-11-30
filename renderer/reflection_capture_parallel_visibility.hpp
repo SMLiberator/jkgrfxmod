@@ -23,8 +23,10 @@ inline reflection_capture_cull reflection_capture_bounds_reason(
     gpu_3do_matrix34 const &modelview,
     gpu_3do_native_frustum const &frustum,
     bool paraboloid,float radius,
-    std::array<float,3> const &lo,std::array<float,3> const &hi)
+    std::array<float,3> const &lo,std::array<float,3> const &hi,
+    bool *fully_inside=nullptr)
 {
+    if(fully_inside)*fully_inside=false;
     if(paraboloid)
         return dual_paraboloid_bounds_outside(modelview,lo,hi,radius)
             ?reflection_capture_cull::hemisphere
@@ -32,7 +34,9 @@ inline reflection_capture_cull reflection_capture_bounds_reason(
     if(radius>0.0f &&
        reflection_probe_bounds_outside_range(modelview,lo,hi,radius))
         return reflection_capture_cull::range;
-    if(gpu_3do_batch_outside_frustum(frustum,modelview,lo,hi))
+    // A frustum acceptance cannot skip a separate radial range test.
+    if(gpu_3do_batch_outside_frustum(frustum,modelview,lo,hi,
+        radius<=0.0f?fully_inside:nullptr))
         return reflection_capture_cull::frustum;
     return reflection_capture_cull::visible;
 }
@@ -41,7 +45,8 @@ struct reflection_capture_parallel_visibility {
     gpu_3do_matrix34 modelview{};
     std::vector<reflection_capture_cull> groups; // native group indices
     reflection_capture_cull mesh=reflection_capture_cull::visible;
-    bool ready=false;
+    bool ready=false,mesh_inside=false;
+    size_t group_frustum_tests_avoided=0U;
 };
 
 inline void prepare_reflection_capture_parallel_visibility(
@@ -49,9 +54,12 @@ inline void prepare_reflection_capture_parallel_visibility(
     gpu_3do_matrix34 const &view,
     gpu_3do_native_frustum const &frustum,
     bool paraboloid,float thing_radius,
-    reflection_capture_parallel_visibility &out)
+    reflection_capture_parallel_visibility &out,
+    bool accept_whole_mesh=false,bool test_backfaces=true)
 {
     out.ready=false;
+    out.mesh_inside=false;
+    out.group_frustum_tests_avoided=0U;
     out.mesh=reflection_capture_cull::visible;
     if(!inst.geometry || !gpu_3do_matrix_finite(inst.transform))
         return; // fail open to the original serial collector
@@ -61,7 +69,8 @@ inline void prepare_reflection_capture_parallel_visibility(
     std::array<float,3> lo{},hi{};
     if(geo.cached_group_bounds(lo,hi)) {
         out.mesh=reflection_capture_bounds_reason(
-            out.modelview,frustum,paraboloid,thing_radius,lo,hi);
+            out.modelview,frustum,paraboloid,thing_radius,lo,hi,
+            accept_whole_mesh?&out.mesh_inside:nullptr);
         if(out.mesh!=reflection_capture_cull::visible) {
             out.groups.clear();
             out.ready=true;
@@ -69,13 +78,17 @@ inline void prepare_reflection_capture_parallel_visibility(
         }
     }
     std::array<float,3> local_eye{};
-    bool const has_local_eye=gpu_3do_local_eye(out.modelview,local_eye);
+    bool const has_local_eye=test_backfaces &&
+        gpu_3do_local_eye(out.modelview,local_eye);
     out.groups.resize(geo.groups.size());
     for(size_t i=0;i<geo.groups.size();++i) {
         auto const &group=geo.groups[i];
-        auto reason=reflection_capture_bounds_reason(
-            out.modelview,frustum,paraboloid,thing_radius,
-            group.bounds_min,group.bounds_max);
+        bool const accepted=out.mesh_inside && group.count!=0U;
+        if(accepted)++out.group_frustum_tests_avoided;
+        auto reason=accepted?reflection_capture_cull::visible:
+            reflection_capture_bounds_reason(
+                out.modelview,frustum,paraboloid,thing_radius,
+                group.bounds_min,group.bounds_max);
         if(reason==reflection_capture_cull::visible &&
            has_local_eye && !(group.face_type&0x1U) &&
            group.plane_count>0 &&

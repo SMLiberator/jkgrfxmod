@@ -657,8 +657,13 @@
                 }
                 auto const visibility_started=profile_shared
                     ?profile_clock::now():profile_clock::time_point{};
-                std::vector<reflection_capture_parallel_visibility> capture_model_visibility;
-                std::vector<reflection_capture_cull> capture_world_visibility;
+                std::vector<reflection_capture_parallel_visibility> local_capture_visibility;
+                std::vector<reflection_capture_cull> local_capture_world_visibility;
+                auto &capture_model_visibility=the_config->experimental_reflection_capture_reuse_scratch
+                    ?probe_visibility_scratch:local_capture_visibility;
+                auto &capture_world_visibility=the_config->experimental_reflection_capture_reuse_scratch
+                    ?probe_world_visibility_scratch:local_capture_world_visibility;
+                bool const accept_whole_mesh=the_config->experimental_reflection_capture_whole_mesh_acceptance;
                 bool capture_parallel=false;
                 size_t capture_parallel_work=0U;
                 uint64_t capture_parallel_wall_us=0U;
@@ -706,7 +711,7 @@
                                 auto const world_count=world_indices.size();
                                 auto const surface_count=cache.mesh.surfaces.size();
                                 capture_model_visibility.resize(size_t(face_count)*count);
-                                capture_world_visibility.resize(
+                                capture_world_visibility.assign(
                                     size_t(face_count)*surface_count,
                                     reflection_capture_cull::visible);
                                 auto const parallel_started=profile_clock::now();
@@ -718,7 +723,7 @@
                                             capture_views[f],capture_frusta[f],
                                             paraboloid_mode,
                                             capture_model_distance_limits[job%count],
-                                            capture_model_visibility[job]);
+                                            capture_model_visibility[job],accept_whole_mesh);
                                     });
                                     workers.for_each_lane_job(lane,size_t(face_count)*world_count,[&](size_t job) {
                                         size_t const f=job/world_count;
@@ -1029,16 +1034,12 @@
                     return;
                 }
                 std::array<float,3> mesh_min{},mesh_max{};
+                bool mesh_inside=parallel && parallel->mesh_inside;
                 if(!parallel && inst.geometry->cached_group_bounds(mesh_min,mesh_max)) {
-                    bool const outside=paraboloid_mode
-                        ?dual_paraboloid_bounds_outside(
-                            modelview,mesh_min,mesh_max,model_distance_limit)
-                        :((model_distance_limit>0.0f &&
-                            reflection_probe_bounds_outside_range(
-                                modelview,mesh_min,mesh_max,
-                                model_distance_limit)) ||
-                           gpu_3do_batch_outside_frustum(
-                               frustum,modelview,mesh_min,mesh_max));
+                    bool const outside=reflection_capture_bounds_reason(
+                        modelview,frustum,paraboloid_mode,model_distance_limit,
+                        mesh_min,mesh_max,accept_whole_mesh?&mesh_inside:nullptr)
+                        !=reflection_capture_cull::visible;
                     if(outside) {
                         total_model_groups_culled+=inst.geometry->groups.size();
                         if(profile_shared) {
@@ -1048,6 +1049,12 @@
                         }
                         return;
                     }
+                }
+                if(profile_shared && mesh_inside) {
+                    ++shared_capture_profile_window.accepted_meshes;
+                    if(parallel)
+                        shared_capture_profile_window.frustum_tests_avoided+=
+                            parallel->group_frustum_tests_avoided;
                 }
                 // Like the main-camera path, transform the local eye once
                 // per model, not once for every opaque material group.
@@ -1093,10 +1100,12 @@
                            model_distance_limit)) {
                         ++total_model_groups_culled;continue;
                     }
-                    if(!paraboloid_mode &&
+                    if(!paraboloid_mode && !(mesh_inside && group.count!=0U) &&
                        gpu_3do_batch_outside_frustum(
                            frustum,modelview,
                            group.bounds_min,group.bounds_max))continue;
+                    if(profile_shared && mesh_inside && group.count!=0U)
+                        ++shared_capture_profile_window.frustum_tests_avoided;
                     // Match the main-camera authored JK face-plane test.
                     if(has_local_eye && !(group.face_type&0x1U) &&
                        group.plane_count>0 &&

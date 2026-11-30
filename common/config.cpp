@@ -680,6 +680,14 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("experimental_reflection_capture_multithreading").get_to(
                 rv->experimental_reflection_capture_multithreading);
         }
+        if(j.contains("experimental_reflection_capture_whole_mesh_acceptance")) {
+            j.at("experimental_reflection_capture_whole_mesh_acceptance").get_to(
+                rv->experimental_reflection_capture_whole_mesh_acceptance);
+        }
+        if(j.contains("experimental_reflection_capture_reuse_scratch")) {
+            j.at("experimental_reflection_capture_reuse_scratch").get_to(
+                rv->experimental_reflection_capture_reuse_scratch);
+        }
         if(j.contains("experimental_render_worker_threads")) {
             auto const count=j.at("experimental_render_worker_threads").get<int>();
             rv->experimental_render_worker_threads=count<1?1:count>5?5:count;

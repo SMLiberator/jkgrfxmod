@@ -72,6 +72,17 @@ int main() {
                     modelview,f,hemi,radius,geo->groups[i]));
         }
     };
+    // Check boundary/intersection cases with whole acceptance enabled and
+    // reuse the output across capture modes (no stale acceptance/flags).
+    {
+        reflection_capture_parallel_visibility reused{};
+        for(bool hemi:{false,true})for(float radius:{0.0f,3.0f,100.0f}) {
+            prepare_reflection_capture_parallel_visibility(
+                inst,view,f,hemi,radius,reused,true);
+            check(hemi,radius,reused);
+            if(hemi || radius>0.0f)assert(!reused.mesh_inside);
+        }
+    }
     // Test unchanged per-face ordering and all three visibility modes.
     cpu_render_workers workers;
     assert(workers.available());
@@ -140,6 +151,19 @@ int main() {
         assert(serial.groups[0]==reflection_capture_cull::visible);
         assert(serial.groups[1]==reflection_capture_cull::backface);
         assert(serial.groups[2]==reflection_capture_cull::visible);
+        reflection_capture_parallel_visibility accepted{};
+        prepare_reflection_capture_parallel_visibility(
+            test_instance,view,f,false,0.0f,accepted,true);
+        assert(accepted.ready && accepted.mesh_inside);
+        assert(accepted.group_frustum_tests_avoided==3U);
+        assert(accepted.groups==serial.groups);
+        prepare_reflection_capture_parallel_visibility(
+            test_instance,view,f,false,100.0f,accepted,true);
+        assert(!accepted.mesh_inside && accepted.group_frustum_tests_avoided==0U);
+        prepare_reflection_capture_parallel_visibility(
+            test_instance,view,f,false,0.0f,accepted,true,false);
+        assert(accepted.mesh_inside);
+        for(auto reason:accepted.groups)assert(reason==reflection_capture_cull::visible);
         assert(workers.execute([&](unsigned lane) {
             if(lane==0U)prepare_reflection_capture_parallel_visibility(
                 test_instance,view,f,false,0.0f,parallel);
