@@ -14852,7 +14852,16 @@ namespace jkgm {
                     " stage_cpu_us_per_frame=",
                     profile_crossing_us/
                         std::max<uint32_t>(1U,profile_crossing_frames),
-                    " NOTE=CPU_only; profile overhead includes owner checks");
+                    " NOTE=CPU_only; includes portal audit and owner checks");
+                LOG_INFO("SECTOR CROSSING portal-audit window_frames=",
+                    profile_crossing_frames,
+                    " half_width_jku=",sector_crossing_portal_audit_width,
+                    " eligible=",profile_crossing.portal_eligible,
+                    " eligible_owner_culled=",
+                    profile_crossing.portal_eligible_owner_culled,
+                    " no_near_portal=",profile_crossing.portal_not_near,
+                    " ambiguous=",profile_crossing.portal_ambiguous,
+                    " unavailable=",profile_crossing.portal_unavailable);
                 profile_crossing={};
                 profile_crossing_us=0U;
                 profile_crossing_frames=0U;

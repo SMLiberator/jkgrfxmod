@@ -95,6 +95,8 @@ struct sector_crossing_stage_stats {
     uint64_t proof_interior=0, proof_sphere=0, proof_oriented_box=0;
     uint64_t owner_culled=0;
     uint64_t multi_candidates=0, staged=0;
+    uint64_t portal_unavailable=0,portal_not_near=0,portal_ambiguous=0;
+    uint64_t portal_eligible=0,portal_eligible_owner_culled=0;
 };
 inline sector_crossing_owner_proof sector_crossing_prove_owner_mesh(
     sector_crossing_region const &owner,gpu_3do_instance const &instance,
@@ -221,7 +223,20 @@ sector_crossing_stage_instance(
     sector_crossing_vec3 origin{};
     float radius=0.0f;
     if(!sector_crossing_instance_sphere(instance,origin,radius))return {};
-    if(stats)++stats->sphere_valid;
+    bool portal_eligible=false;
+    if(stats) {
+        ++stats->sphere_valid;
+        // Audit only with profiling; no rendering state or uniforms change.
+        using audit=sector_crossing_portal_audit;
+        switch(sector_crossing_audit_portal(
+                   snapshot,origin,radius,instance.owning_sector_id)) {
+        case audit::unavailable: ++stats->portal_unavailable;break;
+        case audit::no_near_portal: ++stats->portal_not_near;break;
+        case audit::ambiguous: ++stats->portal_ambiguous;break;
+        case audit::eligible:
+            ++stats->portal_eligible;portal_eligible=true;break;
+        }
+    }
     // A wholly contained mesh cannot need multi-sector shader descriptors.
     // The containment proof is conservative; unknown bounds fail open.
     {
@@ -238,7 +253,10 @@ sector_crossing_stage_instance(
                         ++stats->proof_sphere;
                     else ++stats->proof_oriented_box;
                 }
-                if(stats)++stats->owner_culled;
+                if(stats) {
+                    ++stats->owner_culled;
+                    if(portal_eligible)++stats->portal_eligible_owner_culled;
+                }
                 return {};
             }
         }
