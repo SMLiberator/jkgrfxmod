@@ -186,9 +186,9 @@ int main() {
     {
         auto small_geo=std::make_shared<gpu_3do_geometry>();
         small_geo->groups.push_back(geo->groups[0]);
-        auto small=inst;
-        small.geometry=small_geo;
-        std::vector<gpu_3do_instance const *> models{&inst,&small,&inst,&small,&inst};
+        auto small_instance=inst;
+        small_instance.geometry=small_geo;
+        std::vector<gpu_3do_instance const *> models{&inst,&small_instance,&inst,&small_instance,&inst};
         reflection_capture_model_schedule schedule;
         for(unsigned count=1U;count<=cpu_render_workers::max_background_workers;++count) {
             cpu_render_workers pool(count);
