@@ -75,7 +75,10 @@ inline reflection_capture_cull reflection_capture_bounds_reason(
 
 struct reflection_capture_parallel_visibility {
     gpu_3do_matrix34 modelview{};
-    std::vector<reflection_capture_cull> groups; // native group indices
+    std::vector<reflection_capture_cull> groups; // native group indices (noncompact path)
+    std::vector<uint32_t> visible_groups; // source order, same indices as cached submissions
+    size_t range_rejected=0U,backface_rejected=0U;
+    bool compact_ready=false;
     reflection_capture_cull mesh=reflection_capture_cull::visible;
     bool ready=false,mesh_inside=false,mesh_range_inside=false;
     size_t group_frustum_tests_avoided=0U,group_range_tests_avoided=0U;
@@ -87,9 +90,14 @@ inline void prepare_reflection_capture_parallel_visibility(
     gpu_3do_native_frustum const &frustum,
     bool paraboloid,float thing_radius,
     reflection_capture_parallel_visibility &out,
-    bool accept_whole_mesh=false,bool test_backfaces=true)
+    bool accept_whole_mesh=false,bool test_backfaces=true,
+    bool compact=false)
 {
     out.ready=false;
+    out.compact_ready=false;
+    out.visible_groups.clear();
+    out.groups.clear();
+    out.range_rejected=out.backface_rejected=0U;
     out.mesh_inside=false;
     out.mesh_range_inside=false;
     out.group_frustum_tests_avoided=0U;
@@ -115,7 +123,7 @@ inline void prepare_reflection_capture_parallel_visibility(
     std::array<float,3> local_eye{};
     bool const has_local_eye=test_backfaces &&
         gpu_3do_local_eye(out.modelview,local_eye);
-    out.groups.resize(geo.groups.size());
+    if(!compact)out.groups.resize(geo.groups.size());
     for(size_t i=0;i<geo.groups.size();++i) {
         auto const &group=geo.groups[i];
         bool const accepted_frustum=out.mesh_inside && group.count!=0U;
@@ -143,8 +151,17 @@ inline void prepare_reflection_capture_parallel_visibility(
             }
             if(!any_visible)reason=reflection_capture_cull::backface;
         }
-        out.groups[i]=reason;
+        if(compact) {
+            if(reason==reflection_capture_cull::visible)
+                out.visible_groups.push_back(uint32_t(i));
+            else if(reason==reflection_capture_cull::range ||
+                    reason==reflection_capture_cull::hemisphere)
+                ++out.range_rejected;
+            else if(reason==reflection_capture_cull::backface)
+                ++out.backface_rejected;
+        } else out.groups[i]=reason;
     }
+    out.compact_ready=compact;
     out.ready=true;
 }
 } // namespace jkgm

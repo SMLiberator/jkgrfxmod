@@ -1463,6 +1463,7 @@ namespace jkgm {
             std::array<uint64_t,cpu_render_workers::max_lanes> visibility_lane_busy_us{};
             uint64_t accepted_meshes=0,frustum_tests_avoided=0;
             uint64_t range_accepted_meshes=0,range_tests_avoided=0;
+            uint64_t compact_meshes=0,compact_groups_skipped=0;
             uint64_t reorder_opaque_ranges=0,reorder_barriers=0,reorder_spans=0;
             // Only every 32nd model MultiDraw is clocked, to keep profiler
             // overhead small. This is a sample, not an exact total.
@@ -1926,6 +1927,9 @@ namespace jkgm {
                              ?cpu_visibility_workers->lane_count()-1U:0U,
                          " whole_acceptance=",the_config->experimental_reflection_capture_whole_mesh_acceptance?1:0,
                          " reuse_scratch=",the_config->experimental_reflection_capture_reuse_scratch?1:0,
+                         " compact_visibility=",the_config->experimental_reflection_capture_compact_visibility?1:0,
+                         " compact_meshes_per_refresh=",s.attempts?s.compact_meshes/s.attempts:0U,
+                         " compact_groups_skipped_per_refresh=",s.attempts?s.compact_groups_skipped/s.attempts:0U,
                          " accepted_meshes_per_refresh=",s.attempts?s.accepted_meshes/s.attempts:0U,
                          " group_frustum_tests_avoided_per_refresh=",s.attempts?s.frustum_tests_avoided/s.attempts:0U,
                          " range_accepted_meshes_per_refresh=",s.attempts?s.range_accepted_meshes/s.attempts:0U,
@@ -1963,7 +1967,7 @@ namespace jkgm {
                          " nodes_acquired=",s.acquired_nodes,
                          " groups_examined=",s.groups_checked,
                          " groups_passed_culling=",s.groups_selected,
-                         " NOTE=batch_buckets_are_window_totals"); }
+                         " NOTE=batch_buckets_are_window_totals;groups_examined_is_actual_collector_visits"); }
                 { if(the_config->profile_renderer_verbose) LOG_INFO("PERF shared_capture_whole_mesh_cull rejected=",
                          s.whole_mesh_rejections,
                          " group_walks_avoided=",s.group_walks_avoided,
@@ -15534,6 +15538,8 @@ namespace jkgm {
             auto &planar_world_rejected=the_config->experimental_reflection_capture_reuse_scratch
                 ?planar_world_visibility_scratch:local_planar_world_rejected;
             bool const accept_whole_mesh=the_config->experimental_reflection_capture_whole_mesh_acceptance;
+            bool const compact_visibility=the_config->experimental_reflection_capture_compact_visibility;
+            size_t compact_meshes=0U,compact_groups_skipped=0U;
             bool planar_parallel=false;
             size_t planar_parallel_work=0U;
             uint64_t planar_parallel_wall_us=0U,planar_schedule_us=0U;
@@ -15568,7 +15574,7 @@ namespace jkgm {
                                     prepare_reflection_capture_parallel_visibility(
                                         *planar_models[i],view,reflected_frustum,
                                         false,0.0f,planar_model_visibility[i],
-                                        accept_whole_mesh,false); // planar serial path uses GL face culling
+                                        accept_whole_mesh,false,compact_visibility); // planar serial path uses GL face culling
                                 });
                             for(size_t i=lane;i<planar_frame_candidates.size();
                                 i+=active_lanes) {
@@ -15825,10 +15831,19 @@ namespace jkgm {
                 // reverse winding. Two reversals restore the normal front.
                 gl::set_front_face_raw(gpu_3do_reversed_winding(inst.transform)
                     ?GL_CCW:GL_CW);
-                for(size_t group_index=0;
-                    group_index<inst.geometry->groups.size();++group_index) {
+                bool const compact=parallel && parallel->compact_ready;
+                size_t const group_count=compact?parallel->visible_groups.size():
+                    inst.geometry->groups.size();
+                if(compact) {
+                    auto const skipped=inst.geometry->groups.size()-group_count;
+                    ++compact_meshes;
+                    compact_groups_skipped+=skipped;
+                    model_culled+=skipped;
+                }
+                for(size_t i=0;i<group_count;++i) {
+                    size_t const group_index=compact?parallel->visible_groups[i]:i;
                     auto const &group=inst.geometry->groups[group_index];
-                    if((parallel &&
+                    if((parallel && !compact &&
                         parallel->groups[group_index]!=reflection_capture_cull::visible) ||
                        (!parallel && !(mesh_inside && group.count!=0U) &&
                         gpu_3do_batch_outside_frustum(
@@ -16003,6 +16018,9 @@ namespace jkgm {
                          " parallel=",planar_parallel?1:0,
                          " parallel_work=",planar_parallel_work,
                          " parallel_us=",planar_parallel_wall_us,
+                         " compact_visibility=",compact_visibility?1:0,
+                         " compact_meshes=",compact_meshes,
+                         " compact_groups_skipped=",compact_groups_skipped,
                          " weighted_schedule=",planar_weighted?1:0,
                          " schedule_us=",planar_schedule_us,
                          " world_batches=",world_groups.size(),

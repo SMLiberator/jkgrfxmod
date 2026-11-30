@@ -664,6 +664,7 @@
                 auto &capture_world_visibility=the_config->experimental_reflection_capture_reuse_scratch
                     ?probe_world_visibility_scratch:local_capture_world_visibility;
                 bool const accept_whole_mesh=the_config->experimental_reflection_capture_whole_mesh_acceptance;
+                bool const compact_visibility=the_config->experimental_reflection_capture_compact_visibility;
                 bool capture_parallel=false;
                 size_t capture_parallel_work=0U;
                 uint64_t capture_parallel_wall_us=0U,capture_schedule_us=0U;
@@ -735,7 +736,7 @@
                                             capture_views[f],capture_frusta[f],
                                             paraboloid_mode,
                                             capture_model_distance_limits[job%count],
-                                            capture_model_visibility[job],accept_whole_mesh);
+                                            capture_model_visibility[job],accept_whole_mesh,true,compact_visibility);
                                     });
                                     workers.for_each_lane_job(lane,size_t(face_count)*world_count,[&](size_t job) {
                                         size_t const f=job/world_count;
@@ -1097,7 +1098,23 @@
                     ->gpu_3do_group_submission::capture_key const & {
                     return entry->capture_keys[force_solid?1U:0U];
                 };
-                for(auto const &entry:submission) {
+                if(parallel && parallel->compact_ready) {
+                    // Submission metadata is cached in native group order.
+                    // Keep the original opaque-span ordering/barriers below;
+                    // the worker list changes only which groups we visit.
+                    for(auto index:parallel->visible_groups)
+                        model_group_scratch.push_back(&submission[index]);
+                    total_model_groups_culled+=parallel->range_rejected;
+                    total_model_backface_culled+=parallel->backface_rejected;
+                    if(profile_shared) {
+                        auto &diag=shared_capture_profile_window;
+                        auto const selected=parallel->visible_groups.size();
+                        ++diag.compact_meshes;
+                        diag.compact_groups_skipped+=submission.size()-selected;
+                        diag.groups_checked+=selected;
+                        diag.groups_selected+=selected;
+                    }
+                } else for(auto const &entry:submission) {
                     auto const &group=inst.geometry->groups[entry.group_index];
                     if(profile_shared)
                         ++shared_capture_profile_window.groups_checked;
@@ -1445,6 +1462,7 @@
                           " parallel=",capture_parallel?1:0,
                           " parallel_work=",capture_parallel_work,
                           " parallel_us=",capture_parallel_wall_us,
+                          " compact_visibility=",compact_visibility?1:0,
                           " weighted_schedule=",capture_weighted?1:0,
                           " schedule_us=",capture_schedule_us,
                          " result_side=",output_side,

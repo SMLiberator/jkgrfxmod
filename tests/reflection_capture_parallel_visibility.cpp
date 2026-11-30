@@ -31,6 +31,32 @@ static reflection_capture_cull expected(
         return reflection_capture_cull::frustum;
     return reflection_capture_cull::visible;
 }
+// Verify the exact ordered visible subsequence and diagnostic counts.
+static void check_compact(reflection_capture_parallel_visibility const &baseline,
+                          reflection_capture_parallel_visibility const &compact) {
+    assert(compact.ready==baseline.ready);
+    assert(compact.mesh==baseline.mesh);
+    assert(compact.modelview==baseline.modelview);
+    assert(compact.groups.empty());
+    if(!compact.ready || compact.mesh!=reflection_capture_cull::visible) {
+        assert(!compact.compact_ready && compact.visible_groups.empty());
+        return;
+    }
+    assert(compact.compact_ready);
+    std::vector<uint32_t> expected_indices;
+    size_t range=0,backface=0;
+    for(size_t i=0;i<baseline.groups.size();++i) {
+        auto const reason=baseline.groups[i];
+        if(reason==reflection_capture_cull::visible)expected_indices.push_back(uint32_t(i));
+        else if(reason==reflection_capture_cull::range ||
+                reason==reflection_capture_cull::hemisphere)++range;
+        else if(reason==reflection_capture_cull::backface)++backface;
+    }
+    assert(compact.visible_groups==expected_indices);
+    assert(compact.range_rejected==range && compact.backface_rejected==backface);
+    assert(compact.group_frustum_tests_avoided==baseline.group_frustum_tests_avoided);
+    assert(compact.group_range_tests_avoided==baseline.group_range_tests_avoided);
+}
 int main() {
     gpu_3do_native_frustum f{};
     f.near_plane=0.1f;
@@ -82,6 +108,31 @@ int main() {
             check(hemi,radius,reused);
             if(hemi)assert(!reused.mesh_inside && !reused.mesh_range_inside);
         }
+    }
+    // Reuse the same output across all capture modes, both representations,
+    // whole acceptance settings, and fully rejected meshes.
+    {
+        reflection_capture_parallel_visibility reused{};
+        for(bool hemi:{false,true})for(float radius:{0.0f,3.0f,12.0f,100.0f})
+        for(bool accept:{false,true})for(bool backfaces:{false,true}) {
+            reflection_capture_parallel_visibility baseline{};
+            prepare_reflection_capture_parallel_visibility(
+                inst,view,f,hemi,radius,baseline,accept,backfaces);
+            prepare_reflection_capture_parallel_visibility(
+                inst,view,f,hemi,radius,reused,accept,backfaces,true);
+            check_compact(baseline,reused);
+            prepare_reflection_capture_parallel_visibility(
+                inst,view,f,hemi,radius,reused,accept,backfaces,false);
+            assert(!reused.compact_ready && reused.visible_groups.empty());
+            assert(reused.groups==baseline.groups);
+        }
+        auto missing=inst;
+        missing.geometry.reset();
+        prepare_reflection_capture_parallel_visibility(
+            inst,view,f,false,0.0f,reused,true,true,true);
+        prepare_reflection_capture_parallel_visibility(
+            missing,view,f,false,0.0f,reused,true,true,true);
+        assert(!reused.ready && !reused.compact_ready && reused.visible_groups.empty());
     }
     // Exercise all four containment combinations and retained group
     // rejections, reusing the same output across different radii.
@@ -156,14 +207,14 @@ int main() {
                         assert(i<jobs);
                         visits[i].fetch_add(1U,std::memory_order_relaxed);
                         prepare_reflection_capture_parallel_visibility(
-                            *models[i%models.size()],view,f,false,12.0f,weighted[i],true);
+                            *models[i%models.size()],view,f,false,12.0f,weighted[i],true,true,true);
                     });
                 }));
                 for(size_t i=0;i<jobs;++i) {
                     assert(visits[i].load()==1U);
                     assert(weighted[i].ready==baseline[i].ready);
                     assert(weighted[i].mesh==baseline[i].mesh);
-                    assert(weighted[i].groups==baseline[i].groups);
+                    check_compact(baseline[i],weighted[i]);
                 }
             }
         }
@@ -236,6 +287,14 @@ int main() {
         assert(serial.groups[0]==reflection_capture_cull::visible);
         assert(serial.groups[1]==reflection_capture_cull::backface);
         assert(serial.groups[2]==reflection_capture_cull::visible);
+        reflection_capture_parallel_visibility compact{};
+        prepare_reflection_capture_parallel_visibility(
+            test_instance,view,f,false,0.0f,compact,false,true,true);
+        check_compact(serial,compact);
+        assert((compact.visible_groups==std::vector<uint32_t>{0U,2U}));
+        prepare_reflection_capture_parallel_visibility(
+            test_instance,view,f,false,0.0f,compact,false,false,true);
+        assert((compact.visible_groups==std::vector<uint32_t>{0U,1U,2U}));
         reflection_capture_parallel_visibility accepted{};
         prepare_reflection_capture_parallel_visibility(
             test_instance,view,f,false,0.0f,accepted,true);
