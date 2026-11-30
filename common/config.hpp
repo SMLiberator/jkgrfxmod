@@ -118,24 +118,24 @@ namespace jkgm {
         static constexpr bool experimental_gpu_3do_compact_backfaces = false; // Consolidated; no runtime option.
         static constexpr bool experimental_gpu_3do_whole_mesh_acceptance = true; // Consolidated; no runtime option.
         static constexpr bool experimental_gpu_3do_shared_collection_layout = true; // Consolidated; no runtime option.
-        bool experimental_gpu_3do_simple_opaque_shader = false;
-        bool experimental_gpu_3do_simple_alpha_shader = false;
-        bool experimental_gpu_3do_diffuse_only_shader = false;
-        bool experimental_gpu_3do_single_sector_ggx_shader = false;
-        bool experimental_gpu_world_simple_shaders = false;
+        static constexpr bool experimental_gpu_3do_simple_opaque_shader = true; // Consolidated; no runtime option.
+        static constexpr bool experimental_gpu_3do_simple_alpha_shader = true; // Consolidated; no runtime option.
+        static constexpr bool experimental_gpu_3do_diffuse_only_shader = true; // Consolidated; no runtime option.
+        static constexpr bool experimental_gpu_3do_single_sector_ggx_shader = true; // Consolidated; no runtime option.
+        static constexpr bool experimental_gpu_world_simple_shaders = true; // Consolidated; no runtime option.
         bool experimental_opaque_composite_specialization = false;
         bool experimental_opaque_shared_sun_projections = false;
         bool experimental_half_sun_fast_normal_match = false;
-        bool experimental_gpu_3do_rigid_normals = false;
-        bool experimental_gpu_3do_unlit_shaders = false;
+        static constexpr bool experimental_gpu_3do_rigid_normals = false; // Consolidated; no runtime option.
+        static constexpr bool experimental_gpu_3do_unlit_shaders = true; // Consolidated; no runtime option.
         static constexpr bool experimental_gpu_3do_alpha_instancing = true; // Consolidated; no runtime option.
         static constexpr bool experimental_gpu_3do_buffered_instancing = true; // Consolidated; no runtime option.
         static constexpr bool experimental_gpu_3do_material_instancing = true; // Consolidated; no runtime option.
         static constexpr bool experimental_gpu_3do_indexed_instancing = true; // Fixed implementation; no runtime option.
         int render_multithreading_mode = 1; // 0=serial, 1=reflection only, 2=reflection and main camera
         int render_worker_threads = 5; // background workers, 1..5; render thread participates
-        bool experimental_reflection_acquisition_memo = true; // capture-local validated meshes, sector lighting and node scratch
-        bool experimental_reflection_native_pose_scratch = false; // reusable pose buffers and bulk live amputation reads
+        static constexpr bool experimental_reflection_acquisition_memo = true; // Consolidated; no runtime option.
+        static constexpr bool experimental_reflection_native_pose_scratch = true; // Consolidated; no runtime option.
         static constexpr bool experimental_gpu_3do_parallel_compact_visibility = true; // Consolidated; no runtime option.
         bool experimental_half_res_fluid_sprites = false; // opt-in half-size fluid SPR layer
         unsigned int fluid_sprite_layer_budget = 0U; // 0=unlimited; 1..255 surviving layers per half-size pixel

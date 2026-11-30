@@ -1937,8 +1937,8 @@ namespace jkgm {
                 };
                 auto const accounted=s.acquire_pose_ns+s.acquire_sector_ns+s.acquire_mesh_ns;
                 LOG_INFO("PERF shared_capture_acquisition memo=",
-                         the_config->experimental_reflection_acquisition_memo?1:0,
-                         " pose_scratch=",the_config->experimental_reflection_native_pose_scratch?1:0,
+                         1,
+                         " pose_scratch=",1,
                          " pose_accessor_calls=",s.attempts?s.acquire_pose_accessor_calls/s.attempts:0U,
                          " initial_node_capacity=",s.attempts?s.acquire_initial_capacity/s.attempts:0U,
                          " final_node_capacity=",s.attempts?s.acquire_final_capacity/s.attempts:0U,
@@ -5730,9 +5730,7 @@ namespace jkgm {
                 ?ordinary_contexts:isolated_contexts;
             // Sample only once per 120 frames, never change normal math
             // or batch eligibility as a side effect of the audit.
-            bool const rigid_audit=gpu_profiling &&
-                the_config->experimental_gpu_3do_rigid_normals &&
-                gpu_3do_present_serial%120U==0U;
+            constexpr bool rigid_audit=false;
             // unit, near-unit drift, uniform scale, nonuniform scale,
             // nonorthogonal (shear), nonfinite/degenerate axis.
             struct basis_audit {
@@ -6085,8 +6083,7 @@ namespace jkgm {
                 }
                 auto &context=contexts.emplace_back();
                 context.modelview=modelview;
-                context.rigid_basis=the_config->experimental_gpu_3do_rigid_normals &&
-                    gpu_3do_normal_basis_fast_path(modelview);
+                context.rigid_basis=false;
                 if(rigid_audit) {
                     auto const source=audit_basis(inst.transform);
                     auto const view=audit_basis(modelview);
@@ -6900,9 +6897,7 @@ namespace jkgm {
             // uniform-scale normal bases.
             // Otherwise inspect just the submitted batch, never unrelated
             // HUD, sprite, or affine contexts elsewhere in the pass.
-            bool const all_contexts_rigid=the_config->experimental_gpu_3do_rigid_normals &&
-                std::all_of(contexts.begin(),contexts.end(),
-                    [](auto const &c){return c.rigid_basis;});
+            constexpr bool all_contexts_rigid=false;
             // Filtering is texture-object state, not texture-unit state.
             // Repeated 3DO draw groups often use the exact same GL texture;
             // three glTexParameter calls for every bind become extremely
@@ -7642,7 +7637,7 @@ namespace jkgm {
                 // the exact index sequence would remain unchanged.
                 size_t emitted_subranges=1U;
                 bool rigid_requested_for_draw=false;
-                if(the_config->experimental_gpu_3do_rigid_normals) {
+                if constexpr(false) {
                     bool const batched=compact_members || sprite_batch_count>1 ||
                         model_batch_count>1;
                     bool rigid=context.rigid_basis;
@@ -7921,8 +7916,7 @@ namespace jkgm {
                          " diffuse_draws=",diffuse_draws,
                          " single_sector_ggx_draws=",single_sector_ggx_draws);
             if(gpu_profiling && gpu_3do_present_serial%120U==0U &&
-               (the_config->experimental_gpu_3do_rigid_normals ||
-                hud_program || emission_program ||
+               (hud_program || emission_program ||
                 the_config->enable_gpu_instancing))
                 LOG_INFO("PERF geometry_specializations alpha=",transparent?1:0,
                          " hud_pass=",post_exempt?1:0,

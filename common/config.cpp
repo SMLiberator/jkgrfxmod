@@ -547,22 +547,6 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_gpu_3do_direct_model_audit")) {
             j.at("experimental_gpu_3do_direct_model_audit").get_to(rv->experimental_gpu_3do_direct_model_audit);
         }
-        if(j.contains("experimental_gpu_3do_simple_opaque_shader")) {
-            j.at("experimental_gpu_3do_simple_opaque_shader").get_to(
-                rv->experimental_gpu_3do_simple_opaque_shader);
-        }
-        if(j.contains("experimental_gpu_3do_simple_alpha_shader")) {
-            j.at("experimental_gpu_3do_simple_alpha_shader").get_to(
-                rv->experimental_gpu_3do_simple_alpha_shader);
-        }
-        if(j.contains("experimental_gpu_3do_diffuse_only_shader")) {
-            j.at("experimental_gpu_3do_diffuse_only_shader").get_to(
-                rv->experimental_gpu_3do_diffuse_only_shader);
-        }
-        if(j.contains("experimental_gpu_3do_single_sector_ggx_shader")) {
-            j.at("experimental_gpu_3do_single_sector_ggx_shader").get_to(
-                rv->experimental_gpu_3do_single_sector_ggx_shader);
-        }
         if(j.contains("experimental_half_sun_fast_normal_match")) {
             j.at("experimental_half_sun_fast_normal_match").get_to(
                 rv->experimental_half_sun_fast_normal_match);
@@ -574,18 +558,6 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_opaque_composite_specialization")) {
             j.at("experimental_opaque_composite_specialization").get_to(
                 rv->experimental_opaque_composite_specialization);
-        }
-        if(j.contains("experimental_gpu_world_simple_shaders")) {
-            j.at("experimental_gpu_world_simple_shaders").get_to(
-                rv->experimental_gpu_world_simple_shaders);
-        }
-        if(j.contains("experimental_gpu_3do_rigid_normals")) {
-            j.at("experimental_gpu_3do_rigid_normals").get_to(
-                rv->experimental_gpu_3do_rigid_normals);
-        }
-        if(j.contains("experimental_gpu_3do_unlit_shaders")) {
-            j.at("experimental_gpu_3do_unlit_shaders").get_to(
-                rv->experimental_gpu_3do_unlit_shaders);
         }
         if(j.contains("enable_gpu_instancing")) {
             j.at("enable_gpu_instancing").get_to(rv->enable_gpu_instancing);
@@ -612,14 +584,6 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                 ?j.at("render_worker_threads").get<int>()
                 :j.at("experimental_render_worker_threads").get<int>();
             rv->render_worker_threads=count<1?1:count>5?5:count;
-        }
-        if(j.contains("experimental_reflection_acquisition_memo")) {
-            j.at("experimental_reflection_acquisition_memo").get_to(
-                rv->experimental_reflection_acquisition_memo);
-        }
-        if(j.contains("experimental_reflection_native_pose_scratch")) {
-            j.at("experimental_reflection_native_pose_scratch").get_to(
-                rv->experimental_reflection_native_pose_scratch);
         }
         if(j.contains("experimental_half_res_fluid_sprites")) {
             j.at("experimental_half_res_fluid_sprites").get_to(
