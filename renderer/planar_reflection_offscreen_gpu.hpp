@@ -21,7 +21,7 @@ namespace jkgm {
         size_t untracked_source_changes=0;
         size_t material_unready=0,incomplete_things=0,ready_nodes=0;
         size_t mesh_memo_hits=0,mesh_memo_entries=0,sector_memo_hits=0;
-        size_t shared_pose_hits=0,pose_accessor_calls=0;
+        size_t pose_accessor_calls=0;
         uint64_t pose_ns=0,sector_ns=0,mesh_ns=0,acquire_ns=0;
         size_t initial_node_capacity=0,final_node_capacity=0;
     };

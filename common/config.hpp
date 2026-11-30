@@ -136,20 +136,10 @@ namespace jkgm {
         bool experimental_gpu_3do_material_instancing = false; // shared reflective material effects
         bool experimental_gpu_3do_indexed_instancing = true; // collect exact mesh range batches directly
         bool enable_gpu_3do_instancing = false; // opt-in exact opaque 3DO batches
-        bool experimental_multithreading = false; // opt-in main-camera CPU-only 3DO visibility workers
-        bool experimental_reflection_capture_multithreading = false; // inherits legacy switch unless explicitly configured
-        bool experimental_reflection_capture_whole_mesh_acceptance = false; // independent conservative frustum and radial containment for perspective captures
-        bool experimental_reflection_capture_reuse_scratch = false; // retain CPU visibility output capacity across captures
-        bool experimental_reflection_capture_compact_visibility = false; // worker-produced source-order visible group indices
-        bool experimental_reflection_capture_prepared_batches = false; // prepare source-order indexed draw runs on capture workers
-        bool experimental_reflection_capture_instancing = false; // Shared cubemap, identical prepared mesh sequences
-        bool experimental_reflection_material_discovery_memo = false; // frame-local geometry material classification
-        bool experimental_reflection_acquisition_memo = false; // capture-local validated meshes, sector lighting and node scratch
-        bool experimental_reflection_shared_native_poses = false; // verified main-camera joint array reuse and pose scratch
-        bool experimental_reflection_acquisition_direct_instances = false; // construct in final node vector, roll back incomplete Things
-        bool experimental_reflection_persistent_capture_buffers = false; // retain empty capture-vector capacity across refreshes
-        int experimental_render_worker_threads = 2; // background workers, 1..5; render thread participates
-        bool experimental_gpu_3do_parallel_weighted_schedule = false; // balance estimated group work across main-camera and reflection visibility lanes
+        int render_multithreading_mode = 1; // 0=serial, 1=reflection only, 2=reflection and main camera
+        int render_worker_threads = 5; // background workers, 1..5; render thread participates
+        bool experimental_reflection_acquisition_memo = true; // capture-local validated meshes, sector lighting and node scratch
+        bool experimental_reflection_native_pose_scratch = false; // reusable pose buffers and bulk live amputation reads
         bool experimental_gpu_3do_parallel_compact_visibility = false; // worker-built ordered visible ranges for sparse intersecting meshes
         bool experimental_half_res_fluid_sprites = false; // opt-in half-size fluid SPR layer
         unsigned int fluid_sprite_layer_budget = 0U; // 0=unlimited; 1..255 surviving layers per half-size pixel

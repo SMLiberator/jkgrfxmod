@@ -81,7 +81,6 @@
             // Geometry snapshots are immutable and shared by instances. Match
             // the lifetime of the existing MAT/cel cache: no classification
             // survives this invocation (animated cels and COG overrides).
-            bool const memo_discovery=the_config->experimental_reflection_material_discovery_memo;
             std::unordered_map<void const *,int> probe_modes;
             std::unordered_map<void const *,std::vector<gpu_3do_group const *>> shared_groups;
             for(auto const &instance:frame_gpu_3do_instances) {
@@ -110,14 +109,11 @@
                     }
                     return 0;
                 };
-                int candidate_mode=0;
-                if(memo_discovery) {
-                    auto const key=instance.geometry.get();
-                    auto it=probe_modes.find(key);
-                    if(it==probe_modes.end())
-                        it=probe_modes.emplace(key,classify_probe()).first;
-                    candidate_mode=it->second;
-                } else candidate_mode=classify_probe();
+                auto const key=instance.geometry.get();
+                auto it=probe_modes.find(key);
+                if(it==probe_modes.end())
+                    it=probe_modes.emplace(key,classify_probe()).first;
+                int const candidate_mode=it->second;
                 if(!candidate_mode)continue;
                 visited.insert(instance.shadow_owner);
                 candidate item{};
@@ -196,7 +192,7 @@
                         }
                         return true;
                     };
-                    if(memo_discovery) {
+                    {
                         auto const key=inst.geometry.get();
                         auto found=shared_groups.find(key);
                         if(found!=shared_groups.end()) {
@@ -216,11 +212,6 @@
                                 }
                             }
                         }
-                    } else {
-                        for(auto const &group:inst.geometry->groups)
-                            if(matches_shared(group) && visible_shared(group)) {
-                                shared_requested=true;break;
-                            }
                     }
                     if(shared_requested)break;
                 }
@@ -576,7 +567,6 @@
                 // Independent discovery and posing are shared by every
                 // face of the same probe (two disks or six cube faces).
                 // Individual face visibility is still checked when drawing.
-                bool const persistent_buffers=the_config->experimental_reflection_persistent_capture_buffers;
                 auto prepare_scene=[&](
                     std::vector<uint8_t> const *sector_mask)
                     ->planar_reflection_offscreen_gpu {
@@ -593,9 +583,9 @@
                     };
                     planar_reflection_thing_scan scan{};
                     reflection_capture_buffer_scope<planar_reflection_model_thing> scan_lease(
-                        scan.models,persistent_buffers?&probe_discovery_models:nullptr);
+                        scan.models,&probe_discovery_models);
                     if(!collect_planar_reflection_things(
-                           read,world,scan,sector_mask,nullptr,persistent_buffers))
+                           read,world,scan,sector_mask,nullptr,true))
                         return scene;
                     auto &things=scan.models;
                     things.erase(std::remove_if(things.begin(),things.end(),
@@ -633,7 +623,7 @@
                         });
                     return acquire_planar_reflection_offscreen_gpu(
                         things,things.size(),nullptr,nullptr,
-                        persistent_buffers?&probe_acquisition_nodes:nullptr);
+                        &probe_acquisition_nodes);
                 };
                 auto const *capture_thing_mask=
                     all_directions_visibility.valid &&
@@ -653,7 +643,6 @@
                     diag.acquire_pose_ns+=stats.pose_ns;
                     diag.acquire_initial_capacity+=stats.initial_node_capacity;
                     diag.acquire_final_capacity+=stats.final_node_capacity;
-                    diag.acquire_shared_pose_hits+=stats.shared_pose_hits;
                     diag.acquire_pose_accessor_calls+=stats.pose_accessor_calls;
                     diag.acquire_sector_ns+=stats.sector_ns;
                     diag.acquire_mesh_ns+=stats.mesh_ns;
@@ -675,7 +664,7 @@
                 // thread; only immutable face and model visibility is shared.
                 std::vector<gpu_3do_instance const *> capture_models;
                 reflection_capture_buffer_scope<gpu_3do_instance const *> model_lease(
-                    capture_models,persistent_buffers?&probe_model_pointers:nullptr);
+                    capture_models,&probe_model_pointers);
                 capture_models.reserve(capture_offscreen.nodes.size()+
                                        frame_gpu_3do_instances.size());
                 for(auto const &inst:capture_offscreen.nodes)
@@ -689,7 +678,7 @@
                 std::unordered_map<uint64_t,float> owner_distance_limits;
                 std::vector<float> capture_model_distance_limits;
                 reflection_capture_buffer_scope<float> limits_lease(
-                    capture_model_distance_limits,persistent_buffers?&probe_model_limits:nullptr);
+                    capture_model_distance_limits,&probe_model_limits);
                 capture_model_distance_limits.reserve(capture_models.size());
                 size_t shared_range_exempt_nodes=0U;
                 for(auto const *inst:capture_models) {
@@ -718,23 +707,14 @@
                 }
                 auto const visibility_started=profile_shared
                     ?profile_clock::now():profile_clock::time_point{};
-                std::vector<reflection_capture_parallel_visibility> local_capture_visibility;
-                std::vector<reflection_capture_cull> local_capture_world_visibility;
-                auto &capture_model_visibility=the_config->experimental_reflection_capture_reuse_scratch
-                    ?probe_visibility_scratch:local_capture_visibility;
-                auto &capture_world_visibility=the_config->experimental_reflection_capture_reuse_scratch
-                    ?probe_world_visibility_scratch:local_capture_world_visibility;
-                bool const accept_whole_mesh=the_config->experimental_reflection_capture_whole_mesh_acceptance;
-                bool const compact_visibility=the_config->experimental_reflection_capture_compact_visibility;
-                bool const prepare_batches=compact_visibility &&
-                    the_config->experimental_reflection_capture_prepared_batches;
-                bool const instance_capture=prepare_batches && candidate.is_shared &&
-                    !paraboloid_mode && the_config->experimental_reflection_capture_instancing;
+                auto &capture_model_visibility=probe_visibility_scratch;
+                auto &capture_world_visibility=probe_world_visibility_scratch;
+                constexpr bool accept_whole_mesh=true,compact_visibility=true,prepare_batches=true;
+                bool const instance_capture=candidate.is_shared && !paraboloid_mode;
                 bool capture_parallel=false;
                 size_t capture_parallel_work=0U;
-                uint64_t capture_parallel_wall_us=0U,capture_schedule_us=0U;
-                bool const capture_weighted=the_config->experimental_gpu_3do_parallel_weighted_schedule;
-                if(the_config->experimental_reflection_capture_multithreading) {
+                uint64_t capture_parallel_wall_us=0U;
+                if((the_config->render_multithreading_mode>=1)) {
                     std::vector<size_t> world_indices;
                     for(auto const &bucket:reflection_world_buckets.buckets())
                         world_indices.insert(world_indices.end(),
@@ -771,7 +751,7 @@
                             if(!cpu_visibility_workers)
                                 cpu_visibility_workers=
                                     std::make_unique<cpu_render_workers>(
-                                        unsigned(the_config->experimental_render_worker_threads));
+                                        unsigned(the_config->render_worker_threads));
                             auto &workers=*cpu_visibility_workers;
                             if(workers.available()) {
                                 auto const count=capture_models.size();
@@ -781,20 +761,13 @@
                                 capture_world_visibility.assign(
                                     size_t(face_count)*surface_count,
                                     reflection_capture_cull::visible);
-                                reflection_capture_model_schedule schedule;
-                                if(capture_weighted) {
-                                    auto const schedule_started=profile_clock::now();
-                                    schedule.build(capture_models,size_t(face_count),workers.lane_count());
-                                    capture_schedule_us=elapsed_profile_us(schedule_started,profile_clock::now());
-                                }
                                 bool const profile_lanes=profile_shared && the_config->profile_renderer_verbose;
                                 std::array<uint64_t,cpu_render_workers::max_lanes> lane_busy_us{};
                                 auto const parallel_started=profile_clock::now();
                                 capture_parallel=workers.execute([&](unsigned lane) {
                                     auto const lane_started=profile_lanes
                                         ?profile_clock::now():profile_clock::time_point{};
-                                    schedule.for_each(workers,lane,size_t(face_count)*count,
-                                        capture_weighted,[&](size_t job) {
+                                    workers.for_each_lane_job(lane,size_t(face_count)*count,[&](size_t job) {
                                         size_t const f=job/count;
                                         prepare_reflection_capture_parallel_visibility(
                                             *capture_models[job%count],
@@ -828,7 +801,6 @@
                                     ++diag.visibility_dispatches;
                                     if(!capture_parallel)++diag.visibility_failures;
                                     diag.visibility_dispatch_us+=capture_parallel_wall_us;
-                                    diag.visibility_schedule_us+=capture_schedule_us;
                                     if(profile_lanes && capture_parallel) {
                                         ++diag.visibility_lane_samples;
                                         for(unsigned lane=0;lane<workers.lane_count();++lane)
@@ -1702,8 +1674,6 @@
                           " compact_visibility=",compact_visibility?1:0,
                           " prepared_batches=",prepare_batches?1:0,
                           " instancing=",instance_capture?1:0,
-                          " weighted_schedule=",capture_weighted?1:0,
-                          " schedule_us=",capture_schedule_us,
                          " result_side=",output_side,
                          " result_layers=",output_layers,
                          " world_faces=",total_world_drawn,
@@ -1714,7 +1684,6 @@
                          " world_bounds_culled=",total_world_bounds_culled,
                          " thing_range_culled=",total_thing_range_culled,
                          " shared_range_exempt_nodes=",shared_range_exempt_nodes,
-                         " material_discovery_memo=",memo_discovery?1:0,
                          " probe_classified_geometries=",probe_modes.size(),
                          " shared_classified_geometries=",shared_groups.size(),
                          " scene_preparations=",capture_scene_preps,

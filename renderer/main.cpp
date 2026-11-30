@@ -1625,7 +1625,6 @@ namespace {
         }
     }
     jkgm::direct_model_topology_cache direct_model_topologies;
-    std::unordered_map<uintptr_t,jkgm::reflection_native_pose_stamp> reflection_main_poses;
     void capture_static_sprite_decal_mesh(void *mesh,void *placement);
     // RealNativeModel initializes these globals before the pose builder and
     // callbacks. GPU queueing still consumes some of them (e.g. static
@@ -1785,28 +1784,6 @@ namespace {
         uint32_t drawn=0;
         if(direct_audit_read_value(0x73c32cU,drawn))
             set_direct_model_global(0x73c32cU,drawn+1U);
-        // Only an actual refresh proves which placement produced this
-        // native array. A pose already refreshed by collision/another
-        // caller is not certified by this draw. Never record camera HUDs.
-        if(refreshed_pose && the_config->experimental_reflection_shared_native_poses &&
-           mesh_revision::active() && active_native_shadow_owner &&
-           !active_native_model_camera_hud) {
-            uint32_t stamp=0;
-            if(direct_audit_read_value(state.rd+0x1c,stamp) && stamp==frame) {
-                jkgm::reflection_native_pose_stamp entry{};
-                entry.owner=active_native_shadow_owner;
-                entry.revision=mesh_revision::current();
-                entry.render_frame=gpu_frame_serial;
-                entry.model=model;entry.matrices=matrices;entry.native_frame=frame;
-                std::memcpy(entry.root.data(),placement,sizeof(entry.root));
-                if(jkgm::gpu_3do_matrix_finite(entry.root)) {
-                    if(reflection_main_poses.size()>=8192U &&
-                       reflection_main_poses.find(state.rd)==reflection_main_poses.end())
-                        reflection_main_poses.clear();
-                    reflection_main_poses[state.rd]=entry;
-                }
-            }
-        }
         result=1;
         if(profiling) {
             ++native_totals.direct_drawn;
@@ -3261,8 +3238,7 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
        !engine_material_debug::matches_tested_executable() ||
        max_things==0U)return out;
     bool const memo=the_config->experimental_reflection_acquisition_memo;
-    bool const share_poses=the_config->experimental_reflection_shared_native_poses;
-    bool const direct_instances=the_config->experimental_reflection_acquisition_direct_instances;
+    bool const reuse_pose_scratch=the_config->experimental_reflection_native_pose_scratch;
     bool const profiling=the_config->profile_renderer;
     using clock=std::chrono::steady_clock;
     auto const started=profiling?clock::now():clock::time_point{};
@@ -3306,10 +3282,6 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
     using node_matrix_fn=int(__cdecl *)(void *,float const *,unsigned,float *);
     auto const accessor=reinterpret_cast<node_matrix_fn>(
         jkgm_node_matrix_address);
-    // The main-camera cache lives in native rdThing memory, not in a
-    // second renderer-owned copy. Read it only after identity, exact root,
-    // native frame, render frame and mutation checks below. Otherwise call
-    // the authoritative accessor as before (including offscreen-only Things).
     planar_reflection_native_node_scratch pose_scratch;
     static bool const rgb_extension=[] {
         constexpr uintptr_t code=0x009001C0U;
@@ -3347,23 +3319,6 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
         auto const refresh=[&](uintptr_t rdthing,
                                gpu_3do_matrix34 const &root,
                                gpu_3do_matrix34 &first)->bool {
-            if(share_poses && mesh_revision::active()) {
-                auto const saved=reflection_main_poses.find(rdthing);
-                uint32_t pose_frame=0,frame=0,matrices=0;
-                if(saved!=reflection_main_poses.end() &&
-                   read(rdthing+0x1cU,&pose_frame,4U) &&
-                   read(0x5703d8U,&frame,4U) &&
-                   read(rdthing+0x20U,&matrices,4U) &&
-                   saved->second.matches(
-                       (uint64_t(uint32_t(thing.thing))<<32)|thing.signature,
-                       mesh_revision::current(),gpu_frame_serial,
-                       thing.model,matrices,frame,pose_frame,root) &&
-                   read(matrices,first.data(),sizeof(first)) &&
-                   gpu_3do_matrix_finite(first)) {
-                    ++out.stats.shared_pose_hits;
-                    return true;
-                }
-            }
             ++out.stats.pose_accessor_calls;
             return accessor(reinterpret_cast<void *>(rdthing),
                             root.data(),0U,first.data())!=0;
@@ -3372,7 +3327,7 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
                read,thing,refresh,native_nodes,
                the_config->experimental_auto_3do_lod,
                &gpu_offscreen_model_topology,
-               share_poses?&pose_scratch:nullptr)) {
+               reuse_pose_scratch?&pose_scratch:nullptr)) {
             ++out.stats.pose_failures;
             continue;
         }
@@ -3421,19 +3376,12 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
         if(profiling)out.stats.sector_ns+=elapsed_native_ns(sector_started);
         auto const mesh_started=profiling?clock::now():clock::time_point{};
         std::vector<gpu_3do_instance> local_nodes;
-        auto &complete_thing_nodes=direct_instances?out.nodes:
-            (memo?reusable_nodes:local_nodes);
-        if(!direct_instances) {
-            complete_thing_nodes.clear();
-            complete_thing_nodes.reserve(native_nodes.size());
-        }
-        size_t const first_node=complete_thing_nodes.size();
+        auto &complete_thing_nodes=memo?reusable_nodes:local_nodes;
+        complete_thing_nodes.clear();
+        complete_thing_nodes.reserve(native_nodes.size());
         auto append_instance=[&](planar_reflection_native_node const &source,
                                   validated_mesh const &prepared) {
-            // Direct path constructs the large light-array-bearing record
-            // exactly once in its final vector. Baseline retains the
-            // temporary instance and the original move/commit sequence.
-            auto fill=[&](gpu_3do_instance &instance) {
+            gpu_3do_instance instance{};
             instance.thing_opacity=thing_fade.opacity;
             instance.thing_dither=thing_fade.dither;
             instance.id=prepared.id;
@@ -3453,13 +3401,7 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
                 instance.sector_tint_valid=true;
             }
             instance.num_lights=0;
-            };
-            if(direct_instances)fill(complete_thing_nodes.emplace_back());
-            else {
-                gpu_3do_instance instance{};
-                fill(instance);
-                complete_thing_nodes.emplace_back(std::move(instance));
-            }
+            complete_thing_nodes.emplace_back(std::move(instance));
         };
         bool incomplete=false;
         for(auto const &source:native_nodes) {
@@ -3654,12 +3596,10 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
         }
         if(incomplete) {
             ++out.stats.incomplete_things;
-            if(direct_instances)complete_thing_nodes.resize(first_node);
         } else {
-            out.stats.ready_nodes+=complete_thing_nodes.size()-first_node;
-            if(!direct_instances)
-                for(auto &node:complete_thing_nodes)
-                    out.nodes.emplace_back(std::move(node));
+            out.stats.ready_nodes+=complete_thing_nodes.size();
+            for(auto &node:complete_thing_nodes)
+                out.nodes.emplace_back(std::move(node));
         }
         if(profiling)out.stats.mesh_ns+=elapsed_native_ns(mesh_started);
     }
@@ -3755,7 +3695,6 @@ void jkgm::reset_gpu_3do_instances()
     clear_moving_sprite_decals();
     gpu_mesh_cache.clear(); // level/renderer reset, never memory-pressure eviction
     gpu_offscreen_model_topology.clear(); // levels can recycle model pointers
-    reflection_main_poses.clear();
     direct_model_topologies.clear();
     prepared_native_models.clear();
     clear_thing_opacity(); // levels may recycle Thing pointers/signatures

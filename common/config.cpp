@@ -671,62 +671,36 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("enable_gpu_3do_instancing").get_to(
                 rv->enable_gpu_3do_instancing);
         }
-        if(j.contains("experimental_multithreading")) {
-            j.at("experimental_multithreading").get_to(
-                rv->experimental_multithreading);
+        // The integer mode takes precedence over the old pair of booleans.
+        if(j.contains("render_multithreading_mode")) {
+            auto const &value=j.at("render_multithreading_mode");
+            if(!value.is_number_integer())
+                throw std::runtime_error("render_multithreading_mode must be an integer from 0 to 2");
+            int const mode=value.get<int>();
+            if(mode<0 || mode>2)
+                throw std::runtime_error("render_multithreading_mode must be an integer from 0 to 2");
+            rv->render_multithreading_mode=mode;
+        } else if(j.contains("experimental_multithreading") ||
+                  j.contains("experimental_reflection_capture_multithreading")) {
+            bool const main=j.value("experimental_multithreading",false);
+            bool const reflections=j.value("experimental_reflection_capture_multithreading",main);
+            rv->render_multithreading_mode=main?2:reflections?1:0;
+            if(main && !reflections)
+                LOG_WARNING("Legacy main-camera-only multithreading maps to mode 2 (main camera and reflections)");
         }
-        rv->experimental_reflection_capture_multithreading=rv->experimental_multithreading;
-        if(j.contains("experimental_reflection_capture_multithreading")) {
-            j.at("experimental_reflection_capture_multithreading").get_to(
-                rv->experimental_reflection_capture_multithreading);
-        }
-        if(j.contains("experimental_reflection_capture_whole_mesh_acceptance")) {
-            j.at("experimental_reflection_capture_whole_mesh_acceptance").get_to(
-                rv->experimental_reflection_capture_whole_mesh_acceptance);
-        }
-        if(j.contains("experimental_reflection_capture_reuse_scratch")) {
-            j.at("experimental_reflection_capture_reuse_scratch").get_to(
-                rv->experimental_reflection_capture_reuse_scratch);
-        }
-        if(j.contains("experimental_reflection_capture_compact_visibility")) {
-            j.at("experimental_reflection_capture_compact_visibility").get_to(
-                rv->experimental_reflection_capture_compact_visibility);
-        }
-        if(j.contains("experimental_reflection_capture_prepared_batches")) {
-            j.at("experimental_reflection_capture_prepared_batches").get_to(
-                rv->experimental_reflection_capture_prepared_batches);
-        }
-        if(j.contains("experimental_reflection_capture_instancing")) {
-            j.at("experimental_reflection_capture_instancing").get_to(
-                rv->experimental_reflection_capture_instancing);
-        }
-        if(j.contains("experimental_reflection_material_discovery_memo")) {
-            j.at("experimental_reflection_material_discovery_memo").get_to(
-                rv->experimental_reflection_material_discovery_memo);
-        }
-        if(j.contains("experimental_reflection_shared_native_poses")) {
-            j.at("experimental_reflection_shared_native_poses").get_to(
-                rv->experimental_reflection_shared_native_poses);
-        }
-        if(j.contains("experimental_reflection_persistent_capture_buffers")) {
-            j.at("experimental_reflection_persistent_capture_buffers").get_to(
-                rv->experimental_reflection_persistent_capture_buffers);
-        }
-        if(j.contains("experimental_reflection_acquisition_direct_instances")) {
-            j.at("experimental_reflection_acquisition_direct_instances").get_to(
-                rv->experimental_reflection_acquisition_direct_instances);
+        if(j.contains("render_worker_threads") || j.contains("experimental_render_worker_threads")) {
+            auto const count=j.contains("render_worker_threads")
+                ?j.at("render_worker_threads").get<int>()
+                :j.at("experimental_render_worker_threads").get<int>();
+            rv->render_worker_threads=count<1?1:count>5?5:count;
         }
         if(j.contains("experimental_reflection_acquisition_memo")) {
             j.at("experimental_reflection_acquisition_memo").get_to(
                 rv->experimental_reflection_acquisition_memo);
         }
-        if(j.contains("experimental_render_worker_threads")) {
-            auto const count=j.at("experimental_render_worker_threads").get<int>();
-            rv->experimental_render_worker_threads=count<1?1:count>5?5:count;
-        }
-        if(j.contains("experimental_gpu_3do_parallel_weighted_schedule")) {
-            j.at("experimental_gpu_3do_parallel_weighted_schedule").get_to(
-                rv->experimental_gpu_3do_parallel_weighted_schedule);
+        if(j.contains("experimental_reflection_native_pose_scratch")) {
+            j.at("experimental_reflection_native_pose_scratch").get_to(
+                rv->experimental_reflection_native_pose_scratch);
         }
         if(j.contains("experimental_gpu_3do_parallel_compact_visibility")) {
             j.at("experimental_gpu_3do_parallel_compact_visibility").get_to(

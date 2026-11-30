@@ -22,27 +22,6 @@ namespace jkgm {
     };
 
 
-    // The native joint array is already frame-stamped by the engine.
-    // Record only a verified main-camera refresh, and never retain a raw
-    // pointer as authority beyond matching native/render frames and identity.
-    struct reflection_native_pose_stamp {
-        uint64_t owner=0,revision=0,render_frame=0;
-        uint32_t model=0,matrices=0,native_frame=0;
-        gpu_3do_matrix34 root{};
-        bool matches(uint64_t live_owner,uint64_t live_revision,
-                     uint64_t capture_frame,uint32_t live_model,
-                     uint32_t live_matrices,uint32_t live_frame,
-                     uint32_t live_pose_frame,
-                     gpu_3do_matrix34 const &live_root) const {
-            return owner!=0 && owner==live_owner &&
-                revision==live_revision &&
-                capture_frame>0 && render_frame==capture_frame-1 &&
-                model==live_model && matrices!=0 && matrices==live_matrices &&
-                native_frame==live_frame && live_pose_frame==live_frame &&
-                std::memcmp(root.data(),live_root.data(),sizeof(root))==0;
-        }
-    };
-
     struct planar_reflection_native_node_scratch {
         std::vector<uint8_t> active;
         std::vector<uint32_t> cuts,occurrences;
