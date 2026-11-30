@@ -1464,6 +1464,7 @@ namespace jkgm {
             uint64_t accepted_meshes=0,frustum_tests_avoided=0;
             uint64_t range_accepted_meshes=0,range_tests_avoided=0;
             uint64_t compact_meshes=0,compact_groups_skipped=0;
+            uint64_t prepared_meshes=0,prepared_ranges=0,prepared_order_fallbacks=0;
             uint64_t reorder_opaque_ranges=0,reorder_barriers=0,reorder_spans=0;
             // Only every 32nd model MultiDraw is clocked, to keep profiler
             // overhead small. This is a sample, not an exact total.
@@ -1930,6 +1931,10 @@ namespace jkgm {
                          " compact_visibility=",the_config->experimental_reflection_capture_compact_visibility?1:0,
                          " compact_meshes_per_refresh=",s.attempts?s.compact_meshes/s.attempts:0U,
                          " compact_groups_skipped_per_refresh=",s.attempts?s.compact_groups_skipped/s.attempts:0U,
+                         " prepared_batches=",the_config->experimental_reflection_capture_prepared_batches?1:0,
+                         " prepared_meshes_per_refresh=",s.attempts?s.prepared_meshes/s.attempts:0U,
+                         " prepared_ranges_per_refresh=",s.attempts?s.prepared_ranges/s.attempts:0U,
+                         " prepared_order_fallbacks_per_refresh=",s.attempts?s.prepared_order_fallbacks/s.attempts:0U,
                          " accepted_meshes_per_refresh=",s.attempts?s.accepted_meshes/s.attempts:0U,
                          " group_frustum_tests_avoided_per_refresh=",s.attempts?s.frustum_tests_avoided/s.attempts:0U,
                          " range_accepted_meshes_per_refresh=",s.attempts?s.range_accepted_meshes/s.attempts:0U,

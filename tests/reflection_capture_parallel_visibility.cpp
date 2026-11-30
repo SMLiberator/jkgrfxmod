@@ -134,6 +134,57 @@ int main() {
             missing,view,f,false,0.0f,reused,true,true,true);
         assert(!reused.ready && !reused.compact_ready && reused.visible_groups.empty());
     }
+    // Prepared runs must retain exactly the same ranges, index strides,
+    // material/cel/solid keys and native-translucency barriers.
+    {
+        auto batch_geo=std::make_shared<gpu_3do_geometry>();
+        batch_geo->groups.resize(7);
+        int const materials[]={2,1,1,3,2,1,1};
+        for(size_t i=0;i<batch_geo->groups.size();++i) {
+            auto &g=batch_geo->groups[i];
+            g.material=materials[i];g.count=uint32_t(3U+i*3U);
+            g.offset=uint32_t(i*21U);
+            g.bounds_min={{-0.2f,-0.2f,-0.2f}};
+            g.bounds_max={{0.2f,0.2f,0.2f}};
+        }
+        batch_geo->groups[3].face_type=2U;
+        auto sample=inst;sample.geometry=batch_geo;
+        reflection_capture_parallel_visibility output{};
+        for(bool force_solid:{false,true}) {
+            sample.effective_geometry_mode=force_solid?3U:4U;
+            prepare_reflection_capture_parallel_visibility(
+                sample,view,f,false,0.0f,output,true,true,true,true);
+            auto const &b=output.batches;
+            assert(b.ready && b.counts.size()==7U && b.runs.size()==5U);
+            auto const &meta=batch_geo->cached_group_submissions();
+            size_t n=0U;
+            for(auto const &run:b.runs) {
+                assert(run.first==n);
+                for(size_t i=0;i<run.count;++i,++n) {
+                    assert(run.key==meta[n].capture_keys[force_solid?1U:0U]);
+                    assert(run.native_translucent==meta[n].native_translucent);
+                    assert(b.counts[n]==int(meta[n].index_count));
+                    assert(reinterpret_cast<uintptr_t>(b.offsets16[n])==
+                        uintptr_t(batch_geo->groups[n].offset)*2U);
+                    assert(reinterpret_cast<uintptr_t>(b.offsets32[n])==
+                        uintptr_t(batch_geo->groups[n].offset)*4U);
+                }
+            }
+            assert(n==7U);
+            reflection_capture_batch_order_stats stats{};
+            assert(!b.source_order_valid([](auto const &) {return true;},stats));
+            assert(stats.opaque_ranges==6U && stats.source_order_ranges==1U &&
+                stats.sorted_spans==2U);
+            assert(b.source_order_valid([](auto const &) {return false;},stats));
+            assert(stats.source_order_ranges==7U && stats.sorted_spans==0U);
+            assert(b.source_order_valid([](auto const &key) {
+                return std::get<0>(key)==1U;
+            },stats));
+            prepare_reflection_capture_parallel_visibility(
+                sample,view,f,false,0.0f,output,true,true,true,false);
+            assert(!output.batches.ready && output.batches.runs.empty());
+        }
+    }
     // Exercise all four containment combinations and retained group
     // rejections, reusing the same output across different radii.
     {

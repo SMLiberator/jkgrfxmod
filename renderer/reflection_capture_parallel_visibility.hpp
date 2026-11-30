@@ -8,6 +8,7 @@
 #include "gpu_3do_frustum.hpp"
 #include "gpu_3do_modelview.hpp"
 #include "dual_paraboloid_projection.hpp"
+#include "reflection_capture_batch_order.hpp"
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -73,12 +74,81 @@ inline reflection_capture_cull reflection_capture_bounds_reason(
     return reflection_capture_cull::visible;
 }
 
+// Native-order runs split at both submission-key and native-translucency
+// changes. The latter is an ordering barrier, not necessarily a draw split.
+struct reflection_capture_prepared_run {
+    gpu_3do_group_submission::capture_key key{};
+    size_t first=0U,count=0U;
+    bool native_translucent=false;
+};
+struct reflection_capture_prepared_batches {
+    std::vector<reflection_capture_prepared_run> runs;
+    std::vector<int> counts;
+    // GL element-buffer byte offsets, never dereferenced. The actual
+    // uploaded index format is selected on the render thread.
+    std::vector<void const *> offsets16,offsets32;
+    bool ready=false;
+    void reset() {
+        ready=false;
+        runs.clear();counts.clear();offsets16.clear();offsets32.clear();
+    }
+    void build(gpu_3do_geometry const &geo,
+               std::vector<uint32_t> const &visible,bool force_solid) {
+        reset();
+        auto const &meta=geo.cached_group_submissions();
+        for(auto index:visible) {
+            auto const &entry=meta[index];
+            auto const &key=entry.capture_keys[force_solid?1U:0U];
+            if(runs.empty() || runs.back().key!=key ||
+               runs.back().native_translucent!=entry.native_translucent)
+                runs.push_back({key,counts.size(),0U,entry.native_translucent});
+            ++runs.back().count;
+            counts.push_back(static_cast<int>(entry.index_count));
+            auto const first=entry.index_offset_bytes/sizeof(uint32_t);
+            offsets16.push_back(reinterpret_cast<void const *>(first*sizeof(uint16_t)));
+            offsets32.push_back(reinterpret_cast<void const *>(first*sizeof(uint32_t)));
+        }
+        ready=true;
+    }
+    // The established sorter changes only opaque spans of >=3 groups.
+    // Check the same condition at run granularity. If an inversion exists
+    // in such a span, fall back to the established per-group sort.
+    template<class IsOpaque>
+    bool source_order_valid(IsOpaque is_opaque,
+                            reflection_capture_batch_order_stats &stats) const {
+        stats={};
+        size_t span=0U;
+        bool inversion=false,valid=true;
+        gpu_3do_group_submission::capture_key previous{};
+        auto finish_span=[&] {
+            stats.opaque_ranges+=span;
+            if(span>=3U) {
+                ++stats.sorted_spans;
+                if(inversion)valid=false;
+            }
+            span=0U;inversion=false;
+        };
+        for(auto const &run:runs) {
+            if(run.native_translucent || !is_opaque(run.key)) {
+                finish_span();
+                stats.source_order_ranges+=run.count;
+                continue;
+            }
+            if(span && run.key<previous)inversion=true;
+            previous=run.key;
+            span+=run.count;
+        }
+        finish_span();
+        return valid;
+    }
+};
 struct reflection_capture_parallel_visibility {
     gpu_3do_matrix34 modelview{};
     std::vector<reflection_capture_cull> groups; // native group indices (noncompact path)
     std::vector<uint32_t> visible_groups; // source order, same indices as cached submissions
     size_t range_rejected=0U,backface_rejected=0U;
     bool compact_ready=false;
+    reflection_capture_prepared_batches batches;
     reflection_capture_cull mesh=reflection_capture_cull::visible;
     bool ready=false,mesh_inside=false,mesh_range_inside=false;
     size_t group_frustum_tests_avoided=0U,group_range_tests_avoided=0U;
@@ -91,10 +161,11 @@ inline void prepare_reflection_capture_parallel_visibility(
     bool paraboloid,float thing_radius,
     reflection_capture_parallel_visibility &out,
     bool accept_whole_mesh=false,bool test_backfaces=true,
-    bool compact=false)
+    bool compact=false,bool prepare_batches=false)
 {
     out.ready=false;
     out.compact_ready=false;
+    out.batches.reset();
     out.visible_groups.clear();
     // Do not resize from zero on the existing classification path: retain
     // its live size as well as capacity to avoid adding initialization cost.
@@ -163,6 +234,8 @@ inline void prepare_reflection_capture_parallel_visibility(
                 ++out.backface_rejected;
         } else out.groups[i]=reason;
     }
+    if(compact && prepare_batches)
+        out.batches.build(geo,out.visible_groups,inst.effective_geometry_mode==3U);
     out.compact_ready=compact;
     out.ready=true;
 }

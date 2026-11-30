@@ -665,6 +665,8 @@
                     ?probe_world_visibility_scratch:local_capture_world_visibility;
                 bool const accept_whole_mesh=the_config->experimental_reflection_capture_whole_mesh_acceptance;
                 bool const compact_visibility=the_config->experimental_reflection_capture_compact_visibility;
+                bool const prepare_batches=compact_visibility &&
+                    the_config->experimental_reflection_capture_prepared_batches;
                 bool capture_parallel=false;
                 size_t capture_parallel_work=0U;
                 uint64_t capture_parallel_wall_us=0U,capture_schedule_us=0U;
@@ -736,7 +738,7 @@
                                             capture_views[f],capture_frusta[f],
                                             paraboloid_mode,
                                             capture_model_distance_limits[job%count],
-                                            capture_model_visibility[job],accept_whole_mesh,true,compact_visibility);
+                                            capture_model_visibility[job],accept_whole_mesh,true,compact_visibility,prepare_batches);
                                     });
                                     workers.for_each_lane_job(lane,size_t(face_count)*world_count,[&](size_t job) {
                                         size_t const f=job/world_count;
@@ -1098,11 +1100,29 @@
                     ->gpu_3do_group_submission::capture_key const & {
                     return entry->capture_keys[force_solid?1U:0U];
                 };
+                auto const *prepared=parallel && parallel->batches.ready
+                    ?&parallel->batches:nullptr;
+                auto opaque_capture_key=[&](gpu_3do_group_submission::capture_key const &key) {
+                    reflection_capture_material_key const mat_key{
+                        std::get<0>(key),std::get<1>(key),std::get<2>(key)};
+                    auto const &mat=resolve_capture_material(mat_key);
+                    return !mat.alpha && !mat.masked && !mat.dithered &&
+                        !mat.special && !mat.emissive_only &&
+                        mat.blend!=material_blend_mode::fluid &&
+                        mat.blend!=material_blend_mode::multiply &&
+                        std::isfinite(mat.opacity) && mat.opacity>=0.999f;
+                };
+                reflection_capture_batch_order_stats prepared_order{};
+                if(prepared && candidate.is_shared &&
+                   !prepared->source_order_valid(opaque_capture_key,prepared_order)) {
+                    if(profile_shared)++shared_capture_profile_window.prepared_order_fallbacks;
+                    prepared=nullptr;
+                }
                 if(parallel && parallel->compact_ready) {
                     // Submission metadata is cached in native group order.
                     // Keep the original opaque-span ordering/barriers below;
                     // the worker list changes only which groups we visit.
-                    for(auto index:parallel->visible_groups)
+                    if(!prepared)for(auto index:parallel->visible_groups)
                         model_group_scratch.push_back(&submission[index]);
                     total_model_groups_culled+=parallel->range_rejected;
                     total_model_backface_culled+=parallel->backface_rejected;
@@ -1111,8 +1131,14 @@
                         auto const selected=parallel->visible_groups.size();
                         ++diag.compact_meshes;
                         diag.compact_groups_skipped+=submission.size()-selected;
-                        diag.groups_checked+=selected;
+                        // Count actual per-group serial visits, not ranges
+                        // already represented in the worker's draw runs.
+                        if(!prepared)diag.groups_checked+=selected;
                         diag.groups_selected+=selected;
+                        if(prepared && selected) {
+                            ++diag.prepared_meshes;
+                            diag.prepared_ranges+=selected;
+                        }
                     }
                 } else for(auto const &entry:submission) {
                     auto const &group=inst.geometry->groups[entry.group_index];
@@ -1178,23 +1204,13 @@
                 }
                 // No drawable groups: skip GL cache lookup, shader uniforms,
                 // VAO binding and material resolution for this 3DO node.
-                if(model_group_scratch.empty())return;
+                if(prepared?prepared->counts.empty():model_group_scratch.empty())return;
                 if(candidate.is_shared) {
-                    auto const order=order_reflection_capture_opaque_spans(
+                    auto const order=prepared?prepared_order:order_reflection_capture_opaque_spans(
                         model_group_scratch,
                         [&](gpu_3do_group_submission const *entry) {
                             if(entry->native_translucent)return false;
-                            auto const &key=group_key(entry);
-                            reflection_capture_material_key const mat_key{
-                                std::get<0>(key),std::get<1>(key),
-                                std::get<2>(key)};
-                            auto const &mat=resolve_capture_material(mat_key);
-                            return !mat.alpha && !mat.masked && !mat.dithered &&
-                                !mat.special && !mat.emissive_only &&
-                                mat.blend!=material_blend_mode::fluid &&
-                                mat.blend!=material_blend_mode::multiply &&
-                                std::isfinite(mat.opacity) &&
-                                mat.opacity>=0.999f;
+                            return opaque_capture_key(group_key(entry));
                         },
                         [&](gpu_3do_group_submission const *a,
                             gpu_3do_group_submission const *b) {
@@ -1243,11 +1259,13 @@
                 gl::set_face_cull_mode(gpu_3do_reversed_winding(inst.transform)
                     ?gl::face_mode::front:gl::face_mode::back);
                 // Keep source order for exactly coplanar alpha cutouts.
-                for(size_t i=0;i<model_group_scratch.size();) {
-                    auto const &key=group_key(model_group_scratch[i]);
+                size_t const item_count=prepared?prepared->runs.size():model_group_scratch.size();
+                for(size_t i=0;i<item_count;) {
+                    auto const &key=prepared?prepared->runs[i].key:group_key(model_group_scratch[i]);
                     size_t group_end=i+1U;
-                    while(group_end<model_group_scratch.size() &&
-                          group_key(model_group_scratch[group_end])==key)
+                    while(group_end<item_count &&
+                          (prepared?prepared->runs[group_end].key:
+                              group_key(model_group_scratch[group_end]))==key)
                         ++group_end;
                     reflection_capture_material_key const material_key{
                         std::get<0>(key),std::get<1>(key),
@@ -1257,44 +1275,59 @@
                     if(submit_material(mat,solid,material_key,true)) {
                         if(std::get<3>(key))gl::set_cull_face_enabled(false);
                         else gl::set_cull_face_enabled(true);
-                        counts.clear();offsets.clear();
-                        for(size_t k=i;k<group_end;++k) {
-                            auto const *group=model_group_scratch[k];
-                            counts.push_back(GLsizei(group->index_count));
-                            offsets.push_back(
-                                reinterpret_cast<void const *>(
-                                    it->second->index_offset(
-                                        group->index_offset_bytes/sizeof(uint32_t))));
+                        GLsizei const *draw_counts=nullptr;
+                        void const *const *draw_offsets=nullptr;
+                        size_t draw_range_count=0U;
+                        if(prepared) {
+                            auto const first=prepared->runs[i].first;
+                            auto const &last=prepared->runs[group_end-1U];
+                            draw_range_count=last.first+last.count-first;
+                            draw_counts=prepared->counts.data()+first;
+                            auto const &prepared_offsets=it->second->packed_index_format
+                                ?prepared->offsets16:prepared->offsets32;
+                            draw_offsets=prepared_offsets.data()+first;
+                        } else {
+                            counts.clear();offsets.clear();
+                            for(size_t k=i;k<group_end;++k) {
+                                auto const *group=model_group_scratch[k];
+                                counts.push_back(GLsizei(group->index_count));
+                                offsets.push_back(
+                                    reinterpret_cast<void const *>(
+                                        it->second->index_offset(
+                                            group->index_offset_bytes/sizeof(uint32_t))));
+                            }
+                            draw_counts=counts.data();draw_offsets=offsets.data();
+                            draw_range_count=counts.size();
                         }
                         if(profile_shared) {
                             auto &diag=shared_capture_profile_window;
                             ++diag.model_batches;
-                            diag.model_ranges+=counts.size();
-                            if(counts.size()==1U)++diag.model_single_batches;
-                            else if(counts.size()<=3U)
+                            diag.model_ranges+=draw_range_count;
+                            if(draw_range_count==1U)++diag.model_single_batches;
+                            else if(draw_range_count<=3U)
                                 ++diag.model_small_batches;
                             else ++diag.model_large_batches;
                             // Sample 1/32 calls instead of timing each one;
                             // GL driver work can be deferred to later calls.
                             if((diag.model_batches&31U)==0U) {
                                 auto const gl_started=profile_clock::now();
-                                glMultiDrawElements(GL_TRIANGLES,counts.data(),
-                                    it->second->raw_index_type(),offsets.data(),
-                                    GLsizei(counts.size()));
+                                glMultiDrawElements(GL_TRIANGLES,draw_counts,
+                                    it->second->raw_index_type(),draw_offsets,
+                                    GLsizei(draw_range_count));
                                 diag.sampled_gl_ns+=elapsed_profile_ns(
                                     gl_started,profile_clock::now());
                                 ++diag.sampled_gl_calls;
                             } else {
-                                glMultiDrawElements(GL_TRIANGLES,counts.data(),
-                                    it->second->raw_index_type(),offsets.data(),
-                                    GLsizei(counts.size()));
+                                glMultiDrawElements(GL_TRIANGLES,draw_counts,
+                                    it->second->raw_index_type(),draw_offsets,
+                                    GLsizei(draw_range_count));
                             }
                         } else {
-                            glMultiDrawElements(GL_TRIANGLES,counts.data(),
-                                it->second->raw_index_type(),offsets.data(),
-                                GLsizei(counts.size()));
+                            glMultiDrawElements(GL_TRIANGLES,draw_counts,
+                                it->second->raw_index_type(),draw_offsets,
+                                GLsizei(draw_range_count));
                         }
-                        model_drawn+=counts.size();
+                        model_drawn+=draw_range_count;
                         ++total_model_batches;
                     }
                     i=group_end;
@@ -1463,6 +1496,7 @@
                           " parallel_work=",capture_parallel_work,
                           " parallel_us=",capture_parallel_wall_us,
                           " compact_visibility=",compact_visibility?1:0,
+                          " prepared_batches=",prepare_batches?1:0,
                           " weighted_schedule=",capture_weighted?1:0,
                           " schedule_us=",capture_schedule_us,
                          " result_side=",output_side,

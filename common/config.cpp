@@ -692,6 +692,10 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("experimental_reflection_capture_compact_visibility").get_to(
                 rv->experimental_reflection_capture_compact_visibility);
         }
+        if(j.contains("experimental_reflection_capture_prepared_batches")) {
+            j.at("experimental_reflection_capture_prepared_batches").get_to(
+                rv->experimental_reflection_capture_prepared_batches);
+        }
         if(j.contains("experimental_render_worker_threads")) {
             auto const count=j.at("experimental_render_worker_threads").get<int>();
             rv->experimental_render_worker_threads=count<1?1:count>5?5:count;
