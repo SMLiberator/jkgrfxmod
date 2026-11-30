@@ -20,18 +20,6 @@ public:
     static constexpr unsigned max_background_workers=5U;
     static constexpr unsigned max_lanes=max_background_workers+1U;
 
-    // Cheap greedy assignment, without sorting or shared atomic work queues.
-    // The caller estimates work; this helper does not access engine state.
-    template<std::size_t N>
-    static unsigned weighted_lane(std::array<std::size_t,N> &weights,
-                                  std::size_t cost,unsigned active_lanes=unsigned(N)) {
-        unsigned lane=0U;
-        for(unsigned i=1U;i<active_lanes && i<N;++i)
-            if(weights[i]<weights[lane])lane=i;
-        weights[lane]+=cost;
-        return lane;
-    }
-
     explicit cpu_render_workers(unsigned count=background_workers)
         :worker_count_(count<1U?1U:count>max_background_workers?max_background_workers:count) {
         try {

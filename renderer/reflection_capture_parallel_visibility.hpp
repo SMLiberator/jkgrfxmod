@@ -14,35 +14,6 @@
 #include <vector>
 
 namespace jkgm {
-// Assign whole mesh/face jobs without changing output indexing or order.
-// Use the same estimate as main-camera weighted visibility. World jobs
-// retain their cheap round-robin schedule.
-struct reflection_capture_model_schedule {
-    std::array<std::vector<size_t>,cpu_render_workers::max_lanes> jobs;
-    void build(std::vector<gpu_3do_instance const *> const &models,
-               size_t faces,unsigned lanes) {
-        for(auto &list:jobs)list.clear();
-        std::array<size_t,cpu_render_workers::max_lanes> weights{};
-        for(size_t f=0;f<faces;++f) {
-            for(size_t i=0;i<models.size();++i) {
-                auto const *model=models[i];
-                size_t const groups=model && model->geometry
-                    ?model->geometry->groups.size():0U;
-                auto const lane=cpu_render_workers::weighted_lane(
-                    weights,groups+8U,lanes);
-                jobs[lane].push_back(f*models.size()+i);
-            }
-        }
-    }
-    template<class Fn>
-    void for_each(cpu_render_workers const &workers,unsigned lane,
-                  size_t count,bool weighted,Fn &&fn) const {
-        if(weighted) {
-            for(auto job:jobs[lane])fn(job);
-        } else workers.for_each_lane_job(lane,count,fn);
-    }
-};
-
 enum class reflection_capture_cull : uint8_t {
     visible=0U,hemisphere=1U,range=2U,frustum=3U,portal=4U,
     backface=5U

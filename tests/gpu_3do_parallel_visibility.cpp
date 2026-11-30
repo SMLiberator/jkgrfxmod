@@ -114,32 +114,8 @@ int main() {
         }
     }
 
-    // Repeated model layouts can correlate strongly with the original
-    // modulo lane assignment. Weighting must distribute every item once,
-    // and produce the same original-index results regardless of lane.
-    std::array<size_t,cpu_render_workers::lanes> weights{},stride_weights{};
-    std::array<std::vector<size_t>,cpu_render_workers::lanes> lists;
-    for(size_t i=0;i<instances.size();++i) {
-        size_t const cost=(i%3U==0U?100U:1U)+8U;
-        lists[cpu_render_workers::weighted_lane(weights,cost)].push_back(i);
-        stride_weights[i%cpu_render_workers::lanes]+=cost;
-    }
-    assert(*std::max_element(weights.begin(),weights.end())<
-           *std::max_element(stride_weights.begin(),stride_weights.end()));
-    std::vector<unsigned> visits(instances.size(),0U);
-    for(auto const &list:lists)
-        for(auto i:list)++visits[i];
-    for(auto count:visits)assert(count==1U);
-    for(auto &result:results)result.ready=false;
-    assert(workers.execute([&](unsigned lane) {
-        for(auto i:lists[lane])
-            prepare_gpu_3do_parallel_visibility(instances[i],identity(),f,true,results[i]);
-    }));
-    for(auto const &result:results)
-        assert(result.ready && result.groups==expected.groups);
-
     // Exercise every supported worker count, including the main lane,
-    // repeated barriers, failure recovery and weighted assignment.
+    // repeated barriers and failure recovery.
     for(unsigned count=1U;count<=cpu_render_workers::max_background_workers;++count) {
         cpu_render_workers variable(count);
         assert(variable.available());
@@ -159,9 +135,6 @@ int main() {
             for(auto const &result:results)
                 assert(result.ready && result.groups==expected.groups);
         }
-        std::array<size_t,cpu_render_workers::max_lanes> variable_weights{};
-        for(size_t i=0;i<instances.size();++i)
-            assert(cpu_render_workers::weighted_lane(variable_weights,i%7U+1U,active)<active);
         assert(!variable.execute([&](unsigned lane) {
             if(lane==active-1U)throw std::runtime_error("render lane failure");
         }));

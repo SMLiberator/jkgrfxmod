@@ -250,7 +250,7 @@ int main() {
         assert(!reflection_probe_bounds_outside_range(modelview,lo,hi,100.0f,&inside));
         assert(!inside);
     }
-    // Weighted mesh/face jobs must be assigned exactly once, including
+    // Round-robin mesh/face jobs must be assigned exactly once, including
     // across six faces and non-default worker counts, with identical output.
     {
         auto small_geo=std::make_shared<gpu_3do_geometry>();
@@ -258,32 +258,30 @@ int main() {
         auto small_instance=inst;
         small_instance.geometry=small_geo;
         std::vector<gpu_3do_instance const *> models{&inst,&small_instance,&inst,&small_instance,&inst};
-        reflection_capture_model_schedule schedule;
         for(unsigned count=1U;count<=cpu_render_workers::max_background_workers;++count) {
             cpu_render_workers pool(count);
             assert(pool.available());
             for(size_t faces:{1U,2U,6U}) {
                 size_t const jobs=faces*models.size();
-                schedule.build(models,faces,pool.lane_count());
-                std::vector<reflection_capture_parallel_visibility> baseline(jobs),weighted(jobs);
+                std::vector<reflection_capture_parallel_visibility> baseline(jobs),parallel(jobs);
                 std::vector<std::atomic<unsigned>> visits(jobs);
                 for(auto &v:visits)v.store(0U);
                 for(size_t i=0;i<jobs;++i)
                     prepare_reflection_capture_parallel_visibility(
                         *models[i%models.size()],view,f,false,12.0f,baseline[i],true);
                 assert(pool.execute([&](unsigned lane) {
-                    schedule.for_each(pool,lane,jobs,true,[&](size_t i) {
+                    pool.for_each_lane_job(lane,jobs,[&](size_t i) {
                         assert(i<jobs);
                         visits[i].fetch_add(1U,std::memory_order_relaxed);
                         prepare_reflection_capture_parallel_visibility(
-                            *models[i%models.size()],view,f,false,12.0f,weighted[i],true,true,true);
+                            *models[i%models.size()],view,f,false,12.0f,parallel[i],true,true,true);
                     });
                 }));
                 for(size_t i=0;i<jobs;++i) {
                     assert(visits[i].load()==1U);
-                    assert(weighted[i].ready==baseline[i].ready);
-                    assert(weighted[i].mesh==baseline[i].mesh);
-                    check_compact(baseline[i],weighted[i]);
+                    assert(parallel[i].ready==baseline[i].ready);
+                    assert(parallel[i].mesh==baseline[i].mesh);
+                    check_compact(baseline[i],parallel[i]);
                 }
             }
         }

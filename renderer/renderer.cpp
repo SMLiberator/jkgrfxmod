@@ -1468,7 +1468,7 @@ namespace jkgm {
             uint64_t whole_mesh_rejections=0,group_walks_avoided=0;
             uint64_t visibility_ns=0,visibility_dispatch_us=0;
             uint64_t visibility_dispatches=0,visibility_failures=0;
-            uint64_t visibility_schedule_us=0,visibility_lane_samples=0;
+            uint64_t visibility_lane_samples=0;
             std::array<uint64_t,cpu_render_workers::max_lanes> visibility_lane_busy_us{};
             uint64_t accepted_meshes=0,frustum_tests_avoided=0;
             uint64_t range_accepted_meshes=0,range_tests_avoided=0;
@@ -1661,6 +1661,7 @@ namespace jkgm {
                 ?cpu_visibility_workers->lane_count()-1U:0U;
             LOG_INFO("PERF gpu_3do multithreading enabled=",
                      (the_config->render_multithreading_mode==2)?1:0,
+                     " mode=",the_config->render_multithreading_mode,
                      " worker_threads=",configured_workers,
                      " active_worker_threads=",active_workers,
                      " dispatches=",profile_window.gpu_parallel_visibility_calls,
@@ -1680,10 +1681,8 @@ namespace jkgm {
                 }
                 return out;
             };
-            { if(the_config->profile_renderer_verbose) LOG_INFO("PERF gpu_3do parallel_schedule weighted=",
-                     0,
-                     " schedule_us_avg=",profile_window.gpu_parallel_schedule_us/frames,
-                     " lane_groups_avg=",lane_average_string(profile_window.gpu_parallel_lane_groups),
+            { if(the_config->profile_renderer_verbose) LOG_INFO("PERF gpu_3do parallel_schedule lane_groups_avg=",
+                     lane_average_string(profile_window.gpu_parallel_lane_groups),
                      " lane_busy_us_avg=",lane_average_string(profile_window.gpu_parallel_lane_busy_us),
                      " NOTE=background_workers_then_render_lane;assigned_groups;busy_CPU_wall_time_per_frame"); }
             LOG_INFO("PERF gpu_3do instancing_CPU_us_avg prep=",
@@ -1970,11 +1969,9 @@ namespace jkgm {
                          " group_range_tests_avoided_per_refresh=",s.attempts?s.range_tests_avoided/s.attempts:0U,
                          " prepass_us_per_refresh=",s.attempts?s.visibility_ns/1000U/s.attempts:0U,
                          " dispatch_us_per_refresh=",s.attempts?s.visibility_dispatch_us/s.attempts:0U,
-                         " weighted_schedule=",0,
-                         " schedule_us_per_refresh=",s.attempts?s.visibility_schedule_us/s.attempts:0U,
                          " dispatches=",s.visibility_dispatches,
                          " failures=",s.visibility_failures,
-                         " NOTE=prepass_in_total_refresh;dispatch_and_schedule_in_prepass;not_in_models_per_refresh");
+                         " NOTE=prepass_in_total_refresh;dispatch_in_prepass;not_in_models_per_refresh");
                 if(the_config->profile_renderer_verbose) LOG_INFO("PERF shared_capture_instancing buckets_per_refresh=",
                     s.attempts?s.instance_buckets/s.attempts:0U,
                     " candidates_per_refresh=",s.attempts?s.instance_candidates/s.attempts:0U,
@@ -1991,9 +1988,8 @@ namespace jkgm {
                         lane_busy+=std::to_string(s.visibility_lane_busy_us[lane]/
                             s.visibility_lane_samples);
                     }
-                    LOG_INFO("PERF shared_capture_parallel_schedule weighted=",
-                         0,
-                         " lane_busy_us_avg=",lane_busy,
+                    LOG_INFO("PERF shared_capture_parallel_schedule lane_busy_us_avg=",
+                         lane_busy,
                          " samples=",s.visibility_lane_samples,
                          " NOTE=background_workers_then_render_lane;model_and_world_jobs");
                 }
