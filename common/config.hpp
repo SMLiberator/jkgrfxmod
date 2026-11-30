@@ -46,7 +46,9 @@ namespace jkgm {
         bool enable_normal_mapped_diffuse = false; // experimental: mapped normals for GPU world/3DO added sun, spot and pixel point light
         bool restore_cmp_lights = false; // opt-in indexed textured MAT fullbright pixels; GeoMode 3 always retains native HW fullbright
         bool enable_sector_crossing_lighting = true; // local sector tint and 3DO crossing light/CMP; false restores native camera tint
-        bool experimental_sector_crossing_vertex = true; // A/B: vertex instead of fragment sector selection
+        bool experimental_sector_crossing_vertex = true; // legacy A/B alias
+        int experimental_sector_crossing_mode = -1; // -1 legacy, 0 fragment, 1 vertex, 2 portal
+        float experimental_sector_crossing_blend_width = 0.05f; // half-width JKU
         bool enable_ssao = true;
         static constexpr bool enable_gbuffer_packing = true; // Fixed implementation; no runtime option.
         bool retain_hom_pixels = true; // vanilla JK HOM default; false = Clear Display

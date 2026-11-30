@@ -351,6 +351,8 @@ namespace jkgm {
     struct gpu_3do_crossing_state {
         uint32_t count=0;
         std::array<gpu_3do_crossing_sector,4> sectors{};
+        std::array<float,4> portal_plane{};
+        float portal_width=0.0f;
     };
     // One setup per mesh instance, not per group. Bound rounding error
     // for BOTH dot-product forms using mesh-wide coordinate/normal maxima.

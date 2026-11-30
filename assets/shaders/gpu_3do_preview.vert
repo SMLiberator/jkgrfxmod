@@ -87,7 +87,7 @@ const int sector_crossing_count=0;
 #else
 uniform int sector_crossing_count;
 #endif
-uniform int sector_crossing_per_vertex; // opt-in A/B: classify once per model vertex
+uniform int sector_crossing_per_vertex; // 0 fragment, 1 vertex, 2 portal distance
 uniform samplerBuffer sector_crossing_planes;
 uniform vec3 sector_crossing_camera_origin;
 uniform vec3 camera_right_axis,camera_forward_axis,camera_up_axis;
@@ -99,6 +99,7 @@ uniform vec4 sector_crossing_inner_max[4];
 uniform vec4 sector_crossing_cmp[4];  // xyz: CMP RGB multiplier
 uniform vec4 sector_crossing_tint[4]; // xyz: sector-only color tint delta
 out vec3 sector_crossing_lit[4];
+out float sector_portal_distance;
 // The fragment program uses the linearly interpolated CMP/tint for colored
 // pixel point lights, matching the per-vertex selected baked color.
 out vec3 sector_vertex_cmp;
@@ -270,6 +271,7 @@ void main() {
     pixel_light_face_normal=local_normal;
     pixel_light_vertex_rgb=sprite_vertex_rgb;
     pixel_light_state=vec3(sprite_vertex_static,sprite_vertex_extra,decoded_light_mode);
+    sector_portal_distance=0.0;
     sector_vertex_cmp=colormap_tint;
     sector_vertex_tint=thing_sector_tint_delta;
     // A Camera-type Thing is a HUD overlay: no native ambient/dynamic
@@ -344,13 +346,18 @@ void main() {
     // corrected vertex RGB, unlike recomputing baked brightness per pixel.
 #if !defined(JKGM_DIFFUSE_ONLY) && !defined(JKGM_SINGLE_SECTOR_GGX)
     if(sector_crossing_count>1) {
-        int selected_slot=sector_crossing_per_vertex!=0
+        if(sector_crossing_per_vertex==2) {
+            vec3 world=sector_crossing_camera_origin+
+                camera_right_axis*x+camera_forward_axis*y+camera_up_axis*z;
+            sector_portal_distance=dot(sector_crossing_bounds_min[0],vec4(world,1.0));
+        }
+        int selected_slot=sector_crossing_per_vertex==1
             ? select_sector_crossing_vertex(vec3(x,y,z)) : 0;
         for(int i=0;i<4;i++) {
             if(i>=sector_crossing_count)break;
             // The vertex mode only evaluates the chosen candidate's gamma
             // and color effects; the legacy fragment mode keeps all four.
-            if(sector_crossing_per_vertex!=0 && i!=selected_slot)continue;
+            if(sector_crossing_per_vertex==1 && i!=selected_slot)continue;
             if(i==0) {sector_crossing_lit[i]=jk_lit_rgb;continue;}
             float sector_bright=mode<0.5 ? 1.0 :
                 max(raw_light+dynamic_added,sector_crossing_info[i].x);
@@ -377,7 +384,7 @@ void main() {
             }
             sector_crossing_lit[i]=candidate;
         }
-        if(sector_crossing_per_vertex!=0) {
+        if(sector_crossing_per_vertex==1) {
             // Interpolate the SELECTED candidate RGB across the triangle,
             // not the sector index: no per-fragment branching or hard seam.
             jk_lit_rgb=sector_crossing_lit[selected_slot];

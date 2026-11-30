@@ -187,7 +187,7 @@ const int sector_crossing_count=0;
 #else
 uniform int sector_crossing_count;
 #endif
-uniform int sector_crossing_per_vertex; // selects and blends color in vertex stage
+uniform int sector_crossing_per_vertex; // 0 fragment, 1 vertex, 2 portal distance
 uniform samplerBuffer sector_crossing_planes;
 uniform vec3 sector_crossing_camera_origin;
 uniform vec4 sector_crossing_info[4]; // ambient, plane offset, plane count, interior flag
@@ -198,9 +198,11 @@ uniform vec4 sector_crossing_inner_max[4];
 uniform vec4 sector_crossing_cmp[4];
 uniform vec4 sector_crossing_tint[4];
 in vec3 sector_crossing_lit[4];
+in float sector_portal_distance;
 in vec3 sector_vertex_cmp;
 in vec3 sector_vertex_tint;
 int sector_crossing_slot=0;
+float sector_portal_weight=0.0;
 
 int select_sector_crossing_slot()
 {
@@ -250,16 +252,18 @@ int select_sector_crossing_slot()
 vec3 pixel_jk_color_at_brightness(float bright)
 {
     vec3 effective_cmp=sector_crossing_count>1
-        ? (sector_crossing_per_vertex!=0
-            ? sector_vertex_cmp
-            : sector_crossing_cmp[sector_crossing_slot].xyz)
+        ? (sector_crossing_per_vertex==2
+            ? mix(sector_crossing_cmp[0].xyz,sector_crossing_cmp[1].xyz,sector_portal_weight)
+            : (sector_crossing_per_vertex==1 ? sector_vertex_cmp
+               : sector_crossing_cmp[sector_crossing_slot].xyz))
         : colormap_tint;
     vec3 result=jk_light_color_cap(vec3(pow(max(bright,0.0),1.8)) *
                 pixel_light_vertex_rgb * effective_cmp);
     vec3 sector_tint=sector_crossing_count>1
-        ? (sector_crossing_per_vertex!=0
-            ? sector_vertex_tint
-            : sector_crossing_tint[sector_crossing_slot].xyz)
+        ? (sector_crossing_per_vertex==2
+            ? mix(sector_crossing_tint[0].xyz,sector_crossing_tint[1].xyz,sector_portal_weight)
+            : (sector_crossing_per_vertex==1 ? sector_vertex_tint
+               : sector_crossing_tint[sector_crossing_slot].xyz))
         : thing_sector_tint_delta;
     if(jk_color_filter.w>0.5 ||
        any(greaterThan(abs(sector_tint),vec3(0.00001)))) {
@@ -280,12 +284,22 @@ vec3 pixel_jk_color_at_brightness(float bright)
 // The baked vertex color stays authoritative. Dynamic lighting is evaluated
 // with precisely the same sample and composition formulas as world geometry.
 // 3DO-specific logic is limited to local-space transformations and light mode.
+vec3 sector_crossing_baked_color()
+{
+    if(sector_crossing_count>1) {
+        if(sector_crossing_per_vertex==2)
+            return mix(sector_crossing_lit[0],sector_crossing_lit[1],
+                       sector_portal_weight);
+        if(sector_crossing_per_vertex==0)
+            return sector_crossing_lit[sector_crossing_slot];
+    }
+    return jk_lit_rgb;
+}
 vec3 pixel_jk_diffuse_lighting(vec3 mapped_diffuse_normal)
 {
     float mode=pixel_light_state.z>3.5 ? 1.0 :
                min(pixel_light_state.z,effective_light_mode);
-    vec3 baked=sector_crossing_count>1 && sector_crossing_per_vertex==0
-        ? sector_crossing_lit[sector_crossing_slot] : jk_lit_rgb;
+    vec3 baked=sector_crossing_baked_color();
     if(mode<1.5 || num_lights==0) return baked;
 
     vec3 anchor=mode>=2.5 ? local_fragment_position
@@ -1188,11 +1202,13 @@ void main() {
     sector_crossing_slot=sector_crossing_count>1 &&
                          sector_crossing_per_vertex==0
         ? select_sector_crossing_slot() : 0;
+    if(sector_crossing_count>1 && sector_crossing_per_vertex==2)
+        sector_portal_weight=smoothstep(-sector_crossing_info[0].w,
+            sector_crossing_info[0].w,sector_portal_distance);
     vec3 jk_fragment_lit=mix(
         pixel_dynamic_lighting!=0
           ? pixel_jk_diffuse_lighting(diffuse_local_normal) :
-          (sector_crossing_count>1 && sector_crossing_per_vertex==0
-             ? sector_crossing_lit[sector_crossing_slot] : jk_lit_rgb),
+          sector_crossing_baked_color(),
         vec3(1.0),fullbright);
 #endif
     vec3 matcap_lit=vec3(0.0),matcap_unlit=vec3(0.0);

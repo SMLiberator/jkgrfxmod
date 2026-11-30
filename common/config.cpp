@@ -223,6 +223,23 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("experimental_sector_crossing_vertex").get_to(
                 rv->experimental_sector_crossing_vertex);
         }
+        if(j.contains("experimental_sector_crossing_mode")) {
+            j.at("experimental_sector_crossing_mode").get_to(
+                rv->experimental_sector_crossing_mode);
+            if(rv->experimental_sector_crossing_mode<0 ||
+               rv->experimental_sector_crossing_mode>2)
+                rv->experimental_sector_crossing_mode=-1;
+            if(rv->experimental_sector_crossing_mode>=0)
+                rv->experimental_sector_crossing_vertex=
+                    rv->experimental_sector_crossing_mode!=0;
+        }
+        if(j.contains("experimental_sector_crossing_blend_width")) {
+            j.at("experimental_sector_crossing_blend_width").get_to(
+                rv->experimental_sector_crossing_blend_width);
+            auto &width=rv->experimental_sector_crossing_blend_width;
+            if(!std::isfinite(width)||width<0.0001f||width>10.0f)
+                width=0.05f;
+        }
         if(j.contains("enable_ssao")) {
             j.at("enable_ssao").get_to(rv->enable_ssao);
         }

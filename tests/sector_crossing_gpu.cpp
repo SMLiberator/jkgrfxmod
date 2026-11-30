@@ -129,6 +129,45 @@ int main()
     assert(remote && remote->count==2);
     assert(remote->sectors[1].ambient>remote->sectors[0].ambient);
     instance.transform[9]=0.0f;
+    {
+        auto portals=snapshot;
+        std::vector<sector_crossing_vec3> aperture{
+            {{0,-4,-4}},{{0,4,-4}},{{0,4,4}},{{0,-4,4}}};
+        sector_crossing_portal a{},b{};
+        assert(sector_crossing_make_portal(1,{{-1,0,0}},aperture,a));
+        assert(sector_crossing_make_portal(0,{{1,0,0}},aperture,b));
+        portals.sectors[0].portals={a};
+        portals.sectors[1].portals={b};
+        portals.sectors[0].portal_geometry_valid=true;
+        portals.sectors[1].portal_geometry_valid=true;
+        sector_crossing_stage_stats stats{};
+        auto blended=sector_crossing_stage_instance(
+            portals,ranges,instance,read,true,0U,false,&stats,true,0.05f);
+        assert(blended && blended->portal_width==0.05f &&
+               blended->portal_plane[0]==1.0f && stats.portal_staged==1U);
+        instance.transform[9]=-1.02f;
+        auto approaching=sector_crossing_stage_instance(
+            portals,ranges,instance,read,true,0U,false,&stats,true,0.05f);
+        assert(approaching && approaching->portal_width>0.0f);
+        assert(stats.portal_eligible_owner_culled==1U);
+        instance.transform[9]=0.0f;
+        auto const p=portals.sectors[1].native_sector;
+        setFloat(p+0x04,0.1f);
+        setFloat(p+0x10,instance.sector_tint[0]);
+        setFloat(p+0x14,instance.sector_tint[1]);
+        setFloat(p+0x18,instance.sector_tint[2]);
+        setFloat(neighbor_cmp+jk_cmp_tint_offset,instance.colormap_tint[0]);
+        setFloat(neighbor_cmp+jk_cmp_tint_offset+4U,instance.colormap_tint[1]);
+        setFloat(neighbor_cmp+jk_cmp_tint_offset+8U,instance.colormap_tint[2]);
+        assert(!sector_crossing_stage_instance(
+            portals,ranges,instance,read,true,0U,false,&stats,true));
+        assert(stats.identical_skipped==1U);
+        setFloat(p+0x04,0.6f);
+        setFloat(p+0x10,0.25f);setFloat(p+0x14,0.35f);setFloat(p+0x18,0.45f);
+        setFloat(neighbor_cmp+jk_cmp_tint_offset,1.1f);
+        setFloat(neighbor_cmp+jk_cmp_tint_offset+4U,0.9f);
+        setFloat(neighbor_cmp+jk_cmp_tint_offset+8U,0.7f);
+    }
     auto noTint=sector_crossing_stage_instance(
         snapshot,ranges,instance,read,false);
     assert(noTint && noTint->sectors[1].sector_tint[0]==0.0f);

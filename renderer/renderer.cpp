@@ -14823,7 +14823,9 @@ namespace jkgm {
                     sector_crossing_world,sector_crossing_ranges,
                     instance,read,true,identity_cmp,
                     the_config->enable_baked_overbright,
-                    profile?&profile_crossing:nullptr);
+                    profile?&profile_crossing:nullptr,
+                    the_config->experimental_sector_crossing_mode==2,
+                    the_config->experimental_sector_crossing_blend_width);
                 if(instance.crossing_lighting)++crossing;
             }
             if(profile) {
@@ -14855,13 +14857,22 @@ namespace jkgm {
                     " NOTE=CPU_only; includes portal audit and owner checks");
                 LOG_INFO("SECTOR CROSSING portal-audit window_frames=",
                     profile_crossing_frames,
-                    " half_width_jku=",sector_crossing_portal_audit_width,
+                    " mode=",the_config->experimental_sector_crossing_mode,
+                    " half_width_jku=",the_config->experimental_sector_crossing_blend_width,
                     " eligible=",profile_crossing.portal_eligible,
                     " eligible_owner_culled=",
                     profile_crossing.portal_eligible_owner_culled,
                     " no_near_portal=",profile_crossing.portal_not_near,
                     " ambiguous=",profile_crossing.portal_ambiguous,
-                    " unavailable=",profile_crossing.portal_unavailable);
+                    " unavailable=",profile_crossing.portal_unavailable,
+                    " multiple=",profile_crossing.portal_multiple,
+                    " candidates=",profile_crossing.portal_candidates,
+                    " reciprocal=",profile_crossing.portal_reciprocal,
+                    " aperture=",profile_crossing.portal_aperture,
+                    " volume=",profile_crossing.portal_volume,
+                    " portal_staged=",profile_crossing.portal_staged,
+                    " identical_skipped=",profile_crossing.identical_skipped,
+                    " vertex_fallback=",profile_crossing.portal_fallback);
                 profile_crossing={};
                 profile_crossing_us=0U;
                 profile_crossing_frames=0U;

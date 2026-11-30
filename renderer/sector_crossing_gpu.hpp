@@ -26,7 +26,8 @@ constexpr uint32_t sector_crossing_gpu_max_planes=96;
 // The affine RLU columns are not assumed normalized (scaled/joint meshes).
 inline bool sector_crossing_instance_sphere(
     gpu_3do_instance const &instance,
-    sector_crossing_vec3 &center,float &radius)
+    sector_crossing_vec3 &center,float &radius,
+    sector_crossing_half_axes *axes=nullptr)
 {
     if(!instance.geometry || instance.geometry->groups.empty() ||
        !gpu_3do_matrix_finite(instance.transform))return false;
@@ -79,6 +80,9 @@ inline bool sector_crossing_instance_sphere(
     double r=std::sqrt(radius_squared);
     if(!std::isfinite(r)||r<0.0||r>100000.0)return false;
     radius=static_cast<float>(r);
+    if(axes)for(int a=0;a<3;++a)
+        for(int k=0;k<3;++k)
+            (*axes)[a][k]=instance.transform[a*3+k]*half[a];
     return true;
 }
 
@@ -97,6 +101,9 @@ struct sector_crossing_stage_stats {
     uint64_t multi_candidates=0, staged=0;
     uint64_t portal_unavailable=0,portal_not_near=0,portal_ambiguous=0;
     uint64_t portal_eligible=0,portal_eligible_owner_culled=0;
+    uint64_t portal_multiple=0,portal_candidates=0,portal_reciprocal=0;
+    uint64_t portal_aperture=0,portal_volume=0;
+    uint64_t portal_staged=0,identical_skipped=0,portal_fallback=0;
 };
 inline sector_crossing_owner_proof sector_crossing_prove_owner_mesh(
     sector_crossing_region const &owner,gpu_3do_instance const &instance,
@@ -207,7 +214,8 @@ sector_crossing_stage_instance(
     std::vector<sector_crossing_plane_range> const &plane_ranges,
     gpu_3do_instance const &instance,Read const &read,
     bool can_replace_tint,uint32_t identity_cmp=0U,bool overbright=false,
-    sector_crossing_stage_stats *stats=nullptr)
+    sector_crossing_stage_stats *stats=nullptr,bool portal_mode=false,
+    float portal_width=sector_crossing_portal_audit_width)
 {
     if(stats)++stats->considered;
     if(!instance.owning_sector_valid || !instance.geometry ||
@@ -222,21 +230,37 @@ sector_crossing_stage_instance(
     if(stats)++stats->eligible;
     sector_crossing_vec3 origin{};
     float radius=0.0f;
-    if(!sector_crossing_instance_sphere(instance,origin,radius))return {};
+    sector_crossing_half_axes axes{};
+    if(!sector_crossing_instance_sphere(instance,origin,radius,
+           (portal_mode||stats)?&axes:nullptr))return {};
+    if(stats)++stats->sphere_valid;
+    sector_crossing_portal const *portal=nullptr;
     bool portal_eligible=false;
-    if(stats) {
-        ++stats->sphere_valid;
-        // Audit only with profiling; no rendering state or uniforms change.
+    if(portal_mode||stats) {
         using audit=sector_crossing_portal_audit;
-        switch(sector_crossing_audit_portal(
-                   snapshot,origin,radius,instance.owning_sector_id)) {
-        case audit::unavailable: ++stats->portal_unavailable;break;
-        case audit::no_near_portal: ++stats->portal_not_near;break;
-        case audit::ambiguous: ++stats->portal_ambiguous;break;
-        case audit::eligible:
-            ++stats->portal_eligible;portal_eligible=true;break;
+        using reason=sector_crossing_portal_rejection;
+        reason why{};
+        auto status=sector_crossing_audit_portal(snapshot,origin,radius,
+            instance.owning_sector_id,portal_width,&axes,&portal,&why);
+        portal_eligible=status==audit::eligible;
+        if(stats) {
+            switch(status) {
+            case audit::unavailable: ++stats->portal_unavailable;break;
+            case audit::no_near_portal: ++stats->portal_not_near;break;
+            case audit::ambiguous: ++stats->portal_ambiguous;break;
+            case audit::eligible: ++stats->portal_eligible;break;
+            }
+            switch(why) {
+            case reason::multiple: ++stats->portal_multiple;break;
+            case reason::candidates: ++stats->portal_candidates;break;
+            case reason::reciprocal: ++stats->portal_reciprocal;break;
+            case reason::aperture: ++stats->portal_aperture;break;
+            case reason::volume: ++stats->portal_volume;break;
+            default: break;
+            }
         }
     }
+    bool const blend=portal_mode && portal_eligible && portal;
     // A wholly contained mesh cannot need multi-sector shader descriptors.
     // The containment proof is conservative; unknown bounds fail open.
     {
@@ -254,21 +278,25 @@ sector_crossing_stage_instance(
                     else ++stats->proof_oriented_box;
                 }
                 if(stats) {
-                    ++stats->owner_culled;
+                    if(!blend)++stats->owner_culled;
                     if(portal_eligible)++stats->portal_eligible_owner_culled;
                 }
-                return {};
+                if(!blend)return {};
             }
         }
     }
     auto const choices=sector_crossing_collect_candidates(
-        snapshot,origin,radius,instance.owning_sector_id);
+        snapshot,origin,radius,instance.owning_sector_id,
+        blend?&axes:nullptr,blend?double(portal_width)+
+            0.001+2e-6*std::max({1.0,std::abs(double(origin[0])),
+                std::abs(double(origin[1])),std::abs(double(origin[2]))}):0.0);
     if(choices.overflow || choices.count<2 ||
        choices.count>sector_crossing_candidates::capacity)return {};
     if(stats)++stats->multi_candidates;
     auto result=std::make_shared<gpu_3do_crossing_state>();
     result->count=choices.count;
     float owner_light=0.0f;
+    bool comparable=true;
     for(uint32_t i=0;i<choices.count;++i) {
         auto const index=choices.indices[i];
         if(index>=snapshot.sectors.size())return {};
@@ -312,7 +340,8 @@ sector_crossing_stage_instance(
         // in the native camera snapshot, but never exceed the selected cap
         // when translating the owning sector's ambient into a neighbor.
         slot.ambient=i==0?instance.ambient:std::clamp(
-            instance.ambient+sector_light-owner_light,
+            portal_mode?instance.ambient+(sector_light-owner_light):
+                        instance.ambient+sector_light-owner_light,
             0.0f,authored_light_limit(overbright));
         if(i==0) {
             slot.cmp_tint=instance.colormap_tint;
@@ -324,9 +353,32 @@ sector_crossing_stage_instance(
             std::array<float,3> sampled{};
             if(jk_cmp_read_effective_tint(read,cmp,identity_cmp,sampled))
                 slot.cmp_tint=sampled;
+            else comparable=false;
             if(can_replace_tint)slot.sector_tint=tint;
         }
     }
+    // Compare live effective shader inputs, not native CMP pointers.
+    if(portal_mode && comparable) {
+        auto const &owner=result->sectors[0];
+        bool identical=true;
+        for(uint32_t i=1;i<result->count;++i) {
+            auto const &s=result->sectors[i];
+            identical=identical && s.ambient==owner.ambient &&
+                s.cmp_tint==owner.cmp_tint && s.sector_tint==owner.sector_tint;
+        }
+        if(identical) {
+            if(stats)++stats->identical_skipped;
+            return {};
+        }
+    }
+    if(blend && comparable && choices.count==2U &&
+       choices.indices[1]==portal->destination) {
+        result->portal_plane={{-portal->plane.normal[0],
+            -portal->plane.normal[1],-portal->plane.normal[2],
+            -portal->plane.offset}};
+        result->portal_width=portal_width;
+        if(stats)++stats->portal_staged;
+    } else if(portal_mode && stats)++stats->portal_fallback;
     if(stats)++stats->staged;
     return result;
 }

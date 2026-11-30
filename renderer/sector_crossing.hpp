@@ -136,9 +136,36 @@ struct sector_crossing_candidates {
     uint32_t count=0;
     bool overflow=false;
 };
+using sector_crossing_half_axes=std::array<sector_crossing_vec3,3>;
+inline double sector_crossing_support(sector_crossing_vec3 const &n,
+    double radius,sector_crossing_half_axes const *axes)
+{
+    if(!axes)return radius*std::sqrt(double(n[0])*n[0]+
+        double(n[1])*n[1]+double(n[2])*n[2]);
+    double support=0.0;
+    for(auto const &a:*axes)
+        support+=std::abs(double(n[0])*a[0]+double(n[1])*a[1]+double(n[2])*a[2]);
+    return support;
+}
+inline bool sector_crossing_bound_overlaps_box(
+    sector_crossing_vec3 const &center,float radius,
+    sector_crossing_vec3 const &lo,sector_crossing_vec3 const &hi,
+    sector_crossing_half_axes const *axes,double margin)
+{
+    if(!axes)return sector_crossing_sphere_overlaps_box(center,
+        float(double(radius)+margin),lo,hi);
+    for(int i=0;i<3;++i) {
+        sector_crossing_vec3 n{};n[i]=1.0f;
+        double extent=sector_crossing_support(n,radius,axes)+margin;
+        if(double(center[i])+extent<lo[i] ||
+           double(center[i])-extent>hi[i])return false;
+    }
+    return true;
+}
 inline sector_crossing_candidates sector_crossing_collect_candidates(
     sector_crossing_snapshot const &snapshot,
-    sector_crossing_vec3 const &origin,float radius,uint32_t owner_id)
+    sector_crossing_vec3 const &origin,float radius,uint32_t owner_id,
+    sector_crossing_half_axes const *axes=nullptr,double margin=0.0)
 {
     sector_crossing_candidates result{};
     if(!sector_crossing_finite(origin) ||
@@ -185,8 +212,8 @@ inline sector_crossing_candidates sector_crossing_collect_candidates(
                 static_cast<uint8_t>(visited[head].depth+1U)};
             // An intermediate nonoverlapping sector remains traversable
             // so that owner 1 -> sector 8 -> sector 3 still reaches 3.
-            if(!sector_crossing_sphere_overlaps_box(
-                   origin,radius,next.bounds_min,next.bounds_max))
+            if(!sector_crossing_bound_overlaps_box(
+                   origin,radius,next.bounds_min,next.bounds_max,axes,margin))
                 continue;
             if(result.count>=result.capacity) {
                 result={};result.overflow=true;return result;
@@ -307,12 +334,13 @@ inline bool sector_crossing_matching_portals(
 // This intentionally rejects some angled/tight configurations.
 inline bool sector_crossing_portal_side_proof(
     sector_crossing_region const &region,sector_crossing_plane const &shared,
-    sector_crossing_vec3 const &center,double radius,double guard)
+    sector_crossing_vec3 const &center,double radius,double guard,
+    sector_crossing_half_axes const *axes=nullptr)
 {
     if(!region.valid||!sector_crossing_valid_box(
            region.bounds_min,region.bounds_max))return false;
     auto inside=[&](sector_crossing_plane const &p) {
-        return sector_crossing_plane_distance(p,center)>=radius+guard;
+        return sector_crossing_plane_distance(p,center)>=sector_crossing_support(p.normal,radius,axes)+guard;
     };
     bool found=false;
     for(auto const &p:region.planes) {
@@ -341,6 +369,9 @@ inline bool sector_crossing_portal_side_proof(
 enum class sector_crossing_portal_audit {
     unavailable, no_near_portal, ambiguous, eligible
 };
+enum class sector_crossing_portal_rejection {
+    none, multiple, candidates, reciprocal, aperture, volume
+};
 constexpr float sector_crossing_portal_audit_width=0.05f;
 // Read-only single-portal eligibility. The sphere is a conservative bound
 // of the transformed mesh. Expand candidate selection by the transition
@@ -348,9 +379,19 @@ constexpr float sector_crossing_portal_audit_width=0.05f;
 inline sector_crossing_portal_audit sector_crossing_audit_portal(
     sector_crossing_snapshot const &snapshot,
     sector_crossing_vec3 const &center,float radius,uint32_t owner_id,
-    float width=sector_crossing_portal_audit_width)
+    float width=sector_crossing_portal_audit_width,
+    sector_crossing_half_axes const *axes=nullptr,
+    sector_crossing_portal const **selected=nullptr,
+    sector_crossing_portal_rejection *rejection=nullptr)
 {
     using status=sector_crossing_portal_audit;
+    using reason=sector_crossing_portal_rejection;
+    if(selected)*selected=nullptr;
+    if(rejection)*rejection=reason::none;
+    auto reject=[&](reason why) {
+        if(rejection)*rejection=why;
+        return status::ambiguous;
+    };
     if(!sector_crossing_finite(center)||!std::isfinite(radius)||radius<0||
        !std::isfinite(width)||width<=0)return status::unavailable;
     auto const it=snapshot.index_by_id.find(owner_id);
@@ -362,49 +403,52 @@ inline sector_crossing_portal_audit sector_crossing_audit_portal(
     double magnitude=1.0;
     for(float v:center)magnitude=std::max(magnitude,std::abs(double(v)));
     double const guard=0.001+2e-6*magnitude;
-    float const expanded=float(double(radius)+width+guard);
+    double const margin=double(width)+guard;
+    auto near=[&](sector_crossing_portal const &p) {
+        return sector_crossing_bound_overlaps_box(
+                   center,radius,p.bounds_min,p.bounds_max,axes,margin) &&
+               std::abs(sector_crossing_plane_distance(p.plane,center))<=
+                   sector_crossing_support(p.plane.normal,radius,axes)+margin;
+    };
     sector_crossing_portal const *portal=nullptr;
     for(auto const &p:owner.portals) {
-        if(!sector_crossing_sphere_overlaps_box(
-               center,expanded,p.bounds_min,p.bounds_max))continue;
-        if(std::abs(sector_crossing_plane_distance(p.plane,center))>
-           double(expanded))continue;
-        if(portal)return status::ambiguous;
+        if(!near(p))continue;
+        if(portal)return reject(reason::multiple);
         portal=&p;
     }
     if(!portal)return status::no_near_portal;
     auto const choices=sector_crossing_collect_candidates(
-        snapshot,center,expanded,owner_id);
+        snapshot,center,radius,owner_id,axes,margin);
     if(choices.overflow||choices.count!=2||
        choices.indices[1]!=portal->destination||
        portal->destination>=snapshot.sectors.size())
-        return status::ambiguous;
+        return reject(reason::candidates);
     auto const &neighbor=snapshot.sectors[portal->destination];
     if(!neighbor.valid||!neighbor.adjacency_valid||
        !neighbor.portal_geometry_valid)return status::unavailable;
     sector_crossing_portal const *reverse=nullptr;
     for(auto const &p:neighbor.portals) {
-        if(!sector_crossing_sphere_overlaps_box(
-               center,expanded,p.bounds_min,p.bounds_max))continue;
-        if(std::abs(sector_crossing_plane_distance(p.plane,center))>
-           double(expanded))continue;
-        if(reverse||p.destination!=it->second||
-           !sector_crossing_matching_portals(*portal,p))
-            return status::ambiguous;
+        if(!near(p))continue;
+        if(reverse||p.destination!=it->second)return reject(reason::multiple);
+        if(!sector_crossing_matching_portals(*portal,p))
+            return reject(reason::reciprocal);
         reverse=&p;
     }
-    if(!reverse)return status::ambiguous;
+    if(!reverse)return reject(reason::reciprocal);
     // Full projected mesh sphere must fit within the finite aperture.
     for(auto const &p:portal->aperture_edges)
-        if(sector_crossing_plane_distance(p,center)<radius+guard)
-            return status::ambiguous;
+        if(sector_crossing_plane_distance(p,center)<
+           sector_crossing_support(p.normal,radius,axes)+guard)
+            return reject(reason::aperture);
     for(auto const &p:reverse->aperture_edges)
-        if(sector_crossing_plane_distance(p,center)<radius+guard)
-            return status::ambiguous;
+        if(sector_crossing_plane_distance(p,center)<
+           sector_crossing_support(p.normal,radius,axes)+guard)
+            return reject(reason::aperture);
     if(!sector_crossing_portal_side_proof(owner,portal->plane,
-           center,radius,guard)||
+           center,radius,guard,axes)||
        !sector_crossing_portal_side_proof(neighbor,reverse->plane,
-           center,radius,guard))return status::ambiguous;
+           center,radius,guard,axes))return reject(reason::volume);
+    if(selected)*selected=portal;
     return status::eligible;
 }
 

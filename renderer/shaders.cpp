@@ -1253,14 +1253,22 @@ void jkgm::shaders::gpu_3do_preview_shader::set_sector_crossing(
     gl::set_uniform_integer(
         sector_crossing_planes,gpu_3do_sector_plane_texture_unit);
     gl::set_uniform_integer(sector_crossing_count,count);
+    bool const portal=count==2 && state->portal_width>0.0f;
     gl::set_uniform_integer(sector_crossing_per_vertex,
-        count>1 && per_vertex ? 1 : 0);
+        portal?2:(count>1 && per_vertex ? 1 : 0));
     if(!count)return;
+    if(portal) {
+        auto const &p=state->portal_plane;
+        gl::set_uniform_vector(sector_crossing_bounds_min[0],
+            make_point(p[0],p[1],p[2],p[3]));
+    }
     for(int i=0;i<count;++i) {
         auto const &s=state->sectors[i];
         gl::set_uniform_vector(sector_crossing_info[i],
             make_point(s.ambient,float(s.plane_start),
-                       float(s.plane_count),s.interior_valid?1.0f:0.0f));
+                       float(s.plane_count),portal?state->portal_width:
+                           (s.interior_valid?1.0f:0.0f)));
+        if(!portal) {
         gl::set_uniform_vector(sector_crossing_bounds_min[i],
             make_point(s.bounds_min[0],s.bounds_min[1],s.bounds_min[2],0.0f));
         gl::set_uniform_vector(sector_crossing_bounds_max[i],
@@ -1269,6 +1277,7 @@ void jkgm::shaders::gpu_3do_preview_shader::set_sector_crossing(
             make_point(s.interior_min[0],s.interior_min[1],s.interior_min[2],0.0f));
         gl::set_uniform_vector(sector_crossing_inner_max[i],
             make_point(s.interior_max[0],s.interior_max[1],s.interior_max[2],0.0f));
+        }
         gl::set_uniform_vector(sector_crossing_cmp[i],
             make_point(s.cmp_tint[0],s.cmp_tint[1],s.cmp_tint[2],1.0f));
         auto const tint=allow_sector_tint
