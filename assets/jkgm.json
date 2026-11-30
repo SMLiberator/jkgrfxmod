@@ -10,6 +10,7 @@
         "samples": 2
     },
     "enable_bloom": true,
+    "experimental_bloom_optimization": true,
     "enable_blur": true,
     "enable_trails": true,
     "enable_fog": true,

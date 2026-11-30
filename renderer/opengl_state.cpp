@@ -409,9 +409,7 @@ jkgm::opengl_state::opengl_state::opengl_state(size<2, int> screen_res,
         data_root)
     , game_post_ssao_program(data_root)
     , game_post_opaque_composite_program(
-        data_root,false,the_config->experimental_opaque_shared_sun_projections
-            ?material_shader_variant::composite_shared_sun
-            :material_shader_variant::full)
+        data_root,false,material_shader_variant::full)
     , game_transparency_pass_program(
         data_root)
     , post_box4(data_root)
@@ -421,9 +419,7 @@ jkgm::opengl_state::opengl_state::opengl_state(size<2, int> screen_res,
     , post_gauss15(data_root)
     , post_low_pass(data_root)
     , post_scale(data_root)
-    , post_to_srgb(data_root,the_config->experimental_postfx_vertex_constants,
-                   the_config->experimental_film_grain_style,
-                   the_config->experimental_hdr_optimized_tonemap)
+    , post_to_srgb(data_root,true,2,false)
     , post_auto_exposure(data_root)
     , post_frame_blend(data_root)
     , post_spatial_blur(data_root)
@@ -438,16 +434,13 @@ jkgm::opengl_state::opengl_state::opengl_state(size<2, int> screen_res,
     , spatial_blur_result(screen_res)
     , frame_blend_history_a(screen_res)
     , frame_blend_history_b(screen_res)
-    , bloom_layers(screen_res,the_config->experimental_bloom_packed_buffers)
+    , bloom_layers(screen_res,the_config->experimental_bloom_optimization)
 {
     LOG_DEBUG("Loading OpenGL assets");
-    LOG_INFO("POSTFX vertex_constants=",
-             the_config->experimental_postfx_vertex_constants?1:0,
-             " grain_style=",the_config->experimental_film_grain_style,
-             " hdr_optimized=",the_config->experimental_hdr_optimized_tonemap?1:0);
-    bool const bloom_bilinear=the_config->experimental_bloom_bilinear_filters;
+    LOG_INFO("POSTFX vertex_constants=1 grain_style=2 hdr_optimized=0");
+    bool const bloom_bilinear=the_config->experimental_bloom_optimization;
     bloom_hierarchical_accumulation=
-        the_config->experimental_bloom_hierarchical_accumulation;
+        the_config->experimental_bloom_optimization;
     unsigned packed_bloom_buffers=0;
     for(auto const &layer:bloom_layers.elements) {
         packed_bloom_buffers+=layer.a.packed_rgb?1U:0U;
@@ -455,7 +448,7 @@ jkgm::opengl_state::opengl_state::opengl_state(size<2, int> screen_res,
     }
     LOG_INFO("BLOOM bilinear=",bloom_bilinear?1:0,
              " hierarchical=",bloom_hierarchical_accumulation?1:0,
-             " packed_requested=",the_config->experimental_bloom_packed_buffers?1:0,
+             " packed_requested=",the_config->experimental_bloom_optimization?1:0,
              " packed_buffers=",packed_bloom_buffers,
              " total_buffers=",2U*bloom_layers.elements.size(),
              " filter_revision=2");
@@ -465,63 +458,22 @@ jkgm::opengl_state::opengl_state::opengl_state(size<2, int> screen_res,
         post_bloom_downsample=std::make_unique<shaders::post_scale_shader>(
             data_root,false,true);
     }
-    if(bloom_bilinear || bloom_hierarchical_accumulation) {
+    if(bloom_bilinear) {
         constexpr int taps[]={3,7,9,15};
         for(size_t i=0;i<post_bloom_gauss.size();++i)
             post_bloom_gauss[i]=std::make_unique<shaders::post_bloom_gauss_shader>(
                 data_root,taps[i],bloom_bilinear,bloom_hierarchical_accumulation);
     }
-    if(the_config->experimental_film_grain_style&1) {
-        // Sixteen independent 256x256 white-noise tiles in a 1024x1024
-        // single-channel linear atlas. No frame uploads or mip generation.
-        grain_noise_atlas=std::make_unique<gl::texture>();
-        std::vector<uint8_t> noise(1024U*1024U);
-        std::mt19937 rng(0x4A4B474DU);
-        for(auto &value:noise)value=static_cast<uint8_t>(rng()>>24U);
-        gl::set_active_texture_unit(0);
-        gl::bind_texture(gl::texture_bind_target::texture_2d,*grain_noise_atlas);
-        gl::tex_image_2d(gl::texture_bind_target::texture_2d,0,
-            gl::texture_internal_format::r8,make_size(1024,1024),
-            gl::texture_pixel_format::red,gl::texture_pixel_type::uint8,
-            make_span(noise).as_const_bytes());
-        gl::set_texture_max_level(gl::texture_bind_target::texture_2d,0);
-        gl::set_texture_min_filter(gl::texture_bind_target::texture_2d,
-                                   gl::min_filter::nearest);
-        gl::set_texture_mag_filter(gl::texture_bind_target::texture_2d,
-                                   gl::mag_filter::nearest);
-    }
-    if(the_config->experimental_opaque_composite_specialization) {
+    {
         game_post_opaque_no_sun_program=std::make_unique<
             shaders::game_post_opaque_composite_shader>(data_root,false,
                 material_shader_variant::composite_no_sun);
         game_post_opaque_no_spotlight_program=std::make_unique<
             shaders::game_post_opaque_composite_shader>(data_root,false,
-                the_config->experimental_opaque_shared_sun_projections
-                    ?material_shader_variant::composite_no_spotlight_shared_sun
-                    :material_shader_variant::composite_no_spotlight);
+                material_shader_variant::composite_no_spotlight);
         game_post_opaque_no_direct_light_program=std::make_unique<
             shaders::game_post_opaque_composite_shader>(data_root,false,
                 material_shader_variant::composite_no_direct_light);
-    }
-    // Compile separate fused programs only for the A/B experiment, so
-    // disabled and decal/scissor fallback frames retain the original code.
-    if(the_config->enable_ssao && the_config->experimental_ssao_fused_reconstruction) {
-        using variant=material_shader_variant;
-        auto make_fused=[&](variant v) {
-            return std::make_unique<shaders::game_post_opaque_composite_shader>(
-                data_root,false,v,true);
-        };
-        game_post_opaque_fused_ao_program=make_fused(
-            the_config->experimental_opaque_shared_sun_projections
-                ?variant::composite_shared_sun:variant::full);
-        if(the_config->experimental_opaque_composite_specialization) {
-            game_post_opaque_fused_ao_no_sun_program=make_fused(variant::composite_no_sun);
-            game_post_opaque_fused_ao_no_spotlight_program=make_fused(
-                the_config->experimental_opaque_shared_sun_projections
-                    ?variant::composite_no_spotlight_shared_sun:variant::composite_no_spotlight);
-            game_post_opaque_fused_ao_no_direct_light_program=make_fused(
-                variant::composite_no_direct_light);
-        }
     }
     if(the_config->enable_sun && the_config->enable_sun_shadows) {
         game_post_opaque_half_sun_program=std::make_unique<

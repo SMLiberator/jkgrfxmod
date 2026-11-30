@@ -86,29 +86,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("enable_post")) {
             j.at("enable_post").get_to(rv->enable_post);
         }
-        if(j.contains("experimental_postfx_vertex_constants")) {
-            j.at("experimental_postfx_vertex_constants").get_to(
-                rv->experimental_postfx_vertex_constants);
-        }
-        if(j.contains("experimental_hdr_optimized_tonemap"))
-            j.at("experimental_hdr_optimized_tonemap").get_to(
-                rv->experimental_hdr_optimized_tonemap);
-        if(j.contains("experimental_bloom_bilinear_filters"))
-            j.at("experimental_bloom_bilinear_filters").get_to(
-                rv->experimental_bloom_bilinear_filters);
-        if(j.contains("experimental_bloom_hierarchical_accumulation"))
-            j.at("experimental_bloom_hierarchical_accumulation").get_to(
-                rv->experimental_bloom_hierarchical_accumulation);
-        if(j.contains("experimental_bloom_packed_buffers"))
-            j.at("experimental_bloom_packed_buffers").get_to(
-                rv->experimental_bloom_packed_buffers);
-        if(j.contains("experimental_film_grain_style")) {
-            j.at("experimental_film_grain_style").get_to(
-                rv->experimental_film_grain_style);
-            if(rv->experimental_film_grain_style<0 ||
-               rv->experimental_film_grain_style>3)
-                rv->experimental_film_grain_style=0;
-        }
+        if(j.contains("experimental_bloom_optimization"))
+            j.at("experimental_bloom_optimization").get_to(rv->experimental_bloom_optimization);
 
         if(j.contains("enable_hdr")) {
             j.at("enable_hdr").get_to(rv->enable_hdr);
@@ -252,10 +231,6 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         }
         if(j.contains("enable_ssao")) {
             j.at("enable_ssao").get_to(rv->enable_ssao);
-        }
-        if(j.contains("experimental_ssao_fused_reconstruction")) {
-            j.at("experimental_ssao_fused_reconstruction").get_to(
-                rv->experimental_ssao_fused_reconstruction);
         }
                 
         if(j.contains("enable_parallax")) {
@@ -546,18 +521,6 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             throw std::runtime_error("Invalid SSR resolution, steps, thickness or distance");
         if(j.contains("experimental_gpu_3do_direct_model_audit")) {
             j.at("experimental_gpu_3do_direct_model_audit").get_to(rv->experimental_gpu_3do_direct_model_audit);
-        }
-        if(j.contains("experimental_half_sun_fast_normal_match")) {
-            j.at("experimental_half_sun_fast_normal_match").get_to(
-                rv->experimental_half_sun_fast_normal_match);
-        }
-        if(j.contains("experimental_opaque_shared_sun_projections")) {
-            j.at("experimental_opaque_shared_sun_projections").get_to(
-                rv->experimental_opaque_shared_sun_projections);
-        }
-        if(j.contains("experimental_opaque_composite_specialization")) {
-            j.at("experimental_opaque_composite_specialization").get_to(
-                rv->experimental_opaque_composite_specialization);
         }
         if(j.contains("enable_gpu_instancing")) {
             j.at("enable_gpu_instancing").get_to(rv->enable_gpu_instancing);

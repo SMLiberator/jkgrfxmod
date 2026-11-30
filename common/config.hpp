@@ -29,12 +29,10 @@ namespace jkgm {
         bool experimental_radial_fog = false; // camera-to-fragment fog distance, not forward depth
         bool experimental_exponential_fog = false; // smooth radial attenuation with no hard clear radius
         bool enable_post = true;
-        bool experimental_postfx_vertex_constants = false;
-        bool experimental_hdr_optimized_tonemap = false;
-        bool experimental_bloom_bilinear_filters = false;
-        bool experimental_bloom_hierarchical_accumulation = false;
-        bool experimental_bloom_packed_buffers = false;
-        int experimental_film_grain_style = 0; // bit 0: noise atlas; bit 1: gamma 2.0 approximation
+        static constexpr bool experimental_postfx_vertex_constants = true; // Consolidated; no runtime option.
+        static constexpr bool experimental_hdr_optimized_tonemap = false; // Consolidated; no runtime option.
+        bool experimental_bloom_optimization = true; // Bilinear filters, hierarchical accumulation and packed buffers.
+        static constexpr int experimental_film_grain_style = 2; // Consolidated; no runtime option.
         bool enable_hdr = false; // strict master switch for tone mapping, auto exposure and HDR tuning
         float auto_exposure_sensitivity = 0.4f; // 0=fixed exposure, 0..2=adaptive
         float hdr_exposure_compensation = 0.0f; // constant EV offset, used only with HDR
@@ -55,7 +53,7 @@ namespace jkgm {
         bool enable_sector_crossing_lighting = false; // experimental 3DO sector light/CMP/tint
         bool experimental_sector_crossing_vertex = false; // A/B: vertex instead of fragment sector selection
         bool enable_ssao = true;
-        bool experimental_ssao_fused_reconstruction = false;
+        static constexpr bool experimental_ssao_fused_reconstruction = false; // Consolidated; no runtime option.
         static constexpr bool enable_gbuffer_packing = true; // Fixed implementation; no runtime option.
         bool retain_hom_pixels = true; // vanilla JK HOM default; false = Clear Display
         bool enable_parallax = true;
@@ -123,9 +121,9 @@ namespace jkgm {
         static constexpr bool experimental_gpu_3do_diffuse_only_shader = true; // Consolidated; no runtime option.
         static constexpr bool experimental_gpu_3do_single_sector_ggx_shader = true; // Consolidated; no runtime option.
         static constexpr bool experimental_gpu_world_simple_shaders = true; // Consolidated; no runtime option.
-        bool experimental_opaque_composite_specialization = false;
-        bool experimental_opaque_shared_sun_projections = false;
-        bool experimental_half_sun_fast_normal_match = false;
+        static constexpr bool experimental_opaque_composite_specialization = true; // Consolidated; no runtime option.
+        static constexpr bool experimental_opaque_shared_sun_projections = false; // Consolidated; no runtime option.
+        static constexpr bool experimental_half_sun_fast_normal_match = false; // Consolidated; no runtime option.
         static constexpr bool experimental_gpu_3do_rigid_normals = false; // Consolidated; no runtime option.
         static constexpr bool experimental_gpu_3do_unlit_shaders = true; // Consolidated; no runtime option.
         static constexpr bool experimental_gpu_3do_alpha_instancing = true; // Consolidated; no runtime option.
