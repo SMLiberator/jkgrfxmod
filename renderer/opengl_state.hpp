@@ -171,11 +171,6 @@ namespace jkgm {
             game_post_opaque_no_sun_program,game_post_opaque_no_spotlight_program,
             game_post_opaque_no_direct_light_program;
         std::unique_ptr<shaders::game_post_opaque_composite_shader>
-            game_post_opaque_fused_ao_program,
-            game_post_opaque_fused_ao_no_sun_program,
-            game_post_opaque_fused_ao_no_spotlight_program,
-            game_post_opaque_fused_ao_no_direct_light_program;
-        std::unique_ptr<shaders::game_post_opaque_composite_shader>
             game_post_opaque_half_sun_program;
         std::unique_ptr<shaders::spotlight_shadow_depth_shader> spotlight_shadow_depth_program;
         shaders::game_transparency_pass_shader game_transparency_pass_program;
@@ -193,7 +188,6 @@ namespace jkgm {
         bool bloom_hierarchical_accumulation=false;
         std::unique_ptr<shaders::post_smoke_composite_shader> post_smoke_composite;
         shaders::post_to_srgb_shader post_to_srgb;
-        std::unique_ptr<gl::texture> grain_noise_atlas;
         shaders::post_auto_exposure_shader post_auto_exposure;
         shaders::post_frame_blend_shader post_frame_blend;
         shaders::post_spatial_blur_shader post_spatial_blur;
