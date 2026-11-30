@@ -108,16 +108,16 @@ namespace jkgm {
         float ssr_ray_thickness = 0.6f; // world-space depth tolerance
         float ssr_max_distance = 64.0f; // JK world units
         bool enable_gpu_instancing = true; // Compatible cached 3DO and SPR batches.
-        bool experimental_procedural_sprite_quads = false; // shader-generated SPRs, A/B vs cached geometry
-        bool experimental_gpu_3do_model_draw_memo = false;
+        static constexpr bool experimental_procedural_sprite_quads = true; // Consolidated; no runtime option.
+        static constexpr bool experimental_gpu_3do_model_draw_memo = true; // Consolidated; no runtime option.
         bool experimental_gpu_3do_direct_model_audit = false;
-        bool experimental_gpu_3do_direct_model_draw = false;
-        bool experimental_gpu_3do_prepared_models = false;
-        bool experimental_gpu_3do_simd_backfaces = false;
-        bool experimental_gpu_3do_specialized_collection = false;
-        bool experimental_gpu_3do_compact_backfaces = false; // cached plane equations
-        bool experimental_gpu_3do_whole_mesh_acceptance = false;
-        bool experimental_gpu_3do_shared_collection_layout = false; // frame-local exact mesh/state layout
+        static constexpr bool experimental_gpu_3do_direct_model_draw = true; // Consolidated; no runtime option.
+        static constexpr bool experimental_gpu_3do_prepared_models = false; // Consolidated; no runtime option.
+        static constexpr bool experimental_gpu_3do_simd_backfaces = false; // Consolidated; no runtime option.
+        static constexpr bool experimental_gpu_3do_specialized_collection = true; // Consolidated; no runtime option.
+        static constexpr bool experimental_gpu_3do_compact_backfaces = false; // Consolidated; no runtime option.
+        static constexpr bool experimental_gpu_3do_whole_mesh_acceptance = true; // Consolidated; no runtime option.
+        static constexpr bool experimental_gpu_3do_shared_collection_layout = true; // Consolidated; no runtime option.
         bool experimental_gpu_3do_simple_opaque_shader = false;
         bool experimental_gpu_3do_simple_alpha_shader = false;
         bool experimental_gpu_3do_diffuse_only_shader = false;
@@ -128,15 +128,15 @@ namespace jkgm {
         bool experimental_half_sun_fast_normal_match = false;
         bool experimental_gpu_3do_rigid_normals = false;
         bool experimental_gpu_3do_unlit_shaders = false;
-        bool experimental_gpu_3do_alpha_instancing = false;
-        bool experimental_gpu_3do_buffered_instancing = false; // shared affine transform and membership buffer
-        bool experimental_gpu_3do_material_instancing = false; // shared reflective material effects
+        static constexpr bool experimental_gpu_3do_alpha_instancing = true; // Consolidated; no runtime option.
+        static constexpr bool experimental_gpu_3do_buffered_instancing = true; // Consolidated; no runtime option.
+        static constexpr bool experimental_gpu_3do_material_instancing = true; // Consolidated; no runtime option.
         static constexpr bool experimental_gpu_3do_indexed_instancing = true; // Fixed implementation; no runtime option.
         int render_multithreading_mode = 1; // 0=serial, 1=reflection only, 2=reflection and main camera
         int render_worker_threads = 5; // background workers, 1..5; render thread participates
         bool experimental_reflection_acquisition_memo = true; // capture-local validated meshes, sector lighting and node scratch
         bool experimental_reflection_native_pose_scratch = false; // reusable pose buffers and bulk live amputation reads
-        bool experimental_gpu_3do_parallel_compact_visibility = false; // worker-built ordered visible ranges for sparse intersecting meshes
+        static constexpr bool experimental_gpu_3do_parallel_compact_visibility = true; // Consolidated; no runtime option.
         bool experimental_half_res_fluid_sprites = false; // opt-in half-size fluid SPR layer
         unsigned int fluid_sprite_layer_budget = 0U; // 0=unlimited; 1..255 surviving layers per half-size pixel
         bool enable_saber_trails = true; // GPU-cached saber fan during marker 4/5 collision windows

@@ -1707,13 +1707,6 @@ namespace {
         direct_scope.state.geo_mode={true,std::optional<int32_t>(state.modes.geo)};
         direct_scope.state.light_mode={true,std::optional<int32_t>(state.modes.light)};
         direct_scope.state.decal_geoset={true,plan.geoset};
-        std::vector<prepared_native_mesh> *prepared=nullptr;
-        if(the_config->experimental_gpu_3do_prepared_models && mesh_revision::active()) {
-            prepared_native_models.prepare(gpu_frame_serial,mesh_revision::current(),
-                native_mat_upload_generation.load(std::memory_order_relaxed));
-            prepared=&prepared_native_models.get(plan);
-            direct_scope.state.prepared_model=true;
-        }
         // Submit with the existing cache/material/lighting logic. Roll back
         // both pending draws AND their occurrence counters if any mesh needs
         // native warmup or cannot be represented. Cache warmup is retained.
@@ -1726,9 +1719,7 @@ namespace {
             [&](jkgm::direct_model_node const &node) {
                 auto *mesh=reinterpret_cast<void *>(uintptr_t(node.mesh));
                 auto *matrix=reinterpret_cast<void *>(uintptr_t(matrices)+node.node*48U);
-                direct_scope.state.prepared_slot=prepared?&(*prepared)[node.node]:nullptr;
                 bool const ok=jkgm::queue_gpu_3do_mesh(mesh,matrix);
-                direct_scope.state.prepared_slot=nullptr;
                 if(!ok)return false;
                 last_mesh=node.mesh;
                 ++meshes;
@@ -2197,8 +2188,7 @@ namespace {
         int result=0;
         {
             jkgm::native_draw_scope<native_model_mesh_state> scope(
-                active_model_mesh_state,the_config &&
-                    the_config->experimental_gpu_3do_model_draw_memo);
+                active_model_mesh_state,the_config!=nullptr);
             if(profiling && the_config->experimental_gpu_3do_direct_model_audit) {
                 direct_model_audit_scope audit{};
                 auto *const previous=active_direct_audit;
@@ -2210,8 +2200,7 @@ namespace {
                 active_direct_audit=previous;
                 finish_direct_audit(audit,result);
                 end_native_lod0(lod0);
-            } else if(the_config && the_config->use_gpu_cache &&
-                      the_config->experimental_gpu_3do_direct_model_draw) {
+            } else if(the_config && the_config->use_gpu_cache) {
                 if(!try_direct_model_draw(thing,placement,result)) {
                     if(profiling)++native_totals.direct_fallbacks;
                     result=draw_native();
@@ -7170,15 +7159,9 @@ namespace {
            !same(variant->second.resource,resource)) {
             if(resource_item==gpu_sprite_quads.end() &&
                gpu_sprite_quads.size()>=4096U)return reject(7);
-            std::shared_ptr<jkgm::gpu_3do_geometry const> quad;
-            if(the_config->experimental_procedural_sprite_quads)
-                quad=jkgm::make_gpu_sprite_procedural_quad(
-                    resource.material,resource.texcoords,flags,geometry==3U,
-                    cel,lighting,native_face_extra);
-            else
-                quad=jkgm::make_gpu_sprite_quad(
-                    resource.material,resource.texcoords,flags,geometry==3U,
-                    cel,lighting,native_face_extra);
+            auto quad=jkgm::make_gpu_sprite_procedural_quad(
+                resource.material,resource.texcoords,flags,geometry==3U,
+                cel,lighting,native_face_extra);
             if(!quad)return reject(5);
             cached_gpu_sprite_quad entry{};
             entry.resource=resource;

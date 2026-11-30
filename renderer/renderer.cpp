@@ -1669,7 +1669,7 @@ namespace jkgm {
                      " groups_avg=",profile_window.gpu_parallel_visibility_groups/frames,
                      " wall_us_avg=",profile_window.gpu_parallel_visibility_wall_us/frames,
                      " failures=",profile_window.gpu_parallel_visibility_failures,
-                     " compact_visibility=",the_config->experimental_gpu_3do_parallel_compact_visibility?1:0,
+                     " compact_visibility=",1,
                      " compact_meshes_avg=",profile_window.gpu_parallel_compact_meshes/frames,
                      " compact_skipped_groups_avg=",profile_window.gpu_parallel_compact_skipped/frames,
                      " NOTE=main_camera_CPU_group_cull_prepass;included_in_collect_cpu;serial_below_threshold");
@@ -5812,13 +5812,9 @@ namespace jkgm {
                 !transparent && !post_exempt && !decals_only;
             // The expensive audit needs the original source-order records.
             // Sampled audit frames keep the legacy collector and scheduler.
-            bool const collect_model_batches=submit_instancing &&
-                the_config->experimental_gpu_3do_indexed_instancing &&
-                !sample_instancing;
-            bool const share_model_layout=collect_model_batches &&
-                the_config->experimental_gpu_3do_shared_collection_layout;
-            bool const specialize_model_layout=share_model_layout &&
-                the_config->experimental_gpu_3do_specialized_collection;
+            bool const collect_model_batches=submit_instancing && !sample_instancing;
+            bool const share_model_layout=collect_model_batches;
+            bool const specialize_model_layout=share_model_layout;
             struct indexed_model_member {
                 size_t instance_index;
                 submission_context *context;
@@ -5870,7 +5866,7 @@ namespace jkgm {
                        Reject::displacement);
                 return gpu_3do_instancing_material_policy(
                     material_rejections,
-                    the_config->experimental_gpu_3do_material_instancing,
+                    true,
                     effective_capture_reflection_mode(material.reflection_mode));
             };
             // Candidate pointers must be stable until the last draw. At
@@ -5929,9 +5925,7 @@ namespace jkgm {
                             [&,indices=&prepared_indices,visibility=&prepared_visibility,
                              active_lanes,
                              profile_workers=gpu_profiling,
-                             accept_mesh=the_config->experimental_gpu_3do_whole_mesh_acceptance,
-                             compact=the_config->experimental_gpu_3do_compact_backfaces,
-                             compact_visibility=the_config->experimental_gpu_3do_parallel_compact_visibility]
+                             accept_mesh=true,compact=false,compact_visibility=true]
                             (unsigned lane) {
                             auto const begin=profile_workers
                                 ?profile_clock::now():profile_clock::time_point{};
@@ -6072,8 +6066,7 @@ namespace jkgm {
                     inst.geometry->cached_group_bounds(mesh_min,mesh_max) &&
                     gpu_3do_batch_outside_frustum(
                         native_frustum,modelview,mesh_min,mesh_max,
-                        the_config->experimental_gpu_3do_whole_mesh_acceptance
-                            ?&mesh_inside:nullptr))) {
+                        &mesh_inside))) {
                     // The entire immutable mesh is offscreen. Preserve the
                     // existing group profiling totals without walking every
                     // material range. No GPU uploads or uniforms are needed.
@@ -6127,8 +6120,7 @@ namespace jkgm {
                 bool const can_cpu_cull=context.has_local_eye;
                 auto const &local_eye=context.local_eye;
                 auto const plane_test=prepare_gpu_3do_face_plane_test(
-                    *inst.geometry,local_eye,!parallel && can_cpu_cull &&
-                        the_config->experimental_gpu_3do_compact_backfaces);
+                    *inst.geometry,local_eye,false);
                 // Opaque grouping is identical across instances of this
                 // immutable geometry. Use the cached index permutation
                 // instead of sorting pending ranges for every Thing.
@@ -6178,10 +6170,7 @@ namespace jkgm {
                    layout_ranges && opaque_order) {
                     // With a prepared visibility result, reuse its group
                     // decisions instead of running a second backface pass.
-                    bool const use_simd=!parallel &&
-                        the_config->experimental_gpu_3do_simd_backfaces &&
-                        can_cpu_cull && plane_test.planes &&
-                        decltype(model_collector)::simd_backfaces_supported;
+                    constexpr bool use_simd=false;
                     auto const &fast=model_collector.fast_layout(
                         model_class,*inst.geometry,*opaque_order,use_simd);
                     if(!fast.anchored.empty()) {
@@ -6792,8 +6781,7 @@ namespace jkgm {
             // rows use stable context indices, membership lists pack four IDs
             // per texel. Capacity failure preserves 32-instance batches.
             bool buffered_model_batches=false;
-            if(collect_model_batches &&
-               the_config->experimental_gpu_3do_buffered_instancing) {
+            if(collect_model_batches) {
                 if(model_instance_max_texels<0) {
                     GLint combined=0,vertex=0;
                     glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS,&combined);
@@ -7142,7 +7130,6 @@ namespace jkgm {
                 // materials, fades, per-Thing lights, or special effects.
                 if(transparent && !post_exempt && !decals_only &&
                    the_config->enable_gpu_instancing &&
-                   the_config->experimental_gpu_3do_alpha_instancing &&
                    !inst.is_sprite_quad && simple_eligible &&
                    material.blend==material_blend_mode::normal &&
                    !(specular.first>0.0f && (sun_active || point_specular_active)) &&
@@ -7936,7 +7923,7 @@ namespace jkgm {
             if(gpu_profiling && gpu_3do_present_serial%120U==0U &&
                (the_config->experimental_gpu_3do_rigid_normals ||
                 hud_program || emission_program ||
-                the_config->experimental_gpu_3do_alpha_instancing))
+                the_config->enable_gpu_instancing))
                 LOG_INFO("PERF geometry_specializations alpha=",transparent?1:0,
                          " hud_pass=",post_exempt?1:0,
                          " decals=",decals_only?1:0,

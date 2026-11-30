@@ -544,42 +544,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
            !std::isfinite(rv->ssr_max_distance) ||
            rv->ssr_max_distance<1.0f || rv->ssr_max_distance>2048.0f)
             throw std::runtime_error("Invalid SSR resolution, steps, thickness or distance");
-        if(j.contains("experimental_procedural_sprite_quads")) {
-            j.at("experimental_procedural_sprite_quads").get_to(
-                rv->experimental_procedural_sprite_quads);
-        }
-        if(j.contains("experimental_gpu_3do_prepared_models")) {
-            j.at("experimental_gpu_3do_prepared_models").get_to(rv->experimental_gpu_3do_prepared_models);
-        }
-        if(j.contains("experimental_gpu_3do_direct_model_draw")) {
-            j.at("experimental_gpu_3do_direct_model_draw").get_to(rv->experimental_gpu_3do_direct_model_draw);
-        }
         if(j.contains("experimental_gpu_3do_direct_model_audit")) {
             j.at("experimental_gpu_3do_direct_model_audit").get_to(rv->experimental_gpu_3do_direct_model_audit);
-        }
-        if(j.contains("experimental_gpu_3do_model_draw_memo")) {
-            j.at("experimental_gpu_3do_model_draw_memo").get_to(
-                rv->experimental_gpu_3do_model_draw_memo);
-        }
-        if(j.contains("experimental_gpu_3do_simd_backfaces")) {
-            j.at("experimental_gpu_3do_simd_backfaces").get_to(
-                rv->experimental_gpu_3do_simd_backfaces);
-        }
-        if(j.contains("experimental_gpu_3do_specialized_collection")) {
-            j.at("experimental_gpu_3do_specialized_collection").get_to(
-                rv->experimental_gpu_3do_specialized_collection);
-        }
-        if(j.contains("experimental_gpu_3do_compact_backfaces")) {
-            j.at("experimental_gpu_3do_compact_backfaces").get_to(
-                rv->experimental_gpu_3do_compact_backfaces);
-        }
-        if(j.contains("experimental_gpu_3do_whole_mesh_acceptance")) {
-            j.at("experimental_gpu_3do_whole_mesh_acceptance").get_to(
-                rv->experimental_gpu_3do_whole_mesh_acceptance);
-        }
-        if(j.contains("experimental_gpu_3do_shared_collection_layout")) {
-            j.at("experimental_gpu_3do_shared_collection_layout").get_to(
-                rv->experimental_gpu_3do_shared_collection_layout);
         }
         if(j.contains("experimental_gpu_3do_simple_opaque_shader")) {
             j.at("experimental_gpu_3do_simple_opaque_shader").get_to(
@@ -621,18 +587,6 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("experimental_gpu_3do_unlit_shaders").get_to(
                 rv->experimental_gpu_3do_unlit_shaders);
         }
-        if(j.contains("experimental_gpu_3do_alpha_instancing")) {
-            j.at("experimental_gpu_3do_alpha_instancing").get_to(
-                rv->experimental_gpu_3do_alpha_instancing);
-        }
-        if(j.contains("experimental_gpu_3do_buffered_instancing")) {
-            j.at("experimental_gpu_3do_buffered_instancing").get_to(
-                rv->experimental_gpu_3do_buffered_instancing);
-        }
-        if(j.contains("experimental_gpu_3do_material_instancing")) {
-            j.at("experimental_gpu_3do_material_instancing").get_to(
-                rv->experimental_gpu_3do_material_instancing);
-        }
         if(j.contains("enable_gpu_instancing")) {
             j.at("enable_gpu_instancing").get_to(rv->enable_gpu_instancing);
         }
@@ -666,10 +620,6 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_reflection_native_pose_scratch")) {
             j.at("experimental_reflection_native_pose_scratch").get_to(
                 rv->experimental_reflection_native_pose_scratch);
-        }
-        if(j.contains("experimental_gpu_3do_parallel_compact_visibility")) {
-            j.at("experimental_gpu_3do_parallel_compact_visibility").get_to(
-                rv->experimental_gpu_3do_parallel_compact_visibility);
         }
         if(j.contains("experimental_half_res_fluid_sprites")) {
             j.at("experimental_half_res_fluid_sprites").get_to(
