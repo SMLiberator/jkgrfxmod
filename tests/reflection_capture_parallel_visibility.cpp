@@ -185,6 +185,24 @@ int main() {
             assert(!output.batches.ready && output.batches.runs.empty());
         }
     }
+    // Exact matching and profitability of capture instancing.
+    {
+        auto a=inst,b=inst;
+        std::vector<uint32_t> const visible{0U,2U,4U};
+        assert(reflection_capture_instance_compatible(a,visible,false,b,visible,false));
+        assert(reflection_capture_instance_hash(a,visible,false)==
+            reflection_capture_instance_hash(b,visible,false));
+        assert(!reflection_capture_instance_compatible(a,visible,false,b,visible,true));
+        assert(!reflection_capture_instance_compatible(a,visible,false,b,{0U,4U},false));
+        b.effective_geometry_mode=3U;a.effective_geometry_mode=4U;
+        assert(!reflection_capture_instance_compatible(a,visible,false,b,visible,false));
+        b=a;b.geometry=std::make_shared<gpu_3do_geometry>();
+        assert(!reflection_capture_instance_compatible(a,visible,false,b,visible,false));
+        assert(!reflection_capture_instancing_worthwhile(1U,3U,1U,24U));
+        assert(!reflection_capture_instancing_worthwhile(2U,6U,1U,24U));
+        assert(reflection_capture_instancing_worthwhile(24U,6U,1U,24U));
+        assert(reflection_capture_instancing_worthwhile(25U,6U,1U,24U));
+    }
     // Exercise all four containment combinations and retained group
     // rejections, reusing the same output across different radii.
     {

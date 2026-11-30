@@ -26,6 +26,11 @@ uniform vec4 jk_color_filter,jk_color_tint,jk_color_add_fade;
 uniform float jk_light_limit;
 uniform float model_ambient,model_effective_light_mode;
 uniform vec3 model_cmp_tint,model_sector_tint;
+// 24 instances * six vec4s, below the GL 3.3 minimum vertex uniform limit.
+// First four vectors contain the original affine columns; the first two W
+// components carry ambient and effective light mode. Last two carry tints.
+uniform int capture_instance_count;
+uniform vec4 capture_instance_data[144];
 out vec2 pixel_uv;
 out vec3 baked_light;
 out float clip_side;
@@ -50,9 +55,23 @@ vec3 jk_capture_color(vec3 raw,vec3 cmp,vec3 sector_tint) {
     return pow(v,vec3(1.8));
 }
 void main() {
-    vec3 p=local_position.x*view_right.xyz+
-           local_position.y*view_forward.xyz+
-           local_position.z*view_up.xyz+view_origin.xyz;
+    vec4 basis_r=view_right,basis_f=view_forward,basis_u=view_up,basis_o=view_origin;
+    float ambient=model_ambient,effective_mode=model_effective_light_mode;
+    vec3 cmp=model_cmp_tint,sector_tint=model_sector_tint;
+    if(is_model!=0 && capture_instance_count>0) {
+        int i=6*gl_InstanceID;
+        basis_r=capture_instance_data[i];
+        basis_f=capture_instance_data[i+1];
+        basis_u=capture_instance_data[i+2];
+        basis_o=capture_instance_data[i+3];
+        ambient=basis_r.w;
+        effective_mode=basis_f.w;
+        cmp=capture_instance_data[i+4].xyz;
+        sector_tint=capture_instance_data[i+5].xyz;
+    }
+    vec3 p=local_position.x*basis_r.xyz+
+           local_position.y*basis_f.xyz+
+           local_position.z*basis_u.xyz+basis_o.xyz;
     float half_h=max(projection.x,0.0001);
     float half_v=half_h/max(projection.y,0.0001);
     // W=1 selects orthographic projection. W=0 retains planar perspective.
@@ -106,16 +125,16 @@ void main() {
         float authored_mode=packed_vertex_format==3?face1.w:
             (packed_vertex_format!=0
                 ?round(model_face_normal_mode.w*3.0):native_cmp_or_mode.x);
-        float mode=min(authored_mode,model_effective_light_mode);
+        float mode=min(authored_mode,effective_mode);
         if(mode>3.5)mode=1.0;
         float raw=clamp((mode>=2.5 ? native_light.x:0.0)+
                         (packed_vertex_format==3?face0.w:native_uv_offset.x),
                         0.0,jk_light_limit);
-        float bright=mode<0.5 ? 1.0:max(raw,model_ambient);
+        float bright=mode<0.5 ? 1.0:max(raw,ambient);
         if(jk_light_limit<=1.0)bright=min(bright,1.0);
         baked_light=jk_capture_color(
             vec3(pow(max(bright,0.0),1.8))*native_vertex_rgb,
-            model_cmp_tint,model_sector_tint);
+            cmp,sector_tint);
     }
     clip_side=dot(clip_plane_view,vec4(p,1.0));
 }

@@ -142,6 +142,7 @@ namespace jkgm {
         bool experimental_reflection_capture_reuse_scratch = false; // retain CPU visibility output capacity across captures
         bool experimental_reflection_capture_compact_visibility = false; // worker-produced source-order visible group indices
         bool experimental_reflection_capture_prepared_batches = false; // prepare source-order indexed draw runs on capture workers
+        bool experimental_reflection_capture_instancing = false; // Shared cubemap, identical prepared mesh sequences
         int experimental_render_worker_threads = 2; // background workers, 1..5; render thread participates
         bool experimental_gpu_3do_parallel_weighted_schedule = false; // balance estimated group work across main-camera and reflection visibility lanes
         bool experimental_gpu_3do_parallel_compact_visibility = false; // worker-built ordered visible ranges for sparse intersecting meshes

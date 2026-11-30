@@ -667,6 +667,8 @@
                 bool const compact_visibility=the_config->experimental_reflection_capture_compact_visibility;
                 bool const prepare_batches=compact_visibility &&
                     the_config->experimental_reflection_capture_prepared_batches;
+                bool const instance_capture=prepare_batches && candidate.is_shared &&
+                    !paraboloid_mode && the_config->experimental_reflection_capture_instancing;
                 bool capture_parallel=false;
                 size_t capture_parallel_work=0U;
                 uint64_t capture_parallel_wall_us=0U,capture_schedule_us=0U;
@@ -1012,6 +1014,175 @@
             }
             if(profile_shared)shared_capture_profile_window.cpu_ns[3]+=
                 elapsed_profile_ns(world_started,profile_clock::now());
+            struct capture_instance_member {
+                gpu_3do_instance const *instance;
+                reflection_capture_parallel_visibility const *visibility;
+            };
+            struct capture_instance_bucket {
+                std::vector<capture_instance_member> members;
+                bool reversed=false;
+            };
+            std::vector<capture_instance_bucket> instance_buckets;
+            std::unordered_multimap<uint64_t,size_t> instance_bucket_lookup;
+            auto submit_model=[&](gpu_3do_instance const &inst,
+                gpu_3do_matrix34 const &modelview,
+                reflection_capture_prepared_batches const *prepared,
+                std::vector<gpu_3do_group_submission const *> const &model_group_scratch,
+                std::vector<capture_instance_member> const *members,
+                size_t first_member,size_t instance_count) {
+                bool const force_solid=inst.effective_geometry_mode==3U;
+                auto group_key=[force_solid](gpu_3do_group_submission const *entry)
+                    ->gpu_3do_group_submission::capture_key const & {
+                    return entry->capture_keys[force_solid?1U:0U];
+                };
+                auto it=gpu_3do_gl_cache.find(inst.id);
+                if(it==gpu_3do_gl_cache.end()) {
+                    if(gpu_3do_gl_cache.size()>=8192U)return;
+                    it=gpu_3do_gl_cache.emplace(inst.id,
+                        std::make_unique<gpu_3do_gl_mesh>(
+                            the_config->gpu_3do_vertex_format,
+                            the_config->experimental_3do_index_u16,
+                            *inst.geometry,
+                            the_config->profile_renderer
+                                ?&packed_3do_upload_profile:nullptr)).first;
+                }
+                // The normal view and shadow passes update last_drawn, but
+                // offscreen-only meshes may be invisible to both. Without
+                // this touch, the periodic 16-frame sweep immediately evicts
+                // actively used capture meshes, forcing repeated GL uploads.
+                // A capture counts as genuine mesh use, not a speculative
+                // acquisition. Keep the ordinary 256-frame expiration policy.
+                gpu_3do_last_drawn[inst.id]=gpu_3do_present_serial;
+                shader.set_modelview(modelview,true,
+                                     it->second->vertex_format);
+                 it->second->bind_face_descriptors();
+                shader.set_model_lighting(inst.ambient,inst.effective_light_mode,
+                    make_point(inst.colormap_tint[0],inst.colormap_tint[1],
+                               inst.colormap_tint[2]),
+                    make_point(inst.sector_tint[0],inst.sector_tint[1],
+                               inst.sector_tint[2]));
+                if(instance_count>1U) {
+                    std::array<float,24U*planar_reflection_capture_shader::max_capture_instances> data{};
+                    for(size_t n=0;n<instance_count;++n) {
+                        auto const &member=(*members)[first_member+n];
+                        auto const &m=member.visibility->modelview;
+                        auto const &source=*member.instance;
+                        float *d=data.data()+24U*n;
+                        for(size_t axis=0;axis<4U;++axis)
+                            for(size_t c=0;c<3U;++c)d[4U*axis+c]=m[3U*axis+c];
+                        d[3]=source.ambient;
+                        d[7]=float(source.effective_light_mode);
+                        for(size_t c=0;c<3U;++c) {
+                            d[16U+c]=source.colormap_tint[c];
+                            d[20U+c]=source.sector_tint[c];
+                        }
+                    }
+                    shader.set_capture_instances(data,instance_count);
+                }
+                shader.set_thing_fade(1.0f,0);
+                gl::bind_vertex_array(it->second->vao);
+                // Keep the projection-specific front convention, but use
+                // the same mirrored-Thing CullFace policy as the main view.
+                gl::set_front_face_raw(paraboloid_mode?GL_CW:GL_CCW);
+                gl::set_face_cull_mode(gpu_3do_reversed_winding(inst.transform)
+                    ?gl::face_mode::front:gl::face_mode::back);
+                // Keep source order for exactly coplanar alpha cutouts.
+                size_t const item_count=prepared?prepared->runs.size():model_group_scratch.size();
+                for(size_t i=0;i<item_count;) {
+                    auto const &key=prepared?prepared->runs[i].key:group_key(model_group_scratch[i]);
+                    size_t group_end=i+1U;
+                    while(group_end<item_count &&
+                          (prepared?prepared->runs[group_end].key:
+                              group_key(model_group_scratch[group_end]))==key)
+                        ++group_end;
+                    reflection_capture_material_key const material_key{
+                        std::get<0>(key),std::get<1>(key),
+                        std::get<2>(key)};
+                    bool const solid=std::get<2>(key);
+                    auto const &mat=resolve_capture_material(material_key);
+                    if(submit_material(mat,solid,material_key,true)) {
+                        if(std::get<3>(key))gl::set_cull_face_enabled(false);
+                        else gl::set_cull_face_enabled(true);
+                        GLsizei const *draw_counts=nullptr;
+                        void const *const *draw_offsets=nullptr;
+                        size_t draw_range_count=0U;
+                        if(prepared) {
+                            auto const first=prepared->runs[i].first;
+                            auto const &last=prepared->runs[group_end-1U];
+                            draw_range_count=last.first+last.count-first;
+                            draw_counts=prepared->counts.data()+first;
+                            auto const &prepared_offsets=it->second->packed_index_format
+                                ?prepared->offsets16:prepared->offsets32;
+                            draw_offsets=prepared_offsets.data()+first;
+                        } else {
+                            counts.clear();offsets.clear();
+                            for(size_t k=i;k<group_end;++k) {
+                                auto const *group=model_group_scratch[k];
+                                counts.push_back(GLsizei(group->index_count));
+                                offsets.push_back(
+                                    reinterpret_cast<void const *>(
+                                        it->second->index_offset(
+                                            group->index_offset_bytes/sizeof(uint32_t))));
+                            }
+                            draw_counts=counts.data();draw_offsets=offsets.data();
+                            draw_range_count=counts.size();
+                        }
+                        if(instance_count>1U) {
+                            // Preserve each mesh's exact group sequence. One
+                            // instanced draw per original selected range.
+                            for(size_t k=0;k<draw_range_count;++k)
+                                glDrawElementsInstanced(GL_TRIANGLES,draw_counts[k],
+                                    it->second->raw_index_type(),draw_offsets[k],
+                                    GLsizei(instance_count));
+                            model_drawn+=draw_range_count*instance_count;
+                            total_model_batches+=draw_range_count;
+                            if(profile_shared) {
+                                auto &diag=shared_capture_profile_window;
+                                diag.model_batches+=draw_range_count;
+                                diag.model_ranges+=draw_range_count*instance_count;
+                                diag.model_single_batches+=draw_range_count;
+                                diag.instance_draws+=draw_range_count;
+                                diag.instance_ranges+=draw_range_count*instance_count;
+                                diag.instance_baseline_batches+=instance_count;
+                            }
+                            i=group_end;
+                            continue;
+                        }
+                        if(profile_shared) {
+                            auto &diag=shared_capture_profile_window;
+                            ++diag.model_batches;
+                            diag.model_ranges+=draw_range_count;
+                            if(draw_range_count==1U)++diag.model_single_batches;
+                            else if(draw_range_count<=3U)
+                                ++diag.model_small_batches;
+                            else ++diag.model_large_batches;
+                            // Sample 1/32 calls instead of timing each one;
+                            // GL driver work can be deferred to later calls.
+                            if((diag.model_batches&31U)==0U) {
+                                auto const gl_started=profile_clock::now();
+                                glMultiDrawElements(GL_TRIANGLES,draw_counts,
+                                    it->second->raw_index_type(),draw_offsets,
+                                    GLsizei(draw_range_count));
+                                diag.sampled_gl_ns+=elapsed_profile_ns(
+                                    gl_started,profile_clock::now());
+                                ++diag.sampled_gl_calls;
+                            } else {
+                                glMultiDrawElements(GL_TRIANGLES,draw_counts,
+                                    it->second->raw_index_type(),draw_offsets,
+                                    GLsizei(draw_range_count));
+                            }
+                        } else {
+                            glMultiDrawElements(GL_TRIANGLES,draw_counts,
+                                it->second->raw_index_type(),draw_offsets,
+                                GLsizei(draw_range_count));
+                        }
+                        model_drawn+=draw_range_count;
+                        ++total_model_batches;
+                    }
+                    i=group_end;
+                }
+                if(instance_count>1U)shader.set_capture_instances({},0U);
+            };
             auto draw_model=[&](gpu_3do_instance const &inst,size_t model_index) {
                 if(reflection_excluded_owners.count(inst.shadow_owner)!=0U ||
                    inst.shadow_only || inst.camera_hud ||
@@ -1225,118 +1396,67 @@
                         diag.reorder_spans+=order.sorted_spans;
                     }
                 }
-                auto it=gpu_3do_gl_cache.find(inst.id);
-                if(it==gpu_3do_gl_cache.end()) {
-                    if(gpu_3do_gl_cache.size()>=8192U)return;
-                    it=gpu_3do_gl_cache.emplace(inst.id,
-                        std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->gpu_3do_vertex_format,
-                            the_config->experimental_3do_index_u16,
-                            *inst.geometry,
-                            the_config->profile_renderer
-                                ?&packed_3do_upload_profile:nullptr)).first;
-                }
-                // The normal view and shadow passes update last_drawn, but
-                // offscreen-only meshes may be invisible to both. Without
-                // this touch, the periodic 16-frame sweep immediately evicts
-                // actively used capture meshes, forcing repeated GL uploads.
-                // A capture counts as genuine mesh use, not a speculative
-                // acquisition. Keep the ordinary 256-frame expiration policy.
-                gpu_3do_last_drawn[inst.id]=gpu_3do_present_serial;
-                shader.set_modelview(modelview,true,
-                                     it->second->vertex_format);
-                 it->second->bind_face_descriptors();
-                shader.set_model_lighting(inst.ambient,inst.effective_light_mode,
-                    make_point(inst.colormap_tint[0],inst.colormap_tint[1],
-                               inst.colormap_tint[2]),
-                    make_point(inst.sector_tint[0],inst.sector_tint[1],
-                               inst.sector_tint[2]));
-                shader.set_thing_fade(1.0f,0);
-                gl::bind_vertex_array(it->second->vao);
-                // Keep the projection-specific front convention, but use
-                // the same mirrored-Thing CullFace policy as the main view.
-                gl::set_front_face_raw(paraboloid_mode?GL_CW:GL_CCW);
-                gl::set_face_cull_mode(gpu_3do_reversed_winding(inst.transform)
-                    ?gl::face_mode::front:gl::face_mode::back);
-                // Keep source order for exactly coplanar alpha cutouts.
-                size_t const item_count=prepared?prepared->runs.size():model_group_scratch.size();
-                for(size_t i=0;i<item_count;) {
-                    auto const &key=prepared?prepared->runs[i].key:group_key(model_group_scratch[i]);
-                    size_t group_end=i+1U;
-                    while(group_end<item_count &&
-                          (prepared?prepared->runs[group_end].key:
-                              group_key(model_group_scratch[group_end]))==key)
-                        ++group_end;
-                    reflection_capture_material_key const material_key{
-                        std::get<0>(key),std::get<1>(key),
-                        std::get<2>(key)};
-                    bool const solid=std::get<2>(key);
-                    auto const &mat=resolve_capture_material(material_key);
-                    if(submit_material(mat,solid,material_key,true)) {
-                        if(std::get<3>(key))gl::set_cull_face_enabled(false);
-                        else gl::set_cull_face_enabled(true);
-                        GLsizei const *draw_counts=nullptr;
-                        void const *const *draw_offsets=nullptr;
-                        size_t draw_range_count=0U;
-                        if(prepared) {
-                            auto const first=prepared->runs[i].first;
-                            auto const &last=prepared->runs[group_end-1U];
-                            draw_range_count=last.first+last.count-first;
-                            draw_counts=prepared->counts.data()+first;
-                            auto const &prepared_offsets=it->second->packed_index_format
-                                ?prepared->offsets16:prepared->offsets32;
-                            draw_offsets=prepared_offsets.data()+first;
-                        } else {
-                            counts.clear();offsets.clear();
-                            for(size_t k=i;k<group_end;++k) {
-                                auto const *group=model_group_scratch[k];
-                                counts.push_back(GLsizei(group->index_count));
-                                offsets.push_back(
-                                    reinterpret_cast<void const *>(
-                                        it->second->index_offset(
-                                            group->index_offset_bytes/sizeof(uint32_t))));
-                            }
-                            draw_counts=counts.data();draw_offsets=offsets.data();
-                            draw_range_count=counts.size();
+                // Cross-Thing reordering is experimental: capture has
+                // depth writes and no blending, but equal-depth ties can
+                // differ across distinct Things. Preserve order within each
+                // mesh, require exact selected ranges, and never batch HUD,
+                // sprites, decals, faded Things or a sorter fallback.
+                if(instance_capture && prepared && inst.shadow_owner &&
+                   !inst.transient_procedural) {
+                    bool const reversed=gpu_3do_reversed_winding(inst.transform);
+                    auto const hash=reflection_capture_instance_hash(
+                        inst,parallel->visible_groups,reversed);
+                    auto const candidates=instance_bucket_lookup.equal_range(hash);
+                    size_t bucket_index=instance_buckets.size();
+                    for(auto it=candidates.first;it!=candidates.second;++it) {
+                        auto const &bucket=instance_buckets[it->second];
+                        auto const &first=bucket.members.front();
+                        if(reflection_capture_instance_compatible(
+                            inst,parallel->visible_groups,reversed,
+                            *first.instance,first.visibility->visible_groups,bucket.reversed)) {
+                            bucket_index=it->second;break;
                         }
-                        if(profile_shared) {
-                            auto &diag=shared_capture_profile_window;
-                            ++diag.model_batches;
-                            diag.model_ranges+=draw_range_count;
-                            if(draw_range_count==1U)++diag.model_single_batches;
-                            else if(draw_range_count<=3U)
-                                ++diag.model_small_batches;
-                            else ++diag.model_large_batches;
-                            // Sample 1/32 calls instead of timing each one;
-                            // GL driver work can be deferred to later calls.
-                            if((diag.model_batches&31U)==0U) {
-                                auto const gl_started=profile_clock::now();
-                                glMultiDrawElements(GL_TRIANGLES,draw_counts,
-                                    it->second->raw_index_type(),draw_offsets,
-                                    GLsizei(draw_range_count));
-                                diag.sampled_gl_ns+=elapsed_profile_ns(
-                                    gl_started,profile_clock::now());
-                                ++diag.sampled_gl_calls;
-                            } else {
-                                glMultiDrawElements(GL_TRIANGLES,draw_counts,
-                                    it->second->raw_index_type(),draw_offsets,
-                                    GLsizei(draw_range_count));
-                            }
-                        } else {
-                            glMultiDrawElements(GL_TRIANGLES,draw_counts,
-                                it->second->raw_index_type(),draw_offsets,
-                                GLsizei(draw_range_count));
-                        }
-                        model_drawn+=draw_range_count;
-                        ++total_model_batches;
                     }
-                    i=group_end;
+                    if(bucket_index==instance_buckets.size()) {
+                        instance_buckets.push_back({{},reversed});
+                        instance_bucket_lookup.emplace(hash,bucket_index);
+                    }
+                    instance_buckets[bucket_index].members.push_back({&inst,parallel});
+                    return;
                 }
+                submit_model(inst,modelview,prepared,model_group_scratch,nullptr,0U,1U);
             };
             auto const models_started=profile_shared
                 ?profile_clock::now():profile_clock::time_point{};
             for(size_t i=0;i<capture_models.size();++i)
                 draw_model(*capture_models[i],i);
+            // Stable first-seen bucket order. Never broaden visibility or
+            // change any per-Thing lighting, winding or material state.
+            std::vector<gpu_3do_group_submission const *> const unused_groups;
+            for(auto const &bucket:instance_buckets) {
+                auto const &first=bucket.members.front();
+                auto const &b=first.visibility->batches;
+                size_t material_batches=0U;
+                for(size_t i=0;i<b.runs.size();++i)
+                    if(i==0U || b.runs[i].key!=b.runs[i-1U].key)++material_batches;
+                constexpr size_t limit=planar_reflection_capture_shader::max_capture_instances;
+                bool const worthwhile=reflection_capture_instancing_worthwhile(
+                    bucket.members.size(),b.counts.size(),material_batches,limit);
+                if(profile_shared) {
+                    auto &diag=shared_capture_profile_window;
+                    ++diag.instance_buckets;
+                    diag.instance_candidates+=bucket.members.size();
+                    if(worthwhile)diag.instance_batched_meshes+=bucket.members.size();
+                }
+                for(size_t i=0;i<bucket.members.size();) {
+                    size_t const n=worthwhile
+                        ?(std::min)(limit,bucket.members.size()-i):1U;
+                    auto const &member=bucket.members[i];
+                    submit_model(*member.instance,member.visibility->modelview,
+                        &member.visibility->batches,unused_groups,&bucket.members,i,n);
+                    i+=n;
+                }
+            }
             if(profile_shared)shared_capture_profile_window.cpu_ns[4]+=
                 elapsed_profile_ns(models_started,profile_clock::now());
             total_world_drawn+=world_drawn;
@@ -1497,6 +1617,7 @@
                           " parallel_us=",capture_parallel_wall_us,
                           " compact_visibility=",compact_visibility?1:0,
                           " prepared_batches=",prepare_batches?1:0,
+                          " instancing=",instance_capture?1:0,
                           " weighted_schedule=",capture_weighted?1:0,
                           " schedule_us=",capture_schedule_us,
                          " result_side=",output_side,

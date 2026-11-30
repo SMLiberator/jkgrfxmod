@@ -142,6 +142,33 @@ struct reflection_capture_prepared_batches {
         return valid;
     }
 };
+// Instancing must not replace a mesh's exact visible sequence by the
+// union of other instances' ranges. Match the immutable mesh, GeoMode's
+// solid override and winding, then compare every selected group index.
+inline uint64_t reflection_capture_instance_hash(
+    gpu_3do_instance const &inst,std::vector<uint32_t> const &visible,
+    bool reversed) {
+    uint64_t h=inst.id;
+    auto mix=[&](uint64_t v) {h^=v+0x9e3779b97f4a7c15ULL+(h<<6U)+(h>>2U);};
+    mix(uint64_t(reinterpret_cast<uintptr_t>(inst.geometry.get())));
+    mix(inst.effective_geometry_mode==3U);mix(reversed);
+    for(auto index:visible)mix(index);
+    return h;
+}
+inline bool reflection_capture_instance_compatible(
+    gpu_3do_instance const &a,std::vector<uint32_t> const &a_visible,bool a_reversed,
+    gpu_3do_instance const &b,std::vector<uint32_t> const &b_visible,bool b_reversed) {
+    return a.id==b.id && a.geometry==b.geometry && a_reversed==b_reversed &&
+        (a.effective_geometry_mode==3U)==(b.effective_geometry_mode==3U) &&
+        a_visible==b_visible;
+}
+// GL 3.3 has no instanced MultiDrawElements. Keep MultiDraw for small
+// buckets whenever individual instanced ranges would increase draw calls.
+inline bool reflection_capture_instancing_worthwhile(
+    size_t members,size_t ranges,size_t material_batches,size_t limit) {
+    return members>=2U && limit>0U && material_batches>0U &&
+        ((members+limit-1U)/limit)*ranges<members*material_batches;
+}
 struct reflection_capture_parallel_visibility {
     gpu_3do_matrix34 modelview{};
     std::vector<reflection_capture_cull> groups; // native group indices (noncompact path)

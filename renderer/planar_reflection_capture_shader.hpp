@@ -18,6 +18,8 @@ class planar_reflection_capture_shader : public opengl_shader {
     gl::uniform_location_id tint_,has_albedo_,alpha_;
     gl::uniform_location_id fog_params_,fog_color_,jk_filter_,jk_tint_,jk_fade_,jk_limit_;
     gl::uniform_location_id model_ambient_,model_mode_,model_cmp_,model_sector_;
+    gl::uniform_location_id capture_instance_count_,capture_instance_data_;
+    bool capture_instances_active_=false;
     gl::uniform_location_id packed_vertex_format_,face_descriptors_;
     gl::uniform_location_id world_surface_descriptor_mode_,world_surface_descriptors_;
     gl::uniform_location_id world_sector_descriptors_;
@@ -65,6 +67,8 @@ public:
          model_mode_(gl::get_uniform_location(the_program,"model_effective_light_mode")),
          model_cmp_(gl::get_uniform_location(the_program,"model_cmp_tint")),
          model_sector_(gl::get_uniform_location(the_program,"model_sector_tint")),
+         capture_instance_count_(gl::get_uniform_location(the_program,"capture_instance_count")),
+         capture_instance_data_(gl::get_uniform_location(the_program,"capture_instance_data[0]")),
          packed_vertex_format_(gl::get_uniform_location(the_program,"packed_vertex_format")),
          face_descriptors_(gl::get_uniform_location(the_program,"gpu_3do_face_descriptors")),
          world_surface_descriptor_mode_(gl::get_uniform_location(the_program,"world_surface_descriptor_mode")),
@@ -151,7 +155,25 @@ public:
         gl::set_uniform_integer(world_sector_descriptors_,
             texture_units::forward_world_sector_descriptors);
     }
+    static constexpr size_t max_capture_instances=24U;
+    void set_capture_instances(std::array<float,24U*max_capture_instances> const &data,
+                               size_t count) {
+        if(count==0U || count>max_capture_instances) {
+            if(capture_instances_active_) {
+                gl::set_uniform_integer(capture_instance_count_,0);
+                capture_instances_active_=false;
+            }
+            return;
+        }
+        glUniform4fv(capture_instance_data_.get(),GLsizei(count*6U),data.data());
+        gl::set_uniform_integer(capture_instance_count_,int(count));
+        capture_instances_active_=true;
+    }
     void set_modelview(gpu_3do_matrix34 const &m,bool model,int vertex_format=0) {
+        if(capture_instances_active_) {
+            gl::set_uniform_integer(capture_instance_count_,0);
+            capture_instances_active_=false;
+        }
         model_uv_=model;
         gl::set_uniform_integer(model_,model?1:0);
         gl::set_uniform_integer(packed_vertex_format_,model?vertex_format:0);

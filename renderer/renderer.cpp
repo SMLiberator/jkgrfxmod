@@ -1465,6 +1465,8 @@ namespace jkgm {
             uint64_t range_accepted_meshes=0,range_tests_avoided=0;
             uint64_t compact_meshes=0,compact_groups_skipped=0;
             uint64_t prepared_meshes=0,prepared_ranges=0,prepared_order_fallbacks=0;
+            uint64_t instance_buckets=0,instance_candidates=0,instance_batched_meshes=0;
+            uint64_t instance_draws=0,instance_ranges=0,instance_baseline_batches=0;
             uint64_t reorder_opaque_ranges=0,reorder_barriers=0,reorder_spans=0;
             // Only every 32nd model MultiDraw is clocked, to keep profiler
             // overhead small. This is a sample, not an exact total.
@@ -1935,6 +1937,7 @@ namespace jkgm {
                          " prepared_meshes_per_refresh=",s.attempts?s.prepared_meshes/s.attempts:0U,
                          " prepared_ranges_per_refresh=",s.attempts?s.prepared_ranges/s.attempts:0U,
                          " prepared_order_fallbacks_per_refresh=",s.attempts?s.prepared_order_fallbacks/s.attempts:0U,
+                         " instancing=",the_config->experimental_reflection_capture_instancing?1:0,
                          " accepted_meshes_per_refresh=",s.attempts?s.accepted_meshes/s.attempts:0U,
                          " group_frustum_tests_avoided_per_refresh=",s.attempts?s.frustum_tests_avoided/s.attempts:0U,
                          " range_accepted_meshes_per_refresh=",s.attempts?s.range_accepted_meshes/s.attempts:0U,
@@ -1946,6 +1949,13 @@ namespace jkgm {
                          " dispatches=",s.visibility_dispatches,
                          " failures=",s.visibility_failures,
                          " NOTE=prepass_in_total_refresh;dispatch_and_schedule_in_prepass;not_in_models_per_refresh");
+                if(the_config->profile_renderer_verbose) LOG_INFO("PERF shared_capture_instancing buckets_per_refresh=",
+                    s.attempts?s.instance_buckets/s.attempts:0U,
+                    " candidates_per_refresh=",s.attempts?s.instance_candidates/s.attempts:0U,
+                    " batched_meshes_per_refresh=",s.attempts?s.instance_batched_meshes/s.attempts:0U,
+                    " draws_per_refresh=",s.attempts?s.instance_draws/s.attempts:0U,
+                    " logical_ranges_per_refresh=",s.attempts?s.instance_ranges/s.attempts:0U,
+                    " original_batches_per_refresh=",s.attempts?s.instance_baseline_batches/s.attempts:0U);
                 if(the_config->profile_renderer_verbose && s.visibility_lane_samples) {
                     std::string lane_busy;
                     unsigned const lanes=cpu_visibility_workers
