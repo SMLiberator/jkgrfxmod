@@ -154,8 +154,7 @@ namespace jkgm {
 
                 auto const &raw_materials = materials.get_materials();
 
-                if(the_config->experimental_texture_compression_bc1 ||
-                   the_config->experimental_texture_compression_bc3) {
+                if(the_config->enable_texture_compression) {
                     // A filename can serve several roles. Keep emission,
                     // environment, matcap and special-blend sources intact,
                     // even if another material uses that same file as albedo.
@@ -173,8 +172,7 @@ namespace jkgm {
                     }
                     for(auto const &path:excluded)compression_albedo_paths.erase(path);
                 }
-                if(the_config->experimental_texture_compression_bc1 ||
-                   the_config->experimental_native_texture_compression_bc1) {
+                if(the_config->enable_texture_compression) {
                     // Verify actual driver encoding AND mip generation, not
                     // just extension names or a compressed-format advertisement.
                     gl::texture probe;
@@ -188,14 +186,13 @@ namespace jkgm {
                         LOG_WARNING("TEXTURE BC1 driver upload/mipmap probe failed; using RGBA8");
                 }
                 LOG_INFO("TEXTURE BC1 requested=",
-                    the_config->experimental_texture_compression_bc1?1:0,
-                    " native_requested=",the_config->experimental_native_texture_compression_bc1?1:0,
+                    the_config->enable_texture_compression?1:0,
+                    " native_requested=",the_config->enable_texture_compression?1:0,
                     " supported=",bc1_supported?1:0,
                     " eligible_albedo_paths=",compression_albedo_paths.size(),
                     " NOTE=opaque_albedo_only;driver_encoded;sRGB");
 
-                if(the_config->experimental_texture_compression_bc3 ||
-                   the_config->experimental_native_texture_compression_bc3) {
+                if(the_config->enable_texture_compression) {
                     gl::texture probe;
                     gl::bind_texture(gl::texture_bind_target::texture_2d,probe);
                     std::array<char,64> rgba;
@@ -209,14 +206,14 @@ namespace jkgm {
                         LOG_WARNING("TEXTURE BC3 driver upload/mipmap probe failed; using RGBA8");
                 }
                 LOG_INFO("TEXTURE BC3 requested=",
-                    the_config->experimental_texture_compression_bc3?1:0,
-                    " native_requested=",the_config->experimental_native_texture_compression_bc3?1:0,
+                    the_config->enable_texture_compression?1:0,
+                    " native_requested=",the_config->enable_texture_compression?1:0,
                     " supported=",bc3_supported?1:0,
                     " eligible_albedo_paths=",compression_albedo_paths.size(),
                     " NOTE=alpha_bearing_albedo_only;driver_encoded;sRGB");
 
                 LOG_INFO("TEXTURE native_deduplication=",
-                    the_config->experimental_native_texture_deduplication?1:0,
+                    1,
                     " NOTE=signature_and_decode_and_blend_policy;no_extra_texture_pinning");
 
                 std::vector<size_t> shuffled_materials;
@@ -323,8 +320,6 @@ namespace jkgm {
             std::optional<srgb_texture_id> find_native_albedo_texture(
                 md5 const &signature,bool rgba5551,bool normal_blend) override
             {
-                if(!the_config->experimental_native_texture_deduplication)
-                    return std::nullopt;
                 native_albedo_key const key{signature,rgba5551,normal_blend};
                 auto const it=native_albedo_map.find(key);
                 if(it==native_albedo_map.end()) {
@@ -348,7 +343,7 @@ namespace jkgm {
                                                         bool normal_blend) override
             {
                 auto const id=create_srgb_texture(dims,data,normal_blend,true);
-                if(the_config->experimental_native_texture_deduplication) {
+                {
                     auto &em=at(srgb_textures,id);
                     em.native_key=native_albedo_key{signature,rgba5551,normal_blend};
                     native_albedo_map.emplace(*em.native_key,id);
@@ -362,14 +357,11 @@ namespace jkgm {
             {
                 bool const alpha=texture_has_nonopaque_alpha(data);
                 using format=gl::texture_internal_format;
-                bool const allow_bc1=native?the_config->experimental_native_texture_compression_bc1:
-                                            the_config->experimental_texture_compression_bc1;
-                bool const allow_bc3=native?the_config->experimental_native_texture_compression_bc3:
-                                            the_config->experimental_texture_compression_bc3;
+                bool const allow_compression=the_config->enable_texture_compression;
                 auto storage=format::srgb_a8;
                 if(eligible && get<x>(dims)>=4 && get<y>(dims)>=4) {
-                    if(!alpha && allow_bc1 && bc1_supported)storage=format::srgb_bc1;
-                    if(alpha && allow_bc3 && bc3_supported)storage=format::srgb_bc3;
+                    if(!alpha && allow_compression && bc1_supported)storage=format::srgb_bc1;
+                    if(alpha && allow_compression && bc3_supported)storage=format::srgb_bc3;
                 }
                 auto existing_buf=get_existing_free_srgb_texture(dims,storage);
                 srgb_texture_id rv=existing_buf.has_value()
@@ -664,8 +656,7 @@ namespace jkgm {
                     " native_bc3_fallbacks_total=",native_bc3_fallbacks,
                     " native_bc3_upload_us_total=",native_bc3_upload_us,
                     " NOTE=pooled_and_referenced;mip_payload_not_driver_overhead;upload_wall_time");
-                if(the_config->experimental_native_texture_deduplication)
-                    LOG_INFO("PERF native_texture_dedup entries=",native_albedo_map.size(),
+                LOG_INFO("PERF native_texture_dedup entries=",native_albedo_map.size(),
                         " live_hits_total=",native_dedup_live_hits,
                         " idle_hits_total=",native_dedup_idle_hits,
                         " misses_total=",native_dedup_misses,

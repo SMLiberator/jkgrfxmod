@@ -1645,7 +1645,7 @@ namespace jkgm {
                      profile_window.sprite_gpu_quad_mat_wait/frames,
                      " NOTE=shared_quads_instancing_opt_in");
             LOG_INFO("PERF sprite_instancing enabled=",
-                     the_config->enable_gpu_sprite_instancing?1:0,
+                     the_config->enable_gpu_instancing?1:0,
                      " eligible_avg=",
                      profile_window.gpu_sprite_instancing_eligible/frames,
                      " batches_avg=",
@@ -1710,7 +1710,7 @@ namespace jkgm {
                 " draws_avg=",profile_window.gpu_instance_buffer_draws/frames,
                 " NOTE=affine_rows_and_membership_texels"); }
             LOG_INFO("PERF gpu_3do_instancing enabled=",
-                      the_config->enable_gpu_3do_instancing?1:0,
+                      the_config->enable_gpu_instancing?1:0,
                       " calls_avg=",
                       profile_window.gpu_3do_instanced_calls/frames,
                       " batched_ranges_avg=",
@@ -5802,13 +5802,13 @@ namespace jkgm {
             size_t last_sprite_bucket_order=0;
             size_t next_draw_order=0;
             bool const collect_sprite_batches=
-                the_config->enable_gpu_sprite_instancing &&
+                the_config->enable_gpu_instancing &&
                 !transparent && !post_exempt && !decals_only;
             bool const sample_instancing=gpu_profiling && prepare_both &&
                 the_config->profile_gpu_3do_instancing_audit &&
                 gpu_3do_present_serial%30U==0U;
             bool const submit_instancing=
-                the_config->enable_gpu_3do_instancing && prepare_both &&
+                the_config->enable_gpu_instancing && prepare_both &&
                 !transparent && !post_exempt && !decals_only;
             // The expensive audit needs the original source-order records.
             // Sampled audit frames keep the legacy collector and scheduler.
@@ -7102,7 +7102,7 @@ namespace jkgm {
                 // Opaque sprite compatibility was decided at collection.
                 // Keep the old depth-ordered alpha batching unchanged.
                 bool const sprite_batch_eligible=
-                    transparent && the_config->enable_gpu_sprite_instancing &&
+                    transparent && the_config->enable_gpu_instancing &&
                     !post_exempt && !decals_only &&
                     inst.is_sprite_quad && !inst.camera_hud &&
                     !inst.is_sprite_flare &&
@@ -7141,7 +7141,7 @@ namespace jkgm {
                 // even one transparent range, and do not batch view-dependent
                 // materials, fades, per-Thing lights, or special effects.
                 if(transparent && !post_exempt && !decals_only &&
-                   the_config->enable_gpu_3do_instancing &&
+                   the_config->enable_gpu_instancing &&
                    the_config->experimental_gpu_3do_alpha_instancing &&
                    !inst.is_sprite_quad && simple_eligible &&
                    material.blend==material_blend_mode::normal &&

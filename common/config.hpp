@@ -48,7 +48,7 @@ namespace jkgm {
         float default_specular_roughness = 0.85f;
         bool enable_dynamic_light_specular = false; // opt-in per-Thing point-light GGX on GPU cached 3DOs
         bool enable_baked_overbright = true; // authored vertex/ambient/extra limit: false=1, true=2 (combined HDR is unbounded)
-        int experimental_world_surface_descriptors = 0; // 0=legacy; 1=surface descriptors; 2=surface + shared sector descriptors
+        int experimental_world_surface_descriptors = 2; // 0=legacy; 1=surface descriptors; 2=surface + shared sector descriptors
         bool gpu_pixel_lighting = false; // opt-in pixel dynamic lighting for all cached world/3DO geometry; false=JK Gouraud
         bool enable_normal_mapped_diffuse = false; // experimental: mapped normals for GPU world/3DO added sun, spot and pixel point light
         bool restore_cmp_lights = false; // opt-in indexed textured MAT fullbright pixels; GeoMode 3 always retains native HW fullbright
@@ -56,15 +56,12 @@ namespace jkgm {
         bool experimental_sector_crossing_vertex = false; // A/B: vertex instead of fragment sector selection
         bool enable_ssao = true;
         bool experimental_ssao_fused_reconstruction = false;
-        bool enable_gbuffer_packing = true; // consolidated compact G-buffer; false=legacy A/B (restart required)
+        static constexpr bool enable_gbuffer_packing = true; // Fixed implementation; no runtime option.
         bool retain_hom_pixels = true; // vanilla JK HOM default; false = Clear Display
         bool enable_parallax = true;
         bool enable_texture_filtering = true;
-        bool experimental_texture_compression_bc1 = false; // opaque static replacement albedo only
-        bool experimental_native_texture_compression_bc1 = false; // opaque native JK albedo only
-        bool experimental_texture_compression_bc3 = false; // alpha-bearing replacement albedo
-        bool experimental_native_texture_compression_bc3 = false; // alpha-bearing native JK albedo
-        bool experimental_native_texture_deduplication = false; // reuse identical native albedo uploads
+        bool enable_texture_compression = false; // Eligible albedo: BC1 opaque, BC3 alpha; driver fallback.
+        static constexpr bool experimental_native_texture_deduplication = true; // Fixed implementation; no runtime option.
         bool retro_mode = false; // CMP #0 RGB8 post-quantization, no dithering
         bool enable_posterized_lighting = false;
         bool enable_vsync = false;
@@ -82,8 +79,8 @@ namespace jkgm {
         bool profile_renderer_verbose = false; // opt-in detailed renderer diagnostics
         bool profile_audio = false; // read-only A3D/DirectSound DLL diagnostics
         bool use_gpu_cache = true; // unified GPU 3DO, sprite, and SithWorld rendering
-        int gpu_3do_vertex_format = 1; // 0=80B; 1=52B; 2=40B; 3=24B+RGB8+face descriptors (mesh fallback)
-        bool experimental_3do_index_u16 = false; // 16-bit 3DO indices when safe; 32-bit otherwise
+        static constexpr int gpu_3do_vertex_format = 1; // Fixed implementation; no runtime option.
+        static constexpr bool experimental_3do_index_u16 = true; // Fixed implementation; no runtime option.
         bool experimental_auto_3do_lod = false; // force native GeoSet 0; select automatically generated GPU mesh LODs
         float gpu_3do_auto_lod_lod1_radius_px = 90.0f; // enter generated LOD1 below this projected radius
         float gpu_3do_auto_lod_lod2_radius_px = 28.0f; // enter generated LOD2 below this projected radius
@@ -110,7 +107,7 @@ namespace jkgm {
         int ssr_ray_steps = 32; // 4..96 depth search samples per half-res pixel
         float ssr_ray_thickness = 0.6f; // world-space depth tolerance
         float ssr_max_distance = 64.0f; // JK world units
-        bool enable_gpu_sprite_instancing = true; // compatible SPR instancing, disable for diagnostics
+        bool enable_gpu_instancing = true; // Compatible cached 3DO and SPR batches.
         bool experimental_procedural_sprite_quads = false; // shader-generated SPRs, A/B vs cached geometry
         bool experimental_gpu_3do_model_draw_memo = false;
         bool experimental_gpu_3do_direct_model_audit = false;
@@ -134,8 +131,7 @@ namespace jkgm {
         bool experimental_gpu_3do_alpha_instancing = false;
         bool experimental_gpu_3do_buffered_instancing = false; // shared affine transform and membership buffer
         bool experimental_gpu_3do_material_instancing = false; // shared reflective material effects
-        bool experimental_gpu_3do_indexed_instancing = true; // collect exact mesh range batches directly
-        bool enable_gpu_3do_instancing = false; // opt-in exact opaque 3DO batches
+        static constexpr bool experimental_gpu_3do_indexed_instancing = true; // Fixed implementation; no runtime option.
         int render_multithreading_mode = 1; // 0=serial, 1=reflection only, 2=reflection and main camera
         int render_worker_threads = 5; // background workers, 1..5; render thread participates
         bool experimental_reflection_acquisition_memo = true; // capture-local validated meshes, sector lighting and node scratch

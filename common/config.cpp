@@ -164,12 +164,6 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("enable_reflections")) {
             j.at("enable_reflections").get_to(rv->enable_reflections);
         }
-        if(j.contains("enable_gbuffer_packing")) {
-            j.at("enable_gbuffer_packing").get_to(rv->enable_gbuffer_packing);
-        } else if(j.contains("enable_gbuffer_color_packing")) {
-            // Compatibility alias for the previous color-only toggle.
-            j.at("enable_gbuffer_color_packing").get_to(rv->enable_gbuffer_packing);
-        }
         if(j.contains("experimental_world_surface_descriptors")) {
             auto const &value=j.at("experimental_world_surface_descriptors");
             // Retain compatibility with the old experimental bool option.
@@ -332,27 +326,7 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("use_gpu_cache")) {
             j.at("use_gpu_cache").get_to(rv->use_gpu_cache);
         }
-        if(j.contains("gpu_3do_vertex_format")) {
-            auto const &v=j.at("gpu_3do_vertex_format");
-            if(!v.is_number_integer())
-                throw std::runtime_error("gpu_3do_vertex_format must be 0, 1, 2 or 3");
-            int const format=v.get<int>();
-            if(format<0 || format>3)
-                throw std::runtime_error("gpu_3do_vertex_format must be 0, 1, 2 or 3");
-            rv->gpu_3do_vertex_format=format;
-        } else if(j.contains("experimental_packed_3do_vertices")) {
-            // Backward-compatible boolean alias for the former experimental
-            // setting. The canonical config is now the vertex format ID.
-            bool enabled=false;
-            j.at("experimental_packed_3do_vertices").get_to(enabled);
-            rv->gpu_3do_vertex_format=enabled?1:0;
-            LOG_WARNING("Deprecated experimental_packed_3do_vertices; ",
-                        "use gpu_3do_vertex_format (0=80B, 1=52B)");
-        }
-        if(j.contains("experimental_3do_index_u16"))
-            j.at("experimental_3do_index_u16").get_to(
-                rv->experimental_3do_index_u16);
-                if(j.contains("experimental_3do_occlusion_culling")) {
+        if(j.contains("experimental_3do_occlusion_culling")) {
             j.at("experimental_3do_occlusion_culling").get_to(
                 rv->experimental_3do_occlusion_culling);
         }
@@ -570,10 +544,6 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
            !std::isfinite(rv->ssr_max_distance) ||
            rv->ssr_max_distance<1.0f || rv->ssr_max_distance>2048.0f)
             throw std::runtime_error("Invalid SSR resolution, steps, thickness or distance");
-        if(j.contains("enable_gpu_sprite_instancing")) {
-            j.at("enable_gpu_sprite_instancing").get_to(
-                rv->enable_gpu_sprite_instancing);
-        }
         if(j.contains("experimental_procedural_sprite_quads")) {
             j.at("experimental_procedural_sprite_quads").get_to(
                 rv->experimental_procedural_sprite_quads);
@@ -663,13 +633,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("experimental_gpu_3do_material_instancing").get_to(
                 rv->experimental_gpu_3do_material_instancing);
         }
-        if(j.contains("experimental_gpu_3do_indexed_instancing")) {
-            j.at("experimental_gpu_3do_indexed_instancing").get_to(
-                rv->experimental_gpu_3do_indexed_instancing);
-        }
-        if(j.contains("enable_gpu_3do_instancing")) {
-            j.at("enable_gpu_3do_instancing").get_to(
-                rv->enable_gpu_3do_instancing);
+        if(j.contains("enable_gpu_instancing")) {
+            j.at("enable_gpu_instancing").get_to(rv->enable_gpu_instancing);
         }
         // The integer mode takes precedence over the old pair of booleans.
         if(j.contains("render_multithreading_mode")) {
@@ -1006,21 +971,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             }
         }
 
-        if(j.contains("experimental_texture_compression_bc1"))
-            j.at("experimental_texture_compression_bc1").get_to(
-                rv->experimental_texture_compression_bc1);
-        if(j.contains("experimental_native_texture_compression_bc1"))
-            j.at("experimental_native_texture_compression_bc1").get_to(
-                rv->experimental_native_texture_compression_bc1);
-        if(j.contains("experimental_texture_compression_bc3"))
-            j.at("experimental_texture_compression_bc3").get_to(
-                rv->experimental_texture_compression_bc3);
-        if(j.contains("experimental_native_texture_compression_bc3"))
-            j.at("experimental_native_texture_compression_bc3").get_to(
-                rv->experimental_native_texture_compression_bc3);
-        if(j.contains("experimental_native_texture_deduplication"))
-            j.at("experimental_native_texture_deduplication").get_to(
-                rv->experimental_native_texture_deduplication);
+        if(j.contains("enable_texture_compression"))
+            j.at("enable_texture_compression").get_to(rv->enable_texture_compression);
         if(j.contains("vram_texture_preload_size")) {
             j.at("vram_texture_preload_size").get_to(rv->vram_texture_preload_size);
         }
