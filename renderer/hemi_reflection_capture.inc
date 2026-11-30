@@ -1020,9 +1020,10 @@
             };
             struct capture_instance_bucket {
                 std::vector<capture_instance_member> members;
-                bool reversed=false;
+                bool reversed=false,worthwhile=false,submitted=false;
             };
             std::vector<capture_instance_bucket> instance_buckets;
+            std::vector<std::pair<size_t,size_t>> instance_source_order;
             std::unordered_multimap<uint64_t,size_t> instance_bucket_lookup;
             auto submit_model=[&](gpu_3do_instance const &inst,
                 gpu_3do_matrix34 const &modelview,
@@ -1182,6 +1183,49 @@
                     i=group_end;
                 }
                 if(instance_count>1U)shader.set_capture_instances({},0U);
+            };
+            auto flush_instance_buckets=[&] {
+                if(instance_buckets.empty())return;
+                constexpr size_t limit=planar_reflection_capture_shader::max_capture_instances;
+                for(auto &bucket:instance_buckets) {
+                    auto const &b=bucket.members.front().visibility->batches;
+                    size_t material_batches=0U;
+                    for(size_t i=0;i<b.runs.size();++i)
+                        if(i==0U || b.runs[i].key!=b.runs[i-1U].key)++material_batches;
+                    bucket.worthwhile=reflection_capture_instancing_worthwhile(
+                        bucket.members.size(),b.counts.size(),material_batches,limit);
+                    if(profile_shared) {
+                        auto &diag=shared_capture_profile_window;
+                        ++diag.instance_buckets;
+                        diag.instance_candidates+=bucket.members.size();
+                    }
+                }
+                std::vector<gpu_3do_group_submission const *> const unused_groups;
+                // Unprofitable buckets are replayed at their original
+                // positions; profitable ones draw at their first occurrence.
+                for(auto const &pos:instance_source_order) {
+                    auto &bucket=instance_buckets[pos.first];
+                    if(!bucket.worthwhile) {
+                        auto const &member=bucket.members[pos.second];
+                        submit_model(*member.instance,member.visibility->modelview,
+                            &member.visibility->batches,unused_groups,nullptr,0U,1U);
+                        continue;
+                    }
+                    if(bucket.submitted)continue;
+                    bucket.submitted=true;
+                    for(size_t i=0;i<bucket.members.size();) {
+                        size_t const n=(std::min)(limit,bucket.members.size()-i);
+                        auto const &member=bucket.members[i];
+                        if(profile_shared && n>1U)
+                            shared_capture_profile_window.instance_batched_meshes+=n;
+                        submit_model(*member.instance,member.visibility->modelview,
+                            &member.visibility->batches,unused_groups,&bucket.members,i,n);
+                        i+=n;
+                    }
+                }
+                instance_source_order.clear();
+                instance_bucket_lookup.clear();
+                instance_buckets.clear();
             };
             auto draw_model=[&](gpu_3do_instance const &inst,size_t model_index) {
                 if(reflection_excluded_owners.count(inst.shadow_owner)!=0U ||
@@ -1421,42 +1465,21 @@
                         instance_buckets.push_back({{},reversed});
                         instance_bucket_lookup.emplace(hash,bucket_index);
                     }
-                    instance_buckets[bucket_index].members.push_back({&inst,parallel});
+                    auto &bucket=instance_buckets[bucket_index];
+                    instance_source_order.emplace_back(bucket_index,bucket.members.size());
+                    bucket.members.push_back({&inst,parallel});
                     return;
                 }
+                // Do not reorder past a model using the original collector
+                // or one which was deliberately excluded from instancing.
+                flush_instance_buckets();
                 submit_model(inst,modelview,prepared,model_group_scratch,nullptr,0U,1U);
             };
             auto const models_started=profile_shared
                 ?profile_clock::now():profile_clock::time_point{};
             for(size_t i=0;i<capture_models.size();++i)
                 draw_model(*capture_models[i],i);
-            // Stable first-seen bucket order. Never broaden visibility or
-            // change any per-Thing lighting, winding or material state.
-            std::vector<gpu_3do_group_submission const *> const unused_groups;
-            for(auto const &bucket:instance_buckets) {
-                auto const &first=bucket.members.front();
-                auto const &b=first.visibility->batches;
-                size_t material_batches=0U;
-                for(size_t i=0;i<b.runs.size();++i)
-                    if(i==0U || b.runs[i].key!=b.runs[i-1U].key)++material_batches;
-                constexpr size_t limit=planar_reflection_capture_shader::max_capture_instances;
-                bool const worthwhile=reflection_capture_instancing_worthwhile(
-                    bucket.members.size(),b.counts.size(),material_batches,limit);
-                if(profile_shared) {
-                    auto &diag=shared_capture_profile_window;
-                    ++diag.instance_buckets;
-                    diag.instance_candidates+=bucket.members.size();
-                    if(worthwhile)diag.instance_batched_meshes+=bucket.members.size();
-                }
-                for(size_t i=0;i<bucket.members.size();) {
-                    size_t const n=worthwhile
-                        ?(std::min)(limit,bucket.members.size()-i):1U;
-                    auto const &member=bucket.members[i];
-                    submit_model(*member.instance,member.visibility->modelview,
-                        &member.visibility->batches,unused_groups,&bucket.members,i,n);
-                    i+=n;
-                }
-            }
+            flush_instance_buckets();
             if(profile_shared)shared_capture_profile_window.cpu_ns[4]+=
                 elapsed_profile_ns(models_started,profile_clock::now());
             total_world_drawn+=world_drawn;
