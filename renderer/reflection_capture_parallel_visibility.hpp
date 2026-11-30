@@ -96,7 +96,9 @@ inline void prepare_reflection_capture_parallel_visibility(
     out.ready=false;
     out.compact_ready=false;
     out.visible_groups.clear();
-    out.groups.clear();
+    // Do not resize from zero on the existing classification path: retain
+    // its live size as well as capacity to avoid adding initialization cost.
+    if(compact)out.groups.clear();
     out.range_rejected=out.backface_rejected=0U;
     out.mesh_inside=false;
     out.mesh_range_inside=false;
