@@ -104,6 +104,8 @@ struct sector_crossing_stage_stats {
     uint64_t portal_multiple=0,portal_candidates=0,portal_reciprocal=0;
     uint64_t portal_aperture=0,portal_volume=0;
     uint64_t portal_staged=0,identical_skipped=0,portal_fallback=0;
+    uint64_t portal_sphere_eligible=0,portal_affine_retries=0;
+    uint64_t portal_affine_eligible=0;
 };
 inline sector_crossing_owner_proof sector_crossing_prove_owner_mesh(
     sector_crossing_region const &owner,gpu_3do_instance const &instance,
@@ -241,7 +243,15 @@ sector_crossing_stage_instance(
         using reason=sector_crossing_portal_rejection;
         reason why{};
         auto status=sector_crossing_audit_portal(snapshot,origin,radius,
-            instance.owning_sector_id,portal_width,&axes,&portal,&why);
+            instance.owning_sector_id,portal_width,nullptr,&portal,&why);
+        if(status==audit::eligible) {
+            if(stats)++stats->portal_sphere_eligible;
+        } else if(status==audit::ambiguous) {
+            if(stats)++stats->portal_affine_retries;
+            status=sector_crossing_audit_portal(snapshot,origin,radius,
+                instance.owning_sector_id,portal_width,&axes,&portal,&why);
+            if(status==audit::eligible && stats)++stats->portal_affine_eligible;
+        }
         portal_eligible=status==audit::eligible;
         if(stats) {
             switch(status) {
@@ -285,11 +295,15 @@ sector_crossing_stage_instance(
             }
         }
     }
-    auto const choices=sector_crossing_collect_candidates(
-        snapshot,origin,radius,instance.owning_sector_id,
-        blend?&axes:nullptr,blend?double(portal_width)+
-            0.001+2e-6*std::max({1.0,std::abs(double(origin[0])),
-                std::abs(double(origin[1])),std::abs(double(origin[2]))}):0.0);
+    sector_crossing_candidates choices{};
+    if(blend) {
+        // The audit already validated the two candidates. Do not walk
+        // the graph a second time or re-filter with a different bound.
+        choices.count=2U;
+        choices.indices[0]=snapshot.index_by_id.at(instance.owning_sector_id);
+        choices.indices[1]=portal->destination;
+    } else choices=sector_crossing_collect_candidates(
+        snapshot,origin,radius,instance.owning_sector_id);
     if(choices.overflow || choices.count<2 ||
        choices.count>sector_crossing_candidates::capacity)return {};
     if(stats)++stats->multi_candidates;

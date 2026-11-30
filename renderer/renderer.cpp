@@ -14870,6 +14870,9 @@ namespace jkgm {
                     " reciprocal=",profile_crossing.portal_reciprocal,
                     " aperture=",profile_crossing.portal_aperture,
                     " volume=",profile_crossing.portal_volume,
+                    " sphere_eligible=",profile_crossing.portal_sphere_eligible,
+                    " affine_retries=",profile_crossing.portal_affine_retries,
+                    " affine_eligible=",profile_crossing.portal_affine_eligible,
                     " portal_staged=",profile_crossing.portal_staged,
                     " identical_skipped=",profile_crossing.identical_skipped,
                     " vertex_fallback=",profile_crossing.portal_fallback);

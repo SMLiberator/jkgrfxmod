@@ -328,35 +328,20 @@ inline bool sector_crossing_matching_portals(
             return false;
     return true;
 }
-// Prove that all points in the mesh sphere on this side of the shared
-// plane satisfy the other volume constraints. AABB faces identical to
-// the shared plane are redundant; all other bounds must contain the sphere.
-// This intentionally rejects some angled/tight configurations.
+// The portal plane must be an actual inward sector boundary. The
+// interior-box shortcut must not accept points on the opposite side.
+// Other solid walls do not clip this object's lighting: extending the
+// plane through the entire mesh is intentional, even outside the volumes.
+// Competing sectors/portals are checked separately by the caller.
 inline bool sector_crossing_portal_side_proof(
-    sector_crossing_region const &region,sector_crossing_plane const &shared,
-    sector_crossing_vec3 const &center,double radius,double guard,
-    sector_crossing_half_axes const *axes=nullptr)
+    sector_crossing_region const &region,sector_crossing_plane const &shared)
 {
     if(!region.valid||!sector_crossing_valid_box(
            region.bounds_min,region.bounds_max))return false;
-    auto inside=[&](sector_crossing_plane const &p) {
-        return sector_crossing_plane_distance(p,center)>=sector_crossing_support(p.normal,radius,axes)+guard;
-    };
     bool found=false;
-    for(auto const &p:region.planes) {
-        if(sector_crossing_same_plane(p,shared)){found=true;continue;}
-        if(!inside(p))return false;
-    }
+    for(auto const &p:region.planes)
+        if(sector_crossing_same_plane(p,shared)){found=true;break;}
     if(!found)return false;
-    for(int axis=0;axis<3;++axis) {
-        sector_crossing_plane lo{},hi{};
-        lo.normal[axis]=1.0f;lo.offset=-region.bounds_min[axis];
-        hi.normal[axis]=-1.0f;hi.offset=region.bounds_max[axis];
-        if((!sector_crossing_same_plane(lo,shared)&&!inside(lo))||
-           (!sector_crossing_same_plane(hi,shared)&&!inside(hi)))return false;
-    }
-    // Legacy containment accepts an interior box before testing planes.
-    // It must not extend across the shared plane and mask the other side.
     if(region.has_interior_box) {
         sector_crossing_vec3 corner{};
         for(int i=0;i<3;++i)
@@ -365,6 +350,44 @@ inline bool sector_crossing_portal_side_proof(
         if(sector_crossing_plane_distance(shared,corner)<0.0)return false;
     }
     return true;
+}
+// A sphere intersects a finite convex aperture if its center is close
+// enough to the plane and its projection lies inside the polygon, or
+// if it reaches a polygon edge/vertex. The affine refinement uses
+// separating half-spaces (conservative overlap, never containment).
+inline bool sector_crossing_portal_aperture_overlap(
+    sector_crossing_portal const &portal,sector_crossing_vec3 const &center,
+    float radius,sector_crossing_half_axes const *axes,double margin)
+{
+    bool projected_inside=true;
+    for(auto const &edge:portal.aperture_edges) {
+        double const d=sector_crossing_plane_distance(edge,center);
+        if(d < -sector_crossing_support(edge.normal,radius,axes)-margin)
+            return false;
+        if(d<0.0)projected_inside=false;
+    }
+    if(axes||projected_inside)return true;
+    double const reach=double(radius)+margin;
+    for(size_t i=0;i<portal.polygon.size();++i) {
+        auto const &v=portal.polygon[i];
+        auto const &w=portal.polygon[(i+1)%portal.polygon.size()];
+        double edge[3]{},delta[3]{},length2=0.0,projection=0.0;
+        for(int k=0;k<3;++k) {
+            edge[k]=double(w[k])-v[k];
+            delta[k]=double(center[k])-v[k];
+            length2+=edge[k]*edge[k];
+            projection+=delta[k]*edge[k];
+        }
+        if(length2<=0.0)continue;
+        double const t=std::clamp(projection/length2,0.0,1.0);
+        double distance2=0.0;
+        for(int k=0;k<3;++k) {
+            double const d=delta[k]-t*edge[k];
+            distance2+=d*d;
+        }
+        if(distance2<=reach*reach)return true;
+    }
+    return false;
 }
 enum class sector_crossing_portal_audit {
     unavailable, no_near_portal, ambiguous, eligible
@@ -404,19 +427,30 @@ inline sector_crossing_portal_audit sector_crossing_audit_portal(
     for(float v:center)magnitude=std::max(magnitude,std::abs(double(v)));
     double const guard=0.001+2e-6*magnitude;
     double const margin=double(width)+guard;
-    auto near=[&](sector_crossing_portal const &p) {
+    auto broad_overlap=[&](sector_crossing_portal const &p) {
         return sector_crossing_bound_overlaps_box(
                    center,radius,p.bounds_min,p.bounds_max,axes,margin) &&
                std::abs(sector_crossing_plane_distance(p.plane,center))<=
                    sector_crossing_support(p.plane.normal,radius,axes)+margin;
     };
+    auto aperture_overlap=[&](sector_crossing_portal const &p) {
+        return sector_crossing_portal_aperture_overlap(
+            p,center,radius,axes,margin);
+    };
     sector_crossing_portal const *portal=nullptr;
+    bool aperture_missed=false;
     for(auto const &p:owner.portals) {
-        if(!near(p))continue;
-        if(portal)return reject(reason::multiple);
-        portal=&p;
+        if(!broad_overlap(p))continue;
+        if(!aperture_overlap(p)){aperture_missed=true;continue;}
+        // Several coplanar apertures to the SAME neighbor represent one
+        // infinite lighting boundary, even with different polygon sizes.
+        if(portal && (p.destination!=portal->destination ||
+           !sector_crossing_same_plane(p.plane,portal->plane)))
+            return reject(reason::multiple);
+        if(!portal)portal=&p;
     }
-    if(!portal)return status::no_near_portal;
+    if(!portal)return aperture_missed
+        ?reject(reason::aperture):status::no_near_portal;
     auto const choices=sector_crossing_collect_candidates(
         snapshot,center,radius,owner_id,axes,margin);
     if(choices.overflow||choices.count!=2||
@@ -428,26 +462,18 @@ inline sector_crossing_portal_audit sector_crossing_audit_portal(
        !neighbor.portal_geometry_valid)return status::unavailable;
     sector_crossing_portal const *reverse=nullptr;
     for(auto const &p:neighbor.portals) {
-        if(!near(p))continue;
-        if(reverse||p.destination!=it->second)return reject(reason::multiple);
-        if(!sector_crossing_matching_portals(*portal,p))
+        if(!broad_overlap(p)||!aperture_overlap(p))continue;
+        if(p.destination!=it->second)return reject(reason::multiple);
+        if(!sector_crossing_same_plane(portal->plane,p.plane,-1.0))
             return reject(reason::reciprocal);
-        reverse=&p;
+        // At least one actual reciprocal polygon pair must match.
+        // Other coplanar subdivisions are the same lighting boundary.
+        if(sector_crossing_matching_portals(*portal,p))reverse=&p;
     }
     if(!reverse)return reject(reason::reciprocal);
-    // Full projected mesh sphere must fit within the finite aperture.
-    for(auto const &p:portal->aperture_edges)
-        if(sector_crossing_plane_distance(p,center)<
-           sector_crossing_support(p.normal,radius,axes)+guard)
-            return reject(reason::aperture);
-    for(auto const &p:reverse->aperture_edges)
-        if(sector_crossing_plane_distance(p,center)<
-           sector_crossing_support(p.normal,radius,axes)+guard)
-            return reject(reason::aperture);
-    if(!sector_crossing_portal_side_proof(owner,portal->plane,
-           center,radius,guard,axes)||
-       !sector_crossing_portal_side_proof(neighbor,reverse->plane,
-           center,radius,guard,axes))return reject(reason::volume);
+    if(!sector_crossing_portal_side_proof(owner,portal->plane)||
+       !sector_crossing_portal_side_proof(neighbor,reverse->plane))
+        return reject(reason::volume);
     if(selected)*selected=portal;
     return status::eligible;
 }

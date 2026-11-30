@@ -34,7 +34,7 @@ int main() {
     assert(sector_crossing_select(snapshot,c,{{20,0,0}},11)==11);
     assert(sector_crossing_collect_candidates(
         snapshot,{{-7,0,0}},1,11).count==1);
-    // Single finite doorway: the entire projected sphere must fit.
+    // A finite doorway identifies the boundary; the entire sphere need not fit.
     std::vector<sector_crossing_vec3> const doorway{
         {{0,-2,-2}},{{0,2,-2}},{{0,2,2}},{{0,-2,2}}};
     sector_crossing_portal pa{},pb{};
@@ -60,22 +60,67 @@ int main() {
     assert(sector_crossing_audit_portal(snapshot,{{-1,0,0}},0.1f,11)==
            audit::no_near_portal);
     assert(sector_crossing_audit_portal(snapshot,{{0,1.9f,0}},0.2f,11)==
-           audit::ambiguous);
+           audit::eligible);
+    // Larger than the aperture AND both sectors' lateral extents:
+    // lighting extends across the entire object, not only the opening.
+    assert(sector_crossing_audit_portal(snapshot,{{0,0,0}},6,11)==
+           audit::eligible);
+    // Portal AABB overlaps but the sphere misses the actual corner.
+    using reason=sector_crossing_portal_rejection;
+    reason why{};
+    assert(sector_crossing_audit_portal(snapshot,{{0.1f,2.4f,2.4f}},
+        0.5f,11,0.01f,nullptr,nullptr,&why)!=audit::eligible);
     assert(sector_crossing_audit_portal(snapshot,{{0,4,0}},0.2f,11)==
            audit::no_near_portal);
-    snapshot.sectors[1].portals.push_back(pb);
-    assert(sector_crossing_audit_portal(snapshot,{{0,0,0}},1,11)==
+    // Coplanar subdivisions to the same sector are one boundary.
+    std::vector<sector_crossing_vec3> const adjacent{
+        {{0,2,-2}},{{0,4,-2}},{{0,4,2}},{{0,2,2}}};
+    sector_crossing_portal pa2{},pb2{};
+    assert(sector_crossing_make_portal(1,{{-1,0,0}},adjacent,pa2));
+    assert(sector_crossing_make_portal(0,{{1,0,0}},adjacent,pb2));
+    snapshot.sectors[0].portals.push_back(pa2);
+    snapshot.sectors[1].portals.push_back(pb2);
+    assert(sector_crossing_audit_portal(snapshot,{{0,2,0}},1,11)==
+           audit::eligible);
+    assert(sector_crossing_audit_portal(snapshot,{{0,2,0}},1,55)==
+           audit::eligible);
+    // A distinct boundary to the same neighbor is still ambiguous.
+    auto different=adjacent;
+    for(auto &v:different)v[0]=0.25f;
+    sector_crossing_portal pa3{};
+    assert(sector_crossing_make_portal(1,{{-1,0,0}},different,pa3));
+    snapshot.sectors[0].portals.push_back(pa3);
+    assert(sector_crossing_audit_portal(snapshot,{{0,2,0}},1,11)==
            audit::ambiguous);
+    snapshot.sectors[0].portals.pop_back();
+    // Competing third sector: a single plane is not enough.
+    auto third=room(77,0,10);
+    third.adjoining={0};
+    snapshot.sectors.push_back(third);
+    snapshot.index_by_id.emplace(77,2);
+    snapshot.sectors[0].adjoining.push_back(2);
+    assert(sector_crossing_audit_portal(snapshot,{{0,2,0}},1,11)==
+           audit::ambiguous);
+    snapshot.sectors[0].adjoining.pop_back();
+    snapshot.index_by_id.erase(77);
+    snapshot.sectors.pop_back();
+    snapshot.sectors[0].portals.pop_back();
     snapshot.sectors[1].portals.pop_back();
     snapshot.sectors[1].portal_geometry_valid=false;
     assert(sector_crossing_audit_portal(snapshot,{{0,0,0}},1,11)==
            audit::unavailable);
     snapshot.sectors[1].portal_geometry_valid=true;
-    // A second wall clips the neighbor even though its AABB overlaps.
+    // Solid walls do not clip the extended lighting boundary.
     snapshot.sectors[1].planes.push_back({{{0,1,0}},0});
     assert(sector_crossing_audit_portal(snapshot,{{0,0,0}},1,11)==
-           audit::ambiguous);
+           audit::eligible);
     snapshot.sectors[1].planes.pop_back();
+    // But a portal not present in the sector boundary cannot prove a cut.
+    auto const saved_boundary=snapshot.sectors[1].planes.front();
+    snapshot.sectors[1].planes.front().offset=1.0f;
+    assert(sector_crossing_audit_portal(snapshot,{{0,0,0}},1,11)==
+           audit::ambiguous);
+    snapshot.sectors[1].planes.front()=saved_boundary;
     auto warped=doorway;
     warped[2][0]=0.1f;
     sector_crossing_portal bad{};

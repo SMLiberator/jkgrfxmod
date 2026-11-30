@@ -132,7 +132,7 @@ int main()
     {
         auto portals=snapshot;
         std::vector<sector_crossing_vec3> aperture{
-            {{0,-4,-4}},{{0,4,-4}},{{0,4,4}},{{0,-4,4}}};
+            {{0,-0.25f,-0.25f}},{{0,0.25f,-0.25f}},{{0,0.25f,0.25f}},{{0,-0.25f,0.25f}}};
         sector_crossing_portal a{},b{};
         assert(sector_crossing_make_portal(1,{{-1,0,0}},aperture,a));
         assert(sector_crossing_make_portal(0,{{1,0,0}},aperture,b));
@@ -145,6 +145,7 @@ int main()
             portals,ranges,instance,read,true,0U,false,&stats,true,0.05f);
         assert(blended && blended->portal_width==0.05f &&
                blended->portal_plane[0]==1.0f && stats.portal_staged==1U);
+        assert(stats.portal_sphere_eligible==1U && stats.portal_affine_retries==0U);
         instance.transform[9]=-1.02f;
         auto approaching=sector_crossing_stage_instance(
             portals,ranges,instance,read,true,0U,false,&stats,true,0.05f);
