@@ -147,6 +147,7 @@ namespace jkgm {
         bool experimental_reflection_acquisition_memo = false; // capture-local validated meshes, sector lighting and node scratch
         bool experimental_reflection_shared_native_poses = false; // verified main-camera joint array reuse and pose scratch
         bool experimental_reflection_acquisition_direct_instances = false; // construct in final node vector, roll back incomplete Things
+        bool experimental_reflection_persistent_capture_buffers = false; // retain empty capture-vector capacity across refreshes
         int experimental_render_worker_threads = 2; // background workers, 1..5; render thread participates
         bool experimental_gpu_3do_parallel_weighted_schedule = false; // balance estimated group work across main-camera and reflection visibility lanes
         bool experimental_gpu_3do_parallel_compact_visibility = false; // worker-built ordered visible ranges for sparse intersecting meshes

@@ -3252,9 +3252,11 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
     std::vector<planar_reflection_model_thing> const &candidates,
     size_t max_things,
     gpu_3do_native_frustum const *reflected_frustum,
-    gpu_3do_matrix34 const *reflected_view)
+    gpu_3do_matrix34 const *reflected_view,
+    std::vector<gpu_3do_instance> *recycled_nodes)
 {
-    planar_reflection_offscreen_gpu out{};
+    planar_reflection_offscreen_gpu out{recycled_nodes};
+    out.stats.initial_node_capacity=out.nodes.capacity();
     if(!the_config || !the_config->use_gpu_cache ||
        !engine_material_debug::matches_tested_executable() ||
        max_things==0U)return out;
@@ -3661,6 +3663,7 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
         }
         if(profiling)out.stats.mesh_ns+=elapsed_native_ns(mesh_started);
     }
+    out.stats.final_node_capacity=out.nodes.capacity();
     if(profiling)out.stats.acquire_ns=elapsed_native_ns(started);
     return out;
 }

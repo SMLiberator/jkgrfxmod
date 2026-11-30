@@ -84,11 +84,20 @@ namespace jkgm {
     bool collect_planar_reflection_things(
         Read const &read,uintptr_t world,planar_reflection_thing_scan &out,
         std::vector<uint8_t> const *visible_sectors=nullptr,
-        planar_reflection_thing_scan_scratch *scratch=nullptr)
+        planar_reflection_thing_scan_scratch *scratch=nullptr,
+        bool preserve_model_capacity=false)
     {
-        out={};
+        auto reset=[&] {
+            if(preserve_model_capacity) {
+                out.models.clear();
+                out.sectors=out.linked_things=out.excluded_flags=0;
+                out.excluded_geo_mode=out.non_models=0;
+                out.error=planar_reflection_thing_error::none;
+            } else out={};
+        };
+        reset();
         auto fail=[&](planar_reflection_thing_error reason) {
-            out={};out.error=reason;return false;
+            reset();out.error=reason;return false;
         };
         if(!planar_reflection_valid_native_pointer(world))
             return fail(planar_reflection_thing_error::invalid_world);

@@ -1,4 +1,5 @@
 #include "renderer/gpu_3do_preview.hpp"
+#include "renderer/planar_reflection_offscreen_gpu.hpp"
 #include <cassert>
 #include <array>
 using namespace jkgm;
@@ -61,6 +62,37 @@ int main() {
         assert(copy.receiver_state().decal_receiver_occurrence==3U);
         assert(copy.sprite_proxy_state().sprite_occlusion_resource==42U);
         assert(copy.sprite_proxy_state().sprite_occlusion_quad_id==17U);
+    }
+    // Reuse capacity, never a live geometry or an old instance. Test move
+    // assignment too: the planar capture assigns the acquired result.
+    {
+        std::vector<gpu_3do_instance> pool;
+        std::weak_ptr<gpu_3do_geometry const> weak;
+        size_t capacity=0;
+        {
+            planar_reflection_offscreen_gpu result;
+            planar_reflection_offscreen_gpu acquired(&pool);
+            acquired.nodes.reserve(12);
+            auto &node=acquired.nodes.emplace_back();
+            node.geometry=std::make_shared<gpu_3do_geometry>();
+            weak=node.geometry;
+            capacity=acquired.nodes.capacity();
+            result=std::move(acquired);
+            assert(!weak.expired() && result.nodes.size()==1U);
+        }
+        assert(weak.expired() && pool.empty() && pool.capacity()==capacity);
+        {
+            planar_reflection_offscreen_gpu result(&pool);
+            assert(result.nodes.empty() && result.nodes.capacity()==capacity);
+        }
+        assert(pool.empty() && pool.capacity()==capacity);
+        std::vector<float> scratch;
+        {
+            std::vector<float> active;
+            reflection_capture_buffer_scope<float> lease(active,&scratch);
+            active.push_back(3.0f);
+        }
+        assert(scratch.empty() && scratch.capacity()>=1U);
     }
     std::array<gpu_3do_light_priority,64> entries{};
     auto result=select_gpu_3do_light_budget(entries,0U,0.0f,0.0f);

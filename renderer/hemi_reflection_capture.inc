@@ -576,6 +576,7 @@
                 // Independent discovery and posing are shared by every
                 // face of the same probe (two disks or six cube faces).
                 // Individual face visibility is still checked when drawing.
+                bool const persistent_buffers=the_config->experimental_reflection_persistent_capture_buffers;
                 auto prepare_scene=[&](
                     std::vector<uint8_t> const *sector_mask)
                     ->planar_reflection_offscreen_gpu {
@@ -591,8 +592,10 @@
                         return engine_material_debug::read_bytes(at,dst,bytes);
                     };
                     planar_reflection_thing_scan scan{};
+                    reflection_capture_buffer_scope<planar_reflection_model_thing> scan_lease(
+                        scan.models,persistent_buffers?&probe_discovery_models:nullptr);
                     if(!collect_planar_reflection_things(
-                           read,world,scan,sector_mask))
+                           read,world,scan,sector_mask,nullptr,persistent_buffers))
                         return scene;
                     auto &things=scan.models;
                     things.erase(std::remove_if(things.begin(),things.end(),
@@ -629,7 +632,8 @@
                             return distance2(a)<distance2(b);
                         });
                     return acquire_planar_reflection_offscreen_gpu(
-                        things,things.size(),nullptr,nullptr);
+                        things,things.size(),nullptr,nullptr,
+                        persistent_buffers?&probe_acquisition_nodes:nullptr);
                 };
                 auto const *capture_thing_mask=
                     all_directions_visibility.valid &&
@@ -647,6 +651,8 @@
                     diag.acquired_nodes+=capture_offscreen.stats.ready_nodes;
                     auto const &stats=capture_offscreen.stats;
                     diag.acquire_pose_ns+=stats.pose_ns;
+                    diag.acquire_initial_capacity+=stats.initial_node_capacity;
+                    diag.acquire_final_capacity+=stats.final_node_capacity;
                     diag.acquire_shared_pose_hits+=stats.shared_pose_hits;
                     diag.acquire_pose_accessor_calls+=stats.pose_accessor_calls;
                     diag.acquire_sector_ns+=stats.sector_ns;
@@ -668,6 +674,8 @@
                 // Native scans, poses, materials and GL remain on the render
                 // thread; only immutable face and model visibility is shared.
                 std::vector<gpu_3do_instance const *> capture_models;
+                reflection_capture_buffer_scope<gpu_3do_instance const *> model_lease(
+                    capture_models,persistent_buffers?&probe_model_pointers:nullptr);
                 capture_models.reserve(capture_offscreen.nodes.size()+
                                        frame_gpu_3do_instances.size());
                 for(auto const &inst:capture_offscreen.nodes)
@@ -680,6 +688,8 @@
                 // CPU workers read the immutable distance-limit array.
                 std::unordered_map<uint64_t,float> owner_distance_limits;
                 std::vector<float> capture_model_distance_limits;
+                reflection_capture_buffer_scope<float> limits_lease(
+                    capture_model_distance_limits,persistent_buffers?&probe_model_limits:nullptr);
                 capture_model_distance_limits.reserve(capture_models.size());
                 size_t shared_range_exempt_nodes=0U;
                 for(auto const *inst:capture_models) {

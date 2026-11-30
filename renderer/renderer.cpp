@@ -829,6 +829,11 @@ namespace jkgm {
         // singleton, so threads join BEFORE renderer/context teardown.
         std::unique_ptr<cpu_render_workers> cpu_visibility_workers;
         // CPU-only output storage; no engine or GL references retained.
+        // Capacity only: scoped leases clear every element before returning.
+        std::vector<gpu_3do_instance> probe_acquisition_nodes,planar_acquisition_nodes;
+        std::vector<planar_reflection_model_thing> probe_discovery_models,planar_discovery_models;
+        std::vector<gpu_3do_instance const *> probe_model_pointers,planar_model_pointers;
+        std::vector<float> probe_model_limits;
         std::vector<reflection_capture_parallel_visibility> probe_visibility_scratch;
         std::vector<reflection_capture_cull> probe_world_visibility_scratch;
         std::vector<reflection_capture_parallel_visibility> planar_visibility_scratch;
@@ -1455,6 +1460,7 @@ namespace jkgm {
             uint64_t acquire_pose_ns=0,acquire_sector_ns=0,acquire_mesh_ns=0,acquire_native_ns=0;
             uint64_t acquire_mesh_hits=0,acquire_mesh_entries=0,acquire_sector_hits=0;
             uint64_t acquire_shared_pose_hits=0,acquire_pose_accessor_calls=0;
+            uint64_t acquire_initial_capacity=0,acquire_final_capacity=0;
             uint64_t model_batches=0,model_ranges=0;
             uint64_t world_batches=0,world_ranges=0;
             uint64_t model_single_batches=0,model_small_batches=0;
@@ -1936,6 +1942,9 @@ namespace jkgm {
                          " direct_instances=",the_config->experimental_reflection_acquisition_direct_instances?1:0,
                          " shared_pose_hits=",s.attempts?s.acquire_shared_pose_hits/s.attempts:0U,
                          " pose_accessor_calls=",s.attempts?s.acquire_pose_accessor_calls/s.attempts:0U,
+                         " persistent_buffers=",the_config->experimental_reflection_persistent_capture_buffers?1:0,
+                         " initial_node_capacity=",s.attempts?s.acquire_initial_capacity/s.attempts:0U,
+                         " final_node_capacity=",s.attempts?s.acquire_final_capacity/s.attempts:0U,
                          " scan_filter_sort_us=",acquisition_us(
                              s.cpu_ns[1]>s.acquire_native_ns?s.cpu_ns[1]-s.acquire_native_ns:0U),
                          " pose_us=",acquisition_us(s.acquire_pose_ns),
@@ -15463,6 +15472,7 @@ namespace jkgm {
             size_t hidden_by_flags=0,hidden_by_geo=0;
             // Acquisition does NOT mutate rdCamera; its refresh callback
             // updates only each Thing's native cached animation matrices.
+            bool const persistent_buffers=the_config->experimental_reflection_persistent_capture_buffers;
             planar_reflection_offscreen_gpu offscreen{};
             if(engine_material_debug::matches_tested_executable()) {
                 uint32_t world=0;
@@ -15472,13 +15482,15 @@ namespace jkgm {
                         return engine_material_debug::read_bytes(at,dst,bytes);
                     };
                     planar_reflection_thing_scan scan{};
+                    reflection_capture_buffer_scope<planar_reflection_model_thing> scan_lease(
+                        scan.models,persistent_buffers?&planar_discovery_models:nullptr);
                     auto const *sector_mask=
                         planar_thing_visibility_world==world &&
                         planar_thing_visibility_frame==gpu_3do_present_serial &&
                         !planar_thing_sector_visibility.empty()
                         ?&planar_thing_sector_visibility:nullptr;
                     if(collect_planar_reflection_things(
-                           read,world,scan,sector_mask)) {
+                           read,world,scan,sector_mask,nullptr,persistent_buffers)) {
                         hidden_by_flags=scan.excluded_flags;
                         hidden_by_geo=scan.excluded_geo_mode;
                         auto &things=scan.models;
@@ -15544,7 +15556,8 @@ namespace jkgm {
                             things,things.size(),
                             radius_cull_available
                                 ?&reflected_frustum:nullptr,
-                            radius_cull_available?&view:nullptr);
+                            radius_cull_available?&view:nullptr,
+                            persistent_buffers?&planar_acquisition_nodes:nullptr);
                     }
                 }
             }
@@ -15567,6 +15580,8 @@ namespace jkgm {
             // Portal discovery, posed geometry, material state, GL and alpha
             // ordering remain on the main thread.
             std::vector<gpu_3do_instance const *> planar_models;
+            reflection_capture_buffer_scope<gpu_3do_instance const *> planar_model_lease(
+                planar_models,persistent_buffers?&planar_model_pointers:nullptr);
             planar_models.reserve(offscreen.nodes.size()+
                                   frame_gpu_3do_instances.size());
             for(auto const &inst:offscreen.nodes)
