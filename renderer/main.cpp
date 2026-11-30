@@ -5836,8 +5836,9 @@ namespace {
                 };
                 uint32_t const receiver_thing=static_cast<uint32_t>(
                     fragment.receiver.thing_key>>32U);
-                inst.sector_tint_valid=jkgm::read_jk_thing_sector_tint(
-                    read,receiver_thing,inst.sector_tint);
+                if(the_config->enable_sector_crossing_lighting)
+                    inst.sector_tint_valid=jkgm::read_jk_thing_sector_tint(
+                        read,receiver_thing,inst.sector_tint);
                 decal.last_visible_frame=gpu_frame_serial;
                 // Keep frame-by-frame diagnostics independent per fragment.
                 // Geometry is shared but this metadata belongs to the decal.
@@ -6896,7 +6897,8 @@ namespace {
         inst.effective_light_mode=0.0f;
         // World decals are authored Things, too. Their sector supplies
         // the local tint; Camera-type HUD objects never reach this path.
-        if(jkgm::decal_native_address_ok(owner))
+        if(the_config->enable_sector_crossing_lighting &&
+           jkgm::decal_native_address_ok(owner))
             inst.sector_tint_valid=jkgm::read_jk_thing_sector_tint(
                 read,owner,inst.sector_tint);
         pending_gpu_instances.emplace_back(std::move(inst));
@@ -7130,8 +7132,9 @@ namespace {
             instance.camera_hud_world_depth=jkgm::camera_hud_uses_world_depth(
                 instance.camera_hud,thingflags);
             if(!instance.camera_hud) {
-                instance.sector_tint_valid=jkgm::read_jk_thing_sector_tint(
-                    read,owner,instance.sector_tint);
+                if(the_config->enable_sector_crossing_lighting)
+                    instance.sector_tint_valid=jkgm::read_jk_thing_sector_tint(
+                        read,owner,instance.sector_tint);
                 // Occlusion eligibility is per SithThing, not per shared
                 // .SPR resource or cel. Use the fully constructed WORLD
                 // billboard pose; native Thing.position omits offsets and
