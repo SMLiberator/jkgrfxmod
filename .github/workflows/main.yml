@@ -435,45 +435,6 @@ jobs:
         if-no-files-found: error
         retention-days: 7
 
-  # Temporary A/B control for the instance-stride experiment. The regular
-  # standalone artifact contains the compact build. This job uses the same
-  # source, compiler, configuration and shaders, changing only the layout.
-  inline-light-control:
-    if: github.ref == 'refs/heads/development'
-    runs-on: windows-2022
-    steps:
-    - name: Checkout
-      uses: actions/checkout@v4
-    - name: Enable Developer Command Prompt
-      uses: ilammy/msvc-dev-cmd@v1
-    - name: Build inline-light control
-      id: inline_build
-      run: MSBuild.exe -t:Build -p:Configuration=Release -p:Platform=x86 -p:PlatformToolset=v143 -p:JkgmInline3doLights=1 jkgfxmod.sln
-    - name: Package inline-light control DLL
-      id: inline_package
-      if: ${{ !cancelled() && steps.inline_build.outcome == 'success' }}
-      shell: pwsh
-      run: |
-        $renderer = Get-ChildItem -Path . -Recurse -File -Filter 'renderer.dll' |
-          Where-Object { $_.FullName -match '[\\/](Release|release)[\\/]' } |
-          Select-Object -First 1
-        if (-not $renderer) { throw "Could not find the built renderer.dll" }
-        New-Item -ItemType Directory -Path inline-control -Force | Out-Null
-        Copy-Item $renderer.FullName 'inline-control/renderer.dll' -Force
-    - name: Upload inline-light control DLL
-      if: ${{ !cancelled() && steps.inline_package.outcome == 'success' }}
-      uses: actions/upload-artifact@v4
-      with:
-        name: jkgrfxmod-inline-light-control
-        path: inline-control/renderer.dll
-        if-no-files-found: error
-        retention-days: 7
-    - name: Inline light snapshot behavior
-      shell: cmd
-      run: |
-        cl.exe /nologo /EHsc /std:c++17 /DJKGM_INLINE_3DO_LIGHTS=1 /I. tests\gpu_3do_light_budget.cpp /Fe:gpu_3do_light_budget_inline_test.exe || exit /b 1
-        gpu_3do_light_budget_inline_test.exe || exit /b 1
-
   prune-old-runs:
     name: Prune obsolete CI runs on master
     # Retain recent results and preserve a bounded history of failures.

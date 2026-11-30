@@ -4,14 +4,11 @@
 using namespace jkgm;
 int main() {
     // A zero-light capture record must have no separately allocated
-    // payload in the compact build. Exercise the exact same writes and
-    // reads in the inline control build.
+    // payload in the compact build.
     {
         gpu_3do_instance inst{};
         assert(inst.num_lights==0U);
-#if !JKGM_INLINE_3DO_LIGHTS
         assert(inst.lights.empty() && inst.lights.capacity()==0U);
-#endif
         inst.resize_lights(3);
         assert(inst.num_lights==3U);
         for(unsigned i=0;i<inst.num_lights;++i) {
@@ -37,9 +34,33 @@ int main() {
         assert(queued[0].lights[2].native_id==12U);
         queued[0].resize_lights(0);
         assert(queued[0].num_lights==0U);
-#if !JKGM_INLINE_3DO_LIGHTS
         assert(queued[0].lights.empty());
-#endif
+    }
+    // Metadata is absent on ordinary meshes; copied snapshots share only
+    // immutable data, and replacing one snapshot cannot change another.
+    {
+        gpu_3do_instance a{};
+        assert(!a.sprite_proxy && !a.decal_receiver);
+        assert(a.receiver_state().decal_receiver_geoset==0xffffffffU);
+        assert(a.receiver_state().decal_receiver_occurrence==0U);
+        assert(a.sprite_proxy_state().sprite_occlusion_resource==0U);
+        gpu_3do_decal_receiver_state receiver{};
+        receiver.decal_receiver_thing=23;
+        receiver.decal_receiver_geoset=2;
+        receiver.decal_receiver_occurrence=3;
+        a.decal_receiver=std::make_shared<gpu_3do_decal_receiver_state const>(receiver);
+        gpu_3do_sprite_proxy_state proxy{};
+        proxy.sprite_occlusion_resource=42;
+        proxy.sprite_occlusion_quad_id=17;
+        a.sprite_proxy=std::make_shared<gpu_3do_sprite_proxy_state const>(proxy);
+        auto copy=a;
+        a.decal_receiver.reset();
+        a.sprite_proxy.reset();
+        assert(copy.receiver_state().decal_receiver_thing==23U);
+        assert(copy.receiver_state().decal_receiver_geoset==2U);
+        assert(copy.receiver_state().decal_receiver_occurrence==3U);
+        assert(copy.sprite_proxy_state().sprite_occlusion_resource==42U);
+        assert(copy.sprite_proxy_state().sprite_occlusion_quad_id==17U);
     }
     std::array<gpu_3do_light_priority,64> entries{};
     auto result=select_gpu_3do_light_budget(entries,0U,0.0f,0.0f);

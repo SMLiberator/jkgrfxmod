@@ -31,12 +31,7 @@ namespace jkgm {
     static_assert(sizeof(gpu_3do_vertex)==80,"Unexpected GPU vertex stride");
 
     constexpr unsigned gpu_3do_max_lights=16;
-    // A/B builds differ in the actual instance stride, not merely the
-    // amount of data written to an otherwise unchanged inline array.
-#ifndef JKGM_INLINE_3DO_LIGHTS
-#define JKGM_INLINE_3DO_LIGHTS 0
-#endif
-    inline constexpr bool gpu_3do_inline_light_storage=JKGM_INLINE_3DO_LIGHTS!=0;
+    inline constexpr bool gpu_3do_inline_light_storage=false;
     // Samplers in the 3DO fragment program must not alias different
     // texture types. MATs/decals occupy 0..11, spotlight cookies 12..15,
     // and translucent sun shadow maps 16..18. The sector plane buffer is
@@ -411,6 +406,21 @@ namespace jkgm {
         }
         return false;
     }
+    // Optional immutable metadata. Reflection and ordinary static meshes
+    // do not own a sprite proxy or moving-decal receiver identity.
+    struct gpu_3do_sprite_proxy_state {
+        uintptr_t sprite_occlusion_resource=0;
+        uint64_t sprite_occlusion_quad_id=0;
+        std::shared_ptr<gpu_3do_geometry const> sprite_occlusion_quad;
+    };
+    struct gpu_3do_decal_receiver_state {
+        uint64_t decal_receiver_thing=0;
+        uintptr_t decal_receiver_model=0;
+        uintptr_t decal_receiver_mesh=0;
+        uint32_t decal_receiver_geoset=0xffffffffU;
+        uint64_t decal_receiver_revision=0;
+        uint32_t decal_receiver_occurrence=0;
+    };
     struct gpu_3do_instance {
         uint64_t id=0;
         std::shared_ptr<gpu_3do_geometry const> geometry;
@@ -430,20 +440,16 @@ namespace jkgm {
         float sprite_opacity=1.0f; // SetSpriteInfo opacity
         float thing_opacity=1.0f; // GetThingOpacity; per-Thing, not mesh state
         bool thing_dither=false; // opaque-pass screen-door fade
-        uintptr_t sprite_occlusion_resource=0; // native rdSprite pointer; 0 when not a Thing-owned SPR
-        // The existing occlusion shader consumes vertex attributes. Share a
-        // single native-layout proxy for procedural quads only when enabled.
-        uint64_t sprite_occlusion_quad_id=0;
-        std::shared_ptr<gpu_3do_geometry const> sprite_occlusion_quad;
-        // Stable identity of the model mesh this instance came from.
-        // Used by moving decals; zero when not captured or not an eligible
-        // moving receiver. Never infer ownership from shared mesh pointers.
-        uint64_t decal_receiver_thing=0;
-        uintptr_t decal_receiver_model=0;
-        uintptr_t decal_receiver_mesh=0;
-        uint32_t decal_receiver_geoset=0xffffffffU; // exact GeoSet chosen by JK for this draw
-        uint64_t decal_receiver_revision=0;
-        uint32_t decal_receiver_occurrence=0;
+        std::shared_ptr<gpu_3do_sprite_proxy_state const> sprite_proxy;
+        std::shared_ptr<gpu_3do_decal_receiver_state const> decal_receiver;
+        gpu_3do_sprite_proxy_state const &sprite_proxy_state() const {
+            static gpu_3do_sprite_proxy_state const empty{};
+            return sprite_proxy?*sprite_proxy:empty;
+        }
+        gpu_3do_decal_receiver_state const &receiver_state() const {
+            static gpu_3do_decal_receiver_state const empty{};
+            return decal_receiver?*decal_receiver:empty;
+        }
         bool shadow_only=false; // native 3DO remains JK-rendered; cache is for depth only
         uint32_t effective_geometry_mode=4; // min(Thing/mesh), face mode per group
         bool camera_hud=false; // SithThing type=camera: composite unlit after post
@@ -477,21 +483,15 @@ namespace jkgm {
         bool owning_thing_lod_radius_valid=false;
         std::shared_ptr<gpu_3do_crossing_state const> crossing_lighting;
         unsigned num_lights=0;
-#if JKGM_INLINE_3DO_LIGHTS
-        std::array<gpu_3do_light,gpu_3do_max_lights> lights{};
-#else
         // Most cached meshes (including all independently acquired
         // reflection nodes) have zero selected native point lights.
         // Allocate only for the selected records. Ordinary vector value
         // semantics preserve snapshot independence on instance copies,
         // and moves transfer ownership through deferred render queues.
         std::vector<gpu_3do_light> lights;
-#endif
         void resize_lights(unsigned count) {
             count=std::min(count,gpu_3do_max_lights);
-#if !JKGM_INLINE_3DO_LIGHTS
             lights.resize(count);
-#endif
             num_lights=count;
         }
     };

@@ -1739,9 +1739,9 @@ namespace {
         if(!queued) {
             for(size_t i=pending_gpu_instances.size();i>first;--i) {
                 auto const &inst=pending_gpu_instances[i-1];
-                if(!inst.decal_receiver_occurrence)continue;
+                if(!inst.receiver_state().decal_receiver_occurrence)continue;
                 auto it=moving_mesh_occurrences.find(
-                    {inst.decal_receiver_thing,inst.decal_receiver_mesh});
+                    {inst.receiver_state().decal_receiver_thing,inst.receiver_state().decal_receiver_mesh});
                 if(it!=moving_mesh_occurrences.end() && --it->second==0)
                     moving_mesh_occurrences.erase(it);
             }
@@ -2630,7 +2630,9 @@ namespace {
                  " instance_bytes=",sizeof(jkgm::gpu_3do_instance),
                  " light_record_bytes=",sizeof(jkgm::gpu_3do_light),
                  " light_storage_bytes=",sizeof(decltype(jkgm::gpu_3do_instance::lights)),
-                 " max_lights=",jkgm::gpu_3do_max_lights);
+                 " max_lights=",jkgm::gpu_3do_max_lights,
+                 " sprite_proxy_bytes=",sizeof(jkgm::gpu_3do_sprite_proxy_state),
+                 " decal_receiver_bytes=",sizeof(jkgm::gpu_3do_decal_receiver_state));
         return true;
     }
     void detach_native_3do_hooks()
@@ -2781,13 +2783,15 @@ bool submit_gpu_3do_instance(void const *mesh,native_mesh const &m,
     // native fallback/invalid lighting must not consume node occurrences.
     if(!shadow_only && active_native_decal_receiver &&
        active_native_shadow_owner && active_native_decal_model) {
-        inst.decal_receiver_thing=active_native_shadow_owner;
-        inst.decal_receiver_model=active_native_decal_model;
-        inst.decal_receiver_mesh=reinterpret_cast<uintptr_t>(mesh);
-        inst.decal_receiver_geoset=native_draw_decal_geoset();
-        inst.decal_receiver_revision=source_signature;
-        inst.decal_receiver_occurrence=++moving_mesh_occurrences[
+        gpu_3do_decal_receiver_state receiver{};
+        receiver.decal_receiver_thing=active_native_shadow_owner;
+        receiver.decal_receiver_model=active_native_decal_model;
+        receiver.decal_receiver_mesh=reinterpret_cast<uintptr_t>(mesh);
+        receiver.decal_receiver_geoset=native_draw_decal_geoset();
+        receiver.decal_receiver_revision=source_signature;
+        receiver.decal_receiver_occurrence=++moving_mesh_occurrences[
             {active_native_shadow_owner,reinterpret_cast<uintptr_t>(mesh)}];
+        inst.decal_receiver=std::make_shared<gpu_3do_decal_receiver_state const>(receiver);
     }
     if(!shadow_only && !inst.camera_hud &&
        the_config->profile_renderer &&
@@ -5864,11 +5868,11 @@ namespace {
                 // rdModel3_DrawMesh; use the default only as a fallback.
                 for(auto const &inst:pending_gpu_instances) {
                     if(inst.is_projected_decal ||
-                       inst.decal_receiver_thing!=root.receiver.thing_key ||
-                       inst.decal_receiver_model!=root.receiver.model ||
-                       inst.decal_receiver_geoset==0xffffffffU)
+                       inst.receiver_state().decal_receiver_thing!=root.receiver.thing_key ||
+                       inst.receiver_state().decal_receiver_model!=root.receiver.model ||
+                       inst.receiver_state().decal_receiver_geoset==0xffffffffU)
                         continue;
-                    active_lod=inst.decal_receiver_geoset;
+                    active_lod=inst.receiver_state().decal_receiver_geoset;
                     break;
                 }
                 if(active_lod==0xffffffffU)
@@ -5925,19 +5929,19 @@ namespace {
                     pending_gpu_instances.begin(),pending_gpu_instances.end(),
                     [&](jkgm::gpu_3do_instance const &instance) {
                         return !instance.is_projected_decal &&
-                            instance.decal_receiver_thing==
+                            instance.receiver_state().decal_receiver_thing==
                                 fragment.receiver.thing_key &&
-                            instance.decal_receiver_model==
+                            instance.receiver_state().decal_receiver_model==
                                 fragment.receiver.model &&
-                            instance.decal_receiver_mesh==
+                            instance.receiver_state().decal_receiver_mesh==
                                 fragment.receiver.mesh &&
                             (fragment.native_fallback ||
-                             instance.decal_receiver_revision==
+                             instance.receiver_state().decal_receiver_revision==
                                  fragment.receiver.mesh_revision) &&
                             (node_variant
                                 ?jkgm::decal_geoset_same_pose(
                                      instance.transform,lod_node_pose)
-                                :instance.decal_receiver_occurrence==
+                                :instance.receiver_state().decal_receiver_occurrence==
                                      fragment.occurrence);
                     });
                 if(receiver!=pending_gpu_instances.end()) {
@@ -6392,8 +6396,8 @@ namespace {
         };
         for(size_t i=0;i<pending_gpu_instances.size();++i) {
             auto const &inst=pending_gpu_instances[i];
-            if(!inst.decal_receiver_thing || !inst.decal_receiver_model ||
-               !inst.decal_receiver_mesh ||
+            if(!inst.receiver_state().decal_receiver_thing || !inst.receiver_state().decal_receiver_model ||
+               !inst.receiver_state().decal_receiver_mesh ||
                !jkgm::sprite_decal_moving_receiver_near(
                     inst,impact,discovery_radius))
                 continue;
@@ -6431,10 +6435,10 @@ namespace {
         // Multiple independently moving nodes may intersect one projector.
         uint64_t const receiver_thing=best_native!=invalid
             ?native_moving_decal_receivers[best_native].thing
-            :pending_gpu_instances[best_gpu].decal_receiver_thing;
+            :pending_gpu_instances[best_gpu].receiver_state().decal_receiver_thing;
         uintptr_t const receiver_model=best_native!=invalid
             ?native_moving_decal_receivers[best_native].model
-            :pending_gpu_instances[best_gpu].decal_receiver_model;
+            :pending_gpu_instances[best_gpu].receiver_state().decal_receiver_model;
         jkgm::sprite_axes aligned{};
         if(!jkgm::sprite_decal_attachment_axes(
                 source_axes,best_normal,aligned))return false;
@@ -6462,7 +6466,7 @@ namespace {
         };
         uint32_t const captured_geo=best_native!=invalid
             ?native_moving_decal_receivers[best_native].geoset
-            :pending_gpu_instances[best_gpu].decal_receiver_geoset;
+            :pending_gpu_instances[best_gpu].receiver_state().decal_receiver_geoset;
         uint32_t const hit_geoset=captured_geo!=0xffffffffU
             ?captured_geo
             :jkgm::read_sprite_decal_active_geoset(
@@ -6493,17 +6497,17 @@ namespace {
         for(auto const &inst:pending_gpu_instances) {
             if(pieces.size()>=max_decal_mesh_fragments)break;
             if(inst.is_projected_decal ||
-               inst.decal_receiver_thing!=receiver_thing ||
-               inst.decal_receiver_model!=receiver_model ||
+               inst.receiver_state().decal_receiver_thing!=receiver_thing ||
+               inst.receiver_state().decal_receiver_model!=receiver_model ||
                !jkgm::sprite_decal_moving_receiver_near(
                    inst,best_position,extent))continue;
             auto receivers=jkgm::sprite_decal_moving_receiver_world(inst);
             if(!receivers.valid_world || receivers.receivers.empty())continue;
-            pieces.push_back({{inst.decal_receiver_thing,
-                               inst.decal_receiver_model,
-                               inst.decal_receiver_mesh,
-                               inst.decal_receiver_revision},
-                              inst.decal_receiver_occurrence,false,
+            pieces.push_back({{inst.receiver_state().decal_receiver_thing,
+                               inst.receiver_state().decal_receiver_model,
+                               inst.receiver_state().decal_receiver_mesh,
+                               inst.receiver_state().decal_receiver_revision},
+                              inst.receiver_state().decal_receiver_occurrence,false,
                               inst.transform});
             piece_worlds.emplace_back(std::move(receivers));
         }
@@ -6603,7 +6607,7 @@ namespace {
             };
             uintptr_t const source_mesh=best_native!=invalid
                 ?native_moving_decal_receivers[best_native].mesh
-                :pending_gpu_instances[best_gpu].decal_receiver_mesh;
+                :pending_gpu_instances[best_gpu].receiver_state().decal_receiver_mesh;
             auto const &source_pose=best_native!=invalid
                 ?native_moving_decal_receivers[best_native].transform
                 :pending_gpu_instances[best_gpu].transform;
@@ -7302,7 +7306,8 @@ namespace {
                    read(uintptr_t(owner)+0x74U,&signature,4U) &&
                    signature!=0U) {
                     instance.shadow_owner=(uint64_t(owner)<<32)|signature;
-                    instance.sprite_occlusion_resource=sprite;
+                    jkgm::gpu_3do_sprite_proxy_state proxy{};
+                    proxy.sprite_occlusion_resource=sprite;
                     if(instance.geometry->procedural_sprite &&
                        the_config->experimental_3do_occlusion_culling) {
                         if(!gpu_sprite_occlusion_quad) {
@@ -7314,9 +7319,11 @@ namespace {
                             if(gpu_sprite_occlusion_quad)
                                 gpu_sprite_occlusion_quad_id=next_gpu_id++;
                         }
-                        instance.sprite_occlusion_quad=gpu_sprite_occlusion_quad;
-                        instance.sprite_occlusion_quad_id=gpu_sprite_occlusion_quad_id;
+                        proxy.sprite_occlusion_quad=gpu_sprite_occlusion_quad;
+                        proxy.sprite_occlusion_quad_id=gpu_sprite_occlusion_quad_id;
                     }
+                    instance.sprite_proxy=std::make_shared<jkgm::gpu_3do_sprite_proxy_state const>(
+                        std::move(proxy));
                 }
             }
         }

@@ -6023,7 +6023,7 @@ namespace jkgm {
                 bool const sprite_occlusion_eligible=
                     inst.is_sprite_quad && !inst.is_sprite_flare &&
                     inst.sprite_depth_bias==0.0f &&
-                    inst.sprite_occlusion_resource &&
+                    inst.sprite_proxy_state().sprite_occlusion_resource &&
                     !inst.world_lighting_exempt;
                 bool const occlusion_eligible=ordinary_pass &&
                     !decals_only && the_config->experimental_3do_occlusion_culling &&
@@ -6056,7 +6056,7 @@ namespace jkgm {
                                 inst.shadow_owner,
                                 gpu_sprite_occlusion_bound(inst.transform),
                                 cam,gpu_3do_present_serial,
-                                uint32_t(inst.sprite_occlusion_resource),
+                                uint32_t(inst.sprite_proxy_state().sprite_occlusion_resource),
                                 &inst.transform)
                             :thing_occlusion_queries->hidden(
                                 inst.shadow_owner,inst.owning_thing_world_position,
@@ -8409,7 +8409,7 @@ namespace jkgm {
                     // bias invalidates ordinary geometry-proxy assumptions.
                     if(inst.is_sprite_flare ||
                        inst.sprite_depth_bias!=0.0f ||
-                       !inst.sprite_occlusion_resource ||
+                       !inst.sprite_proxy_state().sprite_occlusion_resource ||
                        inst.world_lighting_exempt)continue;
                     // Geometry is a camera-facing quad, not a rdModel3:
                     // its actual world-space axes/offset/scale bound ALL
@@ -8419,13 +8419,13 @@ namespace jkgm {
                     auto &c=candidate_for(inst.shadow_owner);
                     c.owner=inst.shadow_owner;
                     c.sprite=true;
-                    c.sprite_resource=inst.sprite_occlusion_resource;
+                    c.sprite_resource=inst.sprite_proxy_state().sprite_occlusion_resource;
                     c.sprite_bound=bound;
                     c.sprite_pose=inst.transform;
-                    c.sprite_id=inst.sprite_occlusion_quad_id
-                        ?inst.sprite_occlusion_quad_id:inst.id;
-                    c.sprite_geometry=inst.sprite_occlusion_quad
-                        ?inst.sprite_occlusion_quad:inst.geometry;
+                    c.sprite_id=inst.sprite_proxy_state().sprite_occlusion_quad_id
+                        ?inst.sprite_proxy_state().sprite_occlusion_quad_id:inst.id;
+                    c.sprite_geometry=inst.sprite_proxy_state().sprite_occlusion_quad
+                        ?inst.sprite_proxy_state().sprite_occlusion_quad:inst.geometry;
                     c.position=bound.center;
                     c.triangles+=inst.geometry->cached_group_triangle_count();
                     continue;
