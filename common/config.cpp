@@ -704,6 +704,10 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("experimental_reflection_material_discovery_memo").get_to(
                 rv->experimental_reflection_material_discovery_memo);
         }
+        if(j.contains("experimental_reflection_acquisition_memo")) {
+            j.at("experimental_reflection_acquisition_memo").get_to(
+                rv->experimental_reflection_acquisition_memo);
+        }
         if(j.contains("experimental_render_worker_threads")) {
             auto const count=j.at("experimental_render_worker_threads").get<int>();
             rv->experimental_render_worker_threads=count<1?1:count>5?5:count;

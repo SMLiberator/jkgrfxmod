@@ -7,6 +7,7 @@
 #include "planar_reflection_things.hpp"
 #include "planar_reflection_culling.hpp"
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace jkgm {
@@ -19,6 +20,8 @@ namespace jkgm {
         size_t mesh_radius_culled=0;
         size_t untracked_source_changes=0;
         size_t material_unready=0,incomplete_things=0,ready_nodes=0;
+        size_t mesh_memo_hits=0,mesh_memo_entries=0,sector_memo_hits=0;
+        uint64_t pose_ns=0,sector_ns=0,mesh_ns=0,acquire_ns=0;
     };
     struct planar_reflection_offscreen_gpu {
         std::vector<gpu_3do_instance> nodes;

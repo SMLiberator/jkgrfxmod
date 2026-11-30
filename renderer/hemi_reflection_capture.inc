@@ -645,6 +645,14 @@
                     diag.cpu_ns[1]+=elapsed_profile_ns(
                         acquisition_started,profile_clock::now());
                     diag.acquired_nodes+=capture_offscreen.stats.ready_nodes;
+                    auto const &stats=capture_offscreen.stats;
+                    diag.acquire_pose_ns+=stats.pose_ns;
+                    diag.acquire_sector_ns+=stats.sector_ns;
+                    diag.acquire_mesh_ns+=stats.mesh_ns;
+                    diag.acquire_native_ns+=stats.acquire_ns;
+                    diag.acquire_mesh_hits+=stats.mesh_memo_hits;
+                    diag.acquire_mesh_entries+=stats.mesh_memo_entries;
+                    diag.acquire_sector_hits+=stats.sector_memo_hits;
                 }
                 std::unordered_set<uint64_t> acquired;
                 for(auto const &inst:capture_offscreen.nodes)

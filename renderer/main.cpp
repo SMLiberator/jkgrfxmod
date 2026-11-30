@@ -3221,6 +3221,30 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
     if(!the_config || !the_config->use_gpu_cache ||
        !engine_material_debug::matches_tested_executable() ||
        max_things==0U)return out;
+    bool const memo=the_config->experimental_reflection_acquisition_memo;
+    bool const profiling=the_config->profile_renderer;
+    using clock=std::chrono::steady_clock;
+    auto const started=profiling?clock::now():clock::time_point{};
+    // This memo never survives an acquisition. The native pose accessor
+    // updates joint matrices only; COG and simulation do not run here.
+    // Flush on tracked source/MAT/upload changes nevertheless.
+    struct validated_mesh {
+        uint64_t id=0;
+        std::shared_ptr<gpu_3do_geometry const> geometry;
+        float radius=0.0f;
+        uint32_t effective_geo=0;
+    };
+    // cur_geo is 3 or 4, and native pointers are 32-bit aligned.
+    std::unordered_map<uint64_t,validated_mesh> validated;
+    struct sector_sample {
+        float ambient=0.0f;
+        std::array<float,3> tint{};
+        bool tint_valid=false;
+    };
+    std::unordered_map<uint32_t,sector_sample> sectors;
+    uint64_t source_epoch=mesh_revision::source_current();
+    uint64_t material_epoch=mesh_revision::material_current();
+    auto upload_epoch=native_mat_upload_generation.load(std::memory_order_relaxed);
     auto const read=[](uintptr_t at,void *dst,size_t bytes)->bool {
         if(!thing_node_valid_address(at,bytes) ||
            !gpu_span_readable(reinterpret_cast<void const *>(at),bytes))
@@ -3256,7 +3280,9 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
                            sizeof(prefix))==0;
     }();
     std::vector<planar_reflection_native_node> native_nodes;
+    std::vector<gpu_3do_instance> reusable_nodes;
     for(size_t i=0;i<candidates.size() && i<max_things;++i) {
+        auto const pose_started=profiling?clock::now():clock::time_point{};
         auto const &thing=candidates[i];
         ++out.stats.considered;
         // Discovery and capture occur independently of the main-camera
@@ -3285,30 +3311,103 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
             ++out.stats.pose_failures;
             continue;
         }
+        if(profiling)out.stats.pose_ns+=elapsed_native_ns(pose_started);
+        auto const sector_started=profiling?clock::now():clock::time_point{};
         ++out.stats.posed_things;
         out.stats.native_mesh_nodes+=native_nodes.size();
         auto const thing_fade=sample_3do_opacity(
             reinterpret_cast<void const *>(thing.thing));
         // Ambient/extra/tint belong to the Thing's sector, not its mesh
         // nodes. Snapshot once for the complete hierarchy.
-        float sector_ambient=0.0f,sector_extra=0.0f;
-        float thing_ambient=0.0f;
-        if(read(uintptr_t(thing.sector)+0x04U,&sector_ambient,4U) &&
-           read(uintptr_t(thing.sector)+0x08U,&sector_extra,4U) &&
-           std::isfinite(sector_ambient) && std::isfinite(sector_extra))
-            thing_ambient=std::clamp(
+        if(memo) {
+            auto const source_now=mesh_revision::source_current();
+            auto const material_now=mesh_revision::material_current();
+            auto const upload_now=native_mat_upload_generation.load(std::memory_order_relaxed);
+            if(source_now!=source_epoch || material_now!=material_epoch ||
+               upload_now!=upload_epoch) {
+                validated.clear();
+                sectors.clear();
+                source_epoch=source_now;material_epoch=material_now;
+                upload_epoch=upload_now;
+            }
+        }
+        sector_sample sector{};
+        auto const found_sector=sectors.find(thing.sector);
+        if(memo && found_sector!=sectors.end()) {
+            sector=found_sector->second;
+            ++out.stats.sector_memo_hits;
+        } else {
+            float sector_ambient=0.0f,sector_extra=0.0f;
+            bool const ambient_valid=
+                read(uintptr_t(thing.sector)+0x04U,&sector_ambient,4U) &&
+                read(uintptr_t(thing.sector)+0x08U,&sector_extra,4U) &&
+                std::isfinite(sector_ambient) && std::isfinite(sector_extra);
+            if(ambient_valid)sector.ambient=std::clamp(
                 std::max(sector_ambient,sector_extra),0.0f,2.0f);
-        std::array<float,3> thing_sector_tint{};
-        bool const thing_sector_tint_valid=
-            read(uintptr_t(thing.sector)+0x10U,
-                 thing_sector_tint.data(),sizeof(thing_sector_tint)) &&
-            std::isfinite(thing_sector_tint[0]) &&
-            std::isfinite(thing_sector_tint[1]) &&
-            std::isfinite(thing_sector_tint[2]);
-        std::vector<gpu_3do_instance> complete_thing_nodes;
+            sector.tint_valid=
+                read(uintptr_t(thing.sector)+0x10U,
+                     sector.tint.data(),sizeof(sector.tint)) &&
+                std::isfinite(sector.tint[0]) &&
+                std::isfinite(sector.tint[1]) &&
+                std::isfinite(sector.tint[2]);
+            if(memo && ambient_valid && sector.tint_valid)
+                sectors.emplace(thing.sector,sector);
+        }
+        if(profiling)out.stats.sector_ns+=elapsed_native_ns(sector_started);
+        auto const mesh_started=profiling?clock::now():clock::time_point{};
+        std::vector<gpu_3do_instance> local_nodes;
+        auto &complete_thing_nodes=memo?reusable_nodes:local_nodes;
+        complete_thing_nodes.clear();
         complete_thing_nodes.reserve(native_nodes.size());
+        auto append_instance=[&](planar_reflection_native_node const &source,
+                                  validated_mesh const &prepared) {
+            gpu_3do_instance instance{};
+            instance.thing_opacity=thing_fade.opacity;
+            instance.thing_dither=thing_fade.dither;
+            instance.id=prepared.id;
+            instance.geometry=prepared.geometry;
+            instance.transform=source.world_transform;
+            instance.shadow_owner=source.owner;
+            instance.owning_thing_world_position=thing.position;
+            instance.owning_thing_world_position_valid=true;
+            instance.effective_geometry_mode=prepared.effective_geo;
+            instance.skybox_vertex_lighting=thing_uses_skybox_vertex_lights(
+                flags,false);
+            instance.world_lighting_exempt=instance.skybox_vertex_lighting;
+            instance.casts_sun_shadows=false;
+            instance.ambient=sector.ambient;
+            if(sector.tint_valid) {
+                instance.sector_tint=sector.tint;
+                instance.sector_tint_valid=true;
+            }
+            instance.num_lights=0;
+            complete_thing_nodes.emplace_back(std::move(instance));
+        };
         bool incomplete=false;
         for(auto const &source:native_nodes) {
+            uint64_t const memo_key=(uint64_t(source.mesh)<<1) |
+                                    uint64_t(cur_geo==4);
+            if(memo) {
+                auto const found=validated.find(memo_key);
+                if(found!=validated.end()) {
+                    auto const &prepared=found->second;
+                    if(reflected_frustum && reflected_view &&
+                       planar_reflection_mesh_outside_frustum(
+                           *reflected_frustum,*reflected_view,
+                           source.world_transform,prepared.radius)) {
+                        ++out.stats.mesh_radius_culled;
+                        continue;
+                    }
+                    ++out.stats.mesh_memo_hits;
+                    // Preserve logical mesh reuse counters. The first
+                    // validation already stamped the native cache entry.
+                    if(profiling)++gpu_native_stats.cache_hits;
+                    ++out.stats.source_hash_skips;
+                    ++out.stats.reused_gpu_meshes;
+                    append_instance(source,prepared);
+                    continue;
+                }
+            }
             if(!gpu_span_readable(reinterpret_cast<void const *>(source.mesh),
                                   rgb_extension?0x70U:sizeof(native_mesh))) {
                 ++out.stats.empty_or_invalid_meshes;
@@ -3463,30 +3562,17 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
                 incomplete=true;
                 continue;
             }
-            gpu_3do_instance instance{};
-            instance.thing_opacity=thing_fade.opacity;
-            instance.thing_dither=thing_fade.dither;
-            instance.id=it->second.id;
-            instance.geometry=it->second.geometry;
-            instance.transform=source.world_transform;
-            instance.shadow_owner=source.owner;
-            instance.owning_thing_world_position=thing.position;
-            instance.owning_thing_world_position_valid=true;
-            instance.effective_geometry_mode=static_cast<uint32_t>(
+            validated_mesh prepared{};
+            prepared.id=it->second.id;
+            prepared.geometry=it->second.geometry;
+            prepared.radius=mesh.radius;
+            prepared.effective_geo=static_cast<uint32_t>(
                 gpu_3do_effective_geo_mode(cur_geo,mesh.geometry_mode));
-            instance.skybox_vertex_lighting=thing_uses_skybox_vertex_lights(
-                flags,false);
-            instance.world_lighting_exempt=instance.skybox_vertex_lighting;
-            instance.casts_sun_shadows=false;
-            // Retain the same offscreen sector-floor approximation; use
-            // the single live sector snapshot for every hierarchy node.
-            instance.ambient=thing_ambient;
-            if(thing_sector_tint_valid) {
-                instance.sector_tint=thing_sector_tint;
-                instance.sector_tint_valid=true;
+            if(memo) {
+                validated.emplace(memo_key,prepared);
+                ++out.stats.mesh_memo_entries;
             }
-            instance.num_lights=0;
-            complete_thing_nodes.emplace_back(std::move(instance));
+            append_instance(source,prepared);
         }
         if(incomplete) {
             ++out.stats.incomplete_things;
@@ -3495,7 +3581,9 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
             for(auto &node:complete_thing_nodes)
                 out.nodes.emplace_back(std::move(node));
         }
+        if(profiling)out.stats.mesh_ns+=elapsed_native_ns(mesh_started);
     }
+    if(profiling)out.stats.acquire_ns=elapsed_native_ns(started);
     return out;
 }
 

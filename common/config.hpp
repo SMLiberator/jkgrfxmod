@@ -144,6 +144,7 @@ namespace jkgm {
         bool experimental_reflection_capture_prepared_batches = false; // prepare source-order indexed draw runs on capture workers
         bool experimental_reflection_capture_instancing = false; // Shared cubemap, identical prepared mesh sequences
         bool experimental_reflection_material_discovery_memo = false; // frame-local geometry material classification
+        bool experimental_reflection_acquisition_memo = false; // capture-local validated meshes, sector lighting and node scratch
         int experimental_render_worker_threads = 2; // background workers, 1..5; render thread participates
         bool experimental_gpu_3do_parallel_weighted_schedule = false; // balance estimated group work across main-camera and reflection visibility lanes
         bool experimental_gpu_3do_parallel_compact_visibility = false; // worker-built ordered visible ranges for sparse intersecting meshes

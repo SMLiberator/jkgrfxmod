@@ -1452,6 +1452,8 @@ namespace jkgm {
             uint64_t eligibility_culled_frames=0;
             uint64_t eligibility_3do_rejected=0,eligibility_world_rejected=0;
             uint64_t acquired_nodes=0,groups_checked=0,groups_selected=0;
+            uint64_t acquire_pose_ns=0,acquire_sector_ns=0,acquire_mesh_ns=0,acquire_native_ns=0;
+            uint64_t acquire_mesh_hits=0,acquire_mesh_entries=0,acquire_sector_hits=0;
             uint64_t model_batches=0,model_ranges=0;
             uint64_t world_batches=0,world_ranges=0;
             uint64_t model_single_batches=0,model_small_batches=0;
@@ -1923,6 +1925,23 @@ namespace jkgm {
                          " total_per_refresh=",per_capture(6),
                          " attempts=",s.attempts," completed=",s.completed,
                          " NOTE=CPU_wall_clock_including_possible_driver_stalls");
+                auto acquisition_us=[&](uint64_t ns) {
+                    return s.attempts?ns/1000U/s.attempts:0U;
+                };
+                auto const accounted=s.acquire_pose_ns+s.acquire_sector_ns+s.acquire_mesh_ns;
+                LOG_INFO("PERF shared_capture_acquisition memo=",
+                         the_config->experimental_reflection_acquisition_memo?1:0,
+                         " scan_filter_sort_us=",acquisition_us(
+                             s.cpu_ns[1]>s.acquire_native_ns?s.cpu_ns[1]-s.acquire_native_ns:0U),
+                         " pose_us=",acquisition_us(s.acquire_pose_ns),
+                         " sector_and_opacity_us=",acquisition_us(s.acquire_sector_ns),
+                         " mesh_and_instances_us=",acquisition_us(s.acquire_mesh_ns),
+                         " native_other_us=",acquisition_us(
+                             s.acquire_native_ns>accounted?s.acquire_native_ns-accounted:0U),
+                         " mesh_memo_hits=",s.attempts?s.acquire_mesh_hits/s.attempts:0U,
+                         " mesh_memo_entries=",s.attempts?s.acquire_mesh_entries/s.attempts:0U,
+                         " sector_memo_hits=",s.attempts?s.acquire_sector_hits/s.attempts:0U,
+                         " NOTE=per_refresh;pose_success_only;timed_CPU_wall");
                 LOG_INFO("PERF shared_capture_visibility enabled=",
                          the_config->experimental_reflection_capture_multithreading?1:0,
                          " active_workers=",cpu_visibility_workers &&
