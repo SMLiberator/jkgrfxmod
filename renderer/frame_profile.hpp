@@ -71,6 +71,7 @@ struct profile_sample {
     uint64_t sprite_gpu_quad_fallbacks=0,sprite_gpu_quad_mat_wait=0;
     std::array<uint64_t,8> sprite_gpu_quad_rejects{};
   uint64_t gpu_candidates=0,gpu_culled=0,gpu_queued=0,gpu_snapshots=0,gpu_ready_checks=0;
+  uint64_t gpu_lit_instances=0,gpu_selected_light_records=0;
   uint64_t gpu_source_checks=0,gpu_source_ns=0,gpu_source_invalidations=0;
   uint64_t gpu_cache_entries=0,gpu_cache_peak=0;
   uint64_t gpu_cache_hits=0,gpu_cache_misses=0;
@@ -234,6 +235,8 @@ struct profile_sample {
         sprite_gpu_quad_rejects[i]+=o.sprite_gpu_quad_rejects[i];
     gpu_candidates+=o.gpu_candidates; gpu_culled+=o.gpu_culled;
     gpu_queued+=o.gpu_queued; gpu_snapshots+=o.gpu_snapshots;
+    gpu_lit_instances+=o.gpu_lit_instances;
+    gpu_selected_light_records+=o.gpu_selected_light_records;
     gpu_source_checks+=o.gpu_source_checks;
     gpu_source_ns+=o.gpu_source_ns;
     gpu_source_invalidations+=o.gpu_source_invalidations;

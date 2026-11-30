@@ -2061,6 +2061,11 @@ namespace jkgm {
                          " instances_avg=",profile_window.gpu_queued/frames,
                          " snapshots_total=",profile_window.gpu_snapshots,
                          " ready_checks_avg=",profile_window.gpu_ready_checks/frames);
+                LOG_INFO("PERF gpu_3do light_storage inline=",gpu_3do_inline_light_storage?1:0,
+                         " instance_bytes=",sizeof(gpu_3do_instance),
+                         " lit_instances_avg=",profile_window.gpu_lit_instances/frames,
+                         " selected_light_records_avg=",profile_window.gpu_selected_light_records/frames,
+                         " NOTE=successful_native_mesh_submissions;counts_include_rolled_back_attempts");
                 LOG_INFO("PERF gpu_3do readiness_us_avg=",
                          (profile_window.gpu_ready_ns/1000)/frames,
                          " mat_cel_refs_avg=",
@@ -16575,6 +16580,8 @@ namespace jkgm {
                 profile_frame.gpu_candidates+=stats.attempted;
                 profile_frame.gpu_culled+=stats.culled;
                 profile_frame.gpu_queued+=stats.queued;
+                profile_frame.gpu_lit_instances+=stats.lit_instances;
+                profile_frame.gpu_selected_light_records+=stats.selected_light_records;
                 profile_frame.gpu_snapshots+=stats.snapshots;
                 profile_frame.gpu_source_checks+=stats.source_checks;
                 profile_frame.gpu_source_ns+=stats.source_ns;

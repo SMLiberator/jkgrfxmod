@@ -31,6 +31,12 @@ namespace jkgm {
     static_assert(sizeof(gpu_3do_vertex)==80,"Unexpected GPU vertex stride");
 
     constexpr unsigned gpu_3do_max_lights=16;
+    // A/B builds differ in the actual instance stride, not merely the
+    // amount of data written to an otherwise unchanged inline array.
+#ifndef JKGM_INLINE_3DO_LIGHTS
+#define JKGM_INLINE_3DO_LIGHTS 0
+#endif
+    inline constexpr bool gpu_3do_inline_light_storage=JKGM_INLINE_3DO_LIGHTS!=0;
     // Samplers in the 3DO fragment program must not alias different
     // texture types. MATs/decals occupy 0..11, spotlight cookies 12..15,
     // and translucent sun shadow maps 16..18. The sector plane buffer is
@@ -471,7 +477,23 @@ namespace jkgm {
         bool owning_thing_lod_radius_valid=false;
         std::shared_ptr<gpu_3do_crossing_state const> crossing_lighting;
         unsigned num_lights=0;
+#if JKGM_INLINE_3DO_LIGHTS
         std::array<gpu_3do_light,gpu_3do_max_lights> lights{};
+#else
+        // Most cached meshes (including all independently acquired
+        // reflection nodes) have zero selected native point lights.
+        // Allocate only for the selected records. Ordinary vector value
+        // semantics preserve snapshot independence on instance copies,
+        // and moves transfer ownership through deferred render queues.
+        std::vector<gpu_3do_light> lights;
+#endif
+        void resize_lights(unsigned count) {
+            count=std::min(count,gpu_3do_max_lights);
+#if !JKGM_INLINE_3DO_LIGHTS
+            lights.resize(count);
+#endif
+            num_lights=count;
+        }
     };
     struct gpu_3do_native_stats {
         uint64_t attempted=0,culled=0,queued=0,snapshots=0,ready_checks=0;
@@ -499,6 +521,7 @@ namespace jkgm {
         uint64_t material_native=0,lighting_native=0;
         uint64_t light_budget_clipped_meshes=0,light_budget_dropped=0;
         uint64_t light_records_skipped=0;
+        uint64_t lit_instances=0,selected_light_records=0;
         uint64_t nonrigid_lit_cached=0; // visible GPU mesh with transformed lights
         uint64_t ready_material_refs=0,ready_ns=0,ready_cache_hits=0;
     };

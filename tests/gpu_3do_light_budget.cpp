@@ -3,6 +3,44 @@
 #include <array>
 using namespace jkgm;
 int main() {
+    // A zero-light capture record must have no separately allocated
+    // payload in the compact build. Exercise the exact same writes and
+    // reads in the inline control build.
+    {
+        gpu_3do_instance inst{};
+        assert(inst.num_lights==0U);
+#if !JKGM_INLINE_3DO_LIGHTS
+        assert(inst.lights.empty() && inst.lights.capacity()==0U);
+#endif
+        inst.resize_lights(3);
+        assert(inst.num_lights==3U);
+        for(unsigned i=0;i<inst.num_lights;++i) {
+            inst.lights[i].local_position={{float(i),2.0f,3.0f}};
+            inst.lights[i].radius=4.0f;
+            inst.lights[i].intensity=float(i+5U);
+            inst.lights[i].native_id=i+10U;
+        }
+        auto copied=inst;
+        copied.lights[0].intensity=99.0f;
+        assert(inst.lights[0].intensity==5.0f);
+        std::vector<gpu_3do_instance> queued;
+        queued.push_back(std::move(inst));
+        queued.emplace_back(); // force possible vector relocation
+        assert(queued[0].num_lights==3U);
+        assert(queued[0].lights[2].native_id==12U);
+        assert(queued[0].lights[2].local_position[0]==2.0f);
+        assert(queued[0].lights[2].radius==4.0f);
+        assert(queued[0].lights[2].intensity==7.0f);
+        assert(queued[1].num_lights==0U);
+        queued[0].resize_lights(64);
+        assert(queued[0].num_lights==gpu_3do_max_lights);
+        assert(queued[0].lights[2].native_id==12U);
+        queued[0].resize_lights(0);
+        assert(queued[0].num_lights==0U);
+#if !JKGM_INLINE_3DO_LIGHTS
+        assert(queued[0].lights.empty());
+#endif
+    }
     std::array<gpu_3do_light_priority,64> entries{};
     auto result=select_gpu_3do_light_budget(entries,0U,0.0f,0.0f);
     assert(result.count==0U && result.clipped==0U);

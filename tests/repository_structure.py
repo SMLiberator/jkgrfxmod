@@ -47,9 +47,12 @@ assert not unknown, f"unknown sample configuration keys: {unknown}"
 
 # Avoid accidentally running the same standalone test twice in CI.
 ci = (root / ".github" / "workflows" / "main.yml").read_text(encoding="utf-8")
-build_job = ci.split("\n  prune-old-runs:", 1)[0]
-invoked = re.findall(r"tests[/\\]+([\w-]+\.(?:cpp|py))\b", build_job)
-repeated = sorted({name for name in invoked if invoked.count(name) > 1})
-assert not repeated, f"duplicate CI test invocations: {repeated}"
+# The same behavior test may intentionally run with different compile
+# definitions in separate A/B jobs. Detect accidental duplicates per job.
+job_parts = re.split(r"^  ([\w-]+):[ \t]*$", ci.split("\njobs:\n", 1)[1], flags=re.M)
+for job, body in zip(job_parts[1::2], job_parts[2::2]):
+    invoked = re.findall(r"tests[/\\]+([\w-]+\.(?:cpp|py))\b", body)
+    repeated = sorted({name for name in invoked if invoked.count(name) > 1})
+    assert not repeated, f"duplicate CI test invocations in {job}: {repeated}"
 
 print(f"Repository structure OK: {len(sources)} compiled units, {len(headers)} headers, {len(sample)} sample keys")

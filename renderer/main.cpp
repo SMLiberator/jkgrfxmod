@@ -876,7 +876,7 @@ namespace {
         }
         auto const choice=jkgm::select_gpu_3do_light_budget(
             priorities,eligible,mesh_reach,attenuation);
-        instance.num_lights=choice.count;
+        instance.resize_lights(choice.count);
         for(unsigned i=0;i<choice.count;++i)
             instance.lights[i]=candidates[choice.indices[i]];
         instance.nonrigid_light_transform=choice.count>0 && nonrigid;
@@ -2626,6 +2626,11 @@ namespace {
             return false;
         }
         LOG_INFO("Native 3DO mesh interception attached; profiling=", profiling);
+        LOG_INFO("GPU 3DO instance layout inline_lights=",jkgm::gpu_3do_inline_light_storage?1:0,
+                 " instance_bytes=",sizeof(jkgm::gpu_3do_instance),
+                 " light_record_bytes=",sizeof(jkgm::gpu_3do_light),
+                 " light_storage_bytes=",sizeof(decltype(jkgm::gpu_3do_instance::lights)),
+                 " max_lights=",jkgm::gpu_3do_max_lights);
         return true;
     }
     void detach_native_3do_hooks()
@@ -2788,6 +2793,10 @@ bool submit_gpu_3do_instance(void const *mesh,native_mesh const &m,
        the_config->profile_renderer &&
        inst.nonrigid_light_transform)
         ++gpu_native_stats.nonrigid_lit_cached;
+    if(the_config->profile_renderer) {
+        if(inst.num_lights)++gpu_native_stats.lit_instances;
+        gpu_native_stats.selected_light_records+=inst.num_lights;
+    }
     pending_gpu_instances.emplace_back(std::move(inst));
     if(the_config->profile_renderer) ++gpu_native_stats.queued;
     return !shadow_only;
