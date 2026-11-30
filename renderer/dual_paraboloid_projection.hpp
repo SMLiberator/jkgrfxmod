@@ -136,7 +136,7 @@ inline bool reflection_probe_bounds_outside_range(
             double magnitude=std::fabs(double(m[9U+axis]));
             for(unsigned k=0;k<3U;++k)
                 magnitude+=std::fabs(double(m[3U*k+axis]))*
-                    std::max(std::fabs(double(lo[k])),std::fabs(double(hi[k])));
+                    (std::max)(std::fabs(double(lo[k])),std::fabs(double(hi[k])));
             double const margin=1.e-5*(1.0+magnitude+double(radius));
             double const far_axis=std::fabs(double(p[axis]))+extent[axis]+margin;
             farthest2+=far_axis*far_axis;
