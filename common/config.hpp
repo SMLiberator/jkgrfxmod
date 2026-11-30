@@ -100,11 +100,6 @@ namespace jkgm {
         int envmap_capture_face_resolution = 128; // on-demand CaptureEnvMap: 128x128 faces -> 512x256 equirect
         unsigned int reflection_probe_max_owners = 4U; // max independently cached hemi/cube owners
         float reflection_probe_max_distance = 64.0f; // JK units; dedicated hemi/cube only, 0=unlimited
-        bool experimental_screen_space_reflections = false; // low-res cached-world and GPU 3DO SSR
-        float ssr_resolution_scale = 0.125f; // 0.125..1.0 of internal screen
-        int ssr_ray_steps = 32; // 4..96 depth search samples per half-res pixel
-        float ssr_ray_thickness = 0.6f; // world-space depth tolerance
-        float ssr_max_distance = 64.0f; // JK world units
         bool enable_gpu_instancing = true; // Compatible cached 3DO and SPR batches.
         static constexpr bool experimental_procedural_sprite_quads = true; // Consolidated; no runtime option.
         static constexpr bool experimental_gpu_3do_model_draw_memo = true; // Consolidated; no runtime option.

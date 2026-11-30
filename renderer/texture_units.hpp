@@ -73,7 +73,6 @@ constexpr binding world_cache[]={
     {"matcap_surface_map",25,sampler_kind::tex2d},
     {"clearcoat_surface_map",26,sampler_kind::tex2d},
     {"clearcoat_normal_map",27,sampler_kind::tex2d},
-    {"screen_reflection_map",9,sampler_kind::tex2d},
     {"translucent_sun_near_depth",16,sampler_kind::shadow},
     {"translucent_sun_far_depth",17,sampler_kind::shadow},
     {"translucent_sun_dynamic_depth",18,sampler_kind::shadow},

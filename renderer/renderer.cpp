@@ -21,7 +21,6 @@
 #include "hemi_reflection_camera.hpp"
 #include "reflection_capture_world_buckets.hpp"
 #include "reflection_capture_batch_order.hpp"
-#include "screen_space_reflections.hpp"
 #include "planar_reflection_culling.hpp"
 #include "planar_reflection_render_math.hpp"
 #include "offscreen_capture_target.hpp"
@@ -1092,17 +1091,6 @@ namespace jkgm {
             return out;
         }
         // Transparent world screen-mode ray tracing only, allocated lazily.
-        std::unique_ptr<offscreen_capture_target> ssr_receivers,ssr_image;
-        std::unique_ptr<ssr_world_receiver_shader> ssr_receiver_program;
-        std::unique_ptr<ssr_trace_shader> ssr_trace_program;
-        bool ssr_ready=false;
-        // Opaque cached-world and GPU 3DO SSR compositing, staged separately
-        // from the existing transparent-world SSR receiver capture.
-        std::unique_ptr<offscreen_capture_target> ssr_opaque_receivers,ssr_opaque_image;
-        std::unique_ptr<ssr_opaque_receiver_shader> ssr_opaque_world_program;
-        std::unique_ptr<ssr_opaque_receiver_shader> ssr_opaque_model_program;
-        std::unique_ptr<ssr_opaque_composite_shader> ssr_opaque_composite_program;
-        bool ssr_opaque_ready=false;
         std::unique_ptr<planar_reflection_capture_shader> planar_capture_program;
         // Depth-tested receiver pixels from last frame's main opaque 3DO pass.
         // Query answers are asynchronous; never stall the driver to read them.
@@ -1410,7 +1398,7 @@ namespace jkgm {
         bool scene_gpu_timing=false;
 
         // Two independent, delayed/nonblocking GPU timestamp rings.
-        // Opaque-detail stages: geometry, SSAO, composite+screen reflections.
+        // Opaque-detail stages: geometry, SSAO, composite.
         // Capture stages: CameraToMat, planar, shared/hemi/cube/EnvMap.
         // Captures run before scene_gpu stage 0, so their GPU time was
         // previously invisible in the opaque_gbuffer measurement.
@@ -1828,7 +1816,7 @@ namespace jkgm {
             LOG_INFO("PERF opaque_detail_gpu_us geometry=",
                      opaque_gpu_us(0U),
                      " ssao=",opaque_gpu_us(1U),
-                     " composite_and_screen_reflections=",opaque_gpu_us(2U),
+                     " composite=",opaque_gpu_us(2U),
                      " samples=",opaque_detail_gpu_samples,
                      " ring_busy_skips=",opaque_detail_gpu_skipped,
                      " supported=",opaque_detail_gpu_queries.is_supported(),
@@ -2473,15 +2461,6 @@ namespace jkgm {
                 global_env_converter.reset();
                 hemi_capture_program.reset();
                 paraboloid_capture_program.reset();
-                    ssr_receiver_program.reset();
-                ssr_trace_program.reset();
-                ssr_receivers.reset();
-                ssr_image.reset();
-                ssr_opaque_world_program.reset();
-                ssr_opaque_model_program.reset();
-                ssr_opaque_composite_program.reset();
-                ssr_opaque_receivers.reset();
-                ssr_opaque_image.reset();
                 planar_receiver_program.reset();
                 planar_receiver_queries.reset();
                 thing_occlusion_program.reset();
@@ -2546,8 +2525,6 @@ namespace jkgm {
                 global_env_attempt_sequence=0U;
                 global_env_attempt_count=0U;
                 get_global_env_capture_controls().clear();
-                ssr_ready=false;
-                ssr_opaque_ready=false;
                 if(planar_receiver_queries)planar_receiver_queries->invalidate();
                 if(thing_occlusion_queries)thing_occlusion_queries->invalidate();
                 get_native_occlusion_bridge().clear();
@@ -12788,8 +12765,6 @@ namespace jkgm {
                 ++opaque_geometry_gpu_samples;
             }
             if(geometry_completed.skipped)++opaque_geometry_gpu_skipped;
-            ssr_ready=false; // old frame's result is never sampled by G-buffer
-            ssr_opaque_ready=false;
             if(detail_timing)opaque_detail_gpu_queries.timestamp(0U,true);
             if(geometry_timing)opaque_geometry_gpu_queries.timestamp(0U,true);
             frame_screen->begin_opaque_pass();
@@ -12828,15 +12803,6 @@ namespace jkgm {
                 the_config->retain_hom_pixels && mode==renderer_mode::ingame);
             draw_game_opaque_composite(lighting_timing);
             frame_screen->end_compose_opaque_pass();
-            // Same-frame opaque color/depth is now safe to sample.
-            if(lighting_timing)lighting_gpu_queries.timestamp(5U,true);
-            render_world_screen_reflections();
-            if(lighting_timing) {
-                lighting_gpu_queries.timestamp(5U,false);
-                lighting_gpu_queries.timestamp(6U,true);
-            }
-            render_opaque_screen_reflections();
-            if(lighting_timing)lighting_gpu_queries.timestamp(6U,false);
             if(detail_timing) {
                 opaque_detail_gpu_queries.timestamp(2U,false);
                 opaque_detail_gpu_queries.end();
@@ -12918,7 +12884,6 @@ namespace jkgm {
                 (material.has_environment || material.has_environment2 ||
                  (effective_capture_reflection_mode(material.reflection_mode)==4 &&
                   planar_capture_ready) ||
-                 (material.reflection_mode==1 && ssr_ready) ||
                  (effective_capture_reflection_mode(material.reflection_mode)==7 &&
                   shared_reflection_ready_this_frame()) ||
                  direct_sun || direct_points);
@@ -13747,7 +13712,6 @@ namespace jkgm {
             cache.bind_surface_descriptors();
             bind_world_planar_reflection(shader);
             bind_world_shared_reflection(shader);
-            shader.set_screen_reflection(false,9);
             shader.set_light_brightness_limit(
                 authored_light_limit(the_config->enable_baked_overbright));
             shader.set_normal_mapped_diffuse(
@@ -14108,8 +14072,6 @@ namespace jkgm {
         // premultiplied scene transparency target as GPU 3DOs.
         // This uses the *opaque pass's* vertex lighting and UV upload:
         // never sample mutable JK native pointers after stage_world_cache().
-#include "screen_space_reflections_renderer.inc"
-#include "screen_space_reflections_opaque.inc"
         void draw_world_cache_transparency()
         {
             if(!the_config->use_gpu_cache ||
@@ -14197,13 +14159,6 @@ namespace jkgm {
             cache.bind_surface_descriptors();
             bind_world_planar_reflection(shader);
             bind_world_shared_reflection(shader);
-            shader.set_screen_reflection(ssr_ready,9);
-            if(ssr_ready && ssr_image && ssr_image->ready()) {
-                gl::set_active_texture_unit(9);
-                gl::bind_texture(gl::texture_bind_target::texture_2d,
-                    gl::texture_view(ssr_image->color_texture()));
-                gl::set_active_texture_unit(0);
-            }
             shader.set_light_brightness_limit(
                 authored_light_limit(the_config->enable_baked_overbright));
             shader.set_normal_mapped_diffuse(
@@ -14265,7 +14220,7 @@ namespace jkgm {
                 initialize_world_alpha(*simple_world);
                 shader.use_program();
             }
-            if(has_fluid || ssr_ready) {
+            if(has_fluid) {
                 gl::set_active_texture_unit(8);
                 gl::bind_texture(gl::texture_bind_target::texture_2d,
                                  frame_screen->get_resolved_depth_texture());

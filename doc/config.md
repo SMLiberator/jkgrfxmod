@@ -35,11 +35,6 @@ This page covers configuration options added or changed by **JkGRfxMod** relativ
 | **envmap_capture_face_resolution** | Resolution `N×N` for each one-shot `CaptureEnvMap` view; result is `4N×2N`. | integer 32–1024 | `128` |
 | **reflection_probe_max_owners** | Maximum independently retained Thing-local Hemi/Cube probes. | integer 1–16 | `4` |
 | **reflection_probe_max_distance** | Thing-distance limit for dedicated Hemi/Cube captures; Shared preserves distant LEVELGEO Things. World surfaces and sky have no limit; `0` disables the Thing limit. | float: `0` or 4–4096 | `64.0` |
-| **experimental_screen_space_reflections** | Trace same-frame opaque reflections in GPU-cached world and 3DO geometry. Missing rays fall back to available EnvMaps. | boolean | `false` |
-| **ssr_resolution_scale** | Resolution of the SSR receiver and ray search textures relative to the internal screen. At 1920x1080, `0.125` renders approximately 240x135. This reduces the actual number of ray-traced pixels, not just the sampling resolution. | float 0.125–1.0 | `0.125` |
-| **ssr_ray_steps** | Maximum coarse ray/depth checks per SSR pixel; higher is more complete but slower. | integer 4–96 | `32` |
-| **ssr_ray_thickness** | World-space tolerance for deciding whether a ray intersects an opaque surface. Higher values fill small gaps but may create false hits. | float 0–8 (exclusive zero) | `0.6` |
-| **ssr_max_distance** | Maximum distance (JK units) for the screen-space search; reflections beyond this fall back to the material EnvMap. | float 1–2048 | `64.0` |
 | **experimental_gpu_3do_direct_model_audit** | Diagnostic only (requires profile_renderer): compare predicted native model rejection, GeoSet, effective modes and depth-first mesh/node-matrix callback sequence with real JK draws. Does not bypass rendering or refresh poses independently. Adds CPU overhead. | boolean | `false` |
 | **render_multithreading_mode** | CPU visibility workers: 0 = off; 1 = reflection captures only; 2 = reflection captures and eligible main-camera 3DO visibility. Native JK/COG logic and GL submission remain on the render thread. Small workloads and failed dispatches retain serial fallback. Restart to change. | integer 0–2 | `1` |
 | **render_worker_threads** | Background visibility workers (the render thread also participates). Used in modes 1 and 2. | integer 1–5 | `5` |

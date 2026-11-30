@@ -72,10 +72,6 @@ uniform int shared_reflection_ready;
 // through to the legacy EnvMap when one is configured.
 uniform sampler2D planar_reflection_map;
 uniform int planar_reflection_ready;
-// Low-resolution SSR is available only AFTER the opaque pass; mode 1 keeps
-// EnvMap fallback when a ray cannot find geometry in the current screen.
-uniform sampler2D screen_reflection_map;
-uniform int screen_reflection_ready;
 uniform vec4 planar_receiver_plane;
 uniform vec3 planar_camera_origin,planar_camera_right,planar_camera_forward;
 uniform vec3 planar_camera_up;
@@ -271,12 +267,11 @@ vec3 world_environment_reflection(vec3 base_color,vec2 uv,out float metalness,
     int mode=int(environment_info.y+0.5);
     bool has_env=environment_info.x>0.5 || environment_info.z>0.5;
     bool has_planar=mode==4 && planar_reflection_ready!=0;
-    bool has_screen=mode==1 && screen_reflection_ready!=0;
     bool has_shared=false;
 #ifdef JKGM_REFLECTION_PROBE
     has_shared=mode==7 && shared_reflection_ready!=0;
 #endif
-    if((!has_env && !has_planar && !has_screen && !has_shared) ||
+    if((!has_env && !has_planar && !has_shared) ||
        (coating?coat_strength<=0.0:specular_params.x<=0.0))
         return vec3(0.0);
     vec3 surf=coating?vec3(1.0):
@@ -359,21 +354,9 @@ vec3 world_environment_reflection(vec3 base_color,vec2 uv,out float metalness,
     }
 #endif
     env=mix(env,planar.rgb,planar.a);
-    // Receiver rays are evaluated on a separate low-resolution texture;
-    // this material still applies its own strength, Fresnel and roughness.
-    ivec2 screen_dimensions=has_screen
-        ?textureSize(screen_reflection_map,0):ivec2(1);
-    float screen_lod=roughness*log2(
-        max(float(max(screen_dimensions.x,screen_dimensions.y)),1.0));
-    vec4 screen=has_screen
-        ?textureLod(screen_reflection_map,
-            gl_FragCoord.xy/vec2(textureSize(scene_depth,0)),screen_lod)
-        :vec4(0.0);
-    if(screen.a>0.0001)screen.rgb/=screen.a;
-    env=mix(env,screen.rgb,clamp(screen.a,0.0,1.0));
     float source_coverage=max(
         mix(environment_info.x,environment_info.z,environment_info.w),
-        max(max(planar.a,screen.a),has_shared?1.0:0.0));
+        max(planar.a,has_shared?1.0:0.0));
     metalness=coating?0.0:
         clamp(specular_params.z*surf.b,0.0,1.0)*source_coverage;
     vec3 f0=coating?vec3(0.04):
