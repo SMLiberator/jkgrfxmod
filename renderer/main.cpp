@@ -1816,8 +1816,9 @@ namespace {
                 std::memcpy(out,reinterpret_cast<void const *>(addr),len);
                 return true;
             };
-            own_sector_tint_valid=jkgm::read_jk_thing_sector_tint(
-                read,hud_owner,own_sector_tint);
+            if(the_config->enable_sector_crossing_lighting)
+                own_sector_tint_valid=jkgm::read_jk_thing_sector_tint(
+                    read,hud_owner,own_sector_tint);
             // Unlike rdMesh, the linked
             // SithThing position is WORLD-space and common to every node.
             // World position is shared by ALL animated hierarchy meshes.
@@ -1867,8 +1868,7 @@ namespace {
         bool own_lod_radius_valid=false;
         if(the_config && the_config->use_gpu_cache &&
            (the_config->experimental_auto_3do_lod ||
-            (the_config->experimental_3do_occlusion_culling &&
-             the_config->experimental_3do_native_occlusion_culling)) &&
+            the_config->experimental_3do_occlusion_culling) &&
            !camera_hud && own_world_position_valid &&
            have_thing_flags && hud_owner>=0x10000U &&
            uintptr_t(hud_owner)+0xc4U==rd &&
@@ -1992,17 +1992,7 @@ namespace {
         // of hiding the experiment behind feature-level gates.
         bool const native_occlusion_enabled=the_config &&
             the_config->use_gpu_cache &&
-            the_config->experimental_3do_occlusion_culling &&
-            the_config->experimental_3do_native_occlusion_culling;
-        if(the_config && the_config->experimental_3do_native_occlusion_culling &&
-           !native_occlusion_enabled) {
-            static bool reported_native_occlusion_gate=false;
-            if(!reported_native_occlusion_gate) {
-                reported_native_occlusion_gate=true;
-                LOG_INFO("NATIVE 3DO OCCLUSION requires GPU cache and "
-                         "experimental_3do_occlusion_culling");
-            }
-        }
+            the_config->experimental_3do_occlusion_culling;
         auto const occlusion_test_start=profiling && native_occlusion_enabled
             ?std::chrono::steady_clock::now()
             :std::chrono::steady_clock::time_point{};
@@ -3307,7 +3297,7 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
             instance.world_lighting_exempt=instance.skybox_vertex_lighting;
             instance.casts_sun_shadows=false;
             instance.ambient=sector.ambient;
-            if(sector.tint_valid) {
+            if(the_config->enable_sector_crossing_lighting && sector.tint_valid) {
                 instance.sector_tint=sector.tint;
                 instance.sector_tint_valid=true;
             }
@@ -12121,7 +12111,8 @@ bool attach_hooks()
     }
 
     bool const sector_color_hook_requested=jkgm::native_sector_color_hook::request(
-        the_config && the_config->use_gpu_cache);
+        the_config && the_config->use_gpu_cache &&
+        the_config->enable_sector_crossing_lighting);
     bool const sprite_hooks_requested=request_native_sprite_hooks();
     bool const thing_rgb_hooks_requested=request_native_thing_light_rgb_hooks();
     bool const save_template_hook_requested=request_native_save_template_hook();

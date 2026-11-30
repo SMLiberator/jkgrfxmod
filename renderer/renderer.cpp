@@ -5515,7 +5515,8 @@ namespace jkgm {
             // this exact request was active. When COG frees it, mode==1.
             int const sector_palette_mode=native_sector_palette_mode().load(
                 std::memory_order_relaxed);
-            bool const can_replace_sector_tint=sector_palette_mode==2;
+            bool const can_replace_sector_tint=
+                the_config->enable_sector_crossing_lighting && sector_palette_mode==2;
             if(the_config->profile_renderer &&
                !transparent && !post_exempt && !decals_only &&
                gpu_3do_present_serial%120U==0U) {
@@ -8097,8 +8098,6 @@ namespace jkgm {
             int const proxy_mode=the_config->gpu_3do_occlusion_proxy_mode;
             queries.set_proxy_mode(unsigned(proxy_mode));
             auto const world=world_cache_target->loaded_world;
-            bool const native_enabled=
-                the_config->experimental_3do_native_occlusion_culling;
             if(thing_occlusion_history_world!=world) {
                 thing_occlusion_cost_history.clear();
                 thing_occlusion_history_world=world;
@@ -8125,7 +8124,7 @@ namespace jkgm {
                 :std::chrono::steady_clock::time_point{};
             // Profile the negatives actually published to native CPU culling.
             size_t confirmed_hidden_count=0;
-            if(native_enabled) {
+            {
                 auto confirmed=queries.confirmed_hidden(
                     camera.camera,gpu_3do_present_serial);
                 confirmed_hidden_count=confirmed.size();
@@ -8196,7 +8195,7 @@ namespace jkgm {
                 c.position=inst.owning_thing_world_position;
                 c.triangles+=inst.geometry->cached_group_triangle_count();
             }
-            if(native_enabled) {
+            {
                 auto &history=thing_occlusion_cost_history;
                 for(auto const &native:
                     get_native_occlusion_bridge().take_candidates()) {
@@ -8407,7 +8406,7 @@ namespace jkgm {
                     }
                     sprite_mesh=mesh->second.get();
                 }
-                if(native_enabled && !item.sprite)
+                if(!item.sprite)
                     thing_occlusion_cost_history[item.owner]={
                         item.triangles,model,gpu_3do_present_serial};
                 if(!queries.begin(item.owner,bound,camera.camera,
@@ -8574,7 +8573,7 @@ namespace jkgm {
             if(the_config->profile_renderer &&
                gpu_3do_present_serial%120U==0U)
                 LOG_INFO("3DO OCCLUSION candidates=",expensive.size(),
-                    " native=",native_enabled?1:0,
+                    " native=1",
                     " native_history=",thing_occlusion_cost_history.size(),
                     " sprite_owners=",sprite_owners,
                     " sprite_queried=",sprite_issued,
@@ -13047,6 +13046,7 @@ namespace jkgm {
                          " cel=",candidate.cel);
             };
             bool const suppress_sector_tint=
+                !the_config->enable_sector_crossing_lighting ||
                 native_sector_palette_mode().load(
                     std::memory_order_relaxed)==1;
             // Share sector/CMP resolutions across the primary and reflected
@@ -13083,8 +13083,8 @@ namespace jkgm {
                     log_stage_rejection(candidate,"uv_animation",failure,info);
                     return false;
                 }
-                // FreeColorEffect must suppress only surfaces actually
-                // submitted. Do not clear every world vertex each frame.
+                // FreeColorEffect or vanilla camera tint: suppress local tint
+                // only on submitted surfaces. Leave CMP colors untouched.
                 if(suppress_sector_tint) {
                     size_t const first=cache.mesh.indices[candidate.first_index];
                     size_t const count=size_t(candidate.count)/3U+2U;
@@ -13512,8 +13512,8 @@ namespace jkgm {
             // onto already locally tinted world faces. Preserve the
             // previously working world-cache behavior until bridge ready.
             jk_palette_effect remaining_effect{};
-            if(native_sector_palette_mode().load(
-                   std::memory_order_relaxed)!=0)
+            if(!the_config->enable_sector_crossing_lighting ||
+               native_sector_palette_mode().load(std::memory_order_relaxed)!=0)
                 remaining_effect=read_native_jk_hardware_color_effects();
             bool const point_specular=the_config->enable_reflections &&
                 the_config->enable_dynamic_light_specular && camera_ready;
@@ -13964,8 +13964,8 @@ namespace jkgm {
             // onto already locally tinted world faces. Preserve the
             // previously working world-cache behavior until bridge ready.
             jk_palette_effect remaining_effect{};
-            if(native_sector_palette_mode().load(
-                   std::memory_order_relaxed)!=0)
+            if(!the_config->enable_sector_crossing_lighting ||
+               native_sector_palette_mode().load(std::memory_order_relaxed)!=0)
                 remaining_effect=read_native_jk_hardware_color_effects();
             auto initialize_world_alpha=[&](shaders::world_cache_preview_shader &shader) {
             shader.use_program();
@@ -15380,8 +15380,8 @@ namespace jkgm {
                 the_config->enable_fog?fog_info[2]:0.0f,fog_density(fog_info)),
                 make_point(fog_rgb[0],fog_rgb[1],fog_rgb[2]));
             jk_palette_effect effect{};
-            if(native_sector_palette_mode().load(
-                   std::memory_order_relaxed)!=0)
+            if(!the_config->enable_sector_crossing_lighting ||
+               native_sector_palette_mode().load(std::memory_order_relaxed)!=0)
                 effect=read_native_jk_hardware_color_effects();
             shader.set_color_effects(
                 make_point(float(effect.filter[0]),float(effect.filter[1]),

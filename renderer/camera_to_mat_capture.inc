@@ -241,8 +241,8 @@
                         fog_density(info)),
                         make_point(fog_rgb[0],fog_rgb[1],fog_rgb[2]));
                     jk_palette_effect effect{};
-                    if(native_sector_palette_mode().load(
-                            std::memory_order_relaxed)!=0)
+                    if(!the_config->enable_sector_crossing_lighting ||
+                        native_sector_palette_mode().load(std::memory_order_relaxed)!=0)
                         effect=read_native_jk_hardware_color_effects();
                     shader.set_color_effects(
                         make_point(float(effect.filter[0]),

@@ -45,8 +45,8 @@ namespace jkgm {
         bool gpu_pixel_lighting = false; // opt-in pixel dynamic lighting for all cached world/3DO geometry; false=JK Gouraud
         bool enable_normal_mapped_diffuse = false; // experimental: mapped normals for GPU world/3DO added sun, spot and pixel point light
         bool restore_cmp_lights = false; // opt-in indexed textured MAT fullbright pixels; GeoMode 3 always retains native HW fullbright
-        bool enable_sector_crossing_lighting = false; // experimental 3DO sector light/CMP/tint
-        bool experimental_sector_crossing_vertex = false; // A/B: vertex instead of fragment sector selection
+        bool enable_sector_crossing_lighting = true; // local sector tint and 3DO crossing light/CMP; false restores native camera tint
+        bool experimental_sector_crossing_vertex = true; // A/B: vertex instead of fragment sector selection
         bool enable_ssao = true;
         static constexpr bool enable_gbuffer_packing = true; // Fixed implementation; no runtime option.
         bool retain_hom_pixels = true; // vanilla JK HOM default; false = Clear Display
@@ -80,7 +80,6 @@ namespace jkgm {
         int gpu_3do_auto_lod_generation_budget = 1; // 0 = unlimited CPU generation attempts per frame
         int gpu_3do_auto_lod_min_object_triangles = 12; // total visible hierarchy triangles per Thing; 0=disabled
         bool experimental_3do_occlusion_culling = false; // async main camera GPU Thing submission
-        bool experimental_3do_native_occlusion_culling = false; // early rdModel3_Draw skip using completed GPU Thing queries
         int gpu_3do_occlusion_proxy_mode = 0; // 0=box; 1=nearest sphere depth; 2=center sphere depth (self-occlusion experiment)
         int gpu_3do_occlusion_query_budget = 128; // 0=unlimited stress test; 1..256 budgeted queries/frame
         int gpu_3do_occlusion_debug_view = 0; // 0=off, 1=x-ray wireframe proxies, 2=x-ray translucent filled proxies
