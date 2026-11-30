@@ -666,7 +666,8 @@
                 bool const accept_whole_mesh=the_config->experimental_reflection_capture_whole_mesh_acceptance;
                 bool capture_parallel=false;
                 size_t capture_parallel_work=0U;
-                uint64_t capture_parallel_wall_us=0U;
+                uint64_t capture_parallel_wall_us=0U,capture_schedule_us=0U;
+                bool const capture_weighted=the_config->experimental_gpu_3do_parallel_weighted_schedule;
                 if(the_config->experimental_reflection_capture_multithreading) {
                     std::vector<size_t> world_indices;
                     for(auto const &bucket:reflection_world_buckets.buckets())
@@ -714,9 +715,20 @@
                                 capture_world_visibility.assign(
                                     size_t(face_count)*surface_count,
                                     reflection_capture_cull::visible);
+                                reflection_capture_model_schedule schedule;
+                                if(capture_weighted) {
+                                    auto const schedule_started=profile_clock::now();
+                                    schedule.build(capture_models,size_t(face_count),workers.lane_count());
+                                    capture_schedule_us=elapsed_profile_us(schedule_started,profile_clock::now());
+                                }
+                                bool const profile_lanes=profile_shared && the_config->profile_renderer_verbose;
+                                std::array<uint64_t,cpu_render_workers::max_lanes> lane_busy_us{};
                                 auto const parallel_started=profile_clock::now();
                                 capture_parallel=workers.execute([&](unsigned lane) {
-                                    workers.for_each_lane_job(lane,size_t(face_count)*count,[&](size_t job) {
+                                    auto const lane_started=profile_lanes
+                                        ?profile_clock::now():profile_clock::time_point{};
+                                    schedule.for_each(workers,lane,size_t(face_count)*count,
+                                        capture_weighted,[&](size_t job) {
                                         size_t const f=job/count;
                                         prepare_reflection_capture_parallel_visibility(
                                             *capture_models[job%count],
@@ -741,6 +753,8 @@
                                             paraboloid_mode,0.0f,
                                             surface.bounds_min,surface.bounds_max);
                                     });
+                                    if(profile_lanes)
+                                        lane_busy_us[lane]=elapsed_profile_us(lane_started,profile_clock::now());
                                 });
                                 capture_parallel_wall_us=elapsed_profile_us(parallel_started,profile_clock::now());
                                 if(profile_shared) {
@@ -748,6 +762,12 @@
                                     ++diag.visibility_dispatches;
                                     if(!capture_parallel)++diag.visibility_failures;
                                     diag.visibility_dispatch_us+=capture_parallel_wall_us;
+                                    diag.visibility_schedule_us+=capture_schedule_us;
+                                    if(profile_lanes && capture_parallel) {
+                                        ++diag.visibility_lane_samples;
+                                        for(unsigned lane=0;lane<workers.lane_count();++lane)
+                                            diag.visibility_lane_busy_us[lane]+=lane_busy_us[lane];
+                                    }
                                 }
                             }
                         }
@@ -1425,6 +1445,8 @@
                           " parallel=",capture_parallel?1:0,
                           " parallel_work=",capture_parallel_work,
                           " parallel_us=",capture_parallel_wall_us,
+                          " weighted_schedule=",capture_weighted?1:0,
+                          " schedule_us=",capture_schedule_us,
                          " result_side=",output_side,
                          " result_layers=",output_layers,
                          " world_faces=",total_world_drawn,

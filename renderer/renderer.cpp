@@ -1459,6 +1459,8 @@ namespace jkgm {
             uint64_t whole_mesh_rejections=0,group_walks_avoided=0;
             uint64_t visibility_ns=0,visibility_dispatch_us=0;
             uint64_t visibility_dispatches=0,visibility_failures=0;
+            uint64_t visibility_schedule_us=0,visibility_lane_samples=0;
+            std::array<uint64_t,cpu_render_workers::max_lanes> visibility_lane_busy_us{};
             uint64_t accepted_meshes=0,frustum_tests_avoided=0;
             uint64_t range_accepted_meshes=0,range_tests_avoided=0;
             uint64_t reorder_opaque_ranges=0,reorder_barriers=0,reorder_spans=0;
@@ -1930,9 +1932,26 @@ namespace jkgm {
                          " group_range_tests_avoided_per_refresh=",s.attempts?s.range_tests_avoided/s.attempts:0U,
                          " prepass_us_per_refresh=",s.attempts?s.visibility_ns/1000U/s.attempts:0U,
                          " dispatch_us_per_refresh=",s.attempts?s.visibility_dispatch_us/s.attempts:0U,
+                         " weighted_schedule=",the_config->experimental_gpu_3do_parallel_weighted_schedule?1:0,
+                         " schedule_us_per_refresh=",s.attempts?s.visibility_schedule_us/s.attempts:0U,
                          " dispatches=",s.visibility_dispatches,
                          " failures=",s.visibility_failures,
-                         " NOTE=prepass_in_total_refresh;dispatch_in_prepass;not_in_models_per_refresh");
+                         " NOTE=prepass_in_total_refresh;dispatch_and_schedule_in_prepass;not_in_models_per_refresh");
+                if(the_config->profile_renderer_verbose && s.visibility_lane_samples) {
+                    std::string lane_busy;
+                    unsigned const lanes=cpu_visibility_workers
+                        ?cpu_visibility_workers->lane_count():0U;
+                    for(unsigned lane=0;lane<lanes;++lane) {
+                        if(lane)lane_busy+="/";
+                        lane_busy+=std::to_string(s.visibility_lane_busy_us[lane]/
+                            s.visibility_lane_samples);
+                    }
+                    LOG_INFO("PERF shared_capture_parallel_schedule weighted=",
+                         the_config->experimental_gpu_3do_parallel_weighted_schedule?1:0,
+                         " lane_busy_us_avg=",lane_busy,
+                         " samples=",s.visibility_lane_samples,
+                         " NOTE=background_workers_then_render_lane;model_and_world_jobs");
+                }
                 { if(the_config->profile_renderer_verbose) LOG_INFO("PERF shared_capture_batches per_refresh_models=",
                          s.attempts?s.model_batches/s.attempts:0U,
                          " model_ranges=",s.attempts?s.model_ranges/s.attempts:0U,
@@ -15517,7 +15536,8 @@ namespace jkgm {
             bool const accept_whole_mesh=the_config->experimental_reflection_capture_whole_mesh_acceptance;
             bool planar_parallel=false;
             size_t planar_parallel_work=0U;
-            uint64_t planar_parallel_wall_us=0U;
+            uint64_t planar_parallel_wall_us=0U,planar_schedule_us=0U;
+            bool const planar_weighted=the_config->experimental_gpu_3do_parallel_weighted_schedule;
             if(the_config->experimental_reflection_capture_multithreading) {
                 size_t group_work=0U;
                 for(auto const *inst:planar_models)
@@ -15534,15 +15554,22 @@ namespace jkgm {
                         planar_world_rejected.assign(
                             planar_frame_candidates.size(),0U);
                         auto const &cached_world=*world_cache_target;
+                        reflection_capture_model_schedule schedule;
+                        if(planar_weighted) {
+                            auto const schedule_started=profile_clock::now();
+                            schedule.build(planar_models,1U,workers.lane_count());
+                            planar_schedule_us=elapsed_profile_us(schedule_started,profile_clock::now());
+                        }
                         auto const parallel_started=profile_clock::now();
                         auto const active_lanes=workers.lane_count();
                         planar_parallel=workers.execute([&,active_lanes](unsigned lane) {
-                            for(size_t i=lane;i<planar_models.size();
-                                i+=active_lanes)
-                                prepare_reflection_capture_parallel_visibility(
-                                    *planar_models[i],view,reflected_frustum,
-                                    false,0.0f,planar_model_visibility[i],
-                                    accept_whole_mesh,false); // planar serial path uses GL face culling
+                            schedule.for_each(workers,lane,planar_models.size(),
+                                planar_weighted,[&](size_t i) {
+                                    prepare_reflection_capture_parallel_visibility(
+                                        *planar_models[i],view,reflected_frustum,
+                                        false,0.0f,planar_model_visibility[i],
+                                        accept_whole_mesh,false); // planar serial path uses GL face culling
+                                });
                             for(size_t i=lane;i<planar_frame_candidates.size();
                                 i+=active_lanes) {
                                 auto const &face=planar_frame_candidates[i];
@@ -15976,6 +16003,8 @@ namespace jkgm {
                          " parallel=",planar_parallel?1:0,
                          " parallel_work=",planar_parallel_work,
                          " parallel_us=",planar_parallel_wall_us,
+                         " weighted_schedule=",planar_weighted?1:0,
+                         " schedule_us=",planar_schedule_us,
                          " world_batches=",world_groups.size(),
                          " emissive_world_batches=",emissive_world.size(),
                          " model_groups=",model_drawn,
