@@ -2783,7 +2783,7 @@ bool submit_gpu_3do_instance(void const *mesh,native_mesh const &m,
     // native fallback/invalid lighting must not consume node occurrences.
     if(!shadow_only && active_native_decal_receiver &&
        active_native_shadow_owner && active_native_decal_model) {
-        gpu_3do_decal_receiver_state receiver{};
+        jkgm::gpu_3do_decal_receiver_state receiver{};
         receiver.decal_receiver_thing=active_native_shadow_owner;
         receiver.decal_receiver_model=active_native_decal_model;
         receiver.decal_receiver_mesh=reinterpret_cast<uintptr_t>(mesh);
@@ -2791,7 +2791,7 @@ bool submit_gpu_3do_instance(void const *mesh,native_mesh const &m,
         receiver.decal_receiver_revision=source_signature;
         receiver.decal_receiver_occurrence=++moving_mesh_occurrences[
             {active_native_shadow_owner,reinterpret_cast<uintptr_t>(mesh)}];
-        inst.decal_receiver=std::make_shared<gpu_3do_decal_receiver_state const>(receiver);
+        inst.decal_receiver=std::make_shared<jkgm::gpu_3do_decal_receiver_state const>(receiver);
     }
     if(!shadow_only && !inst.camera_hud &&
        the_config->profile_renderer &&
