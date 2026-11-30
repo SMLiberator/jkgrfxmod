@@ -647,6 +647,8 @@
                     diag.acquired_nodes+=capture_offscreen.stats.ready_nodes;
                     auto const &stats=capture_offscreen.stats;
                     diag.acquire_pose_ns+=stats.pose_ns;
+                    diag.acquire_shared_pose_hits+=stats.shared_pose_hits;
+                    diag.acquire_pose_accessor_calls+=stats.pose_accessor_calls;
                     diag.acquire_sector_ns+=stats.sector_ns;
                     diag.acquire_mesh_ns+=stats.mesh_ns;
                     diag.acquire_native_ns+=stats.acquire_ns;

@@ -704,6 +704,14 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("experimental_reflection_material_discovery_memo").get_to(
                 rv->experimental_reflection_material_discovery_memo);
         }
+        if(j.contains("experimental_reflection_shared_native_poses")) {
+            j.at("experimental_reflection_shared_native_poses").get_to(
+                rv->experimental_reflection_shared_native_poses);
+        }
+        if(j.contains("experimental_reflection_acquisition_direct_instances")) {
+            j.at("experimental_reflection_acquisition_direct_instances").get_to(
+                rv->experimental_reflection_acquisition_direct_instances);
+        }
         if(j.contains("experimental_reflection_acquisition_memo")) {
             j.at("experimental_reflection_acquisition_memo").get_to(
                 rv->experimental_reflection_acquisition_memo);

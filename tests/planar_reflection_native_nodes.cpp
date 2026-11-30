@@ -2,6 +2,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <unordered_map>
 #include <vector>
 
@@ -86,6 +87,46 @@ int main()
     assert(nodes[0].occurrence==1U && nodes[1].occurrence==2U);
     assert(nodes[1].world_transform[9]==30.0f);
     assert(nodes[0].owner==((uint64_t(thing)<<32)|23U));
+
+    // Current-frame native pose provenance must match all live fields,
+    // including exact world root (not just position or camera visibility).
+    reflection_native_pose_stamp stamp{};
+    stamp.owner=nodes[0].owner;stamp.revision=7;stamp.render_frame=10;
+    stamp.model=uint32_t(model);stamp.matrices=uint32_t(pose);
+    stamp.native_frame=42;stamp.root=identity;
+    auto matches=[&](uint64_t owner,uint64_t revision,uint64_t frame,
+                     uint32_t mdl,uint32_t ptr,uint32_t native_frame,
+                     uint32_t pose_frame,gpu_3do_matrix34 const &root) {
+        return stamp.matches(owner,revision,frame,mdl,ptr,native_frame,pose_frame,root);
+    };
+    assert(matches(stamp.owner,7,11,model,pose,42,42,identity));
+    assert(!matches(stamp.owner+1,7,11,model,pose,42,42,identity));
+    assert(!matches(stamp.owner,8,11,model,pose,42,42,identity));
+    assert(!matches(stamp.owner,7,12,model,pose,42,42,identity));
+    assert(!matches(stamp.owner,7,11,model+4,pose,42,42,identity));
+    assert(!matches(stamp.owner,7,11,model,pose+48,42,42,identity));
+    assert(!matches(stamp.owner,7,11,model,pose,43,42,identity));
+    assert(!matches(stamp.owner,7,11,model,pose,43,43,identity));
+    auto shifted=identity;shifted[9]=1;
+    assert(!matches(stamp.owner,7,11,model,pose,42,42,shifted));
+
+    planar_reflection_native_node_scratch scratch;
+    assert(collect_planar_reflection_native_nodes(
+        read,source,refresh,nodes,false,nullptr,&scratch));
+    assert(nodes.size()==2U && nodes.back().world_transform[9]==30.0f);
+    put(cuts+4U,uint32_t(0));
+    assert(collect_planar_reflection_native_nodes(
+        read,source,refresh,nodes,false,nullptr,&scratch));
+    assert(nodes.size()==4U && nodes.back().occurrence==2U);
+    put(cuts+4U,uint32_t(1));
+    put(pose+3U*sizeof(gpu_3do_matrix34),std::numeric_limits<float>::infinity());
+    assert(!collect_planar_reflection_native_nodes(
+        read,source,refresh,nodes,false,nullptr,&scratch));
+    assert(nodes.empty()); // No partial output after failure.
+    put(pose+3U*sizeof(gpu_3do_matrix34),identity[0]);
+    assert(collect_planar_reflection_native_nodes(
+        read,source,refresh,nodes,false,nullptr,&scratch));
+    assert(nodes.size()==2U);
 
     // Auto LOD must ALWAYS acquire authored GeoSet 0, even when JK's
     // per-Thing override still points to another GeoSet. Reflections do

@@ -1454,6 +1454,7 @@ namespace jkgm {
             uint64_t acquired_nodes=0,groups_checked=0,groups_selected=0;
             uint64_t acquire_pose_ns=0,acquire_sector_ns=0,acquire_mesh_ns=0,acquire_native_ns=0;
             uint64_t acquire_mesh_hits=0,acquire_mesh_entries=0,acquire_sector_hits=0;
+            uint64_t acquire_shared_pose_hits=0,acquire_pose_accessor_calls=0;
             uint64_t model_batches=0,model_ranges=0;
             uint64_t world_batches=0,world_ranges=0;
             uint64_t model_single_batches=0,model_small_batches=0;
@@ -1931,6 +1932,10 @@ namespace jkgm {
                 auto const accounted=s.acquire_pose_ns+s.acquire_sector_ns+s.acquire_mesh_ns;
                 LOG_INFO("PERF shared_capture_acquisition memo=",
                          the_config->experimental_reflection_acquisition_memo?1:0,
+                         " shared_poses=",the_config->experimental_reflection_shared_native_poses?1:0,
+                         " direct_instances=",the_config->experimental_reflection_acquisition_direct_instances?1:0,
+                         " shared_pose_hits=",s.attempts?s.acquire_shared_pose_hits/s.attempts:0U,
+                         " pose_accessor_calls=",s.attempts?s.acquire_pose_accessor_calls/s.attempts:0U,
                          " scan_filter_sort_us=",acquisition_us(
                              s.cpu_ns[1]>s.acquire_native_ns?s.cpu_ns[1]-s.acquire_native_ns:0U),
                          " pose_us=",acquisition_us(s.acquire_pose_ns),

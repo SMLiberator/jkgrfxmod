@@ -8,6 +8,7 @@
 #include "sprite_decal_geoset.hpp"
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <unordered_map>
 #include <vector>
@@ -20,6 +21,33 @@ namespace jkgm {
         gpu_3do_matrix34 world_transform{};
     };
 
+
+    // The native joint array is already frame-stamped by the engine.
+    // Record only a verified main-camera refresh, and never retain a raw
+    // pointer as authority beyond matching native/render frames and identity.
+    struct reflection_native_pose_stamp {
+        uint64_t owner=0,revision=0,render_frame=0;
+        uint32_t model=0,matrices=0,native_frame=0;
+        gpu_3do_matrix34 root{};
+        bool matches(uint64_t live_owner,uint64_t live_revision,
+                     uint64_t capture_frame,uint32_t live_model,
+                     uint32_t live_matrices,uint32_t live_frame,
+                     uint32_t live_pose_frame,
+                     gpu_3do_matrix34 const &live_root) const {
+            return owner!=0 && owner==live_owner &&
+                revision==live_revision &&
+                capture_frame>0 && render_frame==capture_frame-1 &&
+                model==live_model && matrices!=0 && matrices==live_matrices &&
+                native_frame==live_frame && live_pose_frame==live_frame &&
+                std::memcmp(root.data(),live_root.data(),sizeof(root))==0;
+        }
+    };
+
+    struct planar_reflection_native_node_scratch {
+        std::vector<uint8_t> active;
+        std::vector<uint32_t> cuts,occurrences;
+        std::vector<gpu_3do_matrix34> poses;
+    };
 
     // Immutable hierarchy relationships are shared by every Thing using the
     // same model/geoset. Native COG mutators invalidate this cache via the
@@ -166,7 +194,8 @@ namespace jkgm {
         Read const &read,planar_reflection_model_thing const &source,
         Refresh const &refresh,std::vector<planar_reflection_native_node> &out,
         bool source_geoset_zero=false,
-        planar_reflection_model_topology_cache *topology_cache=nullptr)
+        planar_reflection_model_topology_cache *topology_cache=nullptr,
+        planar_reflection_native_node_scratch *scratch=nullptr)
     {
         out.clear();
         using namespace mots_native_layout;
@@ -222,11 +251,20 @@ namespace jkgm {
 
         // Amputation flags are live per-Thing state. Evaluate visibility in
         // cached parent-first order in O(nodes), including hidden branches.
-        std::vector<uint8_t> active;
+        std::vector<uint8_t> local_active;
+        auto &active=scratch?scratch->active:local_active;
         if(amputations) {
             active.assign(count,1U);
-            std::vector<uint32_t> cut(count,0U);
-            for(uint32_t i=0;i<count;++i) {
+            std::vector<uint32_t> local_cuts;
+            auto &cut=scratch?scratch->cuts:local_cuts;
+            cut.resize(count);
+            // The native cuts array is contiguous; use one validated
+            // read in the opt-in path rather than one per hierarchy node.
+            if(scratch) {
+                size_t const bytes=size_t(count)*sizeof(uint32_t);
+                if(!thing_node_valid_address(amputations,bytes) ||
+                   !read(amputations,cut.data(),bytes))return false;
+            } else for(uint32_t i=0;i<count;++i) {
                 uintptr_t const at=uintptr_t(amputations)+uintptr_t(i)*4U;
                 if(!thing_node_valid_address(at,4U) ||
                    !read(at,&cut[i],4U))return false;
@@ -239,7 +277,8 @@ namespace jkgm {
         }
 
         // Refresh once, then read the CURRENT complete joint pose array.
-        std::vector<gpu_3do_matrix34> poses;
+        std::vector<gpu_3do_matrix34> local_poses;
+        auto &poses=scratch?scratch->poses:local_poses;
         if(!precise_type3_read_pose_batch(
                read,current.rd_thing,count,
                [&](gpu_3do_matrix34 &first)->bool {
@@ -247,19 +286,21 @@ namespace jkgm {
                                   first);
                },poses))
             return false;
-        std::vector<uint32_t> occurrences;
+        std::vector<uint32_t> local_occurrences;
+        auto &occurrences=scratch?scratch->occurrences:local_occurrences;
         if(amputations)occurrences.assign(meshes_count,0U);
-        std::vector<planar_reflection_native_node> found;
+        std::vector<planar_reflection_native_node> local_found;
+        auto &found=scratch?out:local_found;
         found.reserve(count);
         for(uint32_t i=0;i<count;++i) {
             auto const &node=topology->nodes[i];
             if((amputations && !active[i]) ||
                node.mesh==0xffffffffU || node.mesh>=meshes_count)
                 continue;
-            if(!gpu_3do_matrix_finite(poses[i]))return false;
+            if(!gpu_3do_matrix_finite(poses[i])) { out.clear();return false; }
             uintptr_t const mesh=uintptr_t(meshes)+
                                   uintptr_t(node.mesh)*mesh_stride;
-            if(!thing_node_valid_address(mesh,sizeof(uint32_t)))return false;
+            if(!thing_node_valid_address(mesh,sizeof(uint32_t))) { out.clear();return false; }
             planar_reflection_native_node entry{};
             entry.thing=source.thing;
             entry.model=source.model;
@@ -273,7 +314,7 @@ namespace jkgm {
             entry.world_transform=poses[i];
             found.push_back(entry);
         }
-        out=std::move(found);
+        if(!scratch)out=std::move(found);
         return true;
     }
 
