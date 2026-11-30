@@ -78,6 +78,12 @@
             std::vector<candidate> candidates;
             std::unordered_set<uint64_t> visited;
             std::map<std::pair<uintptr_t,int32_t>,gpu_3do_texture> mats;
+            // Geometry snapshots are immutable and shared by instances. Match
+            // the lifetime of the existing MAT/cel cache: no classification
+            // survives this invocation (animated cels and COG overrides).
+            bool const memo_discovery=the_config->experimental_reflection_material_discovery_memo;
+            std::unordered_map<void const *,int> probe_modes;
+            std::unordered_map<void const *,std::vector<gpu_3do_group const *>> shared_groups;
             for(auto const &instance:frame_gpu_3do_instances) {
                 if(!instance.shadow_owner ||
                    visited.count(instance.shadow_owner)!=0U ||
@@ -86,23 +92,32 @@
                    instance.is_sprite_quad || instance.is_projected_decal ||
                    instance.camera_hud || instance.thing_opacity<=0.0f)
                     continue;
-                int candidate_mode=0;
-                for(auto const &group:instance.geometry->groups) {
-                    auto const key=std::make_pair(group.material,group.cel);
-                    auto it=mats.find(key);
-                    if(it==mats.end())
-                        it=mats.emplace(key,resolve_gpu_3do_material(group)).first;
-                    int const reflection_mode=it->second.reflection_mode;
-                    if(realtime_supported &&
-                       the_config->enable_reflection_probes &&
-                       (reflection_mode==5 || reflection_mode==6) &&
-                        (it->second.reflection_strength>0.0f ||
-                         (fragment_units>=28 &&
-                          get<0>(it->second.clearcoat_params)>0.0f))) {
-                        candidate_mode=reflection_mode;
-                        break;
+                auto classify_probe=[&]() -> int {
+                    for(auto const &group:instance.geometry->groups) {
+                        auto const key=std::make_pair(group.material,group.cel);
+                        auto it=mats.find(key);
+                        if(it==mats.end())
+                            it=mats.emplace(key,resolve_gpu_3do_material(group)).first;
+                        int const reflection_mode=it->second.reflection_mode;
+                        if(realtime_supported &&
+                           the_config->enable_reflection_probes &&
+                           (reflection_mode==5 || reflection_mode==6) &&
+                            (it->second.reflection_strength>0.0f ||
+                             (fragment_units>=28 &&
+                              get<0>(it->second.clearcoat_params)>0.0f))) {
+                            return reflection_mode;
+                        }
                     }
-                }
+                    return 0;
+                };
+                int candidate_mode=0;
+                if(memo_discovery) {
+                    auto const key=instance.geometry.get();
+                    auto it=probe_modes.find(key);
+                    if(it==probe_modes.end())
+                        it=probe_modes.emplace(key,classify_probe()).first;
+                    candidate_mode=it->second;
+                } else candidate_mode=classify_probe();
                 if(!candidate_mode)continue;
                 visited.insert(instance.shadow_owner);
                 candidate item{};
@@ -149,37 +164,63 @@
                        inst.thing_opacity<=0.0f)continue;
                     gpu_3do_matrix34 main_modelview{};
                     bool main_modelview_ready=false;
-                    for(auto const &group:inst.geometry->groups) {
+                    auto matches_shared=[&](gpu_3do_group const &group) {
                         auto const key=std::make_pair(group.material,group.cel);
                         auto it=mats.find(key);
                         if(it==mats.end())
                             it=mats.emplace(
                                 key,resolve_gpu_3do_material(group)).first;
-                        if(effective_capture_reflection_mode(
-                               it->second.reflection_mode)==7 &&
-                           (it->second.reflection_strength>0.0f ||
-                            (fragment_units>=28 &&
-                             get<0>(it->second.clearcoat_params)>0.0f))) {
-                            shared_material_seen=true;
-                            // Match the existing main-camera conservative
-                            // cached-group frustum check. Invalid transforms
-                            // or bounds fail OPEN to protect reflection parity.
-                            if(!main_modelview_ready) {
-                                main_modelview=gpu_3do_native_modelview(
-                                    frame_world_cache_camera.native_view,
-                                    inst.transform);
-                                main_modelview_ready=true;
-                            }
-                            if(gpu_3do_batch_outside_frustum(
-                                   frame_world_cache_camera.frustum,
-                                   main_modelview,
-                                   group.bounds_min,group.bounds_max)) {
-                                if(the_config->profile_renderer)
-                                    ++shared_capture_profile_window.eligibility_3do_rejected;
-                                continue;
-                            }
-                            shared_requested=true;break;
+                        return effective_capture_reflection_mode(
+                                   it->second.reflection_mode)==7 &&
+                               (it->second.reflection_strength>0.0f ||
+                                (fragment_units>=28 &&
+                                 get<0>(it->second.clearcoat_params)>0.0f));
+                    };
+                    auto visible_shared=[&](gpu_3do_group const &group) {
+                        shared_material_seen=true;
+                        // Visibility and rejection accounting are per instance,
+                        // even when the matching material groups are shared.
+                        // Invalid transforms/bounds still fail open.
+                        if(!main_modelview_ready) {
+                            main_modelview=gpu_3do_native_modelview(
+                                frame_world_cache_camera.native_view,
+                                inst.transform);
+                            main_modelview_ready=true;
                         }
+                        if(gpu_3do_batch_outside_frustum(
+                               frame_world_cache_camera.frustum,
+                               main_modelview,group.bounds_min,group.bounds_max)) {
+                            if(the_config->profile_renderer)
+                                ++shared_capture_profile_window.eligibility_3do_rejected;
+                            return false;
+                        }
+                        return true;
+                    };
+                    if(memo_discovery) {
+                        auto const key=inst.geometry.get();
+                        auto found=shared_groups.find(key);
+                        if(found!=shared_groups.end()) {
+                            for(auto const *group:found->second)
+                                if(visible_shared(*group)) {
+                                    shared_requested=true;break;
+                                }
+                        } else {
+                            auto &matching=shared_groups[key];
+                            for(auto const &group:inst.geometry->groups) {
+                                if(!matches_shared(group))continue;
+                                matching.push_back(&group);
+                                if(visible_shared(group)) {
+                                    // An incomplete list is safe: a successful
+                                    // match terminates the entire shared scan.
+                                    shared_requested=true;break;
+                                }
+                            }
+                        }
+                    } else {
+                        for(auto const &group:inst.geometry->groups)
+                            if(matches_shared(group) && visible_shared(group)) {
+                                shared_requested=true;break;
+                            }
                     }
                     if(shared_requested)break;
                 }
@@ -1653,6 +1694,9 @@
                          " world_bounds_culled=",total_world_bounds_culled,
                          " thing_range_culled=",total_thing_range_culled,
                          " shared_range_exempt_nodes=",shared_range_exempt_nodes,
+                         " material_discovery_memo=",memo_discovery?1:0,
+                         " probe_classified_geometries=",probe_modes.size(),
+                         " shared_classified_geometries=",shared_groups.size(),
                          " scene_preparations=",capture_scene_preps,
                          " acquired_nodes=",total_acquired_nodes,
                          " cached_owners=",reflection_probes.size());
