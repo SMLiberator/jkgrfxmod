@@ -1452,6 +1452,8 @@ namespace jkgm {
             uint64_t model_single_batches=0,model_small_batches=0;
             uint64_t model_large_batches=0;
             uint64_t whole_mesh_rejections=0,group_walks_avoided=0;
+            uint64_t visibility_ns=0,visibility_dispatch_us=0;
+            uint64_t visibility_dispatches=0,visibility_failures=0;
             uint64_t reorder_opaque_ranges=0,reorder_barriers=0,reorder_spans=0;
             // Only every 32nd model MultiDraw is clocked, to keep profiler
             // overhead small. This is a sample, not an exact total.
@@ -1908,6 +1910,16 @@ namespace jkgm {
                          " total_per_refresh=",per_capture(6),
                          " attempts=",s.attempts," completed=",s.completed,
                          " NOTE=CPU_wall_clock_including_possible_driver_stalls");
+                LOG_INFO("PERF shared_capture_visibility enabled=",
+                         the_config->experimental_reflection_capture_multithreading?1:0,
+                         " active_workers=",cpu_visibility_workers &&
+                             cpu_visibility_workers->available()
+                             ?cpu_visibility_workers->lane_count()-1U:0U,
+                         " prepass_us_per_refresh=",s.attempts?s.visibility_ns/1000U/s.attempts:0U,
+                         " dispatch_us_per_refresh=",s.attempts?s.visibility_dispatch_us/s.attempts:0U,
+                         " dispatches=",s.visibility_dispatches,
+                         " failures=",s.visibility_failures,
+                         " NOTE=prepass_in_total_refresh;dispatch_in_prepass;not_in_models_per_refresh");
                 { if(the_config->profile_renderer_verbose) LOG_INFO("PERF shared_capture_batches per_refresh_models=",
                          s.attempts?s.model_batches/s.attempts:0U,
                          " model_ranges=",s.attempts?s.model_ranges/s.attempts:0U,
@@ -15489,7 +15501,7 @@ namespace jkgm {
             bool planar_parallel=false;
             size_t planar_parallel_work=0U;
             uint64_t planar_parallel_wall_us=0U;
-            if(the_config->experimental_multithreading) {
+            if(the_config->experimental_reflection_capture_multithreading) {
                 size_t group_work=0U;
                 for(auto const *inst:planar_models)
                     if(inst->geometry)group_work+=inst->geometry->groups.size();

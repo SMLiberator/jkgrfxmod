@@ -49,6 +49,13 @@ public:
     bool available() const { return available_; }
     unsigned lane_count() const { return worker_count_+1U; }
 
+    // Each index belongs to exactly one live lane, including the caller.
+    template<class Fn>
+    void for_each_lane_job(unsigned lane,std::size_t count,Fn &&fn) const {
+        for(std::size_t job=lane;job<count;job+=lane_count())
+            fn(job);
+    }
+
     // Synchronous barrier: all worker reads and writes finish before the
     // render thread processes the prepared results. Failure is reported so
     // callers can discard partial outputs and use the serial path.

@@ -1,6 +1,7 @@
 #include "renderer/reflection_capture_parallel_visibility.hpp"
 #include "renderer/cpu_render_workers.hpp"
 #include <cassert>
+#include <atomic>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -86,6 +87,22 @@ int main() {
         }));
         for(size_t i=0;i<jobs.size();++i)
             check(jobs[i].hemi,jobs[i].radius,results[i]);
+    }
+    // Exercise production indexed dispatch with every configured pool size.
+    for(unsigned count=1U;count<=cpu_render_workers::max_background_workers;++count) {
+        cpu_render_workers pool(count);
+        assert(pool.available() && pool.lane_count()==count+1U);
+        std::array<std::atomic<unsigned>,37> visits{};
+        for(auto &v:visits)v.store(0U);
+        for(unsigned pass=0;pass<4U;++pass) {
+            assert(pool.execute([&](unsigned lane) {
+                pool.for_each_lane_job(lane,visits.size(),[&](size_t job) {
+                    visits[job].fetch_add(1U,std::memory_order_relaxed);
+                });
+                pool.for_each_lane_job(lane,0U,[](size_t) { assert(false); });
+            }));
+        }
+        for(auto &v:visits)assert(v.load()==4U);
     }
     // The serial route must produce identical results if workers fail.
     for(size_t i=0;i<jobs.size();++i) {

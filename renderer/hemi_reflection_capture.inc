@@ -655,12 +655,14 @@
                     }
                     capture_model_distance_limits.push_back(limit);
                 }
+                auto const visibility_started=profile_shared
+                    ?profile_clock::now():profile_clock::time_point{};
                 std::vector<reflection_capture_parallel_visibility> capture_model_visibility;
                 std::vector<reflection_capture_cull> capture_world_visibility;
                 bool capture_parallel=false;
                 size_t capture_parallel_work=0U;
                 uint64_t capture_parallel_wall_us=0U;
-                if(the_config->experimental_multithreading) {
+                if(the_config->experimental_reflection_capture_multithreading) {
                     std::vector<size_t> world_indices;
                     for(auto const &bucket:reflection_world_buckets.buckets())
                         world_indices.insert(world_indices.end(),
@@ -696,7 +698,8 @@
                         if(views_ready) {
                             if(!cpu_visibility_workers)
                                 cpu_visibility_workers=
-                                    std::make_unique<cpu_render_workers>();
+                                    std::make_unique<cpu_render_workers>(
+                                        unsigned(the_config->experimental_render_worker_threads));
                             auto &workers=*cpu_visibility_workers;
                             if(workers.available()) {
                                 auto const count=capture_models.size();
@@ -708,8 +711,7 @@
                                     reflection_capture_cull::visible);
                                 auto const parallel_started=profile_clock::now();
                                 capture_parallel=workers.execute([&](unsigned lane) {
-                                    for(size_t job=lane;job<size_t(face_count)*count;
-                                        job+=cpu_render_workers::lanes) {
+                                    workers.for_each_lane_job(lane,size_t(face_count)*count,[&](size_t job) {
                                         size_t const f=job/count;
                                         prepare_reflection_capture_parallel_visibility(
                                             *capture_models[job%count],
@@ -717,9 +719,8 @@
                                             paraboloid_mode,
                                             capture_model_distance_limits[job%count],
                                             capture_model_visibility[job]);
-                                    }
-                                    for(size_t job=lane;job<size_t(face_count)*world_count;
-                                        job+=cpu_render_workers::lanes) {
+                                    });
+                                    workers.for_each_lane_job(lane,size_t(face_count)*world_count,[&](size_t job) {
                                         size_t const f=job/world_count;
                                         size_t const index=world_indices[job%world_count];
                                         auto const &surface=cache.mesh.surfaces[index];
@@ -734,13 +735,21 @@
                                             capture_views[f],capture_frusta[f],
                                             paraboloid_mode,0.0f,
                                             surface.bounds_min,surface.bounds_max);
-                                    }
+                                    });
                                 });
                                 capture_parallel_wall_us=elapsed_profile_us(parallel_started,profile_clock::now());
+                                if(profile_shared) {
+                                    auto &diag=shared_capture_profile_window;
+                                    ++diag.visibility_dispatches;
+                                    if(!capture_parallel)++diag.visibility_failures;
+                                    diag.visibility_dispatch_us+=capture_parallel_wall_us;
+                                }
                             }
                         }
                     }
                 }
+                if(profile_shared)shared_capture_profile_window.visibility_ns+=
+                    elapsed_profile_ns(visibility_started,profile_clock::now());
                 // Keep scratch allocation capacity across all 2/6 faces.
                 std::vector<GLsizei> counts;
                 std::vector<void const *> offsets;
