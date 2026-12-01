@@ -38,7 +38,7 @@ namespace jkgm {
         box<2, int> viewport;
 
         render_gbuffer(size<2, int> dims, render_depthbuffer *rbo,
-                       bool spotlight_albedo, bool packed_color);
+                       bool spotlight_albedo);
     };
 
     class renderer_screen_basic : public renderer_screen {
@@ -50,7 +50,7 @@ namespace jkgm {
 
     public:
         explicit renderer_screen_basic(size<2, int> screen_res,
-                                       bool spotlight_albedo, bool packed_color);
+                                       bool spotlight_albedo);
 
         void begin_frame(bool retain_hom_pixels) override;
         void invalidate_retained_scene() override;

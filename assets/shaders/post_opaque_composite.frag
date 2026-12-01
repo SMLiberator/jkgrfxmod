@@ -566,7 +566,7 @@ float reconstruct_half_ssao(sampler2D source_image, ivec2 full_dims,
     if(dot(raw_normal,raw_normal)<0.0001) {
         return 0.0;
     }
-    vec3 N=gbuffer_packing!=0?raw_normal:normalize(raw_normal);
+    vec3 N=raw_normal;
     float total=0.0,weights=0.0;
     float tolerance=max(0.2,d*0.0125);
     for(int y=0;y<2;++y)for(int x=0;x<2;++x) {
@@ -638,9 +638,7 @@ void main()
     project_spotlights(depth,tc,light_rgb,add_rgb);
 #endif
     vec3 pigment=(spotlight_count>0 || sun_lighting_active!=0)
-        ? max(gbuffer_packing!=0
-            ?texelFetch(pigment_image,tc,0).rgb
-            :texelFetch(depth_image,tc,0).gba,vec3(0.0))
+        ? max(texelFetch(pigment_image,tc,0).rgb,vec3(0.0))
         : vec3(0.0);
     // Depth is JK's linear forward distance * 32. Far pixels skip the normal
     // fetch, world reconstruction and every shadow lookup.

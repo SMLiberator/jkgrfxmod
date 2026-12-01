@@ -23,7 +23,6 @@ namespace jkgm {
     class opengl_shader {
     protected:
         gl::program the_program;
-        gl::uniform_location_id gbuffer_packing_uniform;
 
         opengl_shader(std::string const &name,
                       fs::path const &vertex_part,
@@ -41,7 +40,6 @@ namespace jkgm {
 
         virtual ~opengl_shader() = default;
 
-        static void configure_gbuffer_packing(bool enabled);
         void use_program();
     };
 

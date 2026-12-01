@@ -50,12 +50,10 @@ namespace jkgm {
         int experimental_sector_crossing_mode = -1; // -1 legacy, 0 fragment, 1 vertex, 2 portal
         float experimental_sector_crossing_blend_width = 0.05f; // half-width JKU
         bool enable_ssao = true;
-        static constexpr bool enable_gbuffer_packing = true; // Fixed implementation; no runtime option.
         bool retain_hom_pixels = true; // vanilla JK HOM default; false = Clear Display
         bool enable_parallax = true;
         bool enable_texture_filtering = true;
         bool enable_texture_compression = false; // Eligible albedo: BC1 opaque, BC3 alpha; driver fallback.
-        static constexpr bool experimental_native_texture_deduplication = true; // Fixed implementation; no runtime option.
         bool retro_mode = false; // CMP #0 RGB8 post-quantization, no dithering
         bool enable_posterized_lighting = false;
         bool enable_vsync = false;
@@ -95,7 +93,6 @@ namespace jkgm {
         float reflection_probe_max_distance = 64.0f; // JK units; dedicated cube only, 0=unlimited
         bool enable_gpu_instancing = true; // Compatible cached 3DO and SPR batches.
         bool experimental_gpu_3do_direct_model_audit = false;
-        static constexpr bool experimental_gpu_3do_indexed_instancing = true; // Fixed implementation; no runtime option.
         int render_multithreading_mode = 1; // 0=serial, 1=reflection only, 2=reflection and main camera
         int render_worker_threads = 5; // background workers, 1..5; render thread participates
         bool experimental_half_res_fluid_sprites = false; // opt-in half-size fluid SPR layer

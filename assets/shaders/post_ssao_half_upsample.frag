@@ -46,7 +46,7 @@ void main()
         out_color=vec4(0.0);
         return;
     }
-    vec3 N=gbuffer_packing!=0?raw_normal:normalize(raw_normal);
+    vec3 N=raw_normal;
     float total=0.0,weights=0.0;
     float tolerance=max(0.2,d*0.0125);
     for(int y=0;y<2;++y)for(int x=0;x<2;++x) {

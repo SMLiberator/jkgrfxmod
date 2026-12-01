@@ -71,7 +71,6 @@ void main()
     ivec2 dims=textureSize(depth_image,0);
     ivec2 base=ivec2(gl_FragCoord.xy)*2;
     float origin_depth=65504.0;
-    vec3 normal_sample=vec3(0.0);
     vec4 packed_normal=vec4(0.0);
     ivec2 selected=ivec2(0);
     for(int y=0;y<2;++y)for(int x=0;x<2;++x) {
@@ -81,17 +80,11 @@ void main()
         // A farther or invalid depth cannot replace the current winner.
         if(!(z>0.0 && z<ssao_fade_end && z<origin_depth))continue;
         vec4 encoded=texelFetch(normal_image,p,0);
-        if(gbuffer_packing!=0) {
-            // Packed classes 1 and 2 always decode to a unit normal.
-            // Delay oct decoding until the nearest valid candidate is known.
-            float cls=floor(encoded.a*3.0+0.5);
-            if(cls<0.5 || cls>2.5)continue;
-            packed_normal=encoded;
-        } else {
-            vec3 n=gbuffer_unpack_normal(encoded).rgb;
-            if(!(dot(n,n)>0.0001))continue;
-            normal_sample=n;
-        }
+        // Packed classes 1 and 2 always decode to a unit normal.
+        // Delay oct decoding until the nearest valid candidate is known.
+        float cls=floor(encoded.a*3.0+0.5);
+        if(cls<0.5 || cls>2.5)continue;
+        packed_normal=encoded;
         origin_depth=z;
         selected=p;
     }
@@ -101,9 +94,7 @@ void main()
         out_color = vec4(0.0,65504.0,0.5,0.5);
         return;
     }
-    vec3 rndnrm = gbuffer_packing!=0
-        ? gbuffer_oct_decode(packed_normal.rg)
-        : normalize(normal_sample);
+    vec3 rndnrm = gbuffer_oct_decode(packed_normal.rg);
     vec2 sample_uv=(vec2(selected)+vec2(0.5))/vec2(dims);
 
     vec3 rndvec = texture(noise_image, gl_FragCoord.xy / 4.0).xyz;

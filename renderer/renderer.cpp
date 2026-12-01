@@ -2244,8 +2244,6 @@ namespace jkgm {
             , ddraw1_palette(this)
             , dll_instance(dll_instance)
         {
-            opengl_shader::configure_gbuffer_packing(
-                the_config->enable_gbuffer_packing);
             indexed_bitmap_colors.resize(256, color_rgba8::zero());
 
             menu_prev_ticks = std::chrono::high_resolution_clock::now();
@@ -5416,9 +5414,7 @@ namespace jkgm {
                 gl::set_active_texture_unit(
                     texture_units::forward_decal_light);
                 gl::bind_texture(gl::texture_bind_target::texture_2d,
-                                 the_config->enable_gbuffer_packing
-                                     ?frame_screen->get_resolved_normal_texture()
-                                     :frame_screen->get_resolved_emissive_texture());
+                                 frame_screen->get_resolved_normal_texture());
                 gl::set_active_texture_unit(11);
                 gl::bind_texture(gl::texture_bind_target::texture_2d,
                                  frame_ao->get_ssao_texture());

@@ -10,7 +10,6 @@
 #include <sstream>
 
 namespace jkgm {
-namespace { bool gbuffer_packing_enabled=false; }
 
 jkgm::shaders::translucent_sun_uniforms::translucent_sun_uniforms(
     gl::program_view program)
@@ -389,24 +388,14 @@ jkgm::opengl_shader::opengl_shader(std::string const &name,
                                    fs::path const &geometry_part,
                                    material_shader_variant variant,bool fused_ssao,
                                    int grain_style)
-    : gbuffer_packing_uniform(gl::uniform_location_id(-1))
 {
     link_program_from_files(
         name,the_program,vertex_part,fragment_part,geometry_part,variant,fused_ssao,grain_style);
-    gbuffer_packing_uniform=gl::get_uniform_location(the_program,"gbuffer_packing");
-}
-
-void jkgm::opengl_shader::configure_gbuffer_packing(bool enabled)
-{
-    gbuffer_packing_enabled=enabled;
 }
 
 void jkgm::opengl_shader::use_program()
 {
     gl::use_program(the_program);
-    // Uniform values persist, and the GL cache omits duplicate Wine calls.
-    gl::set_uniform_integer(gbuffer_packing_uniform,
-                            gbuffer_packing_enabled?1:0);
 }
 
 jkgm::shaders::menu_shader::menu_shader(fs::path const &data_root, bool fullscreen)

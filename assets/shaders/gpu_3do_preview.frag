@@ -1200,9 +1200,7 @@ void main() {
     if(decal_receiver_lighting!=0) {
         ivec2 pixel=ivec2(gl_FragCoord.xy);
         float illumination=clamp(
-            gbuffer_packing!=0
-                ?gbuffer_receiver_light(texelFetch(decal_light_texture,pixel,0))
-                :texelFetch(decal_light_texture,pixel,0).a,0.0,1.25);
+            gbuffer_receiver_light(texelFetch(decal_light_texture,pixel,0)),0.0,1.25);
         float occlusion=clamp(1.0-
             texelFetch(decal_occlusion,pixel,0).r,0.0,1.0);
         lit_rgb*=illumination*occlusion;
