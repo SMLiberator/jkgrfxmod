@@ -351,8 +351,6 @@
                             if(gpu_3do_gl_cache.size()>=8192U)return;
                             it=gpu_3do_gl_cache.emplace(inst.id,
                                 std::make_unique<gpu_3do_gl_mesh>(
-                                    (the_config->gpu_3do_vertex_format!=0),
-                                    the_config->experimental_3do_index_u16,
                                     *inst.geometry)).first;
                         }
                         shader.set_modelview(modelview,true,

@@ -333,7 +333,7 @@ namespace jkgm {
             gl::uniform_location_id procedural_sprite,procedural_sprite_uv,
                                     procedural_sprite_light;
             gl::uniform_location_id projection;
-            gl::uniform_location_id packed_vertex_format,face_descriptors;
+            gl::uniform_location_id packed_vertex_format;
             gl::uniform_location_id albedo_sampler,emissive_sampler,uv_scale,has_texture,
                                     has_emissive,transparent_pass,blend_mode,alpha_mode,alpha_cutoff,
                                     native_face_opacity,thing_opacity,albedo_factor,emissive_factor,
