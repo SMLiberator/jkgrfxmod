@@ -373,7 +373,7 @@ namespace jkgm {
             gl::uniform_location_id decal_receiver_lighting;
             gl::uniform_location_id displacement_sampler,displacement_factor;
             gl::uniform_location_id environment_info;
-            gl::uniform_location_id hemi_map,hemi_right,hemi_forward,hemi_up,hemi_info;
+            gl::uniform_location_id probe_map,probe_info;
             gl::uniform_location_id matcap_sampler,matcap_surface_sampler;
             gl::uniform_location_id matcap_params,matcap_enabled,matcap_has_surface,
                 matcap_lighting_influence;
@@ -458,9 +458,7 @@ namespace jkgm {
                             bool has_surface,float lighting_influence);
             void set_clearcoat(bool enabled,point<4,float> params,
                                bool has_surface,bool has_normal);
-            void set_hemi_reflection(bool ready,
-                point<3,float> right,point<3,float> forward,
-                point<3,float> up,float half_fov,float aspect,int capture_mode);
+            void set_probe_reflection(bool ready,int capture_mode);
             void set_albedo_transition(int source2,float weight);
             void set_scene_depth(int sampler);
             void set_smoke_half_resolution(bool enabled);

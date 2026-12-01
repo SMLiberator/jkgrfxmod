@@ -27,13 +27,13 @@ This page covers configuration options added or changed by **JkGRfxMod** relativ
 | **gpu_3do_occlusion_debug_view** | Visualize issued proxy tests: `0` = off, `1` = wireframes, `2` = filled translucent proxies. | integer, 0–2 | `0` |
 | **gpu_3do_occlusion_min_triangles** | Minimum triangle count for model occlusion queries; ordinary sprites bypass this threshold. | integer, 0–50000 | `0` |
 | **experimental_planar_thing_discovery** | Log independent 3DO discovery and pose-readiness diagnostics for reflection cameras; does not draw captures. | boolean | `false` |
-| **enable_reflection_capture** | Enable realtime Shared, Cube, Hemi and Planar capture/sampling. Explicit COG `CaptureEnvMap` remains independent. | boolean | `true` |
-| **enable_reflection_probes** | Enable dedicated Cube/Hemi Thing probes and Planar world captures. Disabled modes use camera-centered Shared capture. | boolean | `false` |
-| **reflection_capture_resolution** | Baseline `N` for Cube/Shared faces; Hemi uses `2N×2N` disks and Planar uses `N` pixels on its shorter side. | integer 32–1024 | `128` |
+| **enable_reflection_capture** | Enable realtime Shared, Cube and Planar capture/sampling. Explicit COG `CaptureEnvMap` remains independent. | boolean | `true` |
+| **enable_reflection_probes** | Enable dedicated Cube Thing probes and Planar world captures. Disabled modes use camera-centered Shared capture. | boolean | `false` |
+| **reflection_capture_resolution** | Baseline `N` for Cube/Shared faces; Planar uses `N` pixels on its shorter side. | integer 32–1024 | `128` |
 | **reflection_capture_update_interval** | Minimum seconds between completed realtime reflection refreshes; `0` allows refresh each frame. | float 0–60 | `0.0` |
 | **envmap_capture_face_resolution** | Resolution `N×N` for each one-shot `CaptureEnvMap` view; result is `4N×2N`. | integer 32–1024 | `128` |
-| **reflection_probe_max_owners** | Maximum independently retained Thing-local Hemi/Cube probes. | integer 1–16 | `4` |
-| **reflection_probe_max_distance** | Thing-distance limit for dedicated Hemi/Cube captures; Shared preserves distant LEVELGEO Things. World surfaces and sky have no limit; `0` disables the Thing limit. | float: `0` or 4–4096 | `64.0` |
+| **reflection_probe_max_owners** | Maximum independently retained Thing-local Cube probes. | integer 1–16 | `4` |
+| **reflection_probe_max_distance** | Thing-distance limit for dedicated Cube captures; Shared preserves distant LEVELGEO Things. World surfaces and sky have no limit; `0` disables the Thing limit. | float: `0` or 4–4096 | `64.0` |
 | **experimental_gpu_3do_direct_model_audit** | Diagnostic only (requires profile_renderer): compare predicted native model rejection, GeoSet, effective modes and depth-first mesh/node-matrix callback sequence with real JK draws. Does not bypass rendering or refresh poses independently. Adds CPU overhead. | boolean | `false` |
 | **render_multithreading_mode** | CPU visibility workers: 0 = off; 1 = reflection captures only; 2 = reflection captures and eligible main-camera 3DO visibility. Native JK/COG logic and GL submission remain on the render thread. Small workloads and failed dispatches retain serial fallback. Restart to change. | integer 0–2 | `1` |
 | **render_worker_threads** | Background visibility workers (the render thread also participates). Used in modes 1 and 2. | integer 1–5 | `5` |
@@ -86,7 +86,7 @@ These additional options are also accepted by the configuration parser.
 
 | Setting | Effect | Default |
 | --- | --- | --- |
-| `debug_reflection_mode` | Display the camera-centered reflection capture fullscreen: `off`, `cube`, `hemi` or `shared`. Missing capture pixels appear black. | `off` |
+| `debug_reflection_mode` | Display the camera-centered reflection capture fullscreen: `off`, `cube` or `shared`. Missing capture pixels appear black. | `off` |
 | `enable_post` | Master switch for renderer post-processing effects. | `true` |
 | `enable_sun` | Enable additional COG-controlled directional sunlight; independent of `enable_sun_shadows`. | `true` |
 | `experimental_sun_caustics` | Project procedural sun caustics through eligible Fluid world and 3DO surfaces. Requires sunlight and sun shadows. | `false` |

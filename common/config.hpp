@@ -87,14 +87,14 @@ namespace jkgm {
         int gpu_3do_occlusion_debug_view = 0; // 0=off, 1=x-ray wireframe proxies, 2=x-ray translucent filled proxies
         int gpu_3do_occlusion_min_triangles = 0; // test coverage: query any sized Thing, 0..50000
         bool experimental_planar_thing_discovery = false; // read-only 120-frame native 3DO diagnostics
-        bool enable_reflection_capture = true; // realtime shared/cube/hemi/planar; EnvMaps and COG capture independent
-        bool enable_reflection_probes = false; // specialized cube/hemi/planar; false uses shared
-        std::string debug_reflection_mode = "off"; // off, cube, hemi, shared; world-direction capture viewer
-        int reflection_capture_resolution = 128; // cube face/short planar dimension; hemi doubles this
+        bool enable_reflection_capture = true; // realtime shared/cube/planar; EnvMaps and COG capture independent
+        bool enable_reflection_probes = false; // specialized cube/planar; false uses shared
+        std::string debug_reflection_mode = "off"; // off, cube, shared; world-direction capture viewer
+        int reflection_capture_resolution = 128; // cube face/short planar dimension
         float reflection_capture_update_interval = 0.0f; // all realtime capture types; 0=every frame
         int envmap_capture_face_resolution = 128; // on-demand CaptureEnvMap: 128x128 faces -> 512x256 equirect
-        unsigned int reflection_probe_max_owners = 4U; // max independently cached hemi/cube owners
-        float reflection_probe_max_distance = 64.0f; // JK units; dedicated hemi/cube only, 0=unlimited
+        unsigned int reflection_probe_max_owners = 4U; // max independently cached cube owners
+        float reflection_probe_max_distance = 64.0f; // JK units; dedicated cube only, 0=unlimited
         bool enable_gpu_instancing = true; // Compatible cached 3DO and SPR batches.
         bool experimental_gpu_3do_direct_model_audit = false;
         static constexpr bool experimental_gpu_3do_indexed_instancing = true; // Fixed implementation; no runtime option.

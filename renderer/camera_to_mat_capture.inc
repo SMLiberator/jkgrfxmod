@@ -291,7 +291,7 @@
                         draw_reflection_capture_sky(
                             shader,camera,view,frustum,projection,
                             width,height,{{0.0f,0.0f,0.0f,0.0f}},
-                            false,false,false,
+                            false,false,
                             visible_surfaces.empty()?nullptr:&visible_surfaces);
                     shader.set_modelview(view,false);
                     shader.set_thing_fade(1.0f,0);

@@ -128,14 +128,12 @@ uniform sampler2D clearcoat_surface_map,clearcoat_normal_map;
 uniform vec4 clearcoat_params; // strength, roughness, transmission
 uniform int clearcoat_enabled,clearcoat_has_surface,clearcoat_has_normal;
 #endif
-// Hemi: layers 0/1 are fixed up/down paraboloid disks with horizon overlap.
 // Cube: layers 0..5 are fixed-axis 90-degree perspective views.
 // Every layer has independent mipmaps; coverage alpha is sampled at LOD 0.
 #ifdef JKGM_REFLECTION_PROBE
-uniform sampler2DArray hemi_reflection_map;
+uniform sampler2DArray probe_reflection_map;
 #endif
-uniform vec3 hemi_right_axis,hemi_forward_axis,hemi_up_axis;
-uniform vec4 hemi_capture_info; // legacy x/y, ready, reflection mode
+uniform vec2 probe_capture_info; // ready, reflection mode
 // Do not reconstruct fragment position or normals from draw-wide view_*
 // uniforms: those belong to only the first member of an instanced draw.
 flat in vec3 fragment_basis_right;
@@ -498,12 +496,12 @@ vec3 gpu_environment_reflection(vec3 base_color,vec2 uv,out float metalness,
 {
     metalness=0.0;
     int mode=int(environment_info.y+0.5);
-    bool has_hemi=false;
+    bool has_probe=false;
 #ifdef JKGM_REFLECTION_PROBE
-    has_hemi=(mode==5 || mode==6 || mode==7) && hemi_capture_info.z>0.5 &&
-             abs(hemi_capture_info.w-float(mode))<0.5;
+    has_probe=(mode==6 || mode==7) && probe_capture_info.x>0.5 &&
+             abs(probe_capture_info.y-float(mode))<0.5;
 #endif
-    if((environment_info.x<0.5 && environment_info.z<0.5 && !has_hemi) ||
+    if((environment_info.x<0.5 && environment_info.z<0.5 && !has_probe) ||
        (coating?coat_strength<=0.0:specular_params.x<=0.0))
         return vec3(0.0);
     vec3 surf=coating?vec3(1.0):
@@ -515,7 +513,7 @@ vec3 gpu_environment_reflection(vec3 base_color,vec2 uv,out float metalness,
     metalness=coating?0.0:
         clamp(specular_params.z*surf.b,0.0,1.0)*
         max(mix(environment_info.x,environment_info.z,
-                environment_info.w),has_hemi?1.0:0.0);
+                environment_info.w),has_probe?1.0:0.0);
     vec3 n=coating?surface_coat_view:surface_base_view;
     vec3 v=-surface_to_eye; // camera -> surface
     if(dot(n,v)>0.0) n=-n;
@@ -539,55 +537,16 @@ vec3 gpu_environment_reflection(vec3 base_color,vec2 uv,out float metalness,
         env_to=textureLod(env_map2,env_uv,lod).rgb;
     vec3 env=mix(env_from,env_to,environment_info.w);
 #ifdef JKGM_REFLECTION_PROBE
-    if(has_hemi) {
+    if(has_probe) {
         // The existing world reflection direction, including mapped normals,
         // drives both probes. Face order: +X, -X, +Y, -Y, +Z, -Z.
         vec3 world_dir=camera_right_axis*reflection.x+
                        camera_forward_axis*reflection.z+
                        camera_up_axis*reflection.y;
         vec2 capture_uv=vec2(0.5);
-        float softness=1.0;
         int layer=0;
         bool covered=false;
-        if(mode==5) {
-            // Fixed +Z/-Z dual paraboloid. Each disk covers 95 degrees from
-            // its pole; smoothly blend in the +/-5 degree horizon overlap.
-            vec3 d=normalize(world_dir);
-            float up_weight=smoothstep(
-                -0.087155743,0.087155743,d.z);
-            ivec3 dims=textureSize(hemi_reflection_map,0);
-            vec2 inset=0.5/vec2(dims.xy);
-            float capture_lod=roughness*log2(
-                max(float(max(dims.x,dims.y)),1.0));
-            vec3 weighted_color=vec3(0.0);
-            float weighted_coverage=0.0;
-            for(int hemisphere=0;hemisphere<2;++hemisphere) {
-                float weight=hemisphere==0?up_weight:1.0-up_weight;
-                if(weight<=0.00001)continue;
-                float axis_sign=hemisphere==0?1.0:-1.0;
-                float denom=1.0+axis_sign*d.z;
-                if(denom<=0.00001)continue;
-                // Keep lower hemisphere texel orientation consistent with
-                // the converter: local +Y is reversed on the bottom disk.
-                vec2 q=vec2(d.x,axis_sign*d.y)/denom;
-                vec2 uv_hemi=q*(0.5/1.091308501)+vec2(0.5);
-                if(any(lessThan(uv_hemi,vec2(0.0))) ||
-                   any(greaterThan(uv_hemi,vec2(1.0))))continue;
-                uv_hemi=clamp(uv_hemi,inset,vec2(1.0)-inset);
-                float alpha=textureLod(hemi_reflection_map,
-                    vec3(uv_hemi,float(hemisphere)),0.0).a;
-                if(alpha<=0.0001)continue;
-                vec4 color=textureLod(hemi_reflection_map,
-                    vec3(uv_hemi,float(hemisphere)),capture_lod);
-                if(color.a<=0.0001)continue;
-                float contribution=weight*alpha;
-                weighted_color+=(color.rgb/color.a)*contribution;
-                weighted_coverage+=contribution;
-            }
-            if(weighted_coverage>0.0001)
-                env=mix(env,weighted_color/weighted_coverage,
-                    clamp(weighted_coverage,0.0,1.0));
-        } else if(mode==6 || mode==7) {
+        {
             vec3 a=abs(world_dir);
             float major=0.0;
             vec3 face_right=vec3(0.0),face_up=vec3(0.0);
@@ -624,7 +583,7 @@ vec3 gpu_environment_reflection(vec3 base_color,vec2 uv,out float metalness,
             }
         }
         if(covered) {
-            ivec3 size=textureSize(hemi_reflection_map,0);
+            ivec3 size=textureSize(probe_reflection_map,0);
             // Avoid bilinear fetches past a face boundary at LOD 0.
             vec2 inset=0.5/vec2(size.xy);
             capture_uv=clamp(capture_uv,inset,vec2(1.0)-inset);
@@ -634,10 +593,10 @@ vec3 gpu_environment_reflection(vec3 base_color,vec2 uv,out float metalness,
             // roughness-filtered mip alpha to decide whether this direction
             // was captured: lower mip levels average sky/holes into the
             // result and made valid reflected geometry fade to EnvMap.
-            float coverage=textureLod(hemi_reflection_map,
+            float coverage=textureLod(probe_reflection_map,
                 vec3(capture_uv,float(layer)),0.0).a;
             if(coverage>0.0001) {
-                vec4 capture=textureLod(hemi_reflection_map,
+                vec4 capture=textureLod(probe_reflection_map,
                     vec3(capture_uv,float(layer)),capture_lod);
                 // Captured RGB is premultiplied by coverage. Unpremultiply
                 // only when its filtered mip actually contains scene color.
@@ -645,7 +604,7 @@ vec3 gpu_environment_reflection(vec3 base_color,vec2 uv,out float metalness,
                 if(capture.a>0.0001) {
                     capture.rgb/=capture.a;
                     env=mix(env,capture.rgb,
-                        clamp(coverage*softness,0.0,1.0));
+                        clamp(coverage,0.0,1.0));
                 }
             }
         }

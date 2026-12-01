@@ -7,7 +7,7 @@
 #include "gpu_3do_compat.hpp"
 #include "gpu_3do_frustum.hpp"
 #include "gpu_3do_modelview.hpp"
-#include "dual_paraboloid_projection.hpp"
+#include "reflection_probe_range.hpp"
 #include "reflection_capture_batch_order.hpp"
 #include <array>
 #include <cstdint>
@@ -15,26 +15,22 @@
 
 namespace jkgm {
 enum class reflection_capture_cull : uint8_t {
-    visible=0U,hemisphere=1U,range=2U,frustum=3U,portal=4U,
+    visible=0U,range=2U,frustum=3U,portal=4U,
     backface=5U
 };
 
-// Use the exact tests and ordering of the serial Hemi/Cube/Planar paths.
-// Radius is ONLY an explicit Hemi/Cube Thing limit; world and Planar use 0.
+// Use the exact tests and ordering of the serial Cube/Planar paths.
+// Radius is ONLY an explicit Cube Thing limit; world and Planar use 0.
 inline reflection_capture_cull reflection_capture_bounds_reason(
     gpu_3do_matrix34 const &modelview,
     gpu_3do_native_frustum const &frustum,
-    bool paraboloid,float radius,
+    float radius,
     std::array<float,3> const &lo,std::array<float,3> const &hi,
     bool *fully_inside=nullptr,bool *range_inside=nullptr,
     bool skip_frustum=false,bool skip_range=false)
 {
     if(fully_inside)*fully_inside=false;
     if(range_inside)*range_inside=false;
-    if(paraboloid)
-        return dual_paraboloid_bounds_outside(modelview,lo,hi,radius)
-            ?reflection_capture_cull::hemisphere
-            :reflection_capture_cull::visible;
     if(radius>0.0f && !skip_range &&
        reflection_probe_bounds_outside_range(modelview,lo,hi,radius,range_inside))
         return reflection_capture_cull::range;
@@ -156,7 +152,7 @@ inline void prepare_reflection_capture_parallel_visibility(
     gpu_3do_instance const &inst,
     gpu_3do_matrix34 const &view,
     gpu_3do_native_frustum const &frustum,
-    bool paraboloid,float thing_radius,
+    float thing_radius,
     reflection_capture_parallel_visibility &out,
     bool accept_whole_mesh=false,bool test_backfaces=true,
     bool compact=false,bool prepare_batches=false)
@@ -182,7 +178,7 @@ inline void prepare_reflection_capture_parallel_visibility(
     std::array<float,3> lo{},hi{};
     if(geo.cached_group_bounds(lo,hi)) {
         out.mesh=reflection_capture_bounds_reason(
-            out.modelview,frustum,paraboloid,thing_radius,lo,hi,
+            out.modelview,frustum,thing_radius,lo,hi,
             accept_whole_mesh?&out.mesh_inside:nullptr,
             accept_whole_mesh?&out.mesh_range_inside:nullptr);
         if(out.mesh!=reflection_capture_cull::visible) {
@@ -200,7 +196,7 @@ inline void prepare_reflection_capture_parallel_visibility(
         bool const accepted_frustum=out.mesh_inside && group.count!=0U;
         bool const accepted_range=out.mesh_range_inside && group.count!=0U;
         auto reason=reflection_capture_bounds_reason(
-            out.modelview,frustum,paraboloid,thing_radius,
+            out.modelview,frustum,thing_radius,
             group.bounds_min,group.bounds_max,nullptr,nullptr,
             accepted_frustum,accepted_range);
         if(accepted_range)++out.group_range_tests_avoided;
@@ -225,8 +221,7 @@ inline void prepare_reflection_capture_parallel_visibility(
         if(compact) {
             if(reason==reflection_capture_cull::visible)
                 out.visible_groups.push_back(uint32_t(i));
-            else if(reason==reflection_capture_cull::range ||
-                    reason==reflection_capture_cull::hemisphere)
+            else if(reason==reflection_capture_cull::range)
                 ++out.range_rejected;
             else if(reason==reflection_capture_cull::backface)
                 ++out.backface_rejected;

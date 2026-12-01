@@ -18,7 +18,7 @@
 #include "planar_reflection_things.hpp"
 #include "planar_reflection_workset.hpp"
 #include "planar_reflection_offscreen_gpu.hpp"
-#include "hemi_reflection_camera.hpp"
+#include "cube_reflection_camera.hpp"
 #include "reflection_capture_world_buckets.hpp"
 #include "reflection_capture_batch_order.hpp"
 #include "planar_reflection_culling.hpp"
@@ -941,7 +941,7 @@ namespace jkgm {
                 return std::nullopt;
             return gl::texture_view(it->second.target->color_texture());
         }
-        // Each reflective Thing owns its own retained six-face (or hemi)
+        // Each reflective Thing owns its own retained six-face
         // capture. Avoid the former global-owner aliasing/fallback problem.
         struct reflection_probe_entry {
             std::unique_ptr<reflection_probe_capture_target> target;
@@ -963,6 +963,7 @@ namespace jkgm {
         // Authored metadata stays unchanged; only sampling/capture changes.
         // Explicit CaptureEnvMap remains an independent COG operation.
         int effective_capture_reflection_mode(int mode) const {
+            if(mode==5)return 0; // reserved retired reflection mode
             if(mode<4 || mode>7)return mode;
             if(!the_config->enable_reflection_capture)return 0; // EnvMap
             if(!the_config->enable_reflection_probes && mode!=7)
@@ -1054,9 +1055,7 @@ namespace jkgm {
         static constexpr unsigned global_env_max_attempts=3U;
         std::chrono::steady_clock::time_point global_env_fade_start{};
         float global_env_fade_seconds=0.0f;
-        std::unique_ptr<planar_reflection_capture_shader> hemi_capture_program;
-        std::unique_ptr<planar_reflection_capture_shader>
-            paraboloid_capture_program;
+        std::unique_ptr<planar_reflection_capture_shader> cube_capture_program;
 
         struct global_env_binding {
             bool active=false,from_capture=false,transition=false;
@@ -1399,7 +1398,7 @@ namespace jkgm {
 
         // Two independent, delayed/nonblocking GPU timestamp rings.
         // Opaque-detail stages: geometry, SSAO, composite.
-        // Capture stages: CameraToMat, planar, shared/hemi/cube/EnvMap.
+        // Capture stages: CameraToMat, planar, shared/cube/EnvMap.
         // Captures run before scene_gpu stage 0, so their GPU time was
         // previously invisible in the opaque_gbuffer measurement.
         presentation_gpu_profile opaque_detail_gpu_queries;
@@ -1429,8 +1428,8 @@ namespace jkgm {
             capture_gpu_ns{};
         uint64_t capture_gpu_samples=0,capture_gpu_skipped=0;
         std::array<uint64_t,3> capture_cpu_ns_window{};
-        // Completed offscreen refreshes: shared, hemi, cube, one-shot EnvMap.
-        std::array<uint64_t,4> reflection_refreshes_window{};
+        // Completed offscreen refreshes: shared, cube, one-shot EnvMap.
+        std::array<uint64_t,3> reflection_refreshes_window{};
 
         // Aggregate a complete Shared refresh without logging each of its
         // thousands of draw calls. CPU durations are wall-clock (may include
@@ -1861,7 +1860,7 @@ namespace jkgm {
                      " samples=",capture_gpu_samples,
                      " ring_busy_skips=",capture_gpu_skipped,
                      " supported=",capture_gpu_queries.is_supported(),
-                     " NOTE=nonblocking_GPU;probe_includes_shared_cube_hemi_cube_EnvMap");
+                     " NOTE=nonblocking_GPU;probe_includes_shared_cube_EnvMap");
             capture_gpu_ns.fill(0U);
             capture_gpu_samples=capture_gpu_skipped=0U;
             LOG_INFO("PERF capture_cpu_us_avg photo=",
@@ -1873,9 +1872,8 @@ namespace jkgm {
             capture_cpu_ns_window.fill(0U);
             LOG_INFO("PERF reflection_refreshes_completed shared=",
                      reflection_refreshes_window[0],
-                     " hemi=",reflection_refreshes_window[1],
-                     " cube=",reflection_refreshes_window[2],
-                     " envmap=",reflection_refreshes_window[3],
+                     " cube=",reflection_refreshes_window[1],
+                     " envmap=",reflection_refreshes_window[2],
                      " NOTE=counts_per_profile_window_not_per_frame");
             reflection_refreshes_window.fill(0U);
             {
@@ -2453,8 +2451,7 @@ namespace jkgm {
                 global_env_previous.reset();
                 global_env_retired.clear();
                 global_env_converter.reset();
-                hemi_capture_program.reset();
-                paraboloid_capture_program.reset();
+                cube_capture_program.reset();
                 planar_receiver_program.reset();
                 planar_receiver_queries.reset();
                 thing_occlusion_program.reset();
@@ -3346,7 +3343,6 @@ namespace jkgm {
                 gl::invalidate_cached_state();
                 return;
             }
-            bool const hemi=it->second.target->layers()==2;
             if(!reflection_debug_view_program)
                 reflection_debug_view_program=
                     std::make_unique<reflection_debug_view_shader>(
@@ -3364,7 +3360,6 @@ namespace jkgm {
             gl::set_depth_mask(false);
             shader.use_program();
             shader.set_sampler(0);
-            shader.set_projection(hemi);
             shader.set_camera(reflection_debug_display_camera,
                 get<x>(conf_scr_res),get<y>(conf_scr_res));
             gl::set_active_texture_unit(0);
@@ -7344,9 +7339,8 @@ namespace jkgm {
                 auto const probe_it=reflection_mode==7
                     ?reflection_probes.find(shared_reflection_owner_key)
                     :reflection_probes.find(inst.shadow_owner);
-                bool const hemi_active=
-                    (reflection_mode==5 || reflection_mode==6 ||
-                     reflection_mode==7) &&
+                bool const probe_active=
+                    (reflection_mode==6 || reflection_mode==7) &&
                     probe_it!=reflection_probes.end() &&
                     probe_it->second.ready &&
                     probe_it->second.mode==reflection_mode &&
@@ -7354,29 +7348,14 @@ namespace jkgm {
                     probe_it->second.target && probe_it->second.target->ready() &&
                     !post_exempt && !decals_only && !inst.camera_hud &&
                     !inst.is_sprite_quad && !inst.is_projected_decal;
-                auto const *active_probe=hemi_active?&probe_it->second:nullptr;
+                auto const *active_probe=probe_active?&probe_it->second:nullptr;
                 if(active_probe) {
                     gl::set_active_texture_unit(23);
                     gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,
                                   active_probe->target->color_texture());
                     gl::set_active_texture_unit(0);
                 }
-                auto const &capture_camera=active_probe
-                    ?active_probe->camera:frame_camera.camera;
-                // Shared (mode 7) is always a cubemap; only dedicated
-                // Hemi (mode 5) uses the dual-paraboloid projection.
-                int const capture_projection=hemi_active?reflection_mode:0;
-                prog.set_hemi_reflection(hemi_active,
-                    make_point(capture_camera.right[0],
-                               capture_camera.right[1],
-                               capture_camera.right[2]),
-                    make_point(capture_camera.forward[0],
-                               capture_camera.forward[1],
-                               capture_camera.forward[2]),
-                    make_point(capture_camera.up[0],
-                               capture_camera.up[1],
-                               capture_camera.up[2]),
-                    1.0f,1.0f,capture_projection);
+                prog.set_probe_reflection(probe_active,probe_active?reflection_mode:0);
                 bool const coat_active=clearcoat_available() &&
                     the_config->enable_reflections &&
                     get<0>(material.clearcoat_params)>0.0f &&
@@ -7387,7 +7366,7 @@ namespace jkgm {
                 bool const spec_active=!inst.camera_hud &&
                     specular.first>0.0f &&
                     (material.has_environment ||
-                     material.has_environment2 || hemi_active ||
+                     material.has_environment2 || probe_active ||
                      sun_active || point_specular_active);
                 bool const diffuse_mapping=
                     the_config->enable_normal_mapped_diffuse &&
@@ -15366,7 +15345,7 @@ namespace jkgm {
                             workers.for_each_lane_job(lane,planar_models.size(),[&](size_t i) {
                                     prepare_reflection_capture_parallel_visibility(
                                         *planar_models[i],view,reflected_frustum,
-                                        false,0.0f,planar_model_visibility[i],
+                                        0.0f,planar_model_visibility[i],
                                         accept_whole_mesh,false,compact_visibility); // planar serial path uses GL face culling
                                 });
                             for(size_t i=lane;i<planar_frame_candidates.size();
@@ -15470,7 +15449,7 @@ namespace jkgm {
             auto &cache=*world_cache_target;
             draw_reflection_capture_sky(shader,reflected,view,
                 reflected_frustum,projection,
-                setup.width,setup.height,setup.clip_view,true,true,false,
+                setup.width,setup.height,setup.clip_view,true,true,
                 planar_reflection_sky_visibility.empty()?nullptr:
                     &planar_reflection_sky_visibility);
             shader.set_world_surface_descriptors(cache.descriptor_mode);
@@ -15853,7 +15832,7 @@ namespace jkgm {
             }
         }
 
-#include "hemi_reflection_capture.inc"
+#include "cube_reflection_capture.inc"
         void present_game() override
         {
             native_simulation_profile::present();
@@ -16152,7 +16131,7 @@ namespace jkgm {
                 profile_capture(1U,[&]{render_planar_capture();});
                 // Probe collection and rendering also run when realtime capture
                 // is off: pending one-shot CaptureEnvMap is independent.
-                profile_capture(2U,[&]{render_hemi_capture();});
+                profile_capture(2U,[&]{render_cube_capture();});
                 if(capture_timing)capture_gpu_queries.end();
                 if(scene_gpu_timing)scene_gpu_queries.timestamp(0U,true);
                 draw_game_gbuffer_pass(trimdl, posterize_lighting,lighting_timing);

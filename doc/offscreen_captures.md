@@ -8,16 +8,15 @@ JkGRfxMod supports realtime reflection captures and two one-shot COG image captu
 | --- | --- |
 | `shared` | Camera-centered, six-face cubemap reused by eligible world and 3DO materials. |
 | `cube` | Six-face cubemap centered on a reflective Thing. |
-| `hemi` | Two +Z/-Z dual-paraboloid disks centered on a reflective Thing, with overlapping horizon coverage. |
 | `planar` | Mirrored perspective capture for eligible world surfaces such as flat water and mirrors. |
 | `screen` | Screen-space reflections from the completed opaque frame, when enabled. |
 | `envmap` | Authored or COG-controlled environment map; no realtime probe required. |
 
-`enable_reflection_capture` enables realtime captures. `enable_reflection_probes` enables dedicated Hemi/Cube and Planar captures; when disabled, eligible materials use the Shared cubemap. `enable_reflections` remains the master reflection switch. `CaptureEnvMap` is an independent on-demand command.
+`enable_reflection_capture` enables realtime captures. `enable_reflection_probes` enables dedicated Cube and Planar captures; when disabled, eligible materials use the Shared cubemap. `enable_reflections` remains the master reflection switch. `CaptureEnvMap` is an independent on-demand command.
 
-`reflection_capture_resolution` sets the Cube/Shared face width and height, the baseline Hemi resolution, and the shorter edge of Planar captures. Each Hemi disk is 2× the baseline linear resolution. `reflection_capture_update_interval` sets the minimum seconds between complete realtime probe updates; a zero value updates as often as the renderer allows. Previously completed images remain available between refreshes.
+`reflection_capture_resolution` sets the Cube/Shared face width and height, and the shorter edge of Planar captures. `reflection_capture_update_interval` sets the minimum seconds between complete realtime probe updates; a zero value updates as often as the renderer allows. Previously completed images remain available between refreshes.
 
-Dedicated Hemi/Cube probes can limit the distance of reflected Things using `reflection_probe_max_distance`; world geometry and sky are not range-limited. Shared preserves world geometry, sky and LEVELGEO Things at full distance. Probe owners and eligible attached assemblies are excluded from their own local captures.
+Dedicated Cube probes can limit the distance of reflected Things using `reflection_probe_max_distance`; world geometry and sky are not range-limited. Shared preserves world geometry, sky and LEVELGEO Things at full distance. Probe owners and eligible attached assemblies are excluded from their own local captures.
 
 Secondary cameras use independent portal/frustum visibility, native Thing pose acquisition and JK sky-aperture rendering. If a direction has no captured geometry, material shaders can retain the EnvMap fallback. Camera HUD elements and unrelated presentation/postprocessing passes do not appear in the captures.
 

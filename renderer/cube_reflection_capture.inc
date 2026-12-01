@@ -3,7 +3,7 @@
         // selected from main-camera 3DOs, sorted nearest first, then capped to
         // limit memory and six-face capture cost. Each owner retains its
         // previous image between refreshes; no sharing of another car's map.
-        void render_hemi_capture()
+        void render_cube_capture()
         {
             // The COG capture is independent of realtime per-Thing probes.
             // Retain completed EnvMaps between frames, dropping them only
@@ -100,7 +100,7 @@
                         int const reflection_mode=it->second.reflection_mode;
                         if(realtime_supported &&
                            the_config->enable_reflection_probes &&
-                           (reflection_mode==5 || reflection_mode==6) &&
+                           reflection_mode==6 &&
                             (it->second.reflection_strength>0.0f ||
                              (fragment_units>=28 &&
                               get<0>(it->second.clearcoat_params)>0.0f))) {
@@ -295,12 +295,10 @@
             }
             // A separate camera-centered owner selects the same dedicated
             // capture mode, not a simplified or less-culled debug pipeline.
-            if(debug_supported &&
-               (the_config->debug_reflection_mode=="cube" ||
-                the_config->debug_reflection_mode=="hemi")) {
+            if(debug_supported && the_config->debug_reflection_mode=="cube") {
                 candidate debug{};
                 debug.owner=debug_reflection_owner_key;
-                debug.mode=the_config->debug_reflection_mode=="hemi"?5:6;
+                debug.mode=6;
                 debug.position=viewer.position;
                 debug.is_debug=true;
                 candidates.push_back(debug);
@@ -314,8 +312,8 @@
                 else ++it;
             }
             if(candidates.empty())return;
-            if(!hemi_capture_program)
-                hemi_capture_program=
+            if(!cube_capture_program)
+                cube_capture_program=
                     std::make_unique<planar_reflection_capture_shader>(
                         the_config->data_path);
             // Share the planar portal graph, but traverse independently for
@@ -417,16 +415,8 @@
                     static_capture_owners.emplace(owner,eligible);
                     return eligible;
                 };
-                // Shared (mode 7) and Cube (mode 6) always use six faces;
-                // only dedicated Hemi (mode 5) uses two paraboloid disks.
-                bool const paraboloid_mode=selected_mode==5;
-                int const face_count=paraboloid_mode?2:6;
-                if(paraboloid_mode && !paraboloid_capture_program)
-                    paraboloid_capture_program=
-                        std::make_unique<planar_reflection_capture_shader>(
-                            the_config->data_path,true);
-                auto &shader=paraboloid_mode
-                    ?*paraboloid_capture_program:*hemi_capture_program;
+                constexpr int face_count=6;
+                auto &shader=*cube_capture_program;
                 // Debug views do not override the real mode's distance rule.
                 float const probe_distance_limit=
                     reflection_probe_capture_distance_limit(
@@ -434,14 +424,12 @@
                         the_config->reflection_probe_max_distance);
                 float const far_plane=reflection_capture_scene_far(focus);
                 if(!(std::isfinite(far_plane)&&far_plane>0.1f))continue;
-                // Capture source: original 128x128 cube face. Hemi output:
-                // two 256x256 disks with 5-degree overlap past the horizon.
                 int const side=candidate.is_global
                     ?the_config->envmap_capture_face_resolution
                     :the_config->reflection_capture_resolution;
-                int const output_side=paraboloid_mode?side*2:side;
-                int const output_layers=paraboloid_mode?2:6;
-                int const capture_side=paraboloid_mode?output_side:side;
+                int const output_side=side;
+                constexpr int output_layers=6;
+                int const capture_side=side;
                 auto &entry=reflection_probes[candidate.owner];
                 entry.seen_frame=gpu_3do_present_serial;
                 bool const needs_reconfigure=entry.mode!=selected_mode ||
@@ -471,7 +459,7 @@
                 auto *probe_target=entry.target.get();
                 if(!probe_target->ensure(output_side,output_layers))continue;
                 // Build a Thing-attached reflection family once per probe
-                // refresh; all hemi/cube views share the same exclusions.
+                // refresh; all cube views share the same exclusions.
                 // CaptureEnvMap keeps its separate Cog-only capture policy.
                 std::unordered_set<uint64_t> reflection_excluded_owners{
                     selected_owner};
@@ -495,7 +483,7 @@
                     candidate.is_shared && the_config->profile_renderer;
                 auto const shared_refresh_started=profile_shared
                     ?profile_clock::now():profile_clock::time_point{};
-                // All 2-/6-view probe captures cover a full sphere.
+                // All six-view probe captures cover a full sphere.
                 // Build directional portals once. Shared acquisition uses
                 // their union, while rendering retains per-face masks.
                 // If any directional portal view fails, the union fails
@@ -715,7 +703,7 @@
                 auto &capture_model_visibility=probe_visibility_scratch;
                 auto &capture_world_visibility=probe_world_visibility_scratch;
                 constexpr bool accept_whole_mesh=true,compact_visibility=true,prepare_batches=true;
-                bool const instance_capture=candidate.is_shared && !paraboloid_mode;
+                bool const instance_capture=candidate.is_shared;
                 bool capture_parallel=false;
                 size_t capture_parallel_work=0U;
                 uint64_t capture_parallel_wall_us=0U;
@@ -734,9 +722,7 @@
                         std::array<gpu_3do_native_frustum,6> capture_frusta{};
                         bool views_ready=true;
                         for(int f=0;f<face_count;++f) {
-                            auto const c=paraboloid_mode
-                                ?make_dual_paraboloid_camera(focus,unsigned(f))
-                                :make_cube_reflection_camera(focus,unsigned(f));
+                            auto const c=make_cube_reflection_camera(focus,unsigned(f));
                             if(!c.valid) {views_ready=false;break;}
                             auto const projection=make_offscreen_capture_projection(
                                 capture_side,capture_side,c.fov,0.0f,far_plane);
@@ -777,7 +763,6 @@
                                         prepare_reflection_capture_parallel_visibility(
                                             *capture_models[job%count],
                                             capture_views[f],capture_frusta[f],
-                                            paraboloid_mode,
                                             capture_model_distance_limits[job%count],
                                             capture_model_visibility[job],accept_whole_mesh,true,compact_visibility,prepare_batches);
                                     });
@@ -785,8 +770,7 @@
                                         size_t const f=job/world_count;
                                         size_t const index=world_indices[job%world_count];
                                         auto const &surface=cache.mesh.surfaces[index];
-                                        auto const &portal=paraboloid_mode
-                                            ?all_directions_visibility:cube_visibility[f];
+                                        auto const &portal=cube_visibility[f];
                                         auto &reason=capture_world_visibility[f*surface_count+index];
                                         if(portal.valid &&
                                            (surface.surface_index>=portal.surfaces.size() ||
@@ -794,7 +778,7 @@
                                             reason=reflection_capture_cull::portal;
                                         } else reason=reflection_capture_bounds_reason(
                                             capture_views[f],capture_frusta[f],
-                                            paraboloid_mode,0.0f,
+                                            0.0f,
                                             surface.bounds_min,surface.bounds_max);
                                     });
                                     if(profile_lanes)
@@ -818,7 +802,7 @@
                 }
                 if(profile_shared)shared_capture_profile_window.visibility_ns+=
                     elapsed_profile_ns(visibility_started,profile_clock::now());
-                // Keep scratch allocation capacity across all 2/6 faces.
+                // Keep scratch allocation capacity across all six faces.
                 std::vector<GLsizei> counts;
                 std::vector<void const *> offsets;
                 std::vector<gpu_3do_group_submission const *>
@@ -863,18 +847,14 @@
                 // Per-face framebuffer/shader/depth initialization is kept.
                 offscreen_capture_gl_scope restore;
                 for(int face=0;face<face_count;++face) {
-                    auto const camera=paraboloid_mode
-                        ?make_dual_paraboloid_camera(focus,unsigned(face))
-                        :make_cube_reflection_camera(focus,unsigned(face));
+                    auto const camera=make_cube_reflection_camera(focus,unsigned(face));
                     if(!camera.valid) {all_faces_ready=false;break;}
                     if(face==0)first_camera=camera;
                     auto const view=planar_camera_native_view(camera);
                     auto const projection=make_offscreen_capture_projection(
                         capture_side,capture_side,camera.fov,0.0f,far_plane);
                     if(!projection.valid) {all_faces_ready=false;break;}
-                    auto const &portal_visibility=paraboloid_mode
-                        ?all_directions_visibility
-                        :cube_visibility[size_t(face)];
+                    auto const &portal_visibility=cube_visibility[size_t(face)];
                     if(portal_visibility.valid)++portal_views_used;
                     auto const *thing_sector_mask=portal_visibility.valid &&
                         !portal_visibility.thing_sectors.empty()
@@ -906,11 +886,7 @@
             glDepthMask(GL_TRUE);
             gl::set_cull_face_enabled(true);
             gl::set_face_cull_mode(gl::face_mode::back);
-            gl::set_front_face_raw(paraboloid_mode?GL_CW:GL_CCW);
-            if(paraboloid_mode) {
-                glEnable(GL_CLIP_DISTANCE0);
-                glEnable(GL_CLIP_DISTANCE1);
-            }
+            gl::set_front_face_raw(GL_CCW);
             glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
             // A globally captured EnvMap must remain opaque even where
             // sky faces or translucent surfaces are not rendered. Use fog
@@ -926,8 +902,6 @@
             // The sky VAO has no world descriptors.
             shader.set_world_surface_descriptors(0);
             shader.set_projection(projection);
-            if(paraboloid_mode)
-                shader.set_paraboloid(unsigned(face),far_plane);
             shader.set_clip({{0.0f,0.0f,0.0f,0.0f}},false);
             auto const fog=get_fog_settings();
             auto const fi=fog.info.value(),fc=fog.color.value();
@@ -945,7 +919,7 @@
                 make_point(effect.add[0]/255.0f,effect.add[1]/255.0f,
                     effect.add[2]/255.0f,effect.fade),
                 authored_light_limit(the_config->enable_baked_overbright));
-            // Keep MAT depth preference in Hemi/Cube/Shared/EnvMap
+            // Keep MAT depth preference in Cube/Shared/EnvMap
             // captures; reuse the state while adjacent buckets share bias.
             gpu_cached_polygon_offset capture_depth_offset(0.0f,0.0f);
             // Reuse a material binding only while the shader and sampler
@@ -992,12 +966,12 @@
             draw_reflection_capture_sky(shader,camera,view,frustum,
                 projection,capture_side,capture_side,
                 {{0.0f,0.0f,0.0f,0.0f}},false,false,
-                paraboloid_mode,surface_mask);
+                surface_mask);
             if(profile_shared)shared_capture_profile_window.cpu_ns[2]+=
                 elapsed_profile_ns(sky_started,profile_clock::now());
             shader.set_world_surface_descriptors(cache.descriptor_mode);
             cache.bind_surface_descriptors();
-            gl::set_front_face_raw(paraboloid_mode?GL_CW:GL_CCW);
+            gl::set_front_face_raw(GL_CCW);
             shader.set_modelview(view,false);
             shader.set_thing_fade(1.0f,0);
             gl::bind_vertex_array(cache.vao);
@@ -1016,7 +990,7 @@
                         auto const reason=capture_world_visibility[
                             size_t(face)*cache.mesh.surfaces.size()+index];
                         if(reason!=reflection_capture_cull::visible) {
-                            if(reason==reflection_capture_cull::hemisphere)
+                            if(reason==reflection_capture_cull::frustum)
                                 ++total_world_bounds_culled;
                             continue;
                         }
@@ -1024,15 +998,10 @@
                     if(surface_mask &&
                        (surface.surface_index>=surface_mask->size() ||
                         !(*surface_mask)[surface.surface_index]))continue;
-                    if(paraboloid_mode &&
-                       dual_paraboloid_bounds_outside(
-                           view,surface.bounds_min,surface.bounds_max,0.0f)) {
+                    if(gpu_3do_batch_outside_frustum(
+                            frustum,view,surface.bounds_min,surface.bounds_max)) {
                         ++total_world_bounds_culled;continue;
                     }
-                    if(!paraboloid_mode &&
-                       gpu_3do_batch_outside_frustum(
-                           frustum,view,surface.bounds_min,surface.bounds_max))
-                        continue;
                     }
                     counts.push_back(GLsizei(surface.count));
                     offsets.push_back(reinterpret_cast<void const *>(
@@ -1122,7 +1091,7 @@
                 gl::bind_vertex_array(it->second->vao);
                 // Keep the projection-specific front convention, but use
                 // the same mirrored-Thing CullFace policy as the main view.
-                gl::set_front_face_raw(paraboloid_mode?GL_CW:GL_CCW);
+                gl::set_front_face_raw(GL_CCW);
                 gl::set_face_cull_mode(gpu_3do_reversed_winding(inst.transform)
                     ?gl::face_mode::front:gl::face_mode::back);
                 // Keep source order for exactly coplanar alpha cutouts.
@@ -1314,7 +1283,7 @@
                 bool mesh_range_inside=parallel && parallel->mesh_range_inside;
                 if(!parallel && inst.geometry->cached_group_bounds(mesh_min,mesh_max)) {
                     bool const outside=reflection_capture_bounds_reason(
-                        modelview,frustum,paraboloid_mode,model_distance_limit,
+                        modelview,frustum,model_distance_limit,
                         mesh_min,mesh_max,accept_whole_mesh?&mesh_inside:nullptr,
                         accept_whole_mesh?&mesh_range_inside:nullptr)
                         !=reflection_capture_cull::visible;
@@ -1344,7 +1313,7 @@
                     gpu_3do_local_eye(modelview,local_eye);
                 // Capture blending is disabled. Shared capture sorts only
                 // uninterrupted fully opaque runs. Alpha-tested groups keep
-                // authored order; Hemi/Cube/EnvMap behavior is unchanged.
+                // authored order; Cube/EnvMap behavior is unchanged.
                 model_group_scratch.clear();
                 bool const force_solid=inst.effective_geometry_mode==3U;
                 auto const &submission=inst.geometry->cached_group_submissions();
@@ -1400,31 +1369,23 @@
                     if(parallel) {
                         auto const reason=parallel->groups[entry.group_index];
                         if(reason!=reflection_capture_cull::visible) {
-                            if(reason==reflection_capture_cull::hemisphere ||
-                               reason==reflection_capture_cull::range)
+                            if(reason==reflection_capture_cull::range)
                                 ++total_model_groups_culled;
                             if(reason==reflection_capture_cull::backface)
                                 ++total_model_backface_culled;
                             continue;
                         }
                     } else {
-                    if(paraboloid_mode &&
-                       dual_paraboloid_bounds_outside(
-                           modelview,group.bounds_min,group.bounds_max,
-                           model_distance_limit)) {
-                        ++total_model_groups_culled;continue;
-                    }
                     bool const accepted_range=mesh_range_inside && group.count!=0U;
                     if(profile_shared && accepted_range)
                         ++shared_capture_profile_window.range_tests_avoided;
-                    if(!paraboloid_mode &&
-                       model_distance_limit>0.0f && !accepted_range &&
+                    if(model_distance_limit>0.0f && !accepted_range &&
                        reflection_probe_bounds_outside_range(
                            modelview,group.bounds_min,group.bounds_max,
                            model_distance_limit)) {
                         ++total_model_groups_culled;continue;
                     }
-                    if(!paraboloid_mode && !(mesh_inside && group.count!=0U) &&
+                    if(!(mesh_inside && group.count!=0U) &&
                        gpu_3do_batch_outside_frustum(
                            frustum,modelview,
                            group.bounds_min,group.bounds_max))continue;
@@ -1524,7 +1485,7 @@
             total_model_drawn+=model_drawn;
             if(face==0)
                 total_acquired_nodes+=offscreen.stats.ready_nodes;
-            } // Direct: two paraboloid passes; otherwise six cube faces.
+            } // Six cube faces.
                 } // Restore external GL state once after all faces.
             auto const mips_started=profile_shared
                 ?profile_clock::now():profile_clock::time_point{};
@@ -1578,7 +1539,7 @@
             }
             if(the_config->profile_renderer && !candidate.is_global)
                 ++reflection_refreshes_window[
-                    candidate.is_shared?0U:paraboloid_mode?1U:2U];
+                    candidate.is_shared?0U:1U];
             if(candidate.is_global) {
                 // Publish only after all six scene views and the complete
                 // equirectangular image have been drawn. A failure leaves
@@ -1645,7 +1606,7 @@
                         global_env_fade_start=published_at;
                         global_env_completed_sequence=global_request->sequence;
                         if(the_config->profile_renderer)
-                            ++reflection_refreshes_window[3U];
+                            ++reflection_refreshes_window[2U];
                         LOG_INFO("CaptureEnvMap published: source=",selected_owner,
                                  " face=",side," equirect=",side*4,"x",side*2,
                                  " fade=",global_env_fade_seconds,
@@ -1665,8 +1626,7 @@
             if(the_config->profile_renderer && gpu_3do_present_serial%120U==0U)
                 LOG_INFO(candidate.is_shared
                              ?"SHARED cube owner="
-                             :(paraboloid_mode?"HEMI paraboloid owner=":
-                                                "CUBE capture owner="),
+                             :"CUBE capture owner=",
                          selected_owner,
                          " capture_side=",capture_side,
                          " distance_limit=",probe_distance_limit,

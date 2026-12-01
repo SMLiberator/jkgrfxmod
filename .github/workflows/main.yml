@@ -310,11 +310,11 @@ jobs:
       run: |
         cl.exe /nologo /EHsc /std:c++17 /I. tests\\global_env_capture.cpp /Fe:global_env_capture_test.exe || exit /b 1
         global_env_capture_test.exe || exit /b 1
-    - name: Experimental camera-facing hemi reflection probe
+    - name: Cubemap reflection camera and radial culling
       shell: cmd
       run: |
-        cl.exe /nologo /EHsc /std:c++17 /I. tests\hemi_reflection_camera.cpp /Fe:hemi_reflection_camera_test.exe || exit /b 1
-        hemi_reflection_camera_test.exe || exit /b 1
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\cube_reflection_camera.cpp /Fe:cube_reflection_camera_test.exe || exit /b 1
+        cube_reflection_camera_test.exe || exit /b 1
         cl.exe /nologo /EHsc /std:c++17 /I. tests\reflection_attachment_family.cpp /Fe:reflection_attachment_family_test.exe || exit /b 1
         reflection_attachment_family_test.exe || exit /b 1
     - name: Planar reflection camera and material metadata regression

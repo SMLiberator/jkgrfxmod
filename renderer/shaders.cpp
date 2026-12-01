@@ -989,11 +989,8 @@ jkgm::shaders::gpu_3do_preview_shader::gpu_3do_preview_shader(
     , displacement_sampler(gl::get_uniform_location(the_program,"displacement_map"))
     , displacement_factor(gl::get_uniform_location(the_program,"displacement_factor"))
     , environment_info(gl::get_uniform_location(the_program,"environment_info"))
-    , hemi_map(gl::get_uniform_location(the_program,"hemi_reflection_map"))
-    , hemi_right(gl::get_uniform_location(the_program,"hemi_right_axis"))
-    , hemi_forward(gl::get_uniform_location(the_program,"hemi_forward_axis"))
-    , hemi_up(gl::get_uniform_location(the_program,"hemi_up_axis"))
-    , hemi_info(gl::get_uniform_location(the_program,"hemi_capture_info"))
+    , probe_map(gl::get_uniform_location(the_program,"probe_reflection_map"))
+    , probe_info(gl::get_uniform_location(the_program,"probe_capture_info"))
     , matcap_sampler(gl::get_uniform_location(the_program,"matcap_map"))
     , matcap_surface_sampler(gl::get_uniform_location(
           the_program,"matcap_surface_map"))
@@ -1376,18 +1373,13 @@ void jkgm::shaders::gpu_3do_preview_shader::set_matcap(
         gl::set_uniform_float(matcap_lighting_influence,lighting_influence);
     }
 }
-void jkgm::shaders::gpu_3do_preview_shader::set_hemi_reflection(
-    bool ready,point<3,float> right,point<3,float> forward,
-    point<3,float> up,float half_fov,float aspect,int capture_mode)
+void jkgm::shaders::gpu_3do_preview_shader::set_probe_reflection(
+    bool ready,int capture_mode)
 {
-    // The array sampler must never alias the 2D albedo sampler at unit 0.
-    // On <24-unit drivers the optional sampler is compiled out entirely.
-    gl::set_uniform_integer(hemi_map,23);
-    gl::set_uniform_vector(hemi_right,right);
-    gl::set_uniform_vector(hemi_forward,forward);
-    gl::set_uniform_vector(hemi_up,up);
-    gl::set_uniform_vector(hemi_info,make_point(
-        half_fov,aspect,ready?1.0f:0.0f,float(capture_mode)));
+    // On <24-unit drivers the optional array sampler is compiled out.
+    gl::set_uniform_integer(probe_map,23);
+    gl::set_uniform_vector(probe_info,make_point(
+        ready?1.0f:0.0f,float(capture_mode)));
 }
 void jkgm::shaders::gpu_3do_preview_shader::set_albedo_transition(
     int source2,float weight)

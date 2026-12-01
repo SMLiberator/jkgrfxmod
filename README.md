@@ -20,7 +20,7 @@ The GPU cache is enabled by default. Many advanced rendering options, such as ex
 | --- | --- |
 | GPU geometry | Indexed GPU caching for world surfaces, 3DOs, ordinary sprites and supported procedural geometry; live MAT animation, authored lighting and material state are preserved. |
 | Materials | Normal maps, dual independently scrolling normal layers, surface maps, parallax, MatCaps, clearcoat, emissive animation, dithered alpha, blend modes and Fluid absorption. |
-| Reflections | Camera-centered Shared cubemap, dedicated Cube and dual-paraboloid Hemi probes, world-surface Planar reflections, screen-space reflections, and COG-triggered EnvMap capture. |
+| Reflections | Camera-centered Shared cubemap, dedicated Cube probes, world-surface Planar reflections, and COG-triggered EnvMap capture. |
 | Lighting | COG-controlled directional sun, optional shadow cascades and moving-Thing shadows, textured spotlights, colored Thing lights, sunlight caustics and GPU pixel lighting. |
 | Visibility and performance | GPU Thing occlusion queries, authored/automatic 3DO LOD support, optional instancing, CPU visibility workers, packed GPU vertices, and optimized postprocessing passes. |
 | HUD and effects | Postprocessing-exempt Camera Things, adjustable HUD ammo display, fog modes, SSAO, HDR controls, film-style effects and per-Thing sprite opacity/roll. |
@@ -39,7 +39,7 @@ Material packs continue to use JkGfxMod's replacement workflow. JkGRfxMod extend
 | Clearcoat | `clearcoat_strength`, `clearcoat_roughness`, `clearcoat_transmission`, `clearcoat_surface_map`, `clearcoat_normal_map` |
 | Transparency | `alpha_mode`, `blend_mode`, `fluid_thickness`, `depth_bias` |
 
-`reflection_mode` supports `envmap`, `screen`, `planar`, `hemi`, `cube` and `shared`. **Shared** uses a camera-centered six-face cubemap. **Hemi** is a separate, Thing-local two-disk capture. **Planar** captures reflections for eligible world surfaces.
+`reflection_mode` supports `envmap`, `planar`, `cube` and `shared`. **Shared** uses a camera-centered six-face cubemap. **Planar** captures reflections for eligible world surfaces.
 
 `depth_bias` changes polygon depth testing, not world-space geometry; positive values favor the material toward the camera. The same bias is used by native and GPU-cached triangles.
 

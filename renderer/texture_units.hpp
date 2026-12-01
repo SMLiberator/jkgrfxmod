@@ -34,7 +34,7 @@ constexpr binding gpu_3do_preview[]={
     {"normal_map2",5,sampler_kind::tex2d},
     {"env_map",4,sampler_kind::tex2d},
     {"env_map2",7,sampler_kind::tex2d},
-    {"hemi_reflection_map",23,sampler_kind::texture_array},
+    {"probe_reflection_map",23,sampler_kind::texture_array},
     {"matcap_map",24,sampler_kind::tex2d},
     {"matcap_surface_map",25,sampler_kind::tex2d},
     {"clearcoat_surface_map",26,sampler_kind::tex2d},

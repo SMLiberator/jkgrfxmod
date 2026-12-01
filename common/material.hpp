@@ -12,10 +12,10 @@ namespace jkgm {
     // transparency pass, even when the original JK face was opaque.
     enum class material_blend_mode { normal, additive, multiply, fluid };
     // Numeric identities are passed directly to the renderer GLSL.
-    // Shader mode 3 (legacy matcap) is intentionally unused.
+    // Numeric slots 3 and 5 are intentionally unused.
     // Keep numeric modes stable for existing materials.
     enum class material_reflection_mode {
-        envmap=0, screen=1, fixed=2, planar=4, hemi=5, cube=6, shared=7
+        envmap=0, screen=1, fixed=2, planar=4, cube=6, shared=7
     };
 
     enum class material_pulse_wave { sine, square, flicker, random };
