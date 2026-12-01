@@ -535,16 +535,6 @@
                     }
                     if(!complete)all_directions_visibility={};
                 }
-                // Diagnostic world mask only: keep Thing acquisition and
-                // Thing masks untouched, and retain normal per-face frusta.
-                // Invalid union or disabled masks fail open to frustum only.
-                int const world_portal_mode=the_config->debug_reflection_world_portals;
-                auto world_portal_mask=[&](size_t face)->std::vector<uint8_t> const * {
-                    if(world_portal_mode==2)return nullptr;
-                    auto const &v=(paraboloid_mode || world_portal_mode==1)
-                        ?all_directions_visibility:cube_visibility[face];
-                    return v.valid?&v.surfaces:nullptr;
-                };
                 if((candidate.is_shared || candidate.is_debug) &&
                    (the_config->profile_renderer ||
                     the_config->debug_reflection_mode!="off") &&
@@ -565,7 +555,6 @@
                             first_failure=face.reason;
                     }
                     LOG_INFO("REFLECTION portal audit mode=",selected_mode,
-                             " world_mask_mode=",world_portal_mode,
                              " graph_ready=",portal_ready?1:0,
                              " face_masks_ready=",valid_faces,"/6",
                              " sector_reach_sum=",visible_sector_sum,
@@ -796,11 +785,12 @@
                                         size_t const f=job/world_count;
                                         size_t const index=world_indices[job%world_count];
                                         auto const &surface=cache.mesh.surfaces[index];
-                                        auto const *mask=world_portal_mask(f);
+                                        auto const &portal=paraboloid_mode
+                                            ?all_directions_visibility:cube_visibility[f];
                                         auto &reason=capture_world_visibility[f*surface_count+index];
-                                        if(mask &&
-                                           (surface.surface_index>=mask->size() ||
-                                            !(*mask)[surface.surface_index])) {
+                                        if(portal.valid &&
+                                           (surface.surface_index>=portal.surfaces.size() ||
+                                            !portal.surfaces[surface.surface_index])) {
                                             reason=reflection_capture_cull::portal;
                                         } else reason=reflection_capture_bounds_reason(
                                             capture_views[f],capture_frusta[f],
@@ -889,7 +879,8 @@
                     auto const *thing_sector_mask=portal_visibility.valid &&
                         !portal_visibility.thing_sectors.empty()
                         ?&portal_visibility.thing_sectors:nullptr;
-                    auto const *surface_mask=world_portal_mask(size_t(face));
+                    auto const *surface_mask=portal_visibility.valid
+                        ?&portal_visibility.surfaces:nullptr;
                     gpu_3do_native_frustum frustum=
                         frame_world_cache_camera.frustum;
                     // World geometry has no dedicated probe distance
