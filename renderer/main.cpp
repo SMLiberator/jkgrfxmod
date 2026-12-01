@@ -11,6 +11,7 @@
 #include "camera_to_mat.hpp"
 #include "native_3do_profile.hpp"
 #include "native_simulation_profile.hpp"
+#include "native_visibility_profile.hpp"
 #include "native_cog_vm_fast_hook.hpp"
 #include "native_collision_fast_hook.hpp"
 #include "native_3do_draw_memo.hpp"
@@ -12403,9 +12404,12 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpRese
            the_config->enable_sun_shadows) {
             native_3do_hooks_active = attach_native_3do_hooks(the_config->profile_renderer);
         }
+        if(the_config->experimental_native_visibility_profiling)
+            jkgm::native_visibility_profile::install(native_node_attachment_hooks_active);
         LOG_DEBUG("Finished attaching renderer to process");
     }
     else if(ul_reason_for_call == DLL_PROCESS_DETACH && renderer_hooks_active) {
+        jkgm::native_visibility_profile::uninstall();
         jkgm::native_simulation_profile::uninstall();
         jkgm::cog_vm_fast::uninstall();
         jkgm::collision_fast::uninstall_sector();

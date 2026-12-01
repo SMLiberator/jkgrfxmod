@@ -155,3 +155,7 @@ Animated world geometry must invalidate the static shadow cache when its geometr
 Keep `sun_shadow_resolution`, `sun_dynamic_shadow_resolution`, near/far
 cascade distances, shadow depth biases, and the shadow enable switches for
 quality/performance tuning.
+
+### Native visibility profiling
+
+Set `experimental_native_visibility_profiling` to `true` (default `false`) for native sector visibility traversal, secondary Thing/light discovery, dynamic-light build and portal clipping diagnostics. The `PERF native_visibility` lines report root CPU timings and counts. Repeated visits are not necessarily redundant; clipped polygons with fewer than three vertices may still be traversed by the original near-plane rule. No traversal decisions are changed. Timings include instrumentation overhead and are independent of `profile_renderer`.
