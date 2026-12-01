@@ -14691,6 +14691,7 @@ namespace jkgm {
 
         void stage_sector_crossing()
         {
+            static thread_local sector_crossing_frame_lighting frame_lighting;
             if(!the_config->enable_sector_crossing_lighting ||
                !the_config->use_gpu_cache ||
                mode!=renderer_mode::ingame ||
@@ -14735,6 +14736,7 @@ namespace jkgm {
                    sector_crossing_world,sector_crossing_world_signature,
                    world,signature,sector_crossing_plane_texture!=0U)) {
                 reset_sector_crossing();
+                frame_lighting={};
                 sector_crossing_snapshot snapshot{};
                 if(!sector_crossing_capture(read,world,snapshot))return;
                 // A single valid region cannot supply a second shading
@@ -14817,6 +14819,10 @@ namespace jkgm {
             bool const profile=the_config->profile_renderer;
             auto const crossing_start=profile
                 ?profile_clock::now():profile_clock::time_point{};
+            bool const portal_mode=the_config->experimental_sector_crossing_mode==2;
+            if(portal_mode)frame_lighting.build(sector_crossing_world,read,true,
+                identity_cmp,the_config->enable_baked_overbright,
+                profile?&profile_crossing:nullptr);
             uint32_t crossing=0;
             for(auto &instance:frame_gpu_3do_instances) {
                 instance.crossing_lighting=sector_crossing_stage_instance(
@@ -14824,8 +14830,8 @@ namespace jkgm {
                     instance,read,true,identity_cmp,
                     the_config->enable_baked_overbright,
                     profile?&profile_crossing:nullptr,
-                    the_config->experimental_sector_crossing_mode==2,
-                    the_config->experimental_sector_crossing_blend_width);
+                    portal_mode,the_config->experimental_sector_crossing_blend_width,
+                    portal_mode?&frame_lighting:nullptr);
                 if(instance.crossing_lighting)++crossing;
             }
             if(profile) {
@@ -14876,6 +14882,18 @@ namespace jkgm {
                     " portal_staged=",profile_crossing.portal_staged,
                     " identical_skipped=",profile_crossing.identical_skipped,
                     " vertex_fallback=",profile_crossing.portal_fallback);
+                LOG_INFO("SECTOR CROSSING lighting-graph window_frames=",
+                    profile_crossing_frames,
+                    " graph_rebuilds=",profile_crossing.graph_rebuilds,
+                    " regions_sum=",profile_crossing.lighting_regions,
+                    " external_edges_sum=",profile_crossing.lighting_boundaries,
+                    " internal_edges_sum=",profile_crossing.lighting_internal_edges,
+                    " thing_queries=",profile_crossing.thing_boundary_queries,
+                    " thing_hits=",profile_crossing.thing_boundary_hits,
+                    " uniform_skips=",profile_crossing.graph_uniform_skipped,
+                    " owner_mismatch=",profile_crossing.graph_owner_mismatch,
+                    " fallback_truncated=",profile_crossing.fallback_truncated,
+                    " fallback_no_candidates=",profile_crossing.fallback_no_candidates);
                 profile_crossing={};
                 profile_crossing_us=0U;
                 profile_crossing_frames=0U;

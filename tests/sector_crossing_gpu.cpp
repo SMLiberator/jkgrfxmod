@@ -140,6 +140,12 @@ int main()
         portals.sectors[1].portals={b};
         portals.sectors[0].portal_geometry_valid=true;
         portals.sectors[1].portal_geometry_valid=true;
+        auto const owner_cmp=0x30000U+jk_cmp_tint_offset;
+        auto const owner_ptr=portals.sectors[0].native_sector;
+        for(int k=0;k<3;++k) {
+            setFloat(owner_cmp+4U*k,instance.colormap_tint[k]);
+            setFloat(owner_ptr+0x10U+4U*k,instance.sector_tint[k]);
+        }
         sector_crossing_stage_stats stats{};
         auto blended=sector_crossing_stage_instance(
             portals,ranges,instance,read,true,0U,false,&stats,true,0.05f);
@@ -162,7 +168,63 @@ int main()
         setFloat(neighbor_cmp+jk_cmp_tint_offset+8U,instance.colormap_tint[2]);
         assert(!sector_crossing_stage_instance(
             portals,ranges,instance,read,true,0U,false,&stats,true));
-        assert(stats.identical_skipped==1U);
+        assert(stats.identical_skipped==1U && stats.graph_uniform_skipped==1U);
+        // A chain of same-light sectors must not consume shader slots.
+        // Five internal sectors, one distinct exterior lighting boundary.
+        auto chain=portals;
+        chain.sectors.clear();chain.index_by_id.clear();
+        for(uint32_t i=0;i<6;++i) {
+            auto s=portals.sectors[i==5?1:0];
+            s.id=100U+i;s.native_sector=i==5?p:owner_ptr;
+            s.adjoining.clear();s.portals.clear();
+            if(i)s.adjoining.push_back(i-1);
+            if(i<5)s.adjoining.push_back(i+1);
+            chain.index_by_id.emplace(s.id,i);chain.sectors.push_back(s);
+        }
+        chain.valid_count=chain.sectors.size();
+        sector_crossing_portal left{},right{};
+        assert(sector_crossing_make_portal(5,{{-1,0,0}},aperture,left));
+        assert(sector_crossing_make_portal(4,{{1,0,0}},aperture,right));
+        chain.sectors[4].portals={left};chain.sectors[5].portals={right};
+        setFloat(p+0x04,0.6f);
+        sector_crossing_frame_lighting graph;
+        sector_crossing_stage_stats graph_stats{};
+        graph.build(chain,read,true,0U,false,&graph_stats);
+        graph.build(chain,read,true,0U,false,&graph_stats);
+        assert(graph_stats.graph_rebuilds==1U);
+        assert(graph.region[0]==graph.region[4] && graph.region[0]!=graph.region[5]);
+        assert(graph.boundaries[graph.region[0]].size()==1U);
+        auto chain_instance=instance;chain_instance.owning_sector_id=100U;
+        std::vector<sector_crossing_plane_range> chain_ranges(6,{0,1});
+        auto chain_state=sector_crossing_stage_instance(chain,chain_ranges,
+            chain_instance,read,true,0U,false,nullptr,true,0.05f,&graph);
+        assert(chain_state && chain_state->count==2U && chain_state->portal_width>0);
+        // Live values change: the next frame must split the previously
+        // equivalent lighting component, without relying on COG hooks.
+        setFloat(p+0x04,0.1f);
+        graph.build(chain,read,true,0U,false,&graph_stats);
+        assert(graph_stats.graph_rebuilds==2U);
+        assert(graph.region[0]==graph.region[5]);
+        // More than four overlapping different-light geometry candidates
+        // must retain a vertex descriptor, not silently revert to the owner.
+        auto overflow=chain;
+        overflow.sectors[0].adjoining={1,2,3,4,5};
+        for(uint32_t j=1;j<6;++j) {
+            auto &s=overflow.sectors[j];
+            s.adjoining={0};s.native_sector=p;
+            s.bounds_min={{0,-5,-5}};s.bounds_max={{10,5,5}};
+            s.planes={{{{1,0,0}},0}};s.portals.clear();
+            s.portal_geometry_valid=false;
+        }
+        setFloat(p+0x04,0.6f);
+        sector_crossing_stage_stats overflow_stats{};
+        auto overflow_state=sector_crossing_stage_instance(overflow,chain_ranges,
+            chain_instance,read,true,0U,false,&overflow_stats,true);
+        assert(overflow_state && overflow_state->count==4U &&
+            overflow_state->portal_width==0.0f &&
+            overflow_stats.fallback_truncated==1U);
+        setFloat(owner_cmp,1.1f);setFloat(owner_cmp+4U,0.9f);setFloat(owner_cmp+8U,0.7f);
+        setFloat(owner_ptr+0x10,0.25f);setFloat(owner_ptr+0x14,0.35f);setFloat(owner_ptr+0x18,0.45f);
         setFloat(p+0x04,0.6f);
         setFloat(p+0x10,0.25f);setFloat(p+0x14,0.35f);setFloat(p+0x18,0.45f);
         setFloat(neighbor_cmp+jk_cmp_tint_offset,1.1f);
