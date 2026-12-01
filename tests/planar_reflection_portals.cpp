@@ -138,10 +138,13 @@ int main() {
     constexpr uintptr_t indices=0x60000U;
     put(surfaces+0x5cU+0x28U,4U);
     put(surfaces+0x5cU+0x2cU,uint32_t(indices));
-    // Native rdFace.normal lives at SithSurface +0x44.
-    put(surfaces+0x5cU+0x44U,0U);
-    put(surfaces+0x5cU+0x48U,0xbf800000U); // -1.0f
-    put(surfaces+0x5cU+0x4cU,0U);
+    // Native rdFace.normal lives at SithSurface +0x48. Poison
+    // the preceding field: reading from +0x44 instead rotates the
+    // normal and can erroneously reject a visible portal.
+    put(surfaces+0x5cU+0x44U,0xbf800000U);
+    put(surfaces+0x5cU+0x48U,0U);
+    put(surfaces+0x5cU+0x4cU,0xbf800000U); // -1.0f
+    put(surfaces+0x5cU+0x50U,0U);
     auto put_float=[&](uintptr_t at,float value) {
         uint32_t bits=0;std::memcpy(&bits,&value,sizeof(bits));
         put(at,bits);

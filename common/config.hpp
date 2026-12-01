@@ -90,6 +90,7 @@ namespace jkgm {
         bool enable_reflection_capture = true; // realtime shared/cube/hemi/planar; EnvMaps and COG capture independent
         bool enable_reflection_probes = false; // specialized cube/hemi/planar; false uses shared
         std::string debug_reflection_mode = "off"; // off, cube, hemi, shared; world-direction capture viewer
+        int debug_reflection_world_portals = 0; // 0=directional, 1=union, 2=frustum only; diagnostic
         int reflection_capture_resolution = 128; // cube face/short planar dimension; hemi doubles this
         float reflection_capture_update_interval = 0.0f; // all realtime capture types; 0=every frame
         int envmap_capture_face_resolution = 128; // on-demand CaptureEnvMap: 128x128 faces -> 512x256 equirect

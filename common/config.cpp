@@ -439,6 +439,16 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                 throw std::runtime_error(
                     "debug_reflection_mode must be off, cube, hemi, or shared");
         }
+        if(j.contains("debug_reflection_world_portals")) {
+            auto const &v=j.at("debug_reflection_world_portals");
+            if(!v.is_number_integer())throw std::runtime_error(
+                "debug_reflection_world_portals must be 0, 1 or 2");
+            rv->debug_reflection_world_portals=v.get<int>();
+            if(rv->debug_reflection_world_portals<0 ||
+               rv->debug_reflection_world_portals>2)
+                throw std::runtime_error(
+                    "debug_reflection_world_portals must be 0, 1 or 2");
+        }
         if(j.contains("reflection_capture_resolution")) {
             auto const &v=j.at("reflection_capture_resolution");
             if(!v.is_number_integer())

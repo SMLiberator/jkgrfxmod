@@ -362,7 +362,9 @@ public:
                        !read32(uintptr_t(link[2])+0x2cU,indices) ||
                        nv<3U || nv>128U ||
                        !pointer_ok(indices,uint64_t(nv)*4U) ||
-                       !read(uintptr_t(link[2])+0x44U,
+                       // SithSurface +0x44 is NOT the face normal.
+                       // Match the native world and sector-crossing readers.
+                       !read(uintptr_t(link[2])+0x48U,
                              e.normal.data(),sizeof(e.normal)))return false;
                     e.polygon.reserve(nv);
                     for(uint32_t j=0;j<nv;++j) {
