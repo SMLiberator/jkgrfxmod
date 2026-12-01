@@ -21,6 +21,7 @@ struct planar_reflection_portal_stats {
     bool valid=false,used_portals=false,eye_sector_seed=false;
     uint32_t sectors_total=0,seed_sectors=0,visible_sectors=0;
     uint32_t portals_considered=0,portals_reached=0;
+    uint32_t near_portal_inherited=0;
     uint32_t surfaces_reachable=0;
     uint32_t extra_thing_sectors=0; // nearby-sector Thing expansion
     bool thing_mask_fail_open=false; // native adjoin distance unavailable
@@ -96,14 +97,20 @@ inline planar_reflection_portal_rect planar_reflection_portal_intersect(
  * screen whenever one corner touched the near plane).  This CPU-only
  * Sutherland-Hodgman equivalent keeps a separate virtual-camera state and
  * avoids touching JK's rdCamera, render ticks, or COG messages.
+ * Match rdClip_Face3W and sithRender_BuildVisibleSectorList: clip the
+ * inherited side planes first. If the surviving polygon would be clipped
+ * by near, retain the parent window (CLIPSTAT_NEAR/NONE_VISIBLE semantics).
+ * Portals are openings, not rendered polygons; a near-clipped opening can
+ * still reveal distant geometry.
  */
 inline planar_reflection_portal_rect planar_reflection_portal_clip_polygon(
     std::vector<std::array<float,3>> const &world_vertices,
     gpu_3do_matrix34 const &view,float tan_half_fov,float aspect,
     planar_reflection_portal_rect const &parent,bool &valid,
-    float near_plane=0.05f)
+    float near_plane=0.05f,bool *inherited_near=nullptr)
 {
     valid=false;
+    if(inherited_near)*inherited_near=false;
     planar_reflection_portal_rect empty{};empty.empty=true;
     if(world_vertices.size()<3U || world_vertices.size()>128U ||
        !gpu_3do_matrix_finite(view) ||
@@ -122,15 +129,15 @@ inline planar_reflection_portal_rect planar_reflection_portal_clip_polygon(
         polygon.push_back(q);
     }
     // Camera coordinates: X right, Y forward, Z up (Sith rdCamera).
-    // Clip first to near, then to the inherited four perspective planes.
-    for(int plane=0;plane<5;++plane) {
-        if(polygon.empty())break;
+    // Like native JK, reject side-clipped polygons before testing near.
+    // Never project a polygon that touches the near-camera region.
+    for(int plane=0;plane<4;++plane) {
+        if(polygon.size()<3U)break;
         auto distance=[&](std::array<float,3> const &p)->double {
             switch(plane) {
-            case 0:return double(p[1])-near_plane;
-            case 1:return double(p[0])-double(parent.left)*h*p[1];
-            case 2:return double(parent.right)*h*p[1]-p[0];
-            case 3:return double(p[2])-double(parent.bottom)*v*p[1];
+            case 0:return double(p[0])-double(parent.left)*h*p[1];
+            case 1:return double(parent.right)*h*p[1]-p[0];
+            case 2:return double(p[2])-double(parent.bottom)*v*p[1];
             default:return double(parent.top)*v*p[1]-p[2];
             }
         };
@@ -163,6 +170,14 @@ inline planar_reflection_portal_rect planar_reflection_portal_clip_polygon(
     }
     valid=true;
     if(polygon.size()<3U)return empty;
+    // No need to construct the near-clipped polygon: native traversal
+    // inherits the parent in both partial and complete near rejection.
+    for(auto const &p:polygon) {
+        if(p[1]<=near_plane+1e-6f) {
+            if(inherited_near)*inherited_near=true;
+            return parent;
+        }
+    }
     float lo_x=std::numeric_limits<float>::infinity();
     float hi_x=-lo_x,lo_y=lo_x,hi_y=-lo_x;
     for(auto const &p:polygon) {
@@ -557,14 +572,15 @@ public:
                 float normal2=0.0f;
                 for(float n:portal.normal)normal2+=n*n;
                 if(normal2>1e-8f && distance< -0.0001f)continue;
-                bool clip_valid=false;
+                bool clip_valid=false,inherited_near=false;
                 auto const clipped=planar_reflection_portal_clip_polygon(
                     portal.polygon,reflection_view,tan_half_fov,aspect,
-                    current.window,clip_valid);
+                    current.window,clip_valid,0.05f,&inherited_near);
                 if(!clip_valid) {
                     failed=true;error="invalid_portal_clip";break;
                 }
                 if(clipped.empty)continue;
+                if(inherited_near)++stats.near_portal_inherited;
                 ++stats.portals_reached;
                 enqueue({portal.destination,clipped,false});
             }

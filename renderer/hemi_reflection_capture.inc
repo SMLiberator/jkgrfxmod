@@ -339,6 +339,7 @@
             struct capture_portal_view {
                 bool valid=false,thing_mask_fail_open=false;
                 uint32_t visible_sectors=0U,extra_thing_sectors=0U;
+                uint32_t near_portal_inherited=0U;
                 char const *reason="portal_graph_unavailable";
                 std::vector<uint8_t> surfaces,thing_sectors;
             };
@@ -358,6 +359,7 @@
                 result.reason=stats.reason;
                 if(!stats.valid)return result;
                 result.visible_sectors=stats.visible_sectors;
+                result.near_portal_inherited=stats.near_portal_inherited;
                 result.extra_thing_sectors=stats.extra_thing_sectors;
                 result.thing_mask_fail_open=stats.thing_mask_fail_open;
                 auto const &lookup=probe_world.cached_surface_lookup;
@@ -549,11 +551,13 @@
                    gpu_3do_present_serial%120U==0U) {
                     uint32_t valid_faces=0U,visible_sector_sum=0U;
                     uint32_t extra_thing_sum=0U,thing_fail_open_faces=0U;
+                    uint32_t near_portal_sum=0U;
                     char const *first_failure="none";
                     for(auto const &face:cube_visibility) {
                         if(face.valid) {
                             ++valid_faces;
                             visible_sector_sum+=face.visible_sectors;
+                            near_portal_sum+=face.near_portal_inherited;
                             extra_thing_sum+=face.extra_thing_sectors;
                             if(face.thing_mask_fail_open)
                                 ++thing_fail_open_faces;
@@ -565,6 +569,7 @@
                              " graph_ready=",portal_ready?1:0,
                              " face_masks_ready=",valid_faces,"/6",
                              " sector_reach_sum=",visible_sector_sum,
+                             " near_portal_inherited_sum=",near_portal_sum,
                              " adjacent_thing_sector_sum=",extra_thing_sum,
                              " thing_mask_failopen_faces=",thing_fail_open_faces,
                              " all_views_union_ready=",
