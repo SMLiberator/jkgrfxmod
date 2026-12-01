@@ -184,7 +184,8 @@ void jkgm::renderer_compositor_bloom::end_frame(opengl_state *ogs,
     // both full-resolution history passes. A future trail fade enters the
     // history path on its first frame; Retro always retains its HUD staging.
     bool const direct_present=frame_blend_can_present_directly(ogs);
-    if(direct_present) {
+    bool const spatial_aa=use_spatial_aa(ogs);
+    if(direct_present && !spatial_aa) {
         gl::bind_framebuffer(gl::framebuffer_bind_target::any,
                              gl::default_framebuffer);
         ogs->frame_blend_history_valid=false;
@@ -234,21 +235,30 @@ void jkgm::renderer_compositor_bloom::end_frame(opengl_state *ogs,
 
     ogs->post_to_srgb.set_bloom_samplers(make_span(bloom_samplers));
     ogs->post_to_srgb.set_bloom_weights(make_span(bloom_weights));
-    apply_post_fx(ogs->post_to_srgb, ogs->enable_post);
+    auto const grain=apply_post_fx(ogs->post_to_srgb,ogs->enable_post,spatial_aa);
 
     gl::draw_elements(
         gl::element_type::triangles, ogs->postmdl.num_indices, gl::index_type::uint32);
 
     if(timing) {
         timing->timestamp(postfx_final,false);
+        timing->timestamp(postfx_antialiasing,true);
+    }
+    if(spatial_aa)
+        present_spatial_aa(ogs,screen_size,direct_present,grain);
+    if(timing) {
+        timing->timestamp(postfx_antialiasing,false);
         timing->timestamp(postfx_trails,true);
     }
     if(direct_present) {
+        ogs->frame_blend_history_valid=false;
         // Match present_frame_blend's GL depth state for the next frame.
         gl::set_depth_mask(true);
     }
     else {
-        present_frame_blend(ogs, screen_size);
+        present_frame_blend(ogs,screen_size,spatial_aa
+            ?gl::texture_view(ogs->screen_postbuffer2.tex)
+            :gl::texture_view(ogs->screen_postbuffer1.tex));
     }
     if(timing)timing->timestamp(postfx_trails,false);
 }

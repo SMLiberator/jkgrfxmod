@@ -62,6 +62,11 @@ std::unique_ptr<jkgm::renderer_screen> jkgm::create_renderer_screen(config const
                 the_config->enable_spotlights || the_config->enable_sun);
         }
 
+        // Spatial post AA uses the normal single-sample G-buffer.
+        if(iequal(aa_type, std::string_view("fxaa")))
+            return std::make_unique<renderer_screen_basic>(screen_res,
+                the_config->enable_spotlights || the_config->enable_sun);
+
         LOG_WARNING("Unknown antialiasing type ignored: ", aa_type);
         report_warning_message(str(fmt("The configuration contains an unknown antialiasing type '",
                                        aa_type,

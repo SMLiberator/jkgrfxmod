@@ -845,6 +845,22 @@ namespace jkgm {
             void set_peripheral_params(point<4,float> params);
         };
 
+        class post_fxaa_shader : public opengl_shader {
+            gl::uniform_location_id scene_image, grain_params;
+        public:
+            explicit post_fxaa_shader(fs::path const &data_root)
+                : opengl_shader("post_fxaa",data_root / "shaders/postprocess.vert",
+                                data_root / "shaders/post_fxaa.frag")
+                , scene_image(gl::get_uniform_location(the_program,"scene_image"))
+                , grain_params(gl::get_uniform_location(the_program,"grain_params"))
+            {}
+            void set_inputs(int sampler,point<4,float> grain)
+            {
+                gl::set_uniform_integer(scene_image,sampler);
+                gl::set_uniform_vector(grain_params,grain);
+            }
+        };
+
         class post_frame_blend_shader : public opengl_shader {
         private:
             gl::uniform_location_id current_image;

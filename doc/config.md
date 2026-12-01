@@ -1,9 +1,10 @@
 # JkGRfxMod configuration additions and changes
 
-This page covers configuration options added or changed by **JkGRfxMod** relative to JkGfxMod. For unchanged display, antialiasing and window settings, use the original JkGfxMod configuration reference. Defaults here are taken from `common/config.hpp`; not every option appears in the sample `jkgm.json`.
+This page covers configuration options added or changed by **JkGRfxMod** relative to JkGfxMod. For unchanged display and window settings, use the original JkGfxMod configuration reference. Defaults here are taken from `common/config.hpp`; not every option appears in the sample `jkgm.json`.
 
 | Variable | Explanation | Syntax | Default value |
 |----------------|------------------------------|--------|---------------|
+| `antialiasing` | Adds `FXAA`, a single-sample spatial edge-search filter after tone mapping/bloom and before film grain, trails and HUD. Does not need `samples` or `min_sample_factor`; legacy MSAA/SSAA remain available. `null` disables AA. Scissored presentation falls back to no spatial AA. | `{ "type": "FXAA" }` | `null` (sample config retains MSAA) |
 | **use_vanilla_renderer** | At process startup, load the DLL but do not install JkGRfxMod rendering or COG hooks. The native Direct3D renderer must work on your system. This is not a live toggle. | boolean | `false` |
 | **profile_audio** | Log which A3D/DirectSound/OpenAL DLLs are already loaded during JK's menus and gameplay, including their paths, when the set changes. Does not load DLLs, change playback, or establish whether HRTF is active. Requires `log_path` to persist to disk. | boolean | `false` |
 | **fps_limit** | Optional sleep-based gameplay presentation limiter, independent of VSync. `0` disables it; fractional rates such as 59.94 are accepted. Caps real frame throughput without rewriting JK's simulation clock. Menus and the vanilla renderer are unaffected. With VSync enabled, its blocking time counts toward the cap; for standalone pacing use `enable_vsync=false`. Actual FPS can be lower due to render cost or OS scheduling. Restart to change. | number, `0` or 10–1000 FPS | `0` |

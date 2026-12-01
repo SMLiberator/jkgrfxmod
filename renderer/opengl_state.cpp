@@ -1,6 +1,7 @@
 #include "opengl_state.hpp"
 #include "base/file_stream.hpp"
 #include "base/log.hpp"
+#include "base/string_search.hpp"
 #include "base/memory_block.hpp"
 #include "common/error_reporter.hpp"
 #include <algorithm>
@@ -438,6 +439,11 @@ jkgm::opengl_state::opengl_state::opengl_state(size<2, int> screen_res,
 {
     LOG_DEBUG("Loading OpenGL assets");
     LOG_INFO("POSTFX vertex_constants=1 grain_style=2 hdr_optimized=0");
+    if(the_config->antialiasing &&
+       iequal(the_config->antialiasing->type,std::string_view("fxaa"))) {
+        post_fxaa=std::make_unique<shaders::post_fxaa_shader>(data_root);
+        LOG_INFO("AA FXAA single-sample, display-luma edge search before grain and HUD");
+    }
     bool const bloom_bilinear=the_config->experimental_bloom_optimization;
     bloom_hierarchical_accumulation=
         the_config->experimental_bloom_optimization;

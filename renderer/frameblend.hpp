@@ -3,6 +3,8 @@
 #include "opengl_state.hpp"
 #include "postfx.hpp"
 #include <algorithm>
+#include "glad/gl.h"
+#include "math/colors.hpp"
 
 namespace jkgm {
     // A zero-strength trail requires neither a history write nor the
@@ -19,9 +21,42 @@ namespace jkgm {
         return blend.value()[0]<=0.0f && blend.target()[0]<=0.0f;
     }
 
+    // FXAA samples neighboring pixels, so only consume a fully written source.
+    inline bool use_spatial_aa(opengl_state const *ogs)
+    {
+        return bool(ogs->post_fxaa) && glIsEnabled(GL_SCISSOR_TEST)==GL_FALSE;
+    }
+
+    // Reuse the two existing presentation buffers. With no trails/Retro the
+    // AA pass writes straight to the window, avoiding a third fullscreen copy.
+    inline void present_spatial_aa(opengl_state *ogs,size<2,int> screen_size,
+                                   bool direct_present,point<4,float> grain)
+    {
+        if(direct_present)
+            gl::bind_framebuffer(gl::framebuffer_bind_target::any,gl::default_framebuffer);
+        else
+            gl::bind_framebuffer(gl::framebuffer_bind_target::any,ogs->screen_postbuffer2.fbo);
+        gl::set_viewport(make_box(make_point(0,0),screen_size));
+        if(direct_present) {
+            gl::set_depth_mask(true);
+            gl::set_clear_color(solid(colors::black));
+            gl::clear({gl::clear_flag::color,gl::clear_flag::depth});
+        }
+        gl::disable(gl::capability::depth_test);
+        gl::disable(gl::capability::blend);
+        gl::disable(gl::capability::cull_face);
+        ogs->post_fxaa->use_program();
+        ogs->post_fxaa->set_inputs(0,grain);
+        gl::set_active_texture_unit(0);
+        gl::bind_texture(gl::texture_bind_target::texture_2d,ogs->screen_postbuffer1.tex);
+        gl::draw_elements(gl::element_type::triangles,ogs->postmdl.num_indices,
+                          gl::index_type::uint32);
+    }
+
     // Called after post_to_srgb has drawn the completed presentation frame
     // into screen_postbuffer1. All operations here work in linear light.
-    inline void present_frame_blend(opengl_state *ogs, size<2, int> screen_size)
+    inline void present_frame_blend(opengl_state *ogs, size<2, int> screen_size,
+                                    gl::texture_view current)
     {
         auto &settings = get_frame_blend_settings();
         if(ogs->frame_blend_generation != settings.reset_generation) {
@@ -59,7 +94,7 @@ namespace jkgm {
         gl::set_active_texture_unit(1);
         gl::bind_texture(gl::texture_bind_target::texture_2d, previous.tex);
         gl::set_active_texture_unit(0);
-        gl::bind_texture(gl::texture_bind_target::texture_2d, ogs->screen_postbuffer1.tex);
+        gl::bind_texture(gl::texture_bind_target::texture_2d, current);
 
         gl::draw_elements(
             gl::element_type::triangles, ogs->postmdl.num_indices, gl::index_type::uint32);

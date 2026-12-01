@@ -1663,6 +1663,7 @@ namespace jkgm {
             LOG_INFO("PERF postfx_gpu_us exposure=",postfx_us(postfx_exposure),
                      " bloom=",postfx_us(postfx_bloom),
                      " final=",postfx_us(postfx_final),
+                     " aa=",postfx_us(postfx_antialiasing),
                      " trails=",postfx_us(postfx_trails),
                      " overlays=",postfx_us(postfx_overlays),
                      " samples=",gpu_samples," ring_busy_skips=",present_gpu_skipped,
