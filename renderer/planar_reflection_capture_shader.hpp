@@ -20,7 +20,7 @@ class planar_reflection_capture_shader : public opengl_shader {
     gl::uniform_location_id model_ambient_,model_mode_,model_cmp_,model_sector_;
     gl::uniform_location_id capture_instance_count_,capture_instance_data_;
     bool capture_instances_active_=false;
-    gl::uniform_location_id packed_vertex_format_;
+    gl::uniform_location_id packed_vertex_format_,face_descriptors_;
     gl::uniform_location_id world_surface_descriptor_mode_,world_surface_descriptors_;
     gl::uniform_location_id world_sector_descriptors_;
     gl::uniform_location_id emission_sampler_,emission_factor_,emission_scroll_;
@@ -64,6 +64,7 @@ public:
          capture_instance_count_(gl::get_uniform_location(the_program,"capture_instance_count")),
          capture_instance_data_(gl::get_uniform_location(the_program,"capture_instance_data[0]")),
          packed_vertex_format_(gl::get_uniform_location(the_program,"packed_vertex_format")),
+         face_descriptors_(gl::get_uniform_location(the_program,"gpu_3do_face_descriptors")),
          world_surface_descriptor_mode_(gl::get_uniform_location(the_program,"world_surface_descriptor_mode")),
          world_surface_descriptors_(gl::get_uniform_location(the_program,"world_surface_descriptors")),
          world_sector_descriptors_(gl::get_uniform_location(the_program,"world_sector_descriptors")),
@@ -161,6 +162,7 @@ public:
         model_uv_=model;
         gl::set_uniform_integer(model_,model?1:0);
         gl::set_uniform_integer(packed_vertex_format_,model?vertex_format:0);
+        gl::set_uniform_integer(face_descriptors_,texture_units::forward_face_descriptors);
         gl::set_uniform_vector(vr_,make_point(m[0],m[1],m[2],0.0f));
         gl::set_uniform_vector(vf_,make_point(m[3],m[4],m[5],0.0f));
         gl::set_uniform_vector(vu_,make_point(m[6],m[7],m[8],0.0f));
