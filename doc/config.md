@@ -86,7 +86,6 @@ These additional options are also accepted by the configuration parser.
 
 | Setting | Effect | Default |
 | --- | --- | --- |
-| `gpu_3do_vertex_format` | Experimental GPU model vertex layout: 0=80-byte original, 1=52-byte packed, 2=40-byte compact, 3=24-byte primary + 4-byte color + 32-byte shared face descriptors. Falls back to less compact layouts when necessary; index packing remains automatic. | `1` |
 | `debug_reflection_mode` | Display the camera-centered reflection capture fullscreen: `off`, `cube` or `shared`. Missing capture pixels appear black. | `off` |
 | `enable_post` | Master switch for renderer post-processing effects. | `true` |
 | `enable_sun` | Enable additional COG-controlled directional sunlight; independent of `enable_sun_shadows`. | `true` |

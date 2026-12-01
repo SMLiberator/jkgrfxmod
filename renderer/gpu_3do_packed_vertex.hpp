@@ -1,5 +1,7 @@
 #pragma once
-// GPU-only packed 3DO format. The native rdModel3 geometry remains unmodified.
+// GPU-only 44-byte packed 3DO format. The native rdModel3 geometry remains unmodified.
+// Positions and MAT pixel UVs retain float32 precision. Baked light, extra
+// light and local face anchors use checked IEEE binary16 reconstruction.
 // Face normal XYZ use zero-preserving centered UNORM10, W contains LightMode
 // 0..3. Nonstandard modes (including MotS modes 4..6) and values that cannot
 // be represented without significant clipping use the original float80 path.
@@ -9,25 +11,88 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <vector>
 
 namespace jkgm {
 struct gpu_3do_packed_vertex {
-    float x,y,z;           // offset 0: mesh position
-    float u,v;             // offset 12: texture pixel UVs
-    uint32_t normal_mode;  // offset 20: UNORM10 xyz + 2-bit light mode
-    float static_light;    // offset 24: native vertex lighting
-    uint32_t light_normal;// offset 28: UNORM10 xyz
-    float fax,fay,faz;     // offset 32: native face anchor
-    float face_extra;      // offset 44
-    uint32_t rgba;         // offset 48: RGB8 tint + reserved blend weight
+    float x,y,z;             // offset  0: full precision position
+    float u,v;               // offset 12: full precision MAT pixel UV
+    uint32_t normal_mode;    // offset 20: UNORM10 xyz + 2-bit light mode
+    uint16_t static_light;   // offset 24: GL_HALF_FLOAT
+    uint16_t face_extra;     // offset 26: GL_HALF_FLOAT
+    uint32_t light_normal;   // offset 28: UNORM10 xyz
+    uint16_t fax,fay,faz;    // offset 32: GL_HALF_FLOAT local face anchor
+    uint16_t reserved=0;     // offset 38: maintain 32-bit alignment
+    uint32_t rgba;           // offset 40: RGB8 + reserved byte
 };
-static_assert(sizeof(gpu_3do_packed_vertex)==52,
+static_assert(sizeof(gpu_3do_packed_vertex)==44,
               "Unexpected packed 3DO vertex stride");
-static_assert(offsetof(gpu_3do_packed_vertex,normal_mode)==20,
-              "Packed face normal layout changed");
-static_assert(offsetof(gpu_3do_packed_vertex,rgba)==48,
-              "Packed RGB layout changed");
+static_assert(offsetof(gpu_3do_packed_vertex,u)==12 &&
+              offsetof(gpu_3do_packed_vertex,normal_mode)==20 &&
+              offsetof(gpu_3do_packed_vertex,static_light)==24 &&
+              offsetof(gpu_3do_packed_vertex,face_extra)==26 &&
+              offsetof(gpu_3do_packed_vertex,light_normal)==28 &&
+              offsetof(gpu_3do_packed_vertex,fax)==32 &&
+              offsetof(gpu_3do_packed_vertex,rgba)==40,
+              "Packed 3DO vertex attribute offsets changed");
+
+// Portable IEEE-754 binary32 -> binary16, round to nearest, ties to even.
+// Used during mesh upload only, never per frame. GL reads these half bits.
+inline uint16_t gpu_3do_to_half(float value)
+{
+    uint32_t bits=0U;
+    std::memcpy(&bits,&value,sizeof(bits));
+    uint16_t const sign=uint16_t((bits>>16U)&0x8000U);
+    int const exponent=int((bits>>23U)&255U)-127;
+    uint32_t mantissa=bits&0x7fffffU;
+    if(exponent>15)return uint16_t(sign|0x7c00U);
+    if(exponent<-25)return sign;
+    if(exponent<-14) {
+        mantissa|=0x800000U;
+        unsigned const shift=unsigned(-14-exponent)+13U; // 14..24
+        uint32_t half_mantissa=mantissa>>shift;
+        uint32_t const remainder=mantissa&((uint32_t(1U)<<shift)-1U);
+        uint32_t const midway=uint32_t(1U)<<(shift-1U);
+        if(remainder>midway ||
+           (remainder==midway && (half_mantissa&1U)))
+            ++half_mantissa;
+        // half_mantissa=1024 naturally becomes min normal (0x0400).
+        return uint16_t(sign|uint16_t(half_mantissa));
+    }
+    uint32_t half_mantissa=mantissa>>13U;
+    uint32_t const remainder=mantissa&0x1fffU;
+    if(remainder>0x1000U ||
+       (remainder==0x1000U && (half_mantissa&1U)))
+        ++half_mantissa;
+    unsigned half_exponent=unsigned(exponent+15);
+    if(half_mantissa>=1024U) {
+        half_mantissa=0U;
+        ++half_exponent;
+    }
+    if(half_exponent>=31U)return uint16_t(sign|0x7c00U);
+    return uint16_t(sign|uint16_t(half_exponent<<10U)|
+                    uint16_t(half_mantissa));
+}
+inline float gpu_3do_from_half(uint16_t bits)
+{
+    float const sign=(bits&0x8000U)?-1.0f:1.0f;
+    unsigned const exponent=(bits>>10U)&31U;
+    unsigned const mantissa=bits&1023U;
+    if(exponent==31U)return mantissa?
+        std::numeric_limits<float>::quiet_NaN():
+        sign*std::numeric_limits<float>::infinity();
+    if(exponent==0U)return sign*std::ldexp(float(mantissa),-24);
+    return sign*std::ldexp(1.0f+float(mantissa)/1024.0f,
+                          int(exponent)-15);
+}
+inline bool gpu_3do_half_within(float original,
+                                uint16_t packed,float tolerance)
+{
+    return std::isfinite(original) &&
+        std::fabs(gpu_3do_from_half(packed)-original)<=tolerance;
+}
 
 inline uint32_t gpu_3do_encode_normal10(float x,float y,float z,
                                          uint32_t mode=0U)
@@ -85,6 +150,8 @@ enum gpu_3do_pack_reject_reason : unsigned {
     gpu_3do_pack_light_normal_out_of_range,
     gpu_3do_pack_rgb_nonfinite,
     gpu_3do_pack_rgb_out_of_range,
+    gpu_3do_pack_half_light,
+    gpu_3do_pack_half_anchor,
     gpu_3do_pack_reject_reason_count
 };
 inline uint32_t gpu_3do_pack_reason_bit(gpu_3do_pack_reject_reason reason)
@@ -120,6 +187,15 @@ inline uint32_t gpu_3do_pack_vertex_rejections(gpu_3do_vertex const &v)
         else if(!gpu_3do_pack_color_valid(color))
             add(gpu_3do_pack_rgb_out_of_range);
     }
+    // Preserve the previous compact format's tolerances. No UV
+    // quantization: positions and UVs are copied as float32.
+    if(!gpu_3do_half_within(v.static_light,gpu_3do_to_half(v.static_light),0.001f) ||
+       !gpu_3do_half_within(v.face_extra,gpu_3do_to_half(v.face_extra),0.001f))
+        add(gpu_3do_pack_half_light);
+    if(!gpu_3do_half_within(v.fax,gpu_3do_to_half(v.fax),0.01f) ||
+       !gpu_3do_half_within(v.fay,gpu_3do_to_half(v.fay),0.01f) ||
+       !gpu_3do_half_within(v.faz,gpu_3do_to_half(v.faz),0.01f))
+        add(gpu_3do_pack_half_anchor);
     return bits;
 }
 
@@ -171,10 +247,10 @@ inline bool gpu_3do_pack_vertices(
         out.push_back({
             v.x,v.y,v.z,v.u,v.v,
             gpu_3do_encode_normal10(v.nx,v.ny,v.nz,uint32_t(v.light_mode)),
-            v.static_light,
+            gpu_3do_to_half(v.static_light),gpu_3do_to_half(v.face_extra),
             gpu_3do_encode_normal10(v.lnx,v.lny,v.lnz),
-            v.fax,v.fay,v.faz,v.face_extra,
-            gpu_3do_encode_rgba8(v.cr,v.cg,v.cb)});
+            gpu_3do_to_half(v.fax),gpu_3do_to_half(v.fay),gpu_3do_to_half(v.faz),
+            0U,gpu_3do_encode_rgba8(v.cr,v.cg,v.cb)});
     }
     if(reasons!=0) {
         out.clear();

@@ -351,14 +351,11 @@
                             if(gpu_3do_gl_cache.size()>=8192U)return;
                             it=gpu_3do_gl_cache.emplace(inst.id,
                                 std::make_unique<gpu_3do_gl_mesh>(
-                                    the_config->gpu_3do_vertex_format,
-                                    the_config->experimental_3do_index_u16,
                                     *inst.geometry,the_config->profile_renderer
                                         ?&packed_3do_upload_profile:nullptr)).first;
                         }
                         shader.set_modelview(modelview,true,
                             it->second->vertex_format);
-                        it->second->bind_face_descriptors();
                         shader.set_model_lighting(inst.ambient,
                             inst.effective_light_mode,
                             make_point(inst.colormap_tint[0],

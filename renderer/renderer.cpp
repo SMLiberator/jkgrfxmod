@@ -12,8 +12,6 @@
 #include "cpu_render_workers.hpp"
 #include "gpu_3do_packed_vertex.hpp"
 #include "gpu_3do_index_packing.hpp"
-#include "gpu_3do_compact_vertex.hpp"
-#include "gpu_3do_descriptor_vertex.hpp"
 #include "gpu_3do_auto_lod.hpp"
 #include "planar_reflection_things.hpp"
 #include "planar_reflection_workset.hpp"
@@ -419,27 +417,10 @@ namespace jkgm {
         gl::vertex_array vao;
         gl::buffer vertices;
         gl::buffer indices;
-        // Descriptor mode uses separate GPU-only RGB8 and RGBA32F streams.
-        std::optional<gl::buffer> descriptor_colors;
-        std::optional<gl::buffer> descriptor_buffer;
-        std::optional<gl::texture> descriptor_texture;
-        uint64_t descriptor_count=0;
-        uint32_t descriptor_rejection_reason=0;
-        void bind_face_descriptors() const {
-            if(vertex_format!=3 || !descriptor_texture)return;
-            gl::set_active_texture_unit_raw(texture_units::forward_face_descriptors);
-            gl::bind_texture_raw(GL_TEXTURE_BUFFER,descriptor_texture->value());
-            gl::set_active_texture_unit_raw(0);
-        }
-        uint64_t descriptor_bytes() const {
-            return vertex_format==3
-                ?vertex_count*sizeof(uint32_t)+descriptor_count*32U:0U;
-        }
         unsigned num_indices = 0;
         uint64_t vertex_count = 0;
         bool packed_vertex_format = false;
-        int vertex_format = 0; // 0=80B, 1=52B, 2=40B, 3=24B+RGB8+face descriptor
-        uint32_t compact_rejection_reason = 0;
+        int vertex_format = 0; // 0=80B fallback, 1=44B packed
         bool packed_index_format = false;
         gl::index_type index_format = gl::index_type::uint32;
         unsigned index_stride = sizeof(uint32_t);
@@ -450,8 +431,7 @@ namespace jkgm {
         uintptr_t index_offset(uint64_t first_index) const {
             return uintptr_t(first_index)*index_stride;
         }
-        explicit gpu_3do_gl_mesh(int requested_vertex_format,bool enable_index_packing,
-                                 gpu_3do_geometry const &source,
+        explicit gpu_3do_gl_mesh(gpu_3do_geometry const &source,
                                  gpu_3do_pack_profile *pack_profile=nullptr)
         {
             num_indices=static_cast<unsigned>(source.indices.size());
@@ -468,115 +448,16 @@ namespace jkgm {
                 return;
             }
             std::vector<gpu_3do_packed_vertex> packed_vertices;
-            std::vector<gpu_3do_compact_vertex> compact_vertices;
-            gpu_3do_face_descriptor_pack descriptor_pack;
-            if(requested_vertex_format>=3 && !source.vertices.empty()) {
-                GLint max_texels=0,combined_units=0,vertex_units=0;
-                glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE,&max_texels);
-                glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS,&combined_units);
-                glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS,&vertex_units);
-                if(vertex_units>0 &&
-                   combined_units>texture_units::forward_face_descriptors &&
-                   gpu_3do_pack_descriptor_vertices(source.vertices,
-                       descriptor_pack,&descriptor_rejection_reason) &&
-                   descriptor_pack.count()*2U<=size_t(std::max(max_texels,0)))
-                    vertex_format=3;
-                else if(descriptor_rejection_reason==0U)
-                    descriptor_rejection_reason=gpu_3do_descriptor_capacity;
-            }
             uint32_t rejection_reasons=0;
-            if(vertex_format!=3 && requested_vertex_format>=2 &&
-               gpu_3do_pack_compact_vertices(source.vertices,compact_vertices,
-                                              &compact_rejection_reason))
-                vertex_format=2;
-            if(vertex_format!=3 && vertex_format!=2 && requested_vertex_format>=1 &&
-               gpu_3do_pack_vertices(source.vertices,packed_vertices,
-                   pack_profile?&rejection_reasons:nullptr))
-                vertex_format=1;
-            packed_vertex_format=vertex_format!=0;
-            if(requested_vertex_format>=1 && pack_profile)
+            packed_vertex_format=gpu_3do_pack_vertices(source.vertices,packed_vertices,
+                pack_profile?&rejection_reasons:nullptr);
+            vertex_format=packed_vertex_format?1:0;
+            if(pack_profile)
                 pack_profile->record(packed_vertex_format,
                                      source.vertices.size(),rejection_reasons);
             gl::bind_vertex_array(vao);
             gl::bind_buffer(gl::buffer_bind_target::array,vertices);
-            if(vertex_format==3) {
-                descriptor_count=descriptor_pack.count();
-                gl::buffer_data(gl::buffer_bind_target::array,
-                    make_span(descriptor_pack.vertices).as_const_bytes(),
-                    gl::buffer_usage::static_draw);
-                constexpr auto stride=sizeof(gpu_3do_descriptor_vertex);
-                gl::enable_vertex_attrib_array(0U);
-                gl::vertex_attrib_pointer(0U,3U,gl::vertex_element_type::float32,
-                    false,stride,offsetof(gpu_3do_descriptor_vertex,x));
-                gl::enable_vertex_attrib_array(1U);
-                gl::vertex_attrib_pointer(1U,2U,gl::vertex_element_type::float16,
-                    false,stride,offsetof(gpu_3do_descriptor_vertex,u));
-                gl::enable_vertex_attrib_array(3U);
-                gl::vertex_attrib_pointer(3U,1U,gl::vertex_element_type::float16,
-                    false,stride,offsetof(gpu_3do_descriptor_vertex,static_light));
-                gl::enable_vertex_attrib_array(4U);
-                gl::vertex_attrib_pointer(4U,4U,
-                    gl::vertex_element_type::uint_2_10_10_10_rev,
-                    true,stride,offsetof(gpu_3do_descriptor_vertex,light_normal));
-                gl::enable_vertex_attrib_array(9U);
-                gl::vertex_attrib_pointer(9U,1U,gl::vertex_element_type::uint16,
-                    false,stride,offsetof(gpu_3do_descriptor_vertex,descriptor_index));
-                descriptor_colors.emplace();
-                gl::bind_buffer(gl::buffer_bind_target::array,*descriptor_colors);
-                gl::buffer_data(gl::buffer_bind_target::array,
-                    make_span(descriptor_pack.colors).as_const_bytes(),
-                    gl::buffer_usage::static_draw);
-                gl::enable_vertex_attrib_array(8U);
-                gl::vertex_attrib_pointer(8U,4U,gl::vertex_element_type::uint8,
-                    true,sizeof(uint32_t),0);
-                descriptor_buffer.emplace();
-                glBindBuffer(GL_TEXTURE_BUFFER,descriptor_buffer->value());
-                glBufferData(GL_TEXTURE_BUFFER,
-                    static_cast<GLsizeiptr>(descriptor_pack.texels.size()*
-                        sizeof(descriptor_pack.texels[0])),
-                    descriptor_pack.texels.data(),GL_STATIC_DRAW);
-                descriptor_texture.emplace();
-                gl::set_active_texture_unit_raw(texture_units::forward_face_descriptors);
-                gl::bind_texture_raw(GL_TEXTURE_BUFFER,descriptor_texture->value());
-                glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,
-                            descriptor_buffer->value());
-                gl::bind_texture_raw(GL_TEXTURE_BUFFER,0U);
-                gl::set_active_texture_unit_raw(0);
-                glBindBuffer(GL_TEXTURE_BUFFER,0U);
-            } else if(vertex_format==2) {
-                gl::buffer_data(gl::buffer_bind_target::array,
-                    make_span(compact_vertices).as_const_bytes(),
-                    gl::buffer_usage::static_draw);
-                constexpr auto stride=sizeof(gpu_3do_compact_vertex);
-                gl::enable_vertex_attrib_array(0U);
-                gl::vertex_attrib_pointer(0U,3U,gl::vertex_element_type::float32,
-                    false,stride,offsetof(gpu_3do_compact_vertex,x));
-                gl::enable_vertex_attrib_array(1U);
-                gl::vertex_attrib_pointer(1U,2U,gl::vertex_element_type::float16,
-                    false,stride,offsetof(gpu_3do_compact_vertex,u));
-                gl::enable_vertex_attrib_array(2U);
-                gl::vertex_attrib_pointer(2U,4U,
-                    gl::vertex_element_type::uint_2_10_10_10_rev,
-                    true,stride,offsetof(gpu_3do_compact_vertex,normal_mode));
-                gl::enable_vertex_attrib_array(3U);
-                gl::vertex_attrib_pointer(3U,1U,gl::vertex_element_type::float16,
-                    false,stride,offsetof(gpu_3do_compact_vertex,static_light));
-                gl::enable_vertex_attrib_array(4U);
-                gl::vertex_attrib_pointer(4U,4U,
-                    gl::vertex_element_type::uint_2_10_10_10_rev,
-                    true,stride,offsetof(gpu_3do_compact_vertex,light_normal));
-                gl::enable_vertex_attrib_array(5U);
-                gl::vertex_attrib_pointer(5U,3U,gl::vertex_element_type::float16,
-                    false,stride,offsetof(gpu_3do_compact_vertex,fax));
-                gl::enable_vertex_attrib_array(6U);
-                gl::vertex_attrib_pointer(6U,1U,gl::vertex_element_type::float16,
-                    false,stride,offsetof(gpu_3do_compact_vertex,face_extra));
-                // LightMode stays in the upper two normal bits, exactly
-                // as in vertex format 1. Location 7 remains disabled.
-                gl::enable_vertex_attrib_array(8U);
-                gl::vertex_attrib_pointer(8U,4U,gl::vertex_element_type::uint8,
-                    true,stride,offsetof(gpu_3do_compact_vertex,rgba));
-            } else if(packed_vertex_format) {
+            if(packed_vertex_format) {
                 gl::buffer_data(gl::buffer_bind_target::array,
                     make_span(packed_vertices).as_const_bytes(),
                     gl::buffer_usage::static_draw);
@@ -592,17 +473,17 @@ namespace jkgm {
                     gl::vertex_element_type::uint_2_10_10_10_rev,
                     true,stride,offsetof(gpu_3do_packed_vertex,normal_mode));
                 gl::enable_vertex_attrib_array(3U);
-                gl::vertex_attrib_pointer(3U,1U,gl::vertex_element_type::float32,
+                gl::vertex_attrib_pointer(3U,1U,gl::vertex_element_type::float16,
                     false,stride,offsetof(gpu_3do_packed_vertex,static_light));
                 gl::enable_vertex_attrib_array(4U);
                 gl::vertex_attrib_pointer(4U,4U,
                     gl::vertex_element_type::uint_2_10_10_10_rev,
                     true,stride,offsetof(gpu_3do_packed_vertex,light_normal));
                 gl::enable_vertex_attrib_array(5U);
-                gl::vertex_attrib_pointer(5U,3U,gl::vertex_element_type::float32,
+                gl::vertex_attrib_pointer(5U,3U,gl::vertex_element_type::float16,
                     false,stride,offsetof(gpu_3do_packed_vertex,fax));
                 gl::enable_vertex_attrib_array(6U);
-                gl::vertex_attrib_pointer(6U,1U,gl::vertex_element_type::float32,
+                gl::vertex_attrib_pointer(6U,1U,gl::vertex_element_type::float16,
                     false,stride,offsetof(gpu_3do_packed_vertex,face_extra));
                 // Location 7 is disabled: mode occupies the two spare
                 // face-normal bits at location 2.
@@ -652,8 +533,7 @@ namespace jkgm {
             }
             gl::bind_buffer(gl::buffer_bind_target::element_array,indices);
             std::vector<uint16_t> packed_indices;
-            packed_index_format=enable_index_packing &&
-                gpu_3do_pack_indices_u16(
+            packed_index_format=gpu_3do_pack_indices_u16(
                     source.indices,source.vertices.size(),packed_indices);
             if(packed_index_format) {
                 index_format=gl::index_type::uint16;
@@ -2080,9 +1960,7 @@ namespace jkgm {
                          " CPU_us_avg=",
                          (profile_window.gpu_mutation_ns/1000)/frames,
                          " NOTE=no_cache_wide_scan_full_edits_hash_on_next_use"); }
-                if(the_config->profile_renderer_verbose &&
-                   (the_config->gpu_3do_vertex_format!=0 ||
-                    the_config->experimental_3do_index_u16)) {
+                if(the_config->profile_renderer_verbose) {
                     auto const &packing=packed_3do_upload_profile;
                     uint64_t const attempted=packing.accepted_uploads+
                                              packing.rejected_uploads;
@@ -2094,7 +1972,7 @@ namespace jkgm {
                                  ?(100U*packing.accepted_uploads)/attempted:0U,
                              " packed_vertices=",packing.packed_vertices,
                              " rejected_vertices=",packing.legacy_vertices,
-                             " NOTE=counts_uploads_since_renderer_creation_including_reuploads_and_40B_meshes");
+                             " NOTE=counts_uploads_since_renderer_creation_including_reuploads");
                     auto const &why=packing.reasons;
                     LOG_INFO("PERF gpu_3do packing_rejections empty=",
                              why[gpu_3do_pack_empty],
@@ -2111,38 +1989,21 @@ namespace jkgm {
                              why[gpu_3do_pack_light_normal_out_of_range],
                              " rgb_nonfinite=",why[gpu_3do_pack_rgb_nonfinite],
                              " rgb_out_of_range=",why[gpu_3do_pack_rgb_out_of_range],
+                             " half_light=",why[gpu_3do_pack_half_light],
+                             " half_anchor=",why[gpu_3do_pack_half_anchor],
                              " NOTE=reason_buckets_overlap_one_mesh_can_have_multiple_reasons");
-                    uint64_t live_descriptor=0,live_compact=0,live_packed=0,live_legacy=0;
-                    uint64_t descriptor_vertices=0,descriptor_faces=0;
-                    uint64_t descriptor_aux_bytes=0,descriptor_fallbacks=0;
-                    uint64_t live_compact_vertices=0;
+                    uint64_t live_packed=0,live_legacy=0;
                     uint64_t live_packed_vertices=0,live_legacy_vertices=0;
-                    uint64_t compact_base_reject=0,compact_uv_reject=0;
-                    uint64_t compact_light_reject=0,compact_anchor_reject=0;
                     for(auto const &entry:gpu_3do_gl_cache) {
                         auto const &mesh=*entry.second;
-                        if(mesh.vertex_format==3) {
-                            ++live_descriptor;
-                            descriptor_vertices+=mesh.vertex_count;
-                            descriptor_faces+=mesh.descriptor_count;
-                            descriptor_aux_bytes+=mesh.descriptor_bytes();
-                        } else if(mesh.vertex_format==2) {
-                            ++live_compact;
-                            live_compact_vertices+=mesh.vertex_count;
-                        } else if(mesh.vertex_format==1) {
+                        if(mesh.vertex_count==0U)continue; // procedural sprite VAO
+                        if(mesh.packed_vertex_format) {
                             ++live_packed;
                             live_packed_vertices+=mesh.vertex_count;
                         } else {
                             ++live_legacy;
                             live_legacy_vertices+=mesh.vertex_count;
                         }
-                        if(mesh.descriptor_rejection_reason)
-                            ++descriptor_fallbacks;
-                        uint32_t const why=mesh.compact_rejection_reason;
-                        if(why&gpu_3do_compact_base)++compact_base_reject;
-                        if(why&gpu_3do_compact_uv)++compact_uv_reject;
-                        if(why&gpu_3do_compact_light)++compact_light_reject;
-                        if(why&gpu_3do_compact_anchor)++compact_anchor_reject;
                     }
                     uint64_t index_u16=0,index_u32=0;
                     uint64_t index_bytes=0,index_bytes_saved=0;
@@ -2159,41 +2020,17 @@ namespace jkgm {
                         " kib=",index_bytes/1024U,
                         " saved_kib=",index_bytes_saved/1024U);
                     auto const vertex_bytes=
-                        descriptor_vertices*sizeof(gpu_3do_descriptor_vertex)+
-                        descriptor_aux_bytes+
-                        live_compact_vertices*sizeof(gpu_3do_compact_vertex)+
                         live_packed_vertices*sizeof(gpu_3do_packed_vertex)+
                         live_legacy_vertices*sizeof(gpu_3do_vertex);
-                    auto const vertex_bytes_saved=
-                        int64_t(descriptor_vertices)*
-                            int64_t(sizeof(gpu_3do_vertex)-sizeof(gpu_3do_descriptor_vertex))-
-                        int64_t(descriptor_aux_bytes)+
-                        int64_t(live_compact_vertices*(sizeof(gpu_3do_vertex)-
-                                               sizeof(gpu_3do_compact_vertex))+
-                        live_packed_vertices*(sizeof(gpu_3do_vertex)-
-                                              sizeof(gpu_3do_packed_vertex)));
-                    LOG_INFO("PERF gpu_3do descriptor24 live=",live_descriptor,
-                             " vertices=",descriptor_vertices,
-                             " unique_face_descriptors=",descriptor_faces,
-                             " auxiliary_kib=",descriptor_aux_bytes/1024U,
-                             " fallback_meshes=",descriptor_fallbacks,
-                             " NOTE=24B_primary_plus_4B_RGB8_and_32B_per_face_descriptor");
-                    LOG_INFO("PERF gpu_3do packing_live_cache requested_format=",
-                             the_config->gpu_3do_vertex_format,
-                             " compact40=",live_compact," packed52=",live_packed,
-                             " legacy80=",live_legacy,
+                    auto const vertex_bytes_saved=live_packed_vertices*
+                        (sizeof(gpu_3do_vertex)-sizeof(gpu_3do_packed_vertex));
+                    LOG_INFO("PERF gpu_3do packing_live_cache packed44=",
+                             live_packed," legacy80=",live_legacy,
+                             " vertices44=",live_packed_vertices,
                              " vertices80=",live_legacy_vertices,
-                             " vertices52=",live_packed_vertices,
-                             " vertices40=",live_compact_vertices,
-                             " vertices24=",descriptor_vertices,
                              " vertex_bytes=",vertex_bytes,
                              " vertex_kib=",vertex_bytes/1024U,
                              " vertex_kib_saved=",vertex_bytes_saved/1024U);
-                    LOG_INFO("PERF gpu_3do compact40_rejections base52=",
-                             compact_base_reject," half_uv=",compact_uv_reject,
-                             " half_light=",compact_light_reject,
-                             " half_anchor=",compact_anchor_reject,
-                             " NOTE=current_cache_only_rejections_overlap");
                 }
                 LOG_INFO("PERF gpu_3do CPU_us_avg=",profile_window.gpu_preview_cpu_us/frames,
                          " draws_avg=",profile_window.gpu_draw_calls/frames,
@@ -7130,8 +6967,6 @@ namespace jkgm {
                     auto it=gpu_3do_gl_cache.find(mesh_key);
                     if(it==gpu_3do_gl_cache.end()) {
                         auto ptr=std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->gpu_3do_vertex_format,
-                            the_config->experimental_3do_index_u16,
                             *inst.geometry,
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr);
@@ -7159,7 +6994,6 @@ namespace jkgm {
                                          make_point(m[9],m[10],m[11],1.0f));
                     gl::bind_vertex_array(gpu_mesh.vao);
                     prog.set_packed_vertex_format(gpu_mesh.vertex_format);
-                    gpu_mesh.bind_face_descriptors();
                     auto const &quad=*inst.geometry;
                     prog.set_procedural_sprite(quad.procedural_sprite,
                         make_point(quad.procedural_sprite_uv[0],
@@ -8383,9 +8217,7 @@ namespace jkgm {
                         }
                         mesh=gpu_3do_gl_cache.emplace(item.sprite_id,
                             std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->gpu_3do_vertex_format,
-                            the_config->experimental_3do_index_u16,
-                                *item.sprite_geometry,
+                            *item.sprite_geometry,
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr)).first;
                     }
@@ -9512,8 +9344,7 @@ namespace jkgm {
                 if(it==gpu_3do_gl_cache.end()) {
                     it=gpu_3do_gl_cache.emplace(instance.id,
                         std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->gpu_3do_vertex_format,
-                            the_config->experimental_3do_index_u16,*instance.geometry,
+                            *instance.geometry,
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr)).first;
                     if(the_config->profile_renderer)
@@ -9800,9 +9631,7 @@ namespace jkgm {
                     if(it==gpu_3do_gl_cache.end())
                         it=gpu_3do_gl_cache.emplace(inst->id,
                             std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->gpu_3do_vertex_format,
-                            the_config->experimental_3do_index_u16,
-                                *inst->geometry,
+                            *inst->geometry,
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr)).first;
                     bool part_drawn=false;
@@ -11226,9 +11055,7 @@ namespace jkgm {
                             if(mesh==gpu_3do_gl_cache.end())
                                 mesh=gpu_3do_gl_cache.emplace(inst.id,
                                     std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->gpu_3do_vertex_format,
-                            the_config->experimental_3do_index_u16,
-                                        *inst.geometry,
+                            *inst.geometry,
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr)).first;
                             if(shadow_no_cull(d))
@@ -11307,8 +11134,7 @@ namespace jkgm {
                     if(it==gpu_3do_gl_cache.end())
                         it=gpu_3do_gl_cache.emplace(instance.id,
                             std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->gpu_3do_vertex_format,
-                            the_config->experimental_3do_index_u16,*instance.geometry,
+                            *instance.geometry,
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr)).first;
                     auto const &m=instance.transform;
@@ -11967,8 +11793,7 @@ namespace jkgm {
                     if(it==gpu_3do_gl_cache.end())
                         it=gpu_3do_gl_cache.emplace(inst.id,
                             std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->gpu_3do_vertex_format,
-                            the_config->experimental_3do_index_u16,*inst.geometry,
+                            *inst.geometry,
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr)).first;
                     auto const &m=inst.transform;
@@ -15587,15 +15412,12 @@ namespace jkgm {
                     if(gpu_3do_gl_cache.size()>8192U)return;
                     glmesh=gpu_3do_gl_cache.emplace(inst.id,
                         std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->gpu_3do_vertex_format,
-                            the_config->experimental_3do_index_u16,
                             *inst.geometry,
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr)).first;
                 }
                 shader.set_modelview(modelview,true,
                     glmesh->second->vertex_format);
-                glmesh->second->bind_face_descriptors();
                 shader.set_thing_fade(inst.thing_opacity,
                     inst.thing_dither && inst.thing_opacity<0.999f?2:0);
                 shader.set_model_lighting(inst.ambient,inst.effective_light_mode,
@@ -15688,7 +15510,6 @@ namespace jkgm {
                     if(it==gpu_3do_gl_cache.end())continue;
                     shader.set_modelview(draw.modelview,true,
                         it->second->vertex_format);
-                    it->second->bind_face_descriptors();
                     shader.set_thing_fade(inst.thing_opacity,1);
                     shader.set_model_lighting(inst.ambient,inst.effective_light_mode,
                         make_point(inst.colormap_tint[0],inst.colormap_tint[1],
@@ -15737,7 +15558,6 @@ namespace jkgm {
                     if(it==gpu_3do_gl_cache.end())continue;
                     shader.set_modelview(batch.modelview,true,
                         it->second->vertex_format);
-                    it->second->bind_face_descriptors();
                     auto const &inst=*batch.instance;
                     shader.set_thing_fade(inst.thing_opacity,0);
                     shader.set_model_lighting(
@@ -16261,15 +16081,9 @@ namespace jkgm {
                             else ++s.expired;
                             auto const &mesh=*it->second;
                             s.estimated_bytes+=mesh.vertex_count*
-                                (mesh.vertex_format==3
-                                    ?sizeof(gpu_3do_descriptor_vertex)
-                                    :mesh.vertex_format==2
-                                    ?sizeof(gpu_3do_compact_vertex)
-                                    :mesh.vertex_format==1
-                                        ?sizeof(gpu_3do_packed_vertex)
-                                        :sizeof(gpu_3do_vertex))+
-                                uint64_t(mesh.num_indices)*mesh.index_stride+
-                                mesh.descriptor_bytes();
+                                (mesh.packed_vertex_format?sizeof(gpu_3do_packed_vertex):
+                                    sizeof(gpu_3do_vertex))+
+                                uint64_t(mesh.num_indices)*mesh.index_stride;
                             gpu_gl_recent_swept_ids[it->first]=
                                 gpu_3do_present_serial;
                         }

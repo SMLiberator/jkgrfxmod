@@ -312,15 +312,6 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("use_gpu_cache")) {
             j.at("use_gpu_cache").get_to(rv->use_gpu_cache);
         }
-        if(j.contains("gpu_3do_vertex_format")) {
-            auto const &v=j.at("gpu_3do_vertex_format");
-            if(!v.is_number_integer())
-                throw std::runtime_error("gpu_3do_vertex_format must be integer 0..3");
-            int const mode=v.get<int>();
-            if(mode<0 || mode>3)
-                throw std::runtime_error("gpu_3do_vertex_format must be between 0 and 3");
-            rv->gpu_3do_vertex_format=mode;
-        }
         if(j.contains("experimental_3do_occlusion_culling")) {
             j.at("experimental_3do_occlusion_culling").get_to(
                 rv->experimental_3do_occlusion_culling);
