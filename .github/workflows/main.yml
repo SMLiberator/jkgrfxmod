@@ -181,6 +181,11 @@ jobs:
       run: |
         cl.exe /nologo /EHsc /std:c++17 /I. tests\material_layer_metadata.cpp /Fe:material_layer_metadata_test.exe || exit /b 1
         material_layer_metadata_test.exe || exit /b 1
+    - name: Native visibility aperture audit policy
+      shell: cmd
+      run: |
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\native_visibility_aperture.cpp /Fe:native_visibility_aperture_test.exe || exit /b 1
+        native_visibility_aperture_test.exe || exit /b 1
     - name: GPU 3DO parallel visibility A/B
       shell: cmd
       run: |
