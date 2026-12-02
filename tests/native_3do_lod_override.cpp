@@ -3,7 +3,7 @@
 // the exact previous per-Thing selection without touching rdModel3 state.
 #include "renderer/native_3do_lod_override.hpp"
 #include "renderer/native_3do_draw_memo.hpp"
-#include "renderer/native_3do_direct_model_audit.hpp"
+#include "renderer/native_3do_direct_model.hpp"
 #include <cassert>
 #include <cstdint>
 #include <cstring>

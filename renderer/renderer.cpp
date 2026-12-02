@@ -720,6 +720,7 @@ namespace jkgm {
             uint64_t sweeps=0,scanned=0,evicted=0;
             uint64_t no_timestamp=0,expired=0,estimated_bytes=0;
             uint64_t cpu_ns=0,peak_ns=0,peak_scanned=0,peak_evicted=0;
+        } gpu_gl_sweep_window{};
         // Lazy CPU simplification per immutable source, keyed by original
         // GPU mesh ID. Variant GL IDs are distinct from the authored mesh.
         struct auto_3do_lod_entry {
