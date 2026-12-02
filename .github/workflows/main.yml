@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master, development]
+    branches: [master, development, experimental]
   workflow_dispatch:
 
 jobs:
@@ -18,6 +18,12 @@ jobs:
     - name: Build
       id: runtime_build
       run: MSBuild.exe -t:Build -p:Configuration=Release -p:Platform=x86 -p:PlatformToolset=v143 jkgfxmod.sln
+
+    - name: Modern OpenGL context policy and capability gating
+      shell: cmd
+      run: |
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\modern_gl.cpp /Fe:modern_gl_test.exe || exit /b 1
+        modern_gl_test.exe || exit /b 1
 
     - name: OpenGL texture unit registry and sampler collision guards
       run: python3 tests/texture_unit_registry.py

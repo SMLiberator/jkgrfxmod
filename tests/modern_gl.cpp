@@ -1,0 +1,28 @@
+#include "renderer/modern_gl.hpp"
+#include <cassert>
+#include <cstring>
+using namespace jkgm::modern_gl;
+int main() {
+    assert((context_candidates(0)==std::array<int,5>{46,45,44,43,33}));
+    assert((context_candidates(44)==std::array<int,5>{44,43,33,0,0}));
+    assert((context_candidates(33)==std::array<int,5>{33,0,0,0,0}));
+    assert(!valid_address(0) && !valid_address(1) && !valid_address(2) && !valid_address(3));
+    assert(!valid_address(std::numeric_limits<uintptr_t>::max()));
+    functions f;
+    // Fake loader: no actual GL calls; check core version + pointer gating.
+    auto all=[](char const*){return reinterpret_cast<void*>(uintptr_t(0x10000));};
+    f.load(46,33,all);
+    assert(f.caps.version==33 && !f.caps.compute && !f.caps.indirect);
+    f.load(43,43,all);
+    assert(f.caps.compute && f.caps.ssbo && f.caps.multi_draw_indirect);
+    assert(!f.caps.buffer_storage && !f.caps.direct_state_access && !f.caps.draw_parameters);
+    f.load(46,46,all);
+    assert(f.caps.compute && f.caps.buffer_storage && f.caps.direct_state_access &&
+        f.caps.draw_parameters && f.caps.indirect_count);
+    f.load(46,46,[](char const* n) {
+        return reinterpret_cast<void*>(uintptr_t(std::strcmp(n,"glMemoryBarrier")==0?1:0x10000));
+    });
+    assert(!f.caps.compute && !f.caps.ssbo && !f.caps.image_load_store);
+    f.load(33,33,all);
+    assert(!f.caps.buffer_storage && !f.dispatch_compute && !f.multi_draw_elements_indirect_count);
+}

@@ -779,6 +779,9 @@
     <ClInclude Include="offscreen_menu_surface.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="modern_gl.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="opengl_state.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>

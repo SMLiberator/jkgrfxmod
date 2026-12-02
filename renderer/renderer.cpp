@@ -101,6 +101,7 @@
 #include "offscreen_menu_surface.hpp"
 #include "offscreen_surface.hpp"
 #include "opengl_state.hpp"
+#include "modern_gl.hpp"
 #include "postfx.hpp"
 #include "spatialblur.hpp"
 #include "primary_menu_surface.hpp"
@@ -2368,23 +2369,30 @@ namespace jkgm {
             DescribePixelFormat(hDC, pfdid, sizeof(pfd), &pfd);
             SetPixelFormat(hDC, pfdid, &pfd);
 
-            std::vector<int> gl_attribs{WGL_CONTEXT_MAJOR_VERSION_ARB,
-                                        3,
-                                        WGL_CONTEXT_MINOR_VERSION_ARB,
-                                        3,
-                                        WGL_CONTEXT_PROFILE_MASK_ARB,
-                                        WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
-                                        0};
-            hGLRC = wglCreateContextAttribsARB(hDC, NULL, gl_attribs.data());
-
-            if(hGLRC == NULL) {
-                report_fatal_message(str(fmt("JkGfxMod could not initialize OpenGL.\n\nDetails: "
-                                             "Failed to create OpenGL context (returned ",
-                                             GetLastError(),
-                                             ")")));
+            // The experimental branch starts with context negotiation only.
+            // All existing rendering still uses the original GLSL 330 path.
+            int chosen_gl=0;
+            DWORD context_error=0;
+            for(int version:modern_gl::context_candidates(the_config->experimental_gl_version)) {
+                if(!version)continue;
+                int const attribs[]={WGL_CONTEXT_MAJOR_VERSION_ARB,version/10,
+                    WGL_CONTEXT_MINOR_VERSION_ARB,version%10,
+                    WGL_CONTEXT_PROFILE_MASK_ARB,WGL_CONTEXT_CORE_PROFILE_BIT_ARB,0};
+                HGLRC candidate=wglCreateContextAttribsARB(hDC,NULL,attribs);
+                if(candidate && wglMakeCurrent(hDC,candidate)) {
+                    hGLRC=candidate;
+                    chosen_gl=version;
+                    break;
+                }
+                context_error=GetLastError();
+                if(candidate)wglDeleteContext(candidate);
+                LOG_INFO("GL_CONTEXT attempt=",version," failed=",context_error);
             }
-
-            wglMakeCurrent(hDC, hGLRC);
+            if(!chosen_gl) {
+                report_fatal_message(str(fmt("JkGfxMod could not initialize OpenGL.\n\nDetails: "
+                                             "Failed to create/make current OpenGL context (returned ",
+                                             context_error,")")));
+            }
 
             int present_interval = the_config->enable_vsync ? 1 : 0;
             auto vsync_res = wglSwapIntervalEXT(present_interval);
@@ -2401,6 +2409,39 @@ namespace jkgm {
             if(!gladLoadGL()) {
                 report_fatal_message("JkGfxMod could not initialize OpenGL.\n\nDetails: Failed to "
                                      "load extensions (gladLoadGL)");
+            }
+
+            GLint major=0,minor=0,profile=0;
+            glGetIntegerv(GL_MAJOR_VERSION,&major);
+            glGetIntegerv(GL_MINOR_VERSION,&minor);
+            glGetIntegerv(GL_CONTEXT_PROFILE_MASK,&profile);
+            auto gl_string=[](GLenum key) {
+                auto const* value=glGetString(key);
+                return value?reinterpret_cast<char const*>(value):"(unavailable)";
+            };
+            modern_gl::api.load(major*10+minor,chosen_gl,[](char const* name) {
+                return wglGetProcAddress(name);
+            });
+            auto const& caps=modern_gl::api.caps;
+            LOG_INFO("GL_CONTEXT requested=",the_config->experimental_gl_version,
+                " selected=",chosen_gl," actual=",major,".",minor,
+                " effective=",caps.version," core_profile=",bool(profile&GL_CONTEXT_CORE_PROFILE_BIT),
+                " vendor=",gl_string(GL_VENDOR)," renderer=",gl_string(GL_RENDERER),
+                " version_string=",gl_string(GL_VERSION)," glsl=",gl_string(GL_SHADING_LANGUAGE_VERSION));
+            LOG_INFO("GL_CAPS compute=",caps.compute," ssbo=",caps.ssbo,
+                " image_load_store=",caps.image_load_store," indirect=",caps.indirect,
+                " multi_draw_indirect=",caps.multi_draw_indirect,
+                " buffer_storage=",caps.buffer_storage," direct_state_access=",caps.direct_state_access,
+                " draw_parameters=",caps.draw_parameters," indirect_count=",caps.indirect_count);
+            if(caps.compute && caps.ssbo) {
+                GLint invocations=0,ssbo_bindings=0,group_count=0,group_size=0;
+                glGetIntegerv(modern_gl::max_compute_work_group_invocations,&invocations);
+                glGetIntegerv(modern_gl::max_shader_storage_buffer_bindings,&ssbo_bindings);
+                glGetIntegeri_v(modern_gl::max_compute_work_group_count,0,&group_count);
+                glGetIntegeri_v(modern_gl::max_compute_work_group_size,0,&group_size);
+                LOG_INFO("GL_LIMITS compute_invocations=",invocations,
+                    " ssbo_bindings=",ssbo_bindings," compute_groups_x=",group_count,
+                    " compute_group_size_x=",group_size);
             }
 
             ShowWindow(hWnd, SW_SHOW);

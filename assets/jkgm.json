@@ -38,6 +38,7 @@
     "retro_mode": false,
     "enable_posterized_lighting": false,
     "enable_vsync": false,
+    "experimental_gl_version": 0,
     "fps_limit": 0,
     "render_multithreading_mode": 1,
     "render_worker_threads": 5,

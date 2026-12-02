@@ -82,6 +82,7 @@
     <ClInclude Include="offscreen_menu_surface.hpp" />
     <ClInclude Include="offscreen_surface.hpp" />
     <ClInclude Include="opengl_state.hpp" />
+    <ClInclude Include="modern_gl.hpp" />
     <ClInclude Include="frameblend.hpp" />
     <ClInclude Include="spatialblur.hpp" />
     <ClInclude Include="primary_menu_surface.hpp" />

@@ -262,6 +262,15 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("enable_vsync")) {
             j.at("enable_vsync").get_to(rv->enable_vsync);
         }
+        if(j.contains("experimental_gl_version")) {
+            auto const &v=j.at("experimental_gl_version");
+            if(!v.is_number_integer())
+                throw std::runtime_error("experimental_gl_version must be 0, 33, 43, 44, 45 or 46");
+            auto const n=v.get<int64_t>();
+            if(n!=0 && n!=33 && (n<43 || n>46))
+                throw std::runtime_error("experimental_gl_version must be 0, 33, 43, 44, 45 or 46");
+            rv->experimental_gl_version=int(n);
+        }
         if(j.contains("fps_limit")) {
             auto const &v=j.at("fps_limit");
             if(!v.is_number())
