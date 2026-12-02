@@ -770,6 +770,8 @@ namespace jkgm {
         GLuint sector_crossing_plane_texture=0;
         GLuint sector_crossing_plane_buffer=0;
         GLuint model_instance_texture=0,model_instance_buffer=0;
+        modern_gl::instance_stream persistent_instance_stream;
+        uint64_t persistent_instance_attempts=0;
         GLint model_instance_max_texels=-1;
         // The scene is rendered AFTER the prior scene is presented. Retain
         // the camera used to transform these 3DOs, not the live rdCamera from
@@ -2079,6 +2081,7 @@ namespace jkgm {
             if(hGLRC && wglGetCurrentContext()==hGLRC) {
                 if(model_instance_texture)glDeleteTextures(1,&model_instance_texture);
                 if(model_instance_buffer)glDeleteBuffers(1,&model_instance_buffer);
+                persistent_instance_stream.release();
                 if(smoke_half_stencil) {
                     glDeleteRenderbuffers(1,&smoke_half_stencil);
                     smoke_half_stencil=0;
@@ -6136,6 +6139,8 @@ namespace jkgm {
             // rows use stable context indices, membership lists pack four IDs
             // per texel. Capacity failure preserves 32-instance batches.
             bool buffered_model_batches=false;
+            // Fence after the final consumer in this pass, even on early exit.
+            modern_gl::instance_stream::lease persistent_lease(persistent_instance_stream);
             if(collect_model_batches) {
                 if(model_instance_max_texels<0) {
                     GLint combined=0,vertex=0;
@@ -6175,23 +6180,49 @@ namespace jkgm {
                             texels.push_back(ids);
                         }
                     }
-                    if(!model_instance_buffer)glGenBuffers(1,&model_instance_buffer);
                     if(!model_instance_texture)glGenTextures(1,&model_instance_texture);
-                    if(model_instance_buffer && model_instance_texture) {
-                        for(unsigned i=0;i<8U && glGetError()!=GL_NO_ERROR;++i) {}
-                        glBindBuffer(GL_TEXTURE_BUFFER,model_instance_buffer);
-                        glBufferData(GL_TEXTURE_BUFFER,
-                            static_cast<GLsizeiptr>(texels.size()*sizeof(texels[0])),
-                            texels.data(),GL_STREAM_DRAW);
-                        gl::set_active_texture_unit_raw(texture_units::forward_model_instance_data);
-                        gl::bind_texture_raw(GL_TEXTURE_BUFFER,model_instance_texture);
-                        glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,model_instance_buffer);
-                        glBindBuffer(GL_TEXTURE_BUFFER,0U);
-                        gl::set_active_texture_unit_raw(0);
-                        buffered_model_batches=glGetError()==GL_NO_ERROR;
+                    if(model_instance_texture) {
+                        size_t const bytes=texels.size()*sizeof(texels[0]);
+                        auto bind_instance_texture=[&](GLuint buffer) {
+                            gl::set_active_texture_unit_raw(texture_units::forward_model_instance_data);
+                            gl::bind_texture_raw(GL_TEXTURE_BUFFER,model_instance_texture);
+                            glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,buffer);
+                            glBindBuffer(GL_TEXTURE_BUFFER,0U);
+                            gl::set_active_texture_unit_raw(0);
+                            return glGetError()==GL_NO_ERROR;
+                        };
+                        if(the_config->experimental_persistent_instance_buffer) {
+                            modern_gl::instance_stream::clear_errors();
+                            // Limit capacity to the hardware texture-buffer limit
+                            // and the signed 32-bit GLsizeiptr range on JKGM.
+                            size_t const max_texels=size_t(model_instance_max_texels);
+                            size_t const signed_limit=size_t(std::numeric_limits<GLsizeiptr>::max())/16U;
+                            size_t const limit=std::min(max_texels,signed_limit)*16U;
+                            persistent_lease.index=persistent_instance_stream.upload(texels.data(),bytes,limit);
+                            if(persistent_lease.index>=0)
+                                buffered_model_batches=bind_instance_texture(
+                                    persistent_instance_stream.buffer(persistent_lease.index));
+                            if(gpu_profiling && (++persistent_instance_attempts%120U)==0U) {
+                                auto const& s=persistent_instance_stream.stats;
+                                LOG_INFO("PERF persistent_instance_buffer uploads=",s.uploads,
+                                    " bytes=",s.bytes," busy_fallbacks=",s.busy,
+                                    " failures=",s.failures," allocations=",s.allocations,
+                                    " unsupported=",s.unsupported,
+                                    " NOTE=cumulative;no_blocking_waits");
+                            }
+                        }
+                        if(!buffered_model_batches) {
+                            modern_gl::instance_stream::clear_errors();
+                            if(!model_instance_buffer)glGenBuffers(1,&model_instance_buffer);
+                            if(model_instance_buffer) {
+                                glBindBuffer(GL_TEXTURE_BUFFER,model_instance_buffer);
+                                glBufferData(GL_TEXTURE_BUFFER,static_cast<GLsizeiptr>(bytes),
+                                    texels.data(),GL_STREAM_DRAW);
+                                buffered_model_batches=bind_instance_texture(model_instance_buffer);
+                            }
+                        }
                         if(gpu_profiling && buffered_model_batches) {
-                            profile_frame.gpu_instance_buffer_bytes+=
-                                texels.size()*sizeof(texels[0]);
+                            profile_frame.gpu_instance_buffer_bytes+=bytes;
                             ++profile_frame.gpu_instance_buffer_uploads;
                         }
                     }

@@ -8,6 +8,7 @@
 #include <limits>
 #include <type_traits>
 #include <cstddef>
+#include <cstring>
 
 namespace jkgm::modern_gl {
 inline std::array<int,5> context_candidates(int requested) {
@@ -119,4 +120,121 @@ struct functions {
     }
 };
 inline functions api{};
+
+// Slots retain independent buffer storage. Never overwrite a slot until
+// its final draw has completed; never wait for the GPU on the render thread.
+// Keep the original mutable buffer separate for all fallback uploads.
+inline size_t stream_capacity(size_t old,size_t needed,size_t limit) {
+    if(!needed || needed>limit)return 0;
+    if(old>=needed && old<=limit)return old;
+    size_t n=old?old: (limit<65536U?limit:65536U);
+    if(n>limit)n=limit;
+    while(n<needed) {
+        if(n>limit/2U){n=limit;break;}
+        n*=2U;
+    }
+    return n;
+}
+class instance_stream {
+    struct slot {
+        GLuint buffer=0;
+        void* mapping=nullptr;
+        size_t capacity=0;
+        GLsync fence=nullptr;
+        bool retired=false;
+    };
+    std::array<slot,3> slots_{};
+    size_t next_=0;
+    bool disabled_=false;
+public:
+    struct counters {
+        uint64_t uploads=0,bytes=0,busy=0,failures=0,allocations=0,unsupported=0;
+    } stats{};
+    instance_stream()=default;
+    instance_stream(instance_stream const&)=delete;
+    instance_stream& operator=(instance_stream const&)=delete;
+    bool supported() const {
+        return !disabled_ && api.caps.buffer_storage && api.buffer_storage &&
+            glMapBufferRange && glUnmapBuffer && glFenceSync &&
+            glClientWaitSync && glDeleteSync;
+    }
+    static void clear_errors() {
+        for(unsigned i=0;i<8 && glGetError()!=GL_NO_ERROR;++i){}
+    }
+    void destroy_slot(slot& s) {
+        if(s.fence)glDeleteSync(s.fence);
+        if(s.buffer) {
+            if(s.mapping) {
+                glBindBuffer(GL_TEXTURE_BUFFER,s.buffer);
+                glUnmapBuffer(GL_TEXTURE_BUFFER);
+            }
+            glDeleteBuffers(1,&s.buffer);
+        }
+        s=slot{};
+    }
+    void release() {
+        for(auto& s:slots_)destroy_slot(s);
+        glBindBuffer(GL_TEXTURE_BUFFER,0);
+    }
+    int upload(void const* data,size_t bytes,size_t limit) {
+        if(!supported()){++stats.unsupported;return -1;}
+        if(!data || !bytes || bytes>limit)return -1;
+        for(size_t n=0;n<slots_.size();++n) {
+            size_t const i=(next_+n)%slots_.size();
+            auto& s=slots_[i];
+            if(s.retired)continue;
+            if(s.fence) {
+                GLenum const status=glClientWaitSync(s.fence,0,0);
+                if(status==GL_WAIT_FAILED) {
+                    s.retired=true; ++stats.failures; clear_errors(); continue;
+                }
+                if(status!=GL_ALREADY_SIGNALED && status!=GL_CONDITION_SATISFIED)continue;
+                glDeleteSync(s.fence); s.fence=nullptr;
+            }
+            if(s.capacity<bytes || s.capacity>limit) {
+                size_t const capacity=stream_capacity(s.capacity,bytes,limit);
+                if(!capacity)return -1;
+                destroy_slot(s);
+                clear_errors();
+                glGenBuffers(1,&s.buffer);
+                if(s.buffer) {
+                    glBindBuffer(GL_TEXTURE_BUFFER,s.buffer);
+                    GLbitfield const flags=GL_MAP_WRITE_BIT|map_persistent_bit|map_coherent_bit;
+                    api.buffer_storage(GL_TEXTURE_BUFFER,static_cast<GLsizeiptr>(capacity),nullptr,flags);
+                    if(glGetError()==GL_NO_ERROR)
+                        s.mapping=glMapBufferRange(GL_TEXTURE_BUFFER,0,static_cast<GLsizeiptr>(capacity),flags);
+                }
+                bool const valid=s.mapping && glGetError()==GL_NO_ERROR;
+                if(!valid) {
+                    destroy_slot(s); glBindBuffer(GL_TEXTURE_BUFFER,0);
+                    clear_errors(); disabled_=true; ++stats.failures; return -1;
+                }
+                s.capacity=capacity; ++stats.allocations;
+            }
+            std::memcpy(s.mapping,data,bytes);
+            glBindBuffer(GL_TEXTURE_BUFFER,0);
+            next_=(i+1)%slots_.size();
+            ++stats.uploads; stats.bytes+=bytes;
+            return int(i);
+        }
+        ++stats.busy;return -1;
+    }
+    GLuint buffer(int slot_index) const {
+        return slot_index>=0 && size_t(slot_index)<slots_.size()?slots_[slot_index].buffer:0;
+    }
+    void finish(int slot_index) {
+        if(slot_index<0)return;
+        auto& s=slots_[slot_index];
+        s.fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
+        if(!s.fence) {s.retired=true; ++stats.failures; clear_errors();}
+    }
+    struct lease {
+        instance_stream& owner;
+        int index=-1;
+        ~lease(){owner.finish(index);}
+        lease(instance_stream& stream):owner(stream){}
+        lease(lease const&)=delete;
+        lease& operator=(lease const&)=delete;
+    };
+};
 } // namespace jkgm::modern_gl

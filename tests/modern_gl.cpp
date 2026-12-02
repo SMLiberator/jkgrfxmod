@@ -8,6 +8,12 @@ int main() {
     assert((context_candidates(33)==std::array<int,5>{33,0,0,0,0}));
     assert(!valid_address(0) && !valid_address(1) && !valid_address(2) && !valid_address(3));
     assert(!valid_address(std::numeric_limits<uintptr_t>::max()));
+    assert(stream_capacity(0,16,1024)==1024);
+    assert(stream_capacity(0,65537,1048576)==131072);
+    assert(stream_capacity(65536,80000,100000)==100000);
+    assert(stream_capacity(65536,32,1048576)==65536);
+    assert(stream_capacity(0,1001,1000)==0);
+    assert(stream_capacity(0,0,1000)==0);
     functions f;
     // Fake loader: no actual GL calls; check core version + pointer gating.
     auto all=[](char const*){return reinterpret_cast<void*>(uintptr_t(0x10000));};

@@ -262,6 +262,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("enable_vsync")) {
             j.at("enable_vsync").get_to(rv->enable_vsync);
         }
+        if(j.contains("experimental_persistent_instance_buffer")) {
+            j.at("experimental_persistent_instance_buffer").get_to(rv->experimental_persistent_instance_buffer);
+        }
         if(j.contains("experimental_gl_version")) {
             auto const &v=j.at("experimental_gl_version");
             if(!v.is_number_integer())

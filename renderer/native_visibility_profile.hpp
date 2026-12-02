@@ -712,8 +712,12 @@ __declspec(naked) inline void bounds_stub() {
         popfd
         mov eax,3
         mov edi,eax
-        mov dword ptr [0082F4D8h],eax
-        mov dword ptr [0082EEA4h],0
+        push ecx
+        mov ecx,0082F4D8h
+        mov dword ptr [ecx],eax
+        mov ecx,0082EEA4h
+        mov dword ptr [ecx],0
+        pop ecx
         jmp dword ptr [bounds_accept]
     reject_bounds:
         popad
