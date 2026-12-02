@@ -6,10 +6,46 @@
 #include <unordered_map>
 
 namespace jkgm {
-// Geometric containment for convex sectors. Collision/adjoin flags and
-// authored boxes are deliberately irrelevant. A point on a shared plane
+// Geometric containment for convex sectors. Collision/adjoin flags are
+// deliberately irrelevant. Authored boxes are optional rejection hints.
+// A point on a shared plane
 // can belong to both sectors. Read live geometry, not a stale plane cache.
 using cog_sector_point = std::array<float,3>;
+inline constexpr double cog_sector_plane_epsilon=1e-5;
+// Invalid/degenerate authored boxes are not evidence of exclusion.
+// Pad bounds more than the plane tolerance and accommodate float rounding.
+inline bool cog_sector_box_reject(cog_sector_point const& p,
+    cog_sector_point const& low,cog_sector_point const& high) {
+    for(int k=0;k<3;++k) {
+        if(!std::isfinite(p[k]) || !std::isfinite(low[k]) ||
+           !std::isfinite(high[k]) || !(low[k]<high[k]))return false;
+    }
+    for(int k=0;k<3;++k) {
+        double const margin=1e-4+1e-6*(std::fabs(double(low[k]))+std::fabs(double(high[k])));
+        if(double(p[k])<double(low[k])-margin ||
+           double(p[k])>double(high[k])+margin)return true;
+    }
+    return false;
+}
+// Sample rejects, not accepts: the full geometric test is authoritative
+// on all non-rejected queries. Disable a mismatching hint for this world.
+struct cog_sector_box_audit {
+    uintptr_t world=0,base=0;
+    int count=0;
+    uint64_t rejects=0,checks=0,mismatches=0;
+    bool disabled=false;
+    void reset(uintptr_t w,uintptr_t b,int n) {
+        if(world!=w || base!=b || count!=n) {
+            *this={};world=w;base=b;count=n;
+        }
+    }
+    bool replay(bool profiling) {
+        ++rejects;
+        if(profiling && (rejects==1 || rejects%128U==0U)) {++checks;return true;}
+        return false;
+    }
+    void mismatch(){++mismatches;disabled=true;}
+};
 struct cog_sector_plane {
     cog_sector_point vertex{}, normal{};
 };
@@ -17,7 +53,6 @@ template<class ReadPlane>
 bool cog_sector_contains_point(cog_sector_point const& p,int count,ReadPlane read_plane) {
     if(count<=0)return false;
     for(float x:p)if(!std::isfinite(x))return false;
-    constexpr double epsilon=1e-5;
     for(int i=0;i<count;++i) {
         cog_sector_plane plane{};
         if(!read_plane(i,plane))return false;
@@ -28,7 +63,7 @@ bool cog_sector_contains_point(cog_sector_point const& p,int count,ReadPlane rea
             d+=(double(p[k])-plane.vertex[k])*n;
             length_sq+=n*n;
         }
-        if(length_sq==0 || d < -epsilon*std::sqrt(length_sq))return false;
+        if(length_sq==0 || (d<0 && d < -cog_sector_plane_epsilon*std::sqrt(length_sq)))return false;
     }
     return true;
 }

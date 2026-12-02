@@ -8272,6 +8272,7 @@ namespace {
     constexpr uintptr_t native_sector_stride=0x98U;
     constexpr uintptr_t native_sector_surface_stride=0x5cU;
     bool cog_sector_layout_verified=false;
+    jkgm::cog_sector_box_audit cog_sector_bounds_audit;
     jkgm::cog_sector_queries cog_sector_history;
     jkgm::cog_sector_id_lookup cog_sector_ids;
 
@@ -8325,6 +8326,7 @@ namespace {
                uintptr_t(base)),size_t(count)*native_sector_stride))
             return false;
         out={uintptr_t(base),int(count),uintptr_t(vertices),vertex_count};
+        cog_sector_bounds_audit.reset(world,uintptr_t(base),int(count));
         return true;
     }
     int cog_sector_id_at_ptr(cog_sector_array const& sectors,
@@ -8342,6 +8344,20 @@ namespace {
                          cog_sector_array const& sectors) {
         uintptr_t const sector=sectors.base+
             uintptr_t(index)*native_sector_stride;
+        bool replay_box=false;
+        if(the_config && the_config->experimental_cog_sector_bounds &&
+           !cog_sector_bounds_audit.disabled) {
+            jkgm::cog_sector_point low{},high{};
+            // Authored outer BOUNDBOX, not the internal COLLIDEBOX.
+            // Entire sector array was validated by cog_sector_array_read.
+            std::memcpy(low.data(),reinterpret_cast<void const*>(sector+0x70U),12);
+            std::memcpy(high.data(),reinterpret_cast<void const*>(sector+0x7cU),12);
+            if(jkgm::cog_sector_box_reject(pos,low,high)) {
+                replay_box=cog_sector_bounds_audit.replay(
+                    the_config->profile_renderer || the_config->experimental_simulation_profiling);
+                if(!replay_box)return -1;
+            }
+        }
         uint32_t count=0,surfaces=0;
         std::memcpy(&count,reinterpret_cast<void const*>(sector+0x24U),4);
         std::memcpy(&surfaces,reinterpret_cast<void const*>(sector+0x28U),4);
@@ -8364,6 +8380,13 @@ namespace {
                 std::memcpy(plane.normal.data(),reinterpret_cast<void const*>(surface+0x48U),12);
                 return true;
             }))return -1;
+        if(replay_box) {
+            cog_sector_bounds_audit.mismatch();
+            LOG_WARNING("COG sector bounds mismatch; disabled for current world: sector_index=",
+                index," pos=",pos[0],",",pos[1],",",pos[2],
+                " rejects=",cog_sector_bounds_audit.rejects,
+                " replay_checks=",cog_sector_bounds_audit.checks);
+        }
         return cog_sector_id_at_ptr(sectors,sector);
     }
     // IsInSector(position,sectorId): strict geometric containment,
@@ -11625,7 +11648,10 @@ namespace {
         if(!cog_sector_layout_verified)
             LOG_WARNING("Sector query verbs disabled: incompatible "
                         "JKGM native geometry layout");
-        else LOG_INFO("Sector query verbs: geometric all-surface containment; no authored-box shortcuts");
+        else LOG_INFO("Sector query verbs: geometric all-surface containment; authored_box_rejection=",
+            the_config && the_config->experimental_cog_sector_bounds,
+            " NOTE=opt_in;sampled_reject_audit_when_profiling");
+        cog_sector_bounds_audit={};
         cog_sector_history.clear();
         cog_raycast_history.clear();
         if(getter_replaced && register_verb) {

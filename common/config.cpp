@@ -284,6 +284,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_collision_mesh_fast")) {
             j.at("experimental_collision_mesh_fast").get_to(rv->experimental_collision_mesh_fast);
         }
+        if(j.contains("experimental_cog_sector_bounds")) {
+            j.at("experimental_cog_sector_bounds").get_to(rv->experimental_cog_sector_bounds);
+        }
         if(j.contains("experimental_collision_sector_scan")) {
             j.at("experimental_collision_sector_scan").get_to(rv->experimental_collision_sector_scan);
         }
