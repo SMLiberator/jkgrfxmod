@@ -598,6 +598,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                             " (GPU caching and established mesh/HUD/sun-shadow "
                             "optimizations now use their standard behavior)");
         }
+        if(j.contains("experimental_native_world_draw_bypass")) {
+            j.at("experimental_native_world_draw_bypass").get_to(rv->experimental_native_world_draw_bypass);
+        }
         if(j.contains("enable_native_fallback")) {
             j.at("enable_native_fallback").get_to(rv->enable_native_fallback);
         }

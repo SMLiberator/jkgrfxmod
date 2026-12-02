@@ -13212,6 +13212,19 @@ namespace jkgm {
                 else skipped_alpha+=end-i;
                 i=end;
             }
+            // A previous successful main-world cache draw is the only
+            // authority for the diagnostic native surface-loop bypass.
+            // Never enable it on the native-fallback compatibility path.
+            if(the_config->experimental_native_world_draw_bypass) {
+                if(isolate_native_world_batches() && pixel_lighting &&
+                   unresolved==0U && light_read_rejected==0U &&
+                   uv_prepare_rejected==0U && (drawn || sky_drawn))
+                    native_visibility_profile::publish_world_draw_cache(
+                        cache.loaded_world,cache.world.vertices_addr,
+                        cache.world.surfaces_addr,cache.world.vertex_count,
+                        cache.world.surface_count);
+                else native_visibility_profile::invalidate_world_draw_cache();
+            }
             if(active_world!=&shader)shader.use_program();
             if(simple_world && mat_probe)
                 LOG_INFO("PERF world_simple_opaque groups=",simple_world_draws,
@@ -15300,6 +15313,9 @@ namespace jkgm {
         {
             native_simulation_profile::present();
             native_visibility_profile::present();
+            native_visibility_profile::present_world_draw();
+            // A failed/absent cache draw must not leave a stale token.
+            native_visibility_profile::world_draw_token=false;
             poll_audio_modules();
             bool const profiling = the_config->profile_renderer;
             auto const started = profile_clock::now();

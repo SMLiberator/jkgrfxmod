@@ -74,6 +74,7 @@
     "enable_gpu_camera_hud": true,
     "camera_hud_depth_sort": true,
     "enable_native_fallback": true,
+    "experimental_native_world_draw_bypass": false,
     "enable_gpu_mat_warmup": true,
     "enable_spotlights": false,
     "enable_spotlight_shadows": false,

@@ -931,4 +931,193 @@ inline void uninstall() {
     remove_simple_patches(); simple_mode=0;
     if(enabled && change_hooks(false))enabled=false;
 }
+
+// Independent native-world experiment. The JKGM RenderSectors routine
+// includes a per-sector Thing loop AFTER its surface loop. Never return
+// early from the whole function. The original empty-surface branch is
+// also the correct destination for the diagnostic bypass.
+inline constexpr uintptr_t world_sectors_addr=0x004C6E40U,
+    world_alpha_addr=0x004C8410U,world_surface_branch=0x004C6F88U;
+inline noargs real_world_sectors=reinterpret_cast<noargs>(world_sectors_addr),
+    real_world_alpha=reinterpret_cast<noargs>(world_alpha_addr);
+inline bool world_draw_hooks=false,world_draw_profiling=false,world_draw_requested=false,
+    world_draw_patch=false;
+inline volatile int world_surface_skip_active=0;
+inline uint32_t world_skipped_sectors=0,world_skipped_surfaces=0;
+inline uintptr_t world_surface_resume=0x004C6F8EU,world_surface_skip=0x004C7793U;
+constexpr unsigned char world_surface_original[]={0x0f,0x86,0x05,0x08,0x00,0x00};
+__declspec(naked) inline void world_surface_stub() {
+    __asm {
+        jbe original_skip
+        pushfd
+        cmp dword ptr [world_surface_skip_active],0
+        je original_loop
+        inc dword ptr [world_skipped_sectors]
+        add dword ptr [world_skipped_surfaces],eax
+        popfd
+    original_skip:
+        jmp dword ptr [world_surface_skip]
+    original_loop:
+        popfd
+        jmp dword ptr [world_surface_resume]
+    }
+}
+
+struct world_draw_identity {
+    uintptr_t world=0,vertices=0,surfaces=0;
+    uint32_t vertex_count=0,surface_count=0;
+    bool operator==(world_draw_identity const& b) const {
+        return world==b.world && vertices==b.vertices && surfaces==b.surfaces &&
+            vertex_count==b.vertex_count && surface_count==b.surface_count;
+    }
+};
+inline world_draw_identity world_draw_cached{};
+inline unsigned world_draw_warm_frames=0;
+inline bool world_draw_token=false;
+inline constexpr unsigned world_draw_warm_required=120;
+inline void invalidate_world_draw_cache() {
+    world_draw_token=false;
+    world_draw_warm_frames=0;
+    world_draw_cached={};
+}
+// Renderer publishes only after the main opaque cache path successfully
+// submitted ranges. One token is consumed by the next native sector draw.
+// This is intentionally NOT a proof of per-surface fallback parity.
+inline void publish_world_draw_cache(uintptr_t world,uintptr_t vertices,
+    uintptr_t surfaces,uint32_t vertex_count,uint32_t surface_count) {
+    if(!world_draw_requested)return;
+    world_draw_identity const next{world,vertices,surfaces,vertex_count,surface_count};
+    if(!world || !vertices || !surfaces || !vertex_count || !surface_count) {
+        invalidate_world_draw_cache();return;
+    }
+    if(!(next==world_draw_cached))world_draw_warm_frames=0;
+    world_draw_cached=next;
+    if(world_draw_warm_frames<world_draw_warm_required)++world_draw_warm_frames;
+    world_draw_token=true;
+}
+inline bool world_draw_live_matches() {
+    uintptr_t const world=*reinterpret_cast<uint32_t const*>(0x00833A10U);
+    if(!world || world!=world_draw_cached.world)return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if(!VirtualQuery(reinterpret_cast<void const*>(world),&mbi,sizeof(mbi)) ||
+       mbi.State!=MEM_COMMIT || (mbi.Protect&(PAGE_GUARD|PAGE_NOACCESS)) ||
+       world+0xb0U<world ||
+       world+0xb0U>reinterpret_cast<uintptr_t>(mbi.BaseAddress)+mbi.RegionSize)
+        return false;
+    auto read=[&](uintptr_t off) {
+        uint32_t value=0;
+        std::memcpy(&value,reinterpret_cast<void const*>(world+off),4);
+        return value;
+    };
+    return world_draw_cached.vertex_count==read(0x88U) &&
+        world_draw_cached.vertices==read(0x8cU) &&
+        world_draw_cached.surface_count==read(0xa8U) &&
+        world_draw_cached.surfaces==read(0xacU);
+}
+struct world_draw_sample {
+    uint64_t opaque_calls=0,opaque_ns=0,alpha_calls=0,alpha_ns=0,
+        bypass_draws=0,skipped_sectors=0,skipped_surfaces=0;
+};
+inline world_draw_sample world_draw_data{};
+inline clock::time_point world_draw_start{};
+inline uint64_t world_draw_frames=0;
+inline void __cdecl native_world_sectors() {
+    bool const eligible=world_draw_requested && world_draw_patch &&
+        world_draw_token && world_draw_live_matches();
+    if(world_draw_requested && !eligible)invalidate_world_draw_cache();
+    world_draw_token=false;
+    bool const skip=eligible && world_draw_warm_frames>=world_draw_warm_required;
+    auto const old_active=world_surface_skip_active;
+    world_surface_skip_active=skip?1:0;
+    world_skipped_sectors=0;world_skipped_surfaces=0;
+    auto const begin=world_draw_profiling?clock::now():clock::time_point{};
+    real_world_sectors();
+    world_surface_skip_active=old_active;
+    if(world_draw_profiling) {
+        ++world_draw_data.opaque_calls;
+        world_draw_data.opaque_ns+=elapsed(begin);
+        if(skip)++world_draw_data.bypass_draws;
+        world_draw_data.skipped_sectors+=world_skipped_sectors;
+        world_draw_data.skipped_surfaces+=world_skipped_surfaces;
+    }
+}
+inline void __cdecl native_world_alpha() {
+    if(!world_draw_profiling){real_world_alpha();return;}
+    auto const begin=clock::now();
+    real_world_alpha();
+    ++world_draw_data.alpha_calls;
+    world_draw_data.alpha_ns+=elapsed(begin);
+}
+inline void present_world_draw() {
+    if(!world_draw_hooks || !world_draw_profiling)return;
+    auto const now=clock::now();
+    if(world_draw_start==clock::time_point{}) {
+        world_draw_data={};world_draw_start=now;return;
+    }
+    ++world_draw_frames;
+    if(now-world_draw_start<std::chrono::seconds(2))return;
+    auto const &d=world_draw_data;
+    LOG_INFO("PERF native_world_draw frames=",world_draw_frames,
+        " opaque_calls=",d.opaque_calls," alpha_calls=",d.alpha_calls,
+        " opaque_inclusive_us_avg=",d.opaque_ns/1000/world_draw_frames,
+        " alpha_us_avg=",d.alpha_ns/1000/world_draw_frames,
+        " bypass_draws=",d.bypass_draws," skipped_sectors=",d.skipped_sectors,
+        " skipped_surface_slots=",d.skipped_surfaces,
+        " warm_frames=",world_draw_warm_frames,
+        " NOTE=opaque_includes_sector_Things_and_cache_flush;skipped_slots_not_visible_polygons");
+    world_draw_data={};world_draw_frames=0;world_draw_start=now;
+}
+inline bool change_world_draw_hooks(bool attach) {
+    LONG err=DetourTransactionBegin();
+    if(err!=NO_ERROR)return false;
+    err=DetourUpdateThread(GetCurrentThread());
+    auto apply=[&](PVOID *original,PVOID hook) {
+        if(err==NO_ERROR)err=attach?DetourAttach(original,hook):DetourDetach(original,hook);
+    };
+    apply(&(PVOID&)real_world_sectors,(PVOID)native_world_sectors);
+    apply(&(PVOID&)real_world_alpha,(PVOID)native_world_alpha);
+    if(err!=NO_ERROR){DetourTransactionAbort();return false;}
+    return DetourTransactionCommit()==NO_ERROR;
+}
+inline bool install_world_draw(bool known,bool profile,bool requested,bool allowed) {
+    if(!profile && !requested)return false;
+    constexpr unsigned char sectors_entry[]={0xa1,0x38,0x9e,0x88,0x00,0x83,0xec,0x54};
+    constexpr unsigned char alpha_entry[]={0x83,0xec,0x14,0x6a,0x03,0xe8,0xea,0x28,0xf7,0xff};
+    constexpr unsigned char before_branch[]={0x8b,0x46,0x24,0x85,0xc0,0xc7,0x44,0x24,0x34,0,0,0,0};
+    constexpr unsigned char resume[]={0x8b,0x15,0x10,0x3a,0x83,0x00,0x8b,0x2d,0xb8,0xe5,0x8e,0x00};
+    constexpr unsigned char skip[]={0x8b,0x5c,0x24,0x1c,0x8b,0x13,0x81,0xca,0x00,0x00,0x01,0x00};
+    if(!known || reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))!=0x00400000U ||
+       !entry_matches(world_sectors_addr,sectors_entry) ||
+       !entry_matches(world_alpha_addr,alpha_entry) ||
+       !direct_call_matches(0x004C6811U,world_sectors_addr) ||
+       !direct_call_matches(0x004C682BU,world_alpha_addr)) {
+        LOG_WARNING("Native world draw hooks disabled: executable verification failed");return false;
+    }
+    world_draw_profiling=profile;
+    if(requested && allowed &&
+       entry_matches(0x004C6F7BU,before_branch) &&
+       entry_matches(world_surface_resume,resume) &&
+       entry_matches(world_surface_skip,skip))
+        world_draw_patch=set_jump(world_surface_branch,world_surface_original,world_surface_stub,true);
+    world_draw_requested=requested && allowed && world_draw_patch;
+    if(requested && !world_draw_requested)
+        LOG_WARNING("Native world draw bypass disabled: requires GPU cache, no native fallback, MAT warmup, pixel lighting and verified surface loop");
+    world_draw_hooks=change_world_draw_hooks(true);
+    if(!world_draw_hooks) {
+        world_draw_requested=false;
+        if(world_draw_patch && set_jump(world_surface_branch,world_surface_original,world_surface_stub,false))
+            world_draw_patch=false;
+        LOG_WARNING("Native world draw Detours transaction failed");
+    } else LOG_INFO("Native world draw hooks attached profiling=",profile,
+        " bypass=",world_draw_requested," warm_frames=",world_draw_warm_required,
+        " NOTE=diagnostic_only;preserves_sector_Things;previous_cache_ready");
+    return world_draw_hooks;
+}
+inline void uninstall_world_draw() {
+    world_surface_skip_active=0;world_draw_requested=false;
+    invalidate_world_draw_cache();
+    if(world_draw_patch && set_jump(world_surface_branch,world_surface_original,world_surface_stub,false))
+        world_draw_patch=false;
+    if(world_draw_hooks && change_world_draw_hooks(false))world_draw_hooks=false;
+}
 } // namespace jkgm::native_visibility_profile

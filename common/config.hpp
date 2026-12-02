@@ -110,6 +110,7 @@ namespace jkgm {
         float saber_trail_delay = 0.06f; // seconds of delayed blade direction (0.005..0.25)
         bool enable_gpu_camera_hud = true; // Camera-type 3DOs: false forces native diagnostic (HUD then receives postFX)
         bool camera_hud_depth_sort = true; // diagnostic: false preserves authored draw order for translucent Camera HUDs
+        bool experimental_native_world_draw_bypass = false; // no-fallback diagnostic only
         bool enable_native_fallback = true; // false: suppress mixed native world batches for cache gap diagnostics
         bool enable_gpu_mat_warmup = true; // guarded deferred MAT uploader, disable for diagnostics
         bool enable_spotlights = false; // COG MAT-based screen-space spotlights

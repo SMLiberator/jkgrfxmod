@@ -12353,9 +12353,15 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpRese
                 the_config->experimental_native_visibility_early_duplicates,
                 the_config->experimental_native_visibility_outcodes,
                 the_config->experimental_native_visibility_world_bounds);
+        jkgm::native_visibility_profile::install_world_draw(native_node_attachment_hooks_active,
+            the_config->profile_renderer || the_config->experimental_native_visibility_profiling,
+            the_config->experimental_native_world_draw_bypass,
+            the_config->use_gpu_cache && !the_config->enable_native_fallback &&
+            the_config->enable_gpu_mat_warmup && the_config->gpu_pixel_lighting);
         LOG_DEBUG("Finished attaching renderer to process");
     }
     else if(ul_reason_for_call == DLL_PROCESS_DETACH && renderer_hooks_active) {
+        jkgm::native_visibility_profile::uninstall_world_draw();
         jkgm::native_visibility_profile::uninstall();
         jkgm::native_simulation_profile::uninstall();
         jkgm::cog_vm_fast::uninstall();
