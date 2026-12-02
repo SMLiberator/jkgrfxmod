@@ -50,6 +50,27 @@ int main() {
     assert(poly({{{2,2,0},{1,2,0},{0,2,1}}})==test_result::native);
     // Different outside planes are not a proof of rejection.
     assert(poly({{{-3,2,0},{3,2,0},{0,2,3}}})==test_result::native);
+    world_bounds_cache cache;
+    assert(cache.initialize());
+    std::array<point,3> world{{{-1,2,0},{1,2,0},{0,2,1}}};
+    bounds wb{}; bool hit=false;
+    auto get=[&](){return cache.get(0x1000,3,[&](uint32_t i,point& p){p=world[i];return true;},wb,hit);};
+    world_to_camera transform{{1,0,0,0,1,0,0,0,1,0,0,0}};
+    assert(transform.valid() && get() && !hit);
+    assert(transform.classify(wb,a)==test_result::accept);
+    assert(get() && hit);
+    transform.m[9]=5;
+    assert(transform.classify(wb,a)==test_result::reject);
+    transform.m[9]=1;
+    assert(transform.classify(wb,a)==test_result::native);
+    transform.m[9]=0; transform.m[10]=-2;
+    assert(transform.classify(wb,a)==test_result::native);
+    transform.m[10]=0;
+    world[0].x=8;
+    assert(get() && !hit && wb.hi.x==8);
+    assert(transform.classify(wb,a)==test_result::native);
+    world[0].x=std::numeric_limits<float>::infinity();
+    assert(!get());
     auto invalid=a; invalid.near_plane=0;
     assert(test(b,invalid)==test_result::native);
 }

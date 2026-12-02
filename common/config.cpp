@@ -308,6 +308,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_native_visibility_outcodes")) {
             j.at("experimental_native_visibility_outcodes").get_to(rv->experimental_native_visibility_outcodes);
         }
+        if(j.contains("experimental_native_visibility_world_bounds")) {
+            j.at("experimental_native_visibility_world_bounds").get_to(rv->experimental_native_visibility_world_bounds);
+        }
         if(j.contains("experimental_native_visibility_profiling")) {
             j.at("experimental_native_visibility_profiling").get_to(
                 rv->experimental_native_visibility_profiling);

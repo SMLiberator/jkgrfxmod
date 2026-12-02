@@ -5,6 +5,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <vector>
 
 namespace jkgm::native_visibility_simple {
 constexpr uint32_t capacity=5000, sector_stride=0x98;
@@ -58,6 +60,87 @@ struct bounds {
     }
 };
 enum class test_result { accept, reject, native };
+// Bounded, lazy world-space AABB cache. Compare live vertex positions, not
+// just the surface address: world reloads and geometry edits cannot cause
+// stale bounds. No allocation in the hot path after initialization.
+class world_bounds_cache {
+    static constexpr size_t slots=8192;
+    struct entry {
+        uintptr_t surface=0;
+        uint32_t count=0;
+        std::array<point,32> vertices{};
+        bounds box{};
+    };
+    std::vector<entry> entries;
+public:
+    bool initialize() {
+        if(entries.empty()) {
+            try { entries.resize(slots); } catch(...) { return false; }
+        }
+        return true;
+    }
+    template<class VertexAt>
+    bool get(uintptr_t surface,uint32_t count,VertexAt vertex_at,bounds& out,bool& hit) {
+        hit=false;
+        if(entries.empty() || !surface || count<3 || count>32)return false;
+        auto& e=entries[((surface>>2)*uint32_t(2654435761U))&(slots-1)];
+        std::array<point,32> live;
+        static_assert(sizeof(point)==12);
+        for(uint32_t i=0;i<count;++i) {
+            if(!vertex_at(i,live[i]))return false;
+        }
+        if(e.surface==surface && e.count==count &&
+           std::memcmp(e.vertices.data(),live.data(),count*sizeof(point))==0) {
+            out=e.box; hit=true; return true;
+        }
+        bounds b{};
+        for(uint32_t i=0;i<count;++i)if(!b.add(live[i]))return false;
+        e.surface=surface; e.count=count; e.box=b;
+        std::memcpy(e.vertices.data(),live.data(),count*sizeof(point));
+        out=b; return true;
+    }
+};
+// Native rdMatrix34, column-major basis followed by translation. Project
+// the world AABB to a conservative camera-space interval; never transform
+// individual vertices. Expanded intervals absorb float/x87 roundoff.
+struct world_to_camera {
+    std::array<float,12> m{};
+    bool valid() const {
+        for(float f:m)if(!std::isfinite(f))return false;
+        return true;
+    }
+    test_result classify(bounds const& b,native_visibility_aperture::aperture const& a) const {
+        if(!b.ready)return test_result::native;
+        double const low[3]={b.lo.x,b.lo.y,b.lo.z},high[3]={b.hi.x,b.hi.y,b.hi.z};
+        double lo[3]{},hi[3]{};
+        for(int j=0;j<3;++j) {
+            double l=m[9+j],h=l,scale=1+std::abs(l);
+            for(int i=0;i<3;++i) {
+                double const u=double(m[i*3+j])*low[i],v=double(m[i*3+j])*high[i];
+                l+=std::min(u,v); h+=std::max(u,v);
+                scale+=std::max(std::abs(u),std::abs(v));
+            }
+            double const eps=1e-5*scale;
+            lo[j]=l-eps; hi[j]=h+eps;
+            if(!std::isfinite(lo[j]) || !std::isfinite(hi[j]))return test_result::native;
+        }
+        auto margin=[](double u,double v){return 1e-5*(1+std::abs(u)+std::abs(v));};
+        // Native near/far clip status has special traversal semantics.
+        if(lo[1]-a.near_plane<=margin(lo[1],a.near_plane) ||
+           (a.clip_far && a.far_plane-hi[1]<=margin(a.far_plane,hi[1])))
+            return test_result::native;
+        auto min_slope=[&](float k){return double(k)*(k>=0?lo[1]:hi[1]);};
+        auto max_slope=[&](float k){return double(k)*(k>=0?hi[1]:lo[1]);};
+        auto less=[&](double u,double v){return v-u>margin(u,v);};
+        if(less(hi[0],min_slope(a.left)) || less(max_slope(a.right),lo[0]) ||
+           less(hi[2],min_slope(a.bottom)) || less(max_slope(a.top),lo[2]))
+            return test_result::reject;
+        if(less(max_slope(a.left),lo[0]) && less(hi[0],min_slope(a.right)) &&
+           less(max_slope(a.bottom),lo[2]) && less(hi[2],min_slope(a.top)))
+            return test_result::accept;
+        return test_result::native;
+    }
+};
 // Trivial polygon decisions for the shared perspective aperture. Leave
 // near/far crossings and numerically marginal side-plane cases native.
 // A common outside bit proves rejection; all strictly inside proves acceptance.

@@ -22,7 +22,7 @@ namespace memo_policy=native_visibility_clip_memo;
 namespace simple_policy=native_visibility_simple;
 inline int simple_mode=0;
 inline bool prepared_frustum_enabled=false, temporal_clip_memo_enabled=false;
-inline bool early_duplicates_enabled=false, outcodes_enabled=false;
+inline bool early_duplicates_enabled=false, outcodes_enabled=false,world_bounds_enabled=false;
 // Native renderer uses shared globals and is single-threaded. Only nonzero
 // during the primary work queue, never during the secondary Thing walk.
 inline volatile int simple_active_mode=0;
@@ -66,6 +66,8 @@ struct sample {
         simple_bounds_reject=0,simple_native_clips=0,simple_connectivity=0;
     uint64_t simple_early_duplicates=0, outcode_accept=0,outcode_reject=0,
         outcode_checks=0,outcode_mismatches=0;
+    uint64_t world_bounds_hits=0,world_bounds_misses=0,world_bounds_accept=0,
+        world_bounds_reject=0,world_bounds_fallback=0,world_bounds_checks=0,world_bounds_mismatches=0;
     uint64_t memo_hits=0,memo_misses=0,memo_bypass=0,memo_checks=0,memo_mismatches=0;
     uint64_t aperture_exact=0,aperture_contained=0,
         aperture_misses=0,aperture_unavailable=0,aperture_evictions=0,
@@ -84,6 +86,14 @@ struct thread_state {
     aperture_policy::aperture simple_aperture{};
     void const *simple_frustum=nullptr;
     bool temporal_memo_initialized=false;
+    simple_policy::world_bounds_cache world_bounds{};
+    simple_policy::world_to_camera world_transform{};
+    uintptr_t bounds_world=0;
+    simple_policy::point const *bounds_vertices=nullptr;
+    uint32_t bounds_vertex_count=0;
+    bool bounds_ready=false,bounds_bad=false;
+    unsigned bounds_check_counter=0;
+    int bounds_audit=0;
     bool outcode_bad=false;
     unsigned outcode_check_counter=0;
     memo_policy::cache clip_cache{};
@@ -161,6 +171,39 @@ __declspec(noinline) inline int __cdecl early_duplicate(uintptr_t destination) {
     if(profiling)++state.data.simple_early_duplicates;
     return 1;
 }
+// Runs after the original material lookup and facing test, before native
+// vertex transforms. Never bypass live material/adjoin acceptance below.
+__declspec(noinline) inline int __cdecl pretransform_bounds(uintptr_t surface,uintptr_t world) {
+    state.bounds_audit=0;
+    if(!world_bounds_enabled || (simple_active_mode!=1 && simple_active_mode!=2) ||
+       !state.bounds_ready || state.bounds_bad || world!=state.bounds_world || !surface)return 0;
+    auto& d=state.data;
+    auto const count=*reinterpret_cast<uint32_t const*>(surface+0x28U);
+    auto const indices=*reinterpret_cast<uint32_t const* const*>(surface+0x2cU);
+    simple_policy::bounds b{};
+    bool hit=false;
+    if(!indices || !state.world_bounds.get(surface,count,[&](uint32_t i,simple_policy::point& p) {
+        auto const n=indices[i];
+        if(n>=state.bounds_vertex_count)return false;
+        p=state.bounds_vertices[n]; return true;
+    },b,hit)) {
+        if(profiling)++d.world_bounds_fallback;
+        return 0;
+    }
+    if(profiling) { if(hit)++d.world_bounds_hits; else ++d.world_bounds_misses; }
+    auto const outcome=state.world_transform.classify(b,state.simple_aperture);
+    if(outcome==simple_policy::test_result::native) {
+        if(profiling)++d.world_bounds_fallback;
+        return 0;
+    }
+    int const decision=outcome==simple_policy::test_result::accept?1:2;
+    if(profiling && (++state.bounds_check_counter&127U)==0U) {
+        state.bounds_audit=decision;
+        return 0; // transform and compare against native clip at its verified callsite
+    }
+    if(profiling) { if(decision==1)++d.world_bounds_accept; else ++d.world_bounds_reject; }
+    return decision;
+}
 inline bool run_simple(void *sector,void *frustum,float distance) {
     aperture_policy::aperture a{};
     if(!read_aperture(frustum,distance,a) || a.distance_limited)return false;
@@ -179,6 +222,17 @@ inline bool run_simple(void *sector,void *frustum,float distance) {
     state.visible_depth=1;
     state.simple_aperture=a;
     state.simple_frustum=frustum;
+    state.bounds_ready=false; state.bounds_audit=0;
+    if(world_bounds_enabled && !state.bounds_bad && state.world_bounds.initialize()) {
+        state.bounds_world=world;
+        state.bounds_vertex_count=*reinterpret_cast<uint32_t const*>(world+0x88U);
+        state.bounds_vertices=*reinterpret_cast<simple_policy::point const* const*>(world+0x8cU);
+        std::memcpy(state.world_transform.m.data(),reinterpret_cast<void const*>(camera+8U),48);
+        state.bounds_ready=state.bounds_vertices && state.bounds_vertex_count &&
+            uint64_t(reinterpret_cast<uintptr_t>(state.bounds_vertices))+
+                uint64_t(state.bounds_vertex_count)*12U<=0x80000000ULL &&
+            state.world_transform.valid();
+    }
     state.memo_ready=false;
     if(temporal_clip_memo_enabled && simple_mode==1 && !state.memo_bad) {
         // Do not advance the cache epoch each frame. Each lookup compares the
@@ -198,6 +252,7 @@ inline bool run_simple(void *sector,void *frustum,float distance) {
     state.visible_depth=0;
     state.memo_ready=false;
     state.simple_frustum=nullptr;
+    state.bounds_ready=false; state.bounds_audit=0;
     simple_active_mode=0;
     if(profiling) {
         ++state.data.visible_roots;
@@ -353,9 +408,25 @@ __declspec(noinline) inline void __cdecl clip(void const *frustum,int geo,int li
     auto &d=state.data;
     bool restored=false,executed=false,synthetic_outcode=false;
     bool const temporal=simple_active_mode==1 && temporal_clip_memo_enabled && state.memo_ready;
+    if(simple_active_mode && state.bounds_audit) {
+        int const expected=state.bounds_audit;
+        state.bounds_audit=0;
+        ++d.world_bounds_checks;
+        real_clip(frustum,geo,light,tex,src,dst,uv);
+        uint32_t count=0; std::memcpy(&count,dst,4);
+        auto const status=clip_status();
+        bool const matches=expected==1?(count>=3U && !(status&0x41U)):
+                                       (count<3U && !(status&0x40U));
+        if(!matches) {
+            ++d.world_bounds_mismatches; state.bounds_bad=true;
+            LOG_WARNING("World-space portal bounds mismatch; fast path disabled");
+        }
+        executed=true;
+        if(!temporal)++d.simple_native_clips;
+    }
     // Independent of temporal memo: trivial decisions precede memo lookup,
     // but leave ambiguous polygons to the existing exact path.
-    if(simple_active_mode==1 && outcodes_enabled && !state.outcode_bad &&
+    if(!executed && simple_active_mode==1 && outcodes_enabled && !state.outcode_bad &&
        geo==2 && light==1 && tex==0 &&
        reinterpret_cast<uintptr_t>(src)==0x0082F690U &&
        reinterpret_cast<uintptr_t>(dst)==0x0082F4D8U) {
@@ -490,6 +561,12 @@ inline void present() {
         " bounds_accept=",d.simple_bounds_accept," bounds_reject=",d.simple_bounds_reject,
         " connectivity_accept=",d.simple_connectivity,
         " NOTE=window_totals;queue_order;synthetic_counts_not_polygon_survival");
+    if(world_bounds_enabled)LOG_INFO("PERF native_visibility world_bounds hits=",d.world_bounds_hits,
+        " misses=",d.world_bounds_misses," accepts=",d.world_bounds_accept,
+        " rejects=",d.world_bounds_reject," fallback=",d.world_bounds_fallback,
+        " replay_checks=",d.world_bounds_checks," mismatches=",d.world_bounds_mismatches,
+        " disabled_after_mismatch=",state.bounds_bad,
+        " NOTE=window_totals;live_geometry_verified;before_native_transform");
     if(outcodes_enabled)LOG_INFO("PERF native_visibility outcodes accepts=",d.outcode_accept,
         " rejects=",d.outcode_reject," replay_checks=",d.outcode_checks,
         " mismatches=",d.outcode_mismatches," disabled_after_mismatch=",state.outcode_bad,
@@ -547,6 +624,7 @@ inline uintptr_t pool_resume=0x004C68B6U,pool_share=0x004C68D5U;
 inline uintptr_t projection_resume=0x004C6C9FU,projection_share=0x004C6CB9U;
 inline uintptr_t facing_resume=0x004C6B17U,facing_skip=0x004C6B6EU;
 inline uintptr_t duplicate_resume=0x004C6AF8U,duplicate_skip=0x004C6E15U;
+inline uintptr_t bounds_resume=0x004C6B76U,bounds_accept=0x004C6C64U,bounds_reject=0x004C6E09U;
 __declspec(naked) inline void pool_stub() {
     __asm {
         cmp dword ptr [simple_active_mode],0
@@ -605,11 +683,50 @@ __declspec(naked) inline void duplicate_stub() {
         jmp dword ptr [duplicate_skip]
     }
 }
+// ESI = surface, EDX = world, EBX = adjoin. The x87 stack is empty
+// at this point (facing test has popped its result). Preserve original
+// registers/flags on fallback. Accepted bounds still execute native
+// material and adjoin flag checks, then the existing projection bypass.
+__declspec(naked) inline void bounds_stub() {
+    __asm {
+        pushfd
+        cmp dword ptr [simple_active_mode],0
+        je original
+        pushad
+        push edx
+        push esi
+        call pretransform_bounds
+        add esp,8
+        cmp eax,1
+        je accept_bounds
+        cmp eax,2
+        je reject_bounds
+        popad
+    original:
+        popfd
+        mov ecx,dword ptr [esi+4]
+        mov eax,dword ptr [008EE5B8h]
+        jmp dword ptr [bounds_resume]
+    accept_bounds:
+        popad
+        popfd
+        mov eax,3
+        mov edi,eax
+        mov dword ptr [0082F4D8h],eax
+        mov dword ptr [0082EEA4h],0
+        jmp dword ptr [bounds_accept]
+    reject_bounds:
+        popad
+        popfd
+        jmp dword ptr [bounds_reject]
+    }
+}
+constexpr unsigned char bounds_original[]={0x8b,0x4e,0x04,0xa1,0xb8,0xe5,0x8e,0x00};
 constexpr unsigned char duplicate_original[]={0x8b,0x73,0x08,0x8b,0x46,0x34};
 constexpr unsigned char pool_original[]={0xa1,0x30,0xff,0x82,0x00};
 constexpr unsigned char projection_original[]={0x8b,0x15,0x18,0xa4,0x73,0x00};
 constexpr unsigned char facing_original[]={0x8b,0x46,0x2c,0x8b,0xba,0x8c,0x00,0x00,0x00};
-inline bool pool_patched=false,projection_patched=false,facing_patched=false,duplicate_patched=false;
+inline bool pool_patched=false,projection_patched=false,facing_patched=false,duplicate_patched=false,bounds_patched=false;
 template<size_t N>
 inline bool set_jump(uintptr_t addr,unsigned char const (&original)[N],
                      void (*stub)(),bool attach) {
@@ -634,11 +751,12 @@ inline bool set_jump(uintptr_t addr,unsigned char const (&original)[N],
 }
 inline void remove_simple_patches() {
     simple_active_mode=0;
+    if(bounds_patched && set_jump(0x004C6B6EU,bounds_original,bounds_stub,false))bounds_patched=false;
     if(duplicate_patched && set_jump(0x004C6AF2U,duplicate_original,duplicate_stub,false))duplicate_patched=false;
     if(facing_patched && set_jump(0x004C6B0EU,facing_original,facing_stub,false))facing_patched=false;
     if(projection_patched && set_jump(0x004C6C99U,projection_original,projection_stub,false))projection_patched=false;
     if(pool_patched && set_jump(0x004C68B1U,pool_original,pool_stub,false))pool_patched=false;
-    if(duplicate_patched || facing_patched || projection_patched || pool_patched)
+    if(bounds_patched || duplicate_patched || facing_patched || projection_patched || pool_patched)
         LOG_WARNING("Native visibility patch removal failed");
 }
 inline bool install_simple_patches(int mode) {
@@ -674,6 +792,19 @@ inline bool install_duplicate_patch() {
     duplicate_patched=set_jump(0x004C6AF2U,duplicate_original,duplicate_stub,true);
     return duplicate_patched;
 }
+inline bool install_world_bounds_patch() {
+    constexpr unsigned char resume[]={0x3b,0xc8,0x0f,0x84,0x82,0,0,0};
+    constexpr unsigned char accept[]={0xf6,0x03,0x01,0x0f,0x84,0x9c,0x01,0,0};
+    constexpr unsigned char reject[]={0x8b,0x15,0x10,0x3a,0x83,0,0x8b,0x0d,0x4c,0xf1,0x82,0};
+    constexpr unsigned char vertex_transform[]={0x8b,0x44,0x24,0x0c,0x8b,0x4c,0x24,0x08,0x8b,0x54,0x24,0x04};
+    constexpr unsigned char matrix_setup[]={0x8b,0x0d,0x18,0xa4,0x73,0,0x8d,0x04,0x40,0x83,0xc1,0x08,0x51};
+    if(!entry_matches(bounds_resume,resume) || !entry_matches(bounds_accept,accept) ||
+       !entry_matches(bounds_reject,reject) || !entry_matches(0x004423A0U,vertex_transform) ||
+       !entry_matches(0x004C6BA8U,matrix_setup) || !direct_call_matches(0x004C6BCAU,0x004423A0U))
+        return false;
+    bounds_patched=set_jump(0x004C6B6EU,bounds_original,bounds_stub,true);
+    return bounds_patched;
+}
 inline bool change_hooks(bool attach) {
     LONG err=DetourTransactionBegin();
     if(err!=NO_ERROR)return false;
@@ -694,7 +825,7 @@ inline bool change_hooks(bool attach) {
 }
 inline bool install(bool known_native_hooks,bool profile,bool memo,int mode,
                     bool audit_requested=false,bool prepared_requested=false,bool temporal_requested=false,
-                    bool early_requested=false,bool outcodes_requested=false) {
+                    bool early_requested=false,bool outcodes_requested=false,bool bounds_requested=false) {
     profiling=profile;
     bool verified=true;
     auto require=[&](bool ok,char const *name) {
@@ -769,6 +900,9 @@ inline bool install(bool known_native_hooks,bool profile,bool memo,int mode,
     temporal_clip_memo_enabled=temporal_requested && mode==1;
     early_duplicates_enabled=early_requested && mode && install_duplicate_patch();
     outcodes_enabled=outcodes_requested && mode==1;
+    world_bounds_enabled=bounds_requested && (mode==1 || mode==2) && install_world_bounds_patch();
+    if(bounds_requested && !world_bounds_enabled)
+        LOG_WARNING("World-space portal bounds disabled: requires mode 1/2 and verified patch");
     if(early_requested && !early_duplicates_enabled)
         LOG_WARNING("Early native visibility duplicate rejection disabled: requires simplified mode and verified patch");
     if(outcodes_requested && !outcodes_enabled)
@@ -784,7 +918,8 @@ inline bool install(bool known_native_hooks,bool profile,bool memo,int mode,
         " aperture_audit=",aperture_audit," clip_memo=",clip_memo_enabled,
         " simple_mode=",simple_mode," prepared_frustum=",prepared_frustum_enabled,
         " temporal_clip_memo=",temporal_clip_memo_enabled,
-        " early_duplicates=",early_duplicates_enabled," outcodes=",outcodes_enabled);
+        " early_duplicates=",early_duplicates_enabled," outcodes=",outcodes_enabled,
+        " world_bounds=",world_bounds_enabled);
     else LOG_WARNING("Native visibility profiler Detours transaction failed");
     return enabled;
 }

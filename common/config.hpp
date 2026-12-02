@@ -71,6 +71,7 @@ namespace jkgm {
         bool experimental_native_visibility_temporal_clip_memo = false; // exact cross-frame native clips in mode 1
         bool experimental_native_visibility_early_duplicates = false; // skip portals to already scheduled sectors
         bool experimental_native_visibility_outcodes = false; // mode 1 trivial polygon accept/reject
+        bool experimental_native_visibility_world_bounds = false; // pre-transform cached portal bounds (modes 1/2)
         bool experimental_simulation_profiling = false; // native physics/COG elapsed timings
         bool experimental_cog_verb_profiling = false; // requires simulation profiling; optional per-verb clocks
         bool experimental_cog_vm_fast = false; // scalar binary operations on the native stack
