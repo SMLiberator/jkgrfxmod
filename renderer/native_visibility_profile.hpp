@@ -203,18 +203,30 @@ inline bool change_hooks(bool attach) {
     return DetourTransactionCommit()==NO_ERROR;
 }
 inline bool install(bool known_native_hooks) {
-    if(!known_native_hooks ||
-       reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))!=0x00400000U ||
-       !entry_unpatched(draw_addr) || !entry_unpatched(visible_addr) ||
-       !entry_unpatched(secondary_addr) || !entry_unpatched(thing_addr) ||
-       !entry_unpatched(lights_addr) || !entry_unpatched(clip_addr) ||
-       !has_direct_call(draw_addr,visible_addr,visible_addr) ||
-       !has_direct_call(draw_addr,visible_addr,secondary_addr) ||
-       !has_direct_call(draw_addr,visible_addr,lights_addr) ||
-       !has_direct_call(visible_addr,0x004C6C40U,visible_addr) ||
-       !has_direct_call(visible_addr,0x004C6C40U,clip_addr) ||
-       !has_direct_call(secondary_addr,thing_addr,thing_addr) ||
-       !has_direct_call(thing_addr,lights_addr,thing_addr)) {
+    bool verified=true;
+    auto require=[&](bool ok,char const *name) {
+        if(!ok) {
+            LOG_WARNING("Native visibility verification failed: ",name);
+            verified=false;
+        }
+    };
+    require(known_native_hooks,"known native hook signatures");
+    require(reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))==0x00400000U,
+            "EXE image base 0x00400000");
+    require(entry_unpatched(draw_addr),"draw entry 0x004C63B0");
+    require(entry_unpatched(visible_addr),"visible entry 0x004C6650");
+    require(entry_unpatched(secondary_addr),"secondary entry 0x004C76B0");
+    require(entry_unpatched(thing_addr),"thing entry 0x004C7720");
+    require(entry_unpatched(lights_addr),"lights entry 0x004C79A0");
+    require(entry_unpatched(clip_addr),"clip entry 0x00447A60");
+    require(has_direct_call(draw_addr,visible_addr,visible_addr),"draw -> visible");
+    require(has_direct_call(draw_addr,visible_addr,secondary_addr),"draw -> secondary");
+    require(has_direct_call(draw_addr,visible_addr,lights_addr),"draw -> lights");
+    require(has_direct_call(visible_addr,0x004C6C40U,visible_addr),"visible -> visible");
+    require(has_direct_call(visible_addr,0x004C6C40U,clip_addr),"visible -> clip");
+    require(has_direct_call(secondary_addr,thing_addr,thing_addr),"secondary -> thing");
+    require(has_direct_call(thing_addr,lights_addr,thing_addr),"thing -> thing");
+    if(!verified) {
         LOG_WARNING("Native visibility profiler skipped: executable/call topology not verified");
         return false;
     }
