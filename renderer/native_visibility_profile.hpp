@@ -1,9 +1,11 @@
 #pragma once
-// Read-only native JKGM visibility diagnostics. Addresses, x86 cdecl ABI,
+// Native JKGM visibility diagnostics and optional exact portal clip memo. Addresses, x86 cdecl ABI,
 // entry bytes and direct call sites verified against jkgm(5).exe.
 // The secondary sector-discovery loop is inlined in sithRender_Draw.
 #include "base/log.hpp"
 #include "native_visibility_aperture.hpp"
+#include "native_visibility_clip_memo.hpp"
+#include <intrin.h>
 #include <windows.h>
 #include <detours/detours.h>
 #include <array>
@@ -14,7 +16,8 @@
 
 namespace jkgm::native_visibility_profile {
 using clock=std::chrono::steady_clock;
-inline bool enabled=false, aperture_audit=false;
+inline bool enabled=false, aperture_audit=false, profiling=false, clip_memo_enabled=false;
+namespace memo_policy=native_visibility_clip_memo;
 namespace aperture_policy=native_visibility_aperture;
 constexpr uintptr_t draw_addr=0x004C65D0U, visible_addr=0x004C6850U,
     thing_addr=0x004C7910U, lights_addr=0x004C7B90U, clip_addr=0x00447CB0U;
@@ -46,10 +49,11 @@ struct visited_set {
 struct sample {
     uint64_t draws=0,visible_roots=0,visible_ns=0,
         thing_roots=0,thing_ns=0,
-        lights_calls=0,lights_ns=0,clip_calls=0,clip_ns=0,
+        lights_calls=0,lights_ns=0,clip_calls=0,
         clip_nondegenerate=0,clip_degenerate=0,clip_unknown=0;
     visits visible{},things{};
-    uint64_t clip_timed=0,aperture_exact=0,aperture_contained=0,
+    uint64_t memo_hits=0,memo_misses=0,memo_bypass=0,memo_checks=0,memo_mismatches=0;
+    uint64_t aperture_exact=0,aperture_contained=0,
         aperture_misses=0,aperture_unavailable=0,aperture_evictions=0,
         aperture_distance_limited=0,
         candidate_branches=0,candidate_new_sectors=0,
@@ -62,7 +66,9 @@ struct thread_state {
     unsigned draw_depth=0,visible_depth=0,thing_depth=0;
     aperture_policy::completed_cache completed{};
     bool audit_ready=false, candidate_active=false;
-    uint32_t clip_rng=0x12345678U;
+    memo_policy::cache clip_cache{};
+    bool memo_ready=false,memo_bad=false;
+    unsigned memo_check_counter=0;
     uint64_t frames=0;
     clock::time_point start{};
 };
@@ -82,7 +88,7 @@ inline thing_fn real_thing=reinterpret_cast<thing_fn>(thing_addr);
 inline noargs real_lights=reinterpret_cast<noargs>(lights_addr);
 inline clip_fn real_clip=reinterpret_cast<clip_fn>(clip_addr);
 inline void __cdecl draw() {
-    if(state.draw_depth++==0U) {
+    if(state.draw_depth++==0U && profiling) {
         ++state.data.draws;
         state.visible_seen.reset(); state.thing_seen.reset();
     }
@@ -112,8 +118,15 @@ inline bool read_aperture(void const *frustum,float distance,
 }
 inline void __cdecl visible(void *sector,void *frustum,float distance) {
     if(!state.draw_depth) { real_visible(sector,frustum,distance); return; }
-    auto &d=state.data;
     bool const root=state.visible_depth++==0U;
+    if(root && clip_memo_enabled)
+        state.memo_ready=!state.memo_bad && state.clip_cache.reset();
+    if(!profiling) {
+        real_visible(sector,frustum,distance);
+        --state.visible_depth;
+        return;
+    }
+    auto &d=state.data;
     auto const start=root?clock::now():clock::time_point{};
     if(root && aperture_audit) {
         state.audit_ready=state.completed.reset();
@@ -173,27 +186,92 @@ inline void __cdecl lights() {
     auto const start=clock::now(); real_lights();
     ++state.data.lights_calls; state.data.lights_ns+=elapsed(start);
 }
-inline void __cdecl clip(void const *frustum,int geo,int light,int tex,
+// The verified caller uses rdMeshinfo at fixed addresses and consumes only
+// numVertices, the clip status word and the returned position array.
+// The native position-only clipper resets its private scratch pointers/status
+// on every invocation. Preserve the public output, never cache other modes.
+inline uint32_t &clip_status() { return *reinterpret_cast<uint32_t*>(0x0082EEA4U); }
+inline bool make_clip_key(void const *frustum,void const *src,memo_policy::key &k) {
+    auto const camera=*reinterpret_cast<uintptr_t const*>(0x0073A418U);
+    if(!frustum || !camera || *reinterpret_cast<uint32_t const*>(camera)!=1U)return false;
+    auto const *s=static_cast<unsigned char const*>(src);
+    std::memcpy(&k.count,s,4);
+    if(!k.count || k.count>memo_policy::max_input)return false;
+    auto const *indices=*reinterpret_cast<uint32_t const* const*>(s+4);
+    auto const *vertices=*reinterpret_cast<uint32_t const* const*>(s+12);
+    if(!indices || !vertices)return false;
+    k.indices=reinterpret_cast<uintptr_t>(indices);
+    auto const *planes=static_cast<unsigned char const*>(frustum);
+    std::memcpy(k.planes.data(),planes,12);
+    std::memcpy(k.planes.data()+3,planes+0x1c,24);
+    // x86 native clip arithmetic uses x87. Do not reuse across control words.
+    unsigned short cw=0;
+    __asm { fnstcw cw }
+    if((cw&0x3fU)!=0x3fU)return false; // unmasked exceptions: native path only
+    k.control=cw;
+    for(uint32_t i=0;i<k.count;++i)
+        std::memcpy(k.vertices.data()+i*3U,vertices+size_t(indices[i])*3U,12);
+    return true;
+}
+inline bool read_clip_result(void const *dst,memo_policy::result &r) {
+    std::memcpy(&r.count,dst,4);
+    r.status=clip_status();
+    if(r.count>memo_policy::max_output)return false;
+    if(r.count)std::memcpy(r.vertices.data(),reinterpret_cast<void const*>(0x0082F358U),r.count*12U);
+    return true;
+}
+inline void restore_clip_result(void *dst,memo_policy::result const &r) {
+    std::memcpy(dst,&r.count,4);
+    clip_status()=r.status;
+    if(r.count)std::memcpy(reinterpret_cast<void*>(0x0082F358U),r.vertices.data(),r.count*12U);
+}
+__declspec(noinline) inline void __cdecl clip(void const *frustum,int geo,int light,int tex,
                          void *src,void *dst,void *uv) {
-    if(!state.visible_depth) { real_clip(frustum,geo,light,tex,src,dst,uv); return; }
-    // Pseudorandom 1/64 timing sample avoids a clock pair for every clip,
-    // without systematically selecting the same portal in a repeated path.
-    auto &rng=state.clip_rng;
-    rng^=rng<<13U; rng^=rng>>17U; rng^=rng<<5U;
-    bool const timed=(rng&63U)==0U;
-    auto const start=timed?clock::now():clock::time_point{};
-    real_clip(frustum,geo,light,tex,src,dst,uv);
+    bool const portal=state.visible_depth && reinterpret_cast<uintptr_t>(_ReturnAddress())==0x004C6C41U;
+    if(!portal) { real_clip(frustum,geo,light,tex,src,dst,uv); return; }
     auto &d=state.data;
+    bool restored=false,executed=false;
+    if(state.memo_ready && geo==2 && light==1 && tex==0 &&
+        reinterpret_cast<uintptr_t>(src)==0x0082F690U &&
+        reinterpret_cast<uintptr_t>(dst)==0x0082F4D8U &&
+        *reinterpret_cast<uintptr_t const*>(0x0082F4E4U)==0x0082F358U) {
+        memo_policy::key k{};
+        if(make_clip_key(frustum,src,k)) {
+            if(auto const *cached=state.clip_cache.find(k)) {
+                if(profiling)++d.memo_hits;
+                // Re-execute a small fraction of hits with profiling active.
+                // A mismatch uses the native result and disables reuse for this thread.
+                if(profiling && (++state.memo_check_counter&127U)==0U) {
+                    ++d.memo_checks;
+                    real_clip(frustum,geo,light,tex,src,dst,uv);
+                    executed=true;
+                    memo_policy::result actual{};
+                    if(!read_clip_result(dst,actual) || !memo_policy::equal(*cached,actual)) {
+                        ++d.memo_mismatches;
+                        state.memo_bad=true; state.memo_ready=false;
+                        LOG_WARNING("Native portal clip memo mismatch; reuse disabled");
+                    }
+                } else {
+                    restore_clip_result(dst,*cached); restored=true;
+                }
+            } else {
+                if(profiling)++d.memo_misses;
+                real_clip(frustum,geo,light,tex,src,dst,uv);
+                executed=true;
+                memo_policy::result r{};
+                if(read_clip_result(dst,r))state.clip_cache.store(k,r);
+            }
+        } else if(profiling)++d.memo_bypass;
+    } else if(profiling && clip_memo_enabled)++d.memo_bypass;
+    if(!restored && !executed)real_clip(frustum,geo,light,tex,src,dst,uv);
+    if(!profiling)return;
     ++d.clip_calls;
-    if(timed) { ++d.clip_timed; d.clip_ns+=elapsed(start); }
-    // rdMeshinfo begins with numVertices. Survival isn't acceptance:
-    // the native near-plane rule may traverse a degenerate clipped polygon.
     if(!dst) { ++d.clip_unknown; return; }
     uint32_t vertices=0; std::memcpy(&vertices,dst,sizeof(vertices));
     if(vertices>=3U)++d.clip_nondegenerate; else ++d.clip_degenerate;
 }
 inline void present() {
-    if(!enabled || state.draw_depth)return;
+    if(!enabled || !profiling || state.draw_depth)return;
     auto const now=clock::now();
     if(state.start==clock::time_point{}) {
         state.data={}; state.start=now; return;
@@ -205,11 +283,7 @@ inline void present() {
         " visible_us_avg=",d.visible_ns/1000/n,
         " thing_walk_us_avg=",d.thing_ns/1000/n,
         " dynamic_lights_us_avg=",d.lights_ns/1000/n,
-        " portal_clip_us_avg=",d.clip_timed ?
-            static_cast<uint64_t>((double(d.clip_ns)/double(d.clip_timed))*
-                                  double(d.clip_calls)/1000.0/double(n)) : 0U,
-        " clip_timing_samples=",d.clip_timed,
-        " NOTE=clip_estimated_from_1_in_64_samples;clip_within_visible;secondary_outer_loop_inlined_not_timed;root_inclusive_CPU");
+        " NOTE=portal_clip_counts_only;secondary_outer_loop_inlined_not_timed;root_inclusive_CPU");
     LOG_INFO("PERF native_visibility visits visible_roots=",d.visible_roots,
         " visible_calls=",d.visible.calls," visible_unique_per_draw_sum=",d.visible.unique,
         " visible_repeats=",d.visible.repeats," visible_unknown=",d.visible.unknown,
@@ -223,6 +297,11 @@ inline void present() {
     LOG_INFO("PERF native_visibility clips calls=",d.clip_calls,
         " nondegenerate=",d.clip_nondegenerate," degenerate=",d.clip_degenerate,
         " unknown=",d.clip_unknown," NOTE=polygon_survival_not_portal_acceptance");
+    if(clip_memo_enabled)LOG_INFO("PERF native_visibility clip_memo hits=",d.memo_hits,
+        " misses=",d.memo_misses," bypass=",d.memo_bypass,
+        " replay_checks=",d.memo_checks," mismatches=",d.memo_mismatches,
+        " disabled_after_mismatch=",state.memo_bad,
+        " NOTE=window_totals;hits_include_sampled_native_replays");
     if(aperture_audit)LOG_INFO("PERF native_visibility aperture_audit exact=",d.aperture_exact,
         " contained_only=",d.aperture_contained," misses=",d.aperture_misses,
         " unavailable=",d.aperture_unavailable," history_evictions=",d.aperture_evictions,
@@ -272,13 +351,16 @@ inline bool change_hooks(bool attach) {
     };
     apply(&(PVOID&)real_draw,(PVOID)draw);
     apply(&(PVOID&)real_visible,(PVOID)visible);
-    apply(&(PVOID&)real_thing,(PVOID)thing);
-    apply(&(PVOID&)real_lights,(PVOID)lights);
+    if(profiling) {
+        apply(&(PVOID&)real_thing,(PVOID)thing);
+        apply(&(PVOID&)real_lights,(PVOID)lights);
+    }
     apply(&(PVOID&)real_clip,(PVOID)clip);
     if(err!=NO_ERROR) { DetourTransactionAbort(); return false; }
     return DetourTransactionCommit()==NO_ERROR;
 }
-inline bool install(bool known_native_hooks) {
+inline bool install(bool known_native_hooks,bool profile,bool memo) {
+    profiling=profile;
     bool verified=true;
     auto require=[&](bool ok,char const *name) {
         if(!ok) {
@@ -322,11 +404,25 @@ inline bool install(bool known_native_hooks) {
             entry_matches(0x00447D11U,project) &&
             entry_matches(0x004C6DD9U,dist_flag) &&
             entry_matches(0x00443B18U,frustum_depth);
-        if(!audit)LOG_WARNING("Native visibility aperture audit disabled: layout signature mismatch");
+        if(profile && !audit)LOG_WARNING("Native visibility aperture audit disabled: layout signature mismatch");
     }
-    aperture_audit=audit;
+    aperture_audit=profile && audit;
+    // Verify the precise source/destination preparation, status consumer,
+    // position-only dispatch and native perspective function entry.
+    constexpr unsigned char setup[]={0x8b,0x56,0x28,0x8b,0x46,0x2c,0x89,0x15,0x90,0xf6,0x82,0x00,0x8b,0x4e,0x30,0x8d,0x56,0x3c,0xa3,0x94,0xf6,0x82,0x00,0x8b,0x45,0x0c,0x52,0x68,0xd8,0xf4,0x82,0x00,0x68,0x90,0xf6,0x82,0x00,0x6a,0x00,0x6a,0x01,0x6a,0x02,0x50,0xc7,0x05,0xe4,0xf4,0x82,0x00,0x58,0xf3,0x82,0x00,0x89,0x0d,0x98,0xf6,0x82,0x00};
+    constexpr unsigned char consumer[]={0xa1,0xd8,0xf4,0x82,0x00,0x8a,0x0d,0xa4,0xee,0x82,0x00,0x83,0xc4,0x1c};
+    constexpr unsigned char dispatch[]={0xcb,0x7c,0x44,0x00};
+    constexpr unsigned char copy_positions[]={0x8b,0x44,0x24,0x38,0x8b,0x5c,0x24,0x3c,0x8b,0x30,0x85,0xf6,0x89,0x74,0x24,0x38,0x76,0x34,0x8b,0x78,0x0c,0x8b,0x53,0x0c,0x8b,0x48,0x04};
+    constexpr unsigned char perspective[]={0x8b,0x44,0x24,0x0c,0x8b,0x54,0x24,0x08,0x83,0xec,0x08,0x89,0x15,0x98,0xec,0x82,0x00,0x8d,0x0c,0x40,0x53,0x8b,0x5c,0x24,0x10,0x55,0x56,0x33,0xed,0xbe,0x20,0xed,0x82,0x00,0x3b,0xc5,0x57,0x89,0x2d,0xa4,0xee,0x82,0x00,0x89,0x35,0x8c,0xeb,0x82,0x00};
+    clip_memo_enabled=memo && audit &&
+        entry_matches(0x004C6C00U,setup) && entry_matches(0x004C6C41U,consumer) &&
+        entry_matches(0x0044838CU,dispatch) && entry_matches(0x00447CCBU,copy_positions) &&
+        direct_call_matches(0x00447D26U,0x0046ED20U) && entry_matches(0x0046ED20U,perspective);
+    if(memo && !clip_memo_enabled)LOG_WARNING("Native portal clip memo disabled: layout signature mismatch");
+    if(!profile && !clip_memo_enabled)return false;
     enabled=change_hooks(true);
-    if(enabled)LOG_INFO("Native visibility profiler attached (verified JKGM; five hooks; diagnostic only) aperture_audit=",aperture_audit);
+    if(enabled)LOG_INFO("Native visibility hooks attached (verified JKGM) profiling=",profiling,
+        " aperture_audit=",aperture_audit," clip_memo=",clip_memo_enabled);
     else LOG_WARNING("Native visibility profiler Detours transaction failed");
     return enabled;
 }
