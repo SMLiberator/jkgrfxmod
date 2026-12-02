@@ -1,6 +1,7 @@
 #pragma once
-// Read-only native JK visibility diagnostics. Original x86 ABI from
-// OpenJKDF2 sithRender.h / rdPrimit3.h, excluding added depth arguments.
+// Read-only native JKGM visibility diagnostics. Addresses, x86 cdecl ABI,
+// entry bytes and direct call sites verified against jkgm(5).exe.
+// The secondary sector-discovery loop is inlined in sithRender_Draw.
 #include "base/log.hpp"
 #include <windows.h>
 #include <detours/detours.h>
@@ -13,9 +14,8 @@
 namespace jkgm::native_visibility_profile {
 using clock=std::chrono::steady_clock;
 inline bool enabled=false;
-constexpr uintptr_t draw_addr=0x004C63B0U, visible_addr=0x004C6650U,
-    secondary_addr=0x004C76B0U, thing_addr=0x004C7720U,
-    lights_addr=0x004C79A0U, clip_addr=0x00447A60U;
+constexpr uintptr_t draw_addr=0x004C65D0U, visible_addr=0x004C6850U,
+    thing_addr=0x004C7910U, lights_addr=0x004C7B90U, clip_addr=0x00447CB0U;
 
 struct visits {
     uint64_t calls=0,unique=0,repeats=0,unknown=0,max_depth=0;
@@ -43,7 +43,7 @@ struct visited_set {
 };
 struct sample {
     uint64_t draws=0,visible_roots=0,visible_ns=0,
-        thing_roots=0,thing_ns=0,secondary_calls=0,secondary_ns=0,
+        thing_roots=0,thing_ns=0,
         lights_calls=0,lights_ns=0,clip_calls=0,clip_ns=0,
         clip_nondegenerate=0,clip_degenerate=0,clip_unknown=0;
     visits visible{},things{};
@@ -67,7 +67,6 @@ using thing_fn=void(__cdecl*)(void*,float,float);
 using clip_fn=void(__cdecl*)(void const*,int,int,int,void*,void*,void*);
 inline noargs real_draw=reinterpret_cast<noargs>(draw_addr);
 inline sector_fn real_visible=reinterpret_cast<sector_fn>(visible_addr);
-inline noargs real_secondary=reinterpret_cast<noargs>(secondary_addr);
 inline thing_fn real_thing=reinterpret_cast<thing_fn>(thing_addr);
 inline noargs real_lights=reinterpret_cast<noargs>(lights_addr);
 inline clip_fn real_clip=reinterpret_cast<clip_fn>(clip_addr);
@@ -88,12 +87,6 @@ inline void __cdecl visible(void *sector,void *frustum,float distance) {
     real_visible(sector,frustum,distance);
     --state.visible_depth;
     if(root) { ++d.visible_roots; d.visible_ns+=elapsed(start); }
-}
-inline void __cdecl secondary() {
-    if(!state.draw_depth) { real_secondary(); return; }
-    auto const start=clock::now();
-    real_secondary();
-    ++state.data.secondary_calls; state.data.secondary_ns+=elapsed(start);
 }
 inline void __cdecl thing(void *sector,float distance,float extra) {
     if(!state.draw_depth) { real_thing(sector,distance,extra); return; }
@@ -134,11 +127,10 @@ inline void present() {
     auto const &d=state.data; auto const n=state.frames;
     LOG_INFO("PERF native_visibility frames=",n," draws=",d.draws,
         " visible_us_avg=",d.visible_ns/1000/n,
-        " secondary_us_avg=",d.secondary_ns/1000/n,
         " thing_walk_us_avg=",d.thing_ns/1000/n,
         " dynamic_lights_us_avg=",d.lights_ns/1000/n,
         " portal_clip_us_avg=",d.clip_ns/1000/n,
-        " NOTE=clip_within_visible;thing_walk_within_secondary;root_inclusive_CPU");
+        " NOTE=clip_within_visible;secondary_outer_loop_inlined_not_timed;root_inclusive_CPU");
     LOG_INFO("PERF native_visibility visits visible_roots=",d.visible_roots,
         " visible_calls=",d.visible.calls," visible_unique_per_draw_sum=",d.visible.unique,
         " visible_repeats=",d.visible.repeats," visible_unknown=",d.visible.unknown,
@@ -147,7 +139,7 @@ inline void present() {
         " thing_unique_per_draw_sum=",d.things.unique,
         " thing_repeats=",d.things.repeats," thing_unknown=",d.things.unknown,
         " thing_max_depth=",d.things.max_depth,
-        " secondary_calls=",d.secondary_calls," lights_calls=",d.lights_calls,
+        " lights_calls=",d.lights_calls,
         " NOTE=window_totals;repeats_not_proof_of_redundancy");
     LOG_INFO("PERF native_visibility clips calls=",d.clip_calls,
         " nondegenerate=",d.clip_nondegenerate," degenerate=",d.clip_degenerate,
@@ -156,7 +148,7 @@ inline void present() {
 }
 
 // Verify existing native-hook signature checks, the executable mapping and
-// expected direct-call relationships before touching the six entrypoints.
+// verified instruction bytes and call sites before touching five entrypoints.
 inline bool executable_span(uintptr_t begin,uintptr_t end) {
     if(end<=begin)return false;
     MEMORY_BASIC_INFORMATION region{};
@@ -169,21 +161,17 @@ inline bool executable_span(uintptr_t begin,uintptr_t end) {
        protect!=PAGE_EXECUTE_WRITECOPY)return false;
     return end<=reinterpret_cast<uintptr_t>(region.BaseAddress)+region.RegionSize;
 }
-inline bool has_direct_call(uintptr_t begin,uintptr_t end,uintptr_t target) {
-    if(!executable_span(begin,end))return false;
-    auto const *code=reinterpret_cast<unsigned char const*>(begin);
-    for(uintptr_t i=0;i+5U<=end-begin;++i) {
-        if(code[i]!=0xe8U)continue;
-        int32_t rel=0; std::memcpy(&rel,code+i+1U,sizeof(rel));
-        if(uintptr_t(int64_t(begin+i+5U)+rel)==target)return true;
-    }
-    return false;
+template<size_t N>
+inline bool entry_matches(uintptr_t addr,unsigned char const (&bytes)[N]) {
+    return executable_span(addr,addr+N) &&
+        std::memcmp(reinterpret_cast<void const*>(addr),bytes,N)==0;
 }
-inline bool entry_unpatched(uintptr_t addr) {
-    if(!executable_span(addr,addr+8U))return false;
-    auto const *p=reinterpret_cast<unsigned char const*>(addr);
-    return p[0]!=0xe9U && p[0]!=0xebU && p[0]!=0xccU &&
-           p[0]!=0xc3U && p[0]!=0x00U && !(p[0]==0xffU && p[1]==0x25U);
+inline bool direct_call_matches(uintptr_t addr,uintptr_t target) {
+    if(!executable_span(addr,addr+5U))return false;
+    auto const *code=reinterpret_cast<unsigned char const*>(addr);
+    if(code[0]!=0xe8U)return false;
+    int32_t rel=0; std::memcpy(&rel,code+1U,sizeof(rel));
+    return uintptr_t(int64_t(addr+5U)+rel)==target;
 }
 inline bool change_hooks(bool attach) {
     LONG err=DetourTransactionBegin();
@@ -195,7 +183,6 @@ inline bool change_hooks(bool attach) {
     };
     apply(&(PVOID&)real_draw,(PVOID)draw);
     apply(&(PVOID&)real_visible,(PVOID)visible);
-    apply(&(PVOID&)real_secondary,(PVOID)secondary);
     apply(&(PVOID&)real_thing,(PVOID)thing);
     apply(&(PVOID&)real_lights,(PVOID)lights);
     apply(&(PVOID&)real_clip,(PVOID)clip);
@@ -213,25 +200,29 @@ inline bool install(bool known_native_hooks) {
     require(known_native_hooks,"known native hook signatures");
     require(reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))==0x00400000U,
             "EXE image base 0x00400000");
-    require(entry_unpatched(draw_addr),"draw entry 0x004C63B0");
-    require(entry_unpatched(visible_addr),"visible entry 0x004C6650");
-    require(entry_unpatched(secondary_addr),"secondary entry 0x004C76B0");
-    require(entry_unpatched(thing_addr),"thing entry 0x004C7720");
-    require(entry_unpatched(lights_addr),"lights entry 0x004C79A0");
-    require(entry_unpatched(clip_addr),"clip entry 0x00447A60");
-    require(has_direct_call(draw_addr,visible_addr,visible_addr),"draw -> visible");
-    require(has_direct_call(draw_addr,visible_addr,secondary_addr),"draw -> secondary");
-    require(has_direct_call(draw_addr,visible_addr,lights_addr),"draw -> lights");
-    require(has_direct_call(visible_addr,0x004C6C40U,visible_addr),"visible -> visible");
-    require(has_direct_call(visible_addr,0x004C6C40U,clip_addr),"visible -> clip");
-    require(has_direct_call(secondary_addr,thing_addr,thing_addr),"secondary -> thing");
-    require(has_direct_call(thing_addr,lights_addr,thing_addr),"thing -> thing");
+    // Full initial instructions from the supplied JKGM executable.
+    constexpr unsigned char draw_entry[]={0xa1,0xa8,0xc2,0x8e,0x00,0x83,0xec,0x0c};
+    constexpr unsigned char visible_entry[]={0x55,0x8b,0xec,0x83,0xec,0x74,0x8b,0x4d,0x08};
+    constexpr unsigned char thing_entry[]={0x83,0xec,0x0c,0xa1,0xb8,0xe5,0x8e,0x00};
+    constexpr unsigned char lights_entry[]={0x81,0xec,0x40,0x01,0x00,0x00,0xa1,0x10,0x3a,0x83,0x00};
+    constexpr unsigned char clip_entry[]={0x8b,0x44,0x24,0x08,0x83,0xec,0x14,0x83,0xf8,0x04};
+    require(entry_matches(draw_addr,draw_entry),"draw entry 0x004C65D0");
+    require(entry_matches(visible_addr,visible_entry),"visible entry 0x004C6850");
+    require(entry_matches(thing_addr,thing_entry),"thing entry 0x004C7910");
+    require(entry_matches(lights_addr,lights_entry),"lights entry 0x004C7B90");
+    require(entry_matches(clip_addr,clip_entry),"clip entry 0x00447CB0");
+    require(direct_call_matches(0x004C6791U,visible_addr),"draw -> visible");
+    require(direct_call_matches(0x004C67DEU,thing_addr),"draw (inlined secondary) -> thing");
+    require(direct_call_matches(0x004C680CU,lights_addr),"draw -> lights");
+    require(direct_call_matches(0x004C6E01U,visible_addr),"visible -> visible");
+    require(direct_call_matches(0x004C6C3CU,clip_addr),"visible -> clip");
+    require(direct_call_matches(0x004C7B77U,thing_addr),"thing -> thing");
     if(!verified) {
         LOG_WARNING("Native visibility profiler skipped: executable/call topology not verified");
         return false;
     }
     enabled=change_hooks(true);
-    if(enabled)LOG_INFO("Native visibility profiler attached (diagnostic only)");
+    if(enabled)LOG_INFO("Native visibility profiler attached (verified JKGM; five hooks; diagnostic only)");
     else LOG_WARNING("Native visibility profiler Detours transaction failed");
     return enabled;
 }
