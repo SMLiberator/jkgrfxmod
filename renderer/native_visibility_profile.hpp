@@ -827,9 +827,13 @@ inline bool change_hooks(bool attach) {
     if(err!=NO_ERROR) { DetourTransactionAbort(); return false; }
     return DetourTransactionCommit()==NO_ERROR;
 }
-inline bool install(bool known_native_hooks,bool profile,bool memo,int mode,
-                    bool audit_requested=false,bool prepared_requested=false,bool temporal_requested=false,
-                    bool early_requested=false,bool outcodes_requested=false,bool bounds_requested=false) {
+inline bool install(bool known_native_hooks,bool profile,int mode,
+                    bool prepared_requested=false) {
+    // Retired experiments are no longer reachable from configuration.
+    // Keep their implementation temporarily for subsequent dead-code cleanup.
+    constexpr bool memo=false,audit_requested=false,temporal_requested=false,bounds_requested=false;
+    bool const early_requested=mode==1 || mode==2;
+    bool const outcodes_requested=mode==1;
     profiling=profile;
     bool verified=true;
     auto require=[&](bool ok,char const *name) {
@@ -888,7 +892,7 @@ inline bool install(bool known_native_hooks,bool profile,bool memo,int mode,
         entry_matches(0x004C6C00U,setup) && entry_matches(0x004C6C41U,consumer) &&
         entry_matches(0x0044838CU,dispatch) && entry_matches(0x00447CCBU,copy_positions) &&
         direct_call_matches(0x00447D26U,0x0046ED20U) && entry_matches(0x0046ED20U,perspective);
-    if(mode<0 || mode>3) {
+    if(mode<0 || mode>2) {
         LOG_WARNING("Invalid native sector visibility mode; using native mode 0");
         mode=0;
     }
@@ -899,12 +903,15 @@ inline bool install(bool known_native_hooks,bool profile,bool memo,int mode,
         LOG_WARNING("Native sector visibility mode disabled: executable layout/patch verification failed");
         mode=0;
     }
+    // Early duplicate rejection is part of the consolidated fast modes.
+    // If its patch is incompatible, preserve the remaining simplified
+    // traversal rather than silently disabling all fast sector discovery.
     simple_mode=mode;
     prepared_frustum_enabled=prepared_requested && mode==2;
-    temporal_clip_memo_enabled=temporal_requested && mode==1;
-    early_duplicates_enabled=early_requested && mode && install_duplicate_patch();
-    outcodes_enabled=outcodes_requested && mode==1;
-    world_bounds_enabled=bounds_requested && (mode==1 || mode==2) && install_world_bounds_patch();
+    temporal_clip_memo_enabled=false;
+    early_duplicates_enabled=mode!=0 && install_duplicate_patch();
+    outcodes_enabled=mode==1;
+    world_bounds_enabled=false;
     if(bounds_requested && !world_bounds_enabled)
         LOG_WARNING("World-space portal bounds disabled: requires mode 1/2 and verified patch");
     if(early_requested && !early_duplicates_enabled)
@@ -920,7 +927,7 @@ inline bool install(bool known_native_hooks,bool profile,bool memo,int mode,
     if(!enabled) { simple_mode=0; remove_simple_patches(); }
     if(enabled)LOG_INFO("Native visibility hooks attached (verified JKGM) profiling=",profiling,
         " aperture_audit=",aperture_audit," clip_memo=",clip_memo_enabled,
-        " simple_mode=",simple_mode," prepared_frustum=",prepared_frustum_enabled,
+        " fast_sector_mode=",simple_mode," simple_mode=",simple_mode," prepared_frustum=",prepared_frustum_enabled,
         " temporal_clip_memo=",temporal_clip_memo_enabled,
         " early_duplicates=",early_duplicates_enabled," outcodes=",outcodes_enabled,
         " world_bounds=",world_bounds_enabled);

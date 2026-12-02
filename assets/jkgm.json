@@ -48,6 +48,7 @@
     "experimental_cog_thing_in_view_fast": false,
     "profile_audio": false,
     "use_gpu_cache": true,
+    "fast_sector_mode": 1,
     "experimental_world_surface_descriptors": 2,
     "experimental_auto_3do_lod": false,
     "gpu_3do_auto_lod_lod1_radius_px": 90.0,

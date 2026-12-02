@@ -67,15 +67,9 @@ namespace jkgm {
         bool experimental_cog_thing_in_view_fast = false; // native AI/COG search root-local axes and full-result exit
         bool experimental_cog_sector_bounds = true; // authored AABB early rejection for COG sector queries
         bool experimental_collision_sector_scan = false; // live ordered sector candidate rejection
-        int experimental_native_sector_visibility_mode = 0; // 0 native, 1 camera clip, 2 bounds, 3 connectivity
-        bool experimental_native_portal_clip_memo = false; // exact root-local portal clip results
+        int fast_sector_mode = 1; // 0 native, 1 optimized camera clip, 2 bounds
         bool experimental_native_visibility_profiling = false; // native portal and Thing-sector traversal
-        bool experimental_native_visibility_aperture_audit = false; // expensive native aperture history diagnostics
         bool experimental_native_visibility_prepared_frustum = false; // reuse validated root aperture in mode 2
-        bool experimental_native_visibility_temporal_clip_memo = false; // exact cross-frame native clips in mode 1
-        bool experimental_native_visibility_early_duplicates = false; // skip portals to already scheduled sectors
-        bool experimental_native_visibility_outcodes = false; // mode 1 trivial polygon accept/reject
-        bool experimental_native_visibility_world_bounds = false; // pre-transform cached portal bounds (modes 1/2)
         bool experimental_simulation_profiling = false; // native physics/COG elapsed timings
         bool experimental_cog_verb_profiling = false; // requires simulation profiling; optional per-verb clocks
         bool experimental_cog_vm_fast = false; // scalar binary operations on the native stack
