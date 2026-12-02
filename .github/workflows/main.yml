@@ -63,6 +63,12 @@ jobs:
         cl.exe /nologo /EHsc /std:c++17 /I. tests\jk_palette_effects.cpp /Fe:jk_palette_effects_test.exe
         jk_palette_effects_test.exe
 
+    - name: Native Thing-in-view root-local axis cache
+      shell: cmd
+      run: |
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\thing_view_axes.cpp /Fe:thing_view_axes_test.exe || exit /b 1
+        thing_view_axes_test.exe || exit /b 1
+
     - name: Geometric COG sector containment regression tests
       shell: cmd
       run: |
