@@ -8346,8 +8346,7 @@ namespace {
         uintptr_t const sector=sectors.base+
             uintptr_t(index)*native_sector_stride;
         bool replay_box=false;
-        if(the_config && the_config->experimental_cog_sector_bounds &&
-           !cog_sector_bounds_audit.disabled) {
+        if(!cog_sector_bounds_audit.disabled) {
             jkgm::cog_sector_point low{},high{};
             // Authored outer BOUNDBOX, not the internal COLLIDEBOX.
             // Entire sector array was validated by cog_sector_array_read.
@@ -8355,7 +8354,7 @@ namespace {
             std::memcpy(high.data(),reinterpret_cast<void const*>(sector+0x7cU),12);
             if(jkgm::cog_sector_box_reject(pos,low,high)) {
                 replay_box=cog_sector_bounds_audit.replay(
-                    the_config->profile_renderer || the_config->experimental_simulation_profiling);
+                    the_config && (the_config->profile_renderer || the_config->experimental_simulation_profiling));
                 if(!replay_box)return -1;
             }
         }
@@ -11649,9 +11648,8 @@ namespace {
         if(!cog_sector_layout_verified)
             LOG_WARNING("Sector query verbs disabled: incompatible "
                         "JKGM native geometry layout");
-        else LOG_INFO("Sector query verbs: geometric all-surface containment; authored_box_rejection=",
-            the_config && the_config->experimental_cog_sector_bounds,
-            " NOTE=opt_in;sampled_reject_audit_when_profiling");
+        else LOG_INFO("Sector query verbs: geometric all-surface containment; authored_box_rejection=1",
+            " NOTE=sampled_reject_audit_when_profiling");
         cog_sector_bounds_audit={};
         cog_sector_history.clear();
         cog_raycast_history.clear();

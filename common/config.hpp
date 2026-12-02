@@ -65,7 +65,6 @@ namespace jkgm {
         bool experimental_collision_plane_fast = false; // fast native plane misses
         bool experimental_collision_mesh_fast = false; // ordered mesh face traversal
         bool experimental_cog_thing_in_view_fast = false; // native AI/COG search root-local axes and full-result exit
-        bool experimental_cog_sector_bounds = true; // authored AABB early rejection for COG sector queries
         bool experimental_collision_sector_scan = false; // live ordered sector candidate rejection
         int fast_sector_mode = 1; // 0 native, 1 optimized camera clip, 2 bounds
         bool experimental_native_visibility_profiling = false; // native portal and Thing-sector traversal
