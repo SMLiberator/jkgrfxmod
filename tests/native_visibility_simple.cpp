@@ -21,6 +21,7 @@ int main() {
     jkgm::native_visibility_aperture::aperture a{1,0.01f,100.0f,1,-1,-1,1,1,-1,0,false};
     auto check=[&](point lo,point hi,test_result expected) {
         bounds b; assert(b.add(lo)&&b.add(hi)); assert(test(b,a)==expected);
+        assert(test_prevalidated(b,a)==expected);
     };
     check({-1,2,-1},{1,3,1},test_result::accept);
     check({5,2,-1},{6,3,1},test_result::reject);
@@ -31,4 +32,8 @@ int main() {
     check({5,0,-1},{6,3,1},test_result::native);
     check({-1,2,-1},{4,3,1},test_result::accept);
     bounds b; assert(!b.add({std::numeric_limits<float>::infinity(),1,1}));
+    assert(test_prevalidated(b,a)==test_result::native);
+    assert(b.add({0,2,0}));
+    auto invalid=a; invalid.near_plane=0;
+    assert(test(b,invalid)==test_result::native);
 }

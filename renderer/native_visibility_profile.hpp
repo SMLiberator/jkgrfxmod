@@ -21,6 +21,7 @@ inline bool enabled=false, aperture_audit=false, profiling=false, clip_memo_enab
 namespace memo_policy=native_visibility_clip_memo;
 namespace simple_policy=native_visibility_simple;
 inline int simple_mode=0;
+inline bool prepared_frustum_enabled=false, temporal_clip_memo_enabled=false;
 // Native renderer uses shared globals and is single-threaded. Only nonzero
 // during the primary work queue, never during the secondary Thing walk.
 inline volatile int simple_active_mode=0;
@@ -77,6 +78,9 @@ struct thread_state {
     aperture_policy::completed_cache completed{};
     bool audit_ready=false, candidate_active=false;
     simple_policy::queue simple_queue{};
+    aperture_policy::aperture simple_aperture{};
+    void const *simple_frustum=nullptr;
+    bool temporal_memo_initialized=false;
     memo_policy::cache clip_cache{};
     bool memo_ready=false,memo_bad=false;
     unsigned memo_check_counter=0;
@@ -160,7 +164,16 @@ inline bool run_simple(void *sector,void *frustum,float distance) {
     if(profiling) { ++state.data.simple_roots; ++state.data.simple_queued; }
     simple_active_mode=simple_mode;
     state.visible_depth=1;
+    state.simple_aperture=a;
+    state.simple_frustum=frustum;
     state.memo_ready=false;
+    if(temporal_clip_memo_enabled && simple_mode==1 && !state.memo_bad) {
+        // Do not advance the cache epoch each frame. Each lookup compares the
+        // actual transformed vertices, all relevant planes and x87 control word.
+        if(!state.temporal_memo_initialized)
+            state.temporal_memo_initialized=state.clip_cache.reset();
+        state.memo_ready=state.temporal_memo_initialized;
+    }
     simple_policy::work next{};
     while(state.simple_queue.pop(next)) {
         auto *s=reinterpret_cast<void*>(next.sector);
@@ -170,6 +183,8 @@ inline bool run_simple(void *sector,void *frustum,float distance) {
         real_visible(s,frustum,next.distance);
     }
     state.visible_depth=0;
+    state.memo_ready=false;
+    state.simple_frustum=nullptr;
     simple_active_mode=0;
     if(profiling) {
         ++state.data.visible_roots;
@@ -296,7 +311,8 @@ inline void restore_clip_result(void *dst,memo_policy::result const &r) {
 }
 inline simple_policy::test_result portal_bounds(void const *frustum,void const *src) {
     aperture_policy::aperture a{};
-    if(!read_aperture(frustum,0,a) || a.distance_limited)return simple_policy::test_result::native;
+    bool const prepared=prepared_frustum_enabled && frustum==state.simple_frustum;
+    if(!prepared && (!read_aperture(frustum,0,a) || a.distance_limited))return simple_policy::test_result::native;
     auto const *s=static_cast<unsigned char const*>(src);
     auto const count=*reinterpret_cast<uint32_t const*>(s);
     auto const *indices=*reinterpret_cast<uint32_t const* const*>(s+4);
@@ -305,7 +321,7 @@ inline simple_policy::test_result portal_bounds(void const *frustum,void const *
     simple_policy::bounds b{};
     for(uint32_t i=0;i<count;++i)
         if(!b.add(vertices[indices[i]]))return simple_policy::test_result::native;
-    return simple_policy::test(b,a);
+    return prepared?simple_policy::test_prevalidated(b,state.simple_aperture):simple_policy::test(b,a);
 }
 __declspec(noinline) inline void __cdecl clip(void const *frustum,int geo,int light,int tex,
                          void *src,void *dst,void *uv) {
@@ -313,7 +329,8 @@ __declspec(noinline) inline void __cdecl clip(void const *frustum,int geo,int li
     if(!portal) { real_clip(frustum,geo,light,tex,src,dst,uv); return; }
     auto &d=state.data;
     bool restored=false,executed=false;
-    if(simple_active_mode) {
+    bool const temporal=simple_active_mode==1 && temporal_clip_memo_enabled && state.memo_ready;
+    if(simple_active_mode && !temporal) {
         auto outcome=simple_policy::test_result::native;
         if(geo==2 && light==1 && tex==0 &&
            reinterpret_cast<uintptr_t>(src)==0x0082F690U &&
@@ -338,7 +355,7 @@ __declspec(noinline) inline void __cdecl clip(void const *frustum,int geo,int li
         }
         executed=true;
     }
-    if(!executed && state.memo_ready && geo==2 && light==1 && tex==0 &&
+    if(!executed && state.memo_ready && (!temporal_clip_memo_enabled || temporal) && geo==2 && light==1 && tex==0 &&
         reinterpret_cast<uintptr_t>(src)==0x0082F690U &&
         reinterpret_cast<uintptr_t>(dst)==0x0082F4D8U &&
         *reinterpret_cast<uintptr_t const*>(0x0082F4E4U)==0x0082F358U) {
@@ -369,9 +386,10 @@ __declspec(noinline) inline void __cdecl clip(void const *frustum,int geo,int li
                 if(read_clip_result(dst,r))state.clip_cache.store(k,r);
             }
         } else if(profiling)++d.memo_bypass;
-    } else if(profiling && clip_memo_enabled)++d.memo_bypass;
+    } else if(profiling && (clip_memo_enabled || temporal))++d.memo_bypass;
     if(!restored && !executed)real_clip(frustum,geo,light,tex,src,dst,uv);
     if(!profiling)return;
+    if(temporal && !restored)++d.simple_native_clips;
     ++d.clip_calls;
     if(!dst) { ++d.clip_unknown; return; }
     uint32_t vertices=0; std::memcpy(&vertices,dst,sizeof(vertices));
@@ -414,10 +432,11 @@ inline void present() {
         " bounds_accept=",d.simple_bounds_accept," bounds_reject=",d.simple_bounds_reject,
         " connectivity_accept=",d.simple_connectivity,
         " NOTE=window_totals;queue_order;synthetic_counts_not_polygon_survival");
-    if(clip_memo_enabled)LOG_INFO("PERF native_visibility clip_memo hits=",d.memo_hits,
+    if(clip_memo_enabled || temporal_clip_memo_enabled)LOG_INFO("PERF native_visibility clip_memo hits=",d.memo_hits,
         " misses=",d.memo_misses," bypass=",d.memo_bypass,
         " replay_checks=",d.memo_checks," mismatches=",d.memo_mismatches,
         " disabled_after_mismatch=",state.memo_bad,
+        " temporal=",temporal_clip_memo_enabled,
         " NOTE=window_totals;hits_include_sampled_native_replays");
     if(aperture_audit && (!simple_mode || d.simple_fallback_roots))LOG_INFO("PERF native_visibility aperture_audit exact=",d.aperture_exact,
         " contained_only=",d.aperture_contained," misses=",d.aperture_misses,
@@ -572,7 +591,8 @@ inline bool change_hooks(bool attach) {
     if(err!=NO_ERROR) { DetourTransactionAbort(); return false; }
     return DetourTransactionCommit()==NO_ERROR;
 }
-inline bool install(bool known_native_hooks,bool profile,bool memo,int mode) {
+inline bool install(bool known_native_hooks,bool profile,bool memo,int mode,
+                    bool audit_requested=false,bool prepared_requested=false,bool temporal_requested=false) {
     profiling=profile;
     bool verified=true;
     auto require=[&](bool ok,char const *name) {
@@ -607,8 +627,8 @@ inline bool install(bool known_native_hooks,bool profile,bool memo,int mode) {
     }
     bool audit=false;
     {
-        // Always attempt the aperture audit with profiling enabled. Keep its
-        // layout checks independent so unsupported images retain basic profiling.
+        // Validate the aperture layout for the simplified modes independently
+        // of whether expensive diagnostic history is requested.
         constexpr unsigned char copy52[]={0xb9,0x0d,0x00,0x00,0x00,0x8b,0xfa,0xf3,0xa5};
         constexpr unsigned char project[]={0x8b,0x0d,0x18,0xa4,0x73,0x00,0x56,0x83,0x39,0x01};
         constexpr unsigned char dist_flag[]={0xf6,0x05,0xa4,0xc2,0x8e,0x00,0x04};
@@ -617,9 +637,9 @@ inline bool install(bool known_native_hooks,bool profile,bool memo,int mode) {
             entry_matches(0x00447D11U,project) &&
             entry_matches(0x004C6DD9U,dist_flag) &&
             entry_matches(0x00443B18U,frustum_depth);
-        if(profile && !audit)LOG_WARNING("Native visibility aperture audit disabled: layout signature mismatch");
+        if(profile && audit_requested && !audit)LOG_WARNING("Native visibility aperture audit disabled: layout signature mismatch");
     }
-    aperture_audit=profile && audit;
+    aperture_audit=profile && audit_requested && audit;
     // Verify the precise source/destination preparation, status consumer,
     // position-only dispatch and native perspective function entry.
     constexpr unsigned char setup[]={0x8b,0x56,0x28,0x8b,0x46,0x2c,0x89,0x15,0x90,0xf6,0x82,0x00,0x8b,0x4e,0x30,0x8d,0x56,0x3c,0xa3,0x94,0xf6,0x82,0x00,0x8b,0x45,0x0c,0x52,0x68,0xd8,0xf4,0x82,0x00,0x68,0x90,0xf6,0x82,0x00,0x6a,0x00,0x6a,0x01,0x6a,0x02,0x50,0xc7,0x05,0xe4,0xf4,0x82,0x00,0x58,0xf3,0x82,0x00,0x89,0x0d,0x98,0xf6,0x82,0x00};
@@ -643,12 +663,19 @@ inline bool install(bool known_native_hooks,bool profile,bool memo,int mode) {
         mode=0;
     }
     simple_mode=mode;
+    prepared_frustum_enabled=prepared_requested && mode==2;
+    temporal_clip_memo_enabled=temporal_requested && mode==1;
+    if(prepared_requested && !prepared_frustum_enabled)
+        LOG_WARNING("Prepared native visibility frustum requires simplified mode 2");
+    if(temporal_requested && !temporal_clip_memo_enabled)
+        LOG_WARNING("Temporal native visibility clip memo requires simplified mode 1");
     if(!profile && !clip_memo_enabled && !simple_mode)return false;
     enabled=change_hooks(true);
     if(!enabled) { simple_mode=0; remove_simple_patches(); }
     if(enabled)LOG_INFO("Native visibility hooks attached (verified JKGM) profiling=",profiling,
         " aperture_audit=",aperture_audit," clip_memo=",clip_memo_enabled,
-        " simple_mode=",simple_mode);
+        " simple_mode=",simple_mode," prepared_frustum=",prepared_frustum_enabled,
+        " temporal_clip_memo=",temporal_clip_memo_enabled);
     else LOG_WARNING("Native visibility profiler Detours transaction failed");
     return enabled;
 }

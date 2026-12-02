@@ -66,6 +66,9 @@ namespace jkgm {
         int experimental_native_sector_visibility_mode = 0; // 0 native, 1 camera clip, 2 bounds, 3 connectivity
         bool experimental_native_portal_clip_memo = false; // exact root-local portal clip results
         bool experimental_native_visibility_profiling = false; // native portal and Thing-sector traversal
+        bool experimental_native_visibility_aperture_audit = false; // expensive native aperture history diagnostics
+        bool experimental_native_visibility_prepared_frustum = false; // reuse validated root aperture in mode 2
+        bool experimental_native_visibility_temporal_clip_memo = false; // exact cross-frame native clips in mode 1
         bool experimental_simulation_profiling = false; // native physics/COG elapsed timings
         bool experimental_cog_verb_profiling = false; // requires simulation profiling; optional per-verb clocks
         bool experimental_cog_vm_fast = false; // scalar binary operations on the native stack

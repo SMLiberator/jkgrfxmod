@@ -12317,7 +12317,10 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpRese
             jkgm::native_visibility_profile::install(native_node_attachment_hooks_active,
                 the_config->experimental_native_visibility_profiling,
                 the_config->experimental_native_portal_clip_memo,
-                the_config->experimental_native_sector_visibility_mode);
+                the_config->experimental_native_sector_visibility_mode,
+                the_config->experimental_native_visibility_aperture_audit,
+                the_config->experimental_native_visibility_prepared_frustum,
+                the_config->experimental_native_visibility_temporal_clip_memo);
         LOG_DEBUG("Finished attaching renderer to process");
     }
     else if(ul_reason_for_call == DLL_PROCESS_DETACH && renderer_hooks_active) {

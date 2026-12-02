@@ -52,8 +52,9 @@ struct bounds {
     }
 };
 enum class test_result { accept, reject, native };
-inline test_result test(bounds const &b,native_visibility_aperture::aperture const &a) {
-    if(!b.ready || !native_visibility_aperture::valid(a))return test_result::native;
+// The caller must have validated the immutable root aperture before using this path.
+inline test_result test_prevalidated(bounds const &b,native_visibility_aperture::aperture const &a) {
+    if(!b.ready)return test_result::native;
     // Near-plane intersections have special native traversal semantics.
     // Use exact native clipping there, even for portals entirely behind near.
     auto margin=[](double u,double v) {
@@ -68,5 +69,9 @@ inline test_result test(bounds const &b,native_visibility_aperture::aperture con
        below(b.hi.z,min_slope(a.bottom)) || below(max_slope(a.top),b.lo.z) ||
        (a.clip_far && below(a.far_plane,b.lo.y)))return test_result::reject;
     return test_result::accept;
+}
+inline test_result test(bounds const &b,native_visibility_aperture::aperture const &a) {
+    if(!native_visibility_aperture::valid(a))return test_result::native;
+    return test_prevalidated(b,a);
 }
 } // namespace jkgm::native_visibility_simple

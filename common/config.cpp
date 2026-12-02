@@ -293,6 +293,15 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_native_portal_clip_memo")) {
             j.at("experimental_native_portal_clip_memo").get_to(rv->experimental_native_portal_clip_memo);
         }
+        if(j.contains("experimental_native_visibility_aperture_audit")) {
+            j.at("experimental_native_visibility_aperture_audit").get_to(rv->experimental_native_visibility_aperture_audit);
+        }
+        if(j.contains("experimental_native_visibility_prepared_frustum")) {
+            j.at("experimental_native_visibility_prepared_frustum").get_to(rv->experimental_native_visibility_prepared_frustum);
+        }
+        if(j.contains("experimental_native_visibility_temporal_clip_memo")) {
+            j.at("experimental_native_visibility_temporal_clip_memo").get_to(rv->experimental_native_visibility_temporal_clip_memo);
+        }
         if(j.contains("experimental_native_visibility_profiling")) {
             j.at("experimental_native_visibility_profiling").get_to(
                 rv->experimental_native_visibility_profiling);
