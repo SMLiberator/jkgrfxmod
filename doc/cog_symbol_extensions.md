@@ -14,7 +14,7 @@ puppet animation=ky.pup local
 end
 ```
 
-- `vector`: initializer uses the native `(x/y/z)` format. Local symbols keep the declared vector; nonlocal declarations supply a default that a JKL-supplied value can override.
+- `vector`: initializer uses the native `(x/y/z)` format. Local symbols keep the declared vector; nonlocal declarations supply a default that a JKL-supplied value can override. The native reference resolver hook parses both selected default and JKL vector values directly, avoiding the native variadic scanner. Invalid vector reference text is logged and resolves to `(0/0/0)`.
 - `sprite`, `soundclass`, `puppet`: ordinary integer resource references, resolved through the game resource loaders. Their `local` initializers are resolved at COG activation; nonlocal symbols can receive values from JKL COG parameters instead. Invalid resources become `-1`.
 - `puppet` means the **.PUP animation class**, not the per-Thing running animation object.
 - Existing `model`, `sound`, `keyframe`, `material`, `thing`, and other declarations remain unchanged. Scripts without these new declarations follow the native parser.

@@ -84,7 +84,7 @@ void fix_vector_declaration(uintptr_t script) {
         return;
     }
     uintptr_t const symbol=last_symbol(script);
-    if(!symbol || word(symbol+4U)!=5U)return;
+    if(!symbol || word(symbol+4U)!=cogex::vector_value_type)return;
     std::memcpy(reinterpret_cast<void*>(symbol+8U),
                 xyz.data(),sizeof(float)*3U);
 
@@ -96,7 +96,7 @@ void fix_vector_declaration(uintptr_t script) {
     if(!count || count>128U)return;
     uintptr_t const ref=script+native_refs_begin+
                         uintptr_t(count-1U)*native_ref_stride;
-    if(word(ref)!=11U)return;
+    if(word(ref)!=cogex::vector_ref)return;
     if(word(ref+0x10U)!=word(symbol))return; // native symbol ID
     size_t const len=std::strlen(value);
     if(len>=32U) {
@@ -168,6 +168,18 @@ int find_loaded_index(uintptr_t pointer,int kind) {
 int __cdecl HookedCogResolver(void *symbol,void *ref,char *filename) {
     if(!symbol || !ref)return RealCogResolver(symbol,ref,filename);
     int const kind=static_cast<int>(word(reinterpret_cast<uintptr_t>(ref)));
+    if(kind==cogex::vector_ref) {
+        // Both JKL arguments and authored defaults arrive at this resolver.
+        // Do not send vector text through the native variadic scanner. The
+        // engine already selected the instance argument or declaration default.
+        std::array<float,3> xyz{};
+        bool const ok=cogex::resolve_vector_value(filename,xyz);
+        uintptr_t const addr=reinterpret_cast<uintptr_t>(symbol);
+        write_word(addr+4U,cogex::vector_value_type);
+        std::memcpy(reinterpret_cast<void*>(addr+8U),xyz.data(),sizeof(float)*3U);
+        if(!ok)LOG_WARNING("COG vector reference rejected: ",filename?filename:"(null)");
+        return ok?1:0;
+    }
     if(kind!=cogex::sprite_ref && kind!=cogex::soundclass_ref &&
        kind!=cogex::puppet_ref)
         return RealCogResolver(symbol,ref,filename);
