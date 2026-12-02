@@ -1,10 +1,37 @@
 #pragma once
 // Per-COG position-to-sector iteration; IDs are not assumed to be indices.
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <unordered_map>
 
 namespace jkgm {
+// Geometric containment for convex sectors. Collision/adjoin flags and
+// authored boxes are deliberately irrelevant. A point on a shared plane
+// can belong to both sectors. Read live geometry, not a stale plane cache.
+using cog_sector_point = std::array<float,3>;
+struct cog_sector_plane {
+    cog_sector_point vertex{}, normal{};
+};
+template<class ReadPlane>
+bool cog_sector_contains_point(cog_sector_point const& p,int count,ReadPlane read_plane) {
+    if(count<=0)return false;
+    for(float x:p)if(!std::isfinite(x))return false;
+    constexpr double epsilon=1e-5;
+    for(int i=0;i<count;++i) {
+        cog_sector_plane plane{};
+        if(!read_plane(i,plane))return false;
+        double d=0, length_sq=0;
+        for(int k=0;k<3;++k) {
+            if(!std::isfinite(plane.vertex[k]) || !std::isfinite(plane.normal[k]))return false;
+            double const n=plane.normal[k];
+            d+=(double(p[k])-plane.vertex[k])*n;
+            length_sq+=n*n;
+        }
+        if(length_sq==0 || d < -epsilon*std::sqrt(length_sq))return false;
+    }
+    return true;
+}
 class cog_sector_queries {
     struct cursor {
         std::array<float,3> position{};

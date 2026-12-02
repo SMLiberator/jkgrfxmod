@@ -8265,11 +8265,13 @@ namespace {
 
 
     // JKGM 1998 Sith engine, validated in jkgm(5).exe.
-    // sithIntersect_IsSphereInSector(pos,0,sector) is also used by WARP.
-    using native_sector_contains_fn=int(__cdecl *)(float const*,float,void*);
+    // Verify geometry layout against sithIntersect_IsSphereInSector, but
+    // do not call it: collision permissions and authored boxes are not
+    // geometric containment semantics.
     constexpr uintptr_t native_sector_contains_address=0x005081C0U;
     constexpr uintptr_t native_sector_stride=0x98U;
-    native_sector_contains_fn native_sector_contains=nullptr;
+    constexpr uintptr_t native_sector_surface_stride=0x5cU;
+    bool cog_sector_layout_verified=false;
     jkgm::cog_sector_queries cog_sector_history;
     jkgm::cog_sector_id_lookup cog_sector_ids;
 
@@ -8277,18 +8279,26 @@ namespace {
         constexpr uint8_t signature[]={
             0x8b,0x4c,0x24,0x0c,0x8b,0x54,0x24,0x04,0x53,0x55
         };
+        constexpr uint8_t sector_surfaces[]={0x8b,0x79,0x24,0x8b,0x41,0x28};
+        constexpr uint8_t vertex_lookup[]={0x8b,0x41,0x1c,0x8b,0xab,0x8c,0,0,0};
+        constexpr uint8_t normals[]={0xd8,0x49,0x3c,0xd9,0xca,0xd8,0x49,0x38,0xd9,0xc9,0xd8,0x49,0x40};
+        constexpr uint8_t stride[]={0x83,0xc1,0x5c};
+        auto matches=[](uintptr_t address,auto const& bytes) {
+            return gpu_span_readable(reinterpret_cast<void const*>(address),sizeof(bytes)) &&
+                std::memcmp(reinterpret_cast<void const*>(address),bytes,sizeof(bytes))==0;
+        };
         return reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))==
                    0x00400000U &&
                jkgm::engine_material_debug::matches_tested_executable() &&
-               gpu_span_readable(reinterpret_cast<void const *>(
-                   native_sector_contains_address),sizeof(signature)) &&
-               std::memcmp(reinterpret_cast<void const *>(
-                   native_sector_contains_address),signature,
-                   sizeof(signature))==0;
+               matches(native_sector_contains_address,signature) &&
+               matches(0x0050823cU,sector_surfaces) &&
+               matches(0x00508266U,vertex_lookup) &&
+               matches(0x00508290U,normals) &&
+               matches(0x005082d8U,stride);
     }
     uintptr_t cog_sector_world() {
         uint32_t world=0;
-        if(!native_sector_contains ||
+        if(!cog_sector_layout_verified ||
            !jkgm::engine_material_debug::read_object(
                jkgm::engine_material_debug::current_world_global,world))
             return 0;
@@ -8297,18 +8307,24 @@ namespace {
     struct cog_sector_array {
         uintptr_t base=0;
         int count=0;
+        uintptr_t vertices=0;
+        uint32_t vertex_count=0;
     };
     bool cog_sector_array_read(uintptr_t world,cog_sector_array &out) {
         if(!world || !gpu_span_readable(reinterpret_cast<void const*>(
-               world),0x54U))return false;
-        uint32_t count=0,base=0;
+               world),0x90U))return false;
+        uint32_t count=0,base=0,vertex_count=0,vertices=0;
         std::memcpy(&count,reinterpret_cast<void const*>(world+0x4cU),4);
         std::memcpy(&base,reinterpret_cast<void const*>(world+0x50U),4);
+        std::memcpy(&vertex_count,reinterpret_cast<void const*>(world+0x88U),4);
+        std::memcpy(&vertices,reinterpret_cast<void const*>(world+0x8cU),4);
         if(count==0 || count>20000U || base<0x10000U ||
+           !vertex_count || vertices<0x10000U ||
+           uint64_t(vertices)+uint64_t(vertex_count)*12U>0x80000000ULL ||
            !gpu_span_readable(reinterpret_cast<void const*>(
                uintptr_t(base)),size_t(count)*native_sector_stride))
             return false;
-        out={uintptr_t(base),int(count)};
+        out={uintptr_t(base),int(count),uintptr_t(vertices),vertex_count};
         return true;
     }
     int cog_sector_id_at_ptr(cog_sector_array const& sectors,
@@ -8326,18 +8342,32 @@ namespace {
                          cog_sector_array const& sectors) {
         uintptr_t const sector=sectors.base+
             uintptr_t(index)*native_sector_stride;
-        float low[3]{},high[3]{};
-        std::memcpy(low,reinterpret_cast<void const*>(sector+0x70U),12);
-        std::memcpy(high,reinterpret_cast<void const*>(sector+0x7cU),12);
-        for(int k=0;k<3;++k)
-            if(pos[k]<low[k] || pos[k]>high[k])return -1;
-        if(!native_sector_contains(pos.data(),0.0f,
-                                   reinterpret_cast<void*>(sector)))
-            return -1;
+        uint32_t count=0,surfaces=0;
+        std::memcpy(&count,reinterpret_cast<void const*>(sector+0x24U),4);
+        std::memcpy(&surfaces,reinterpret_cast<void const*>(sector+0x28U),4);
+        if(!count || count>40000U || !gpu_span_readable(
+               reinterpret_cast<void const*>(uintptr_t(surfaces)),
+               size_t(count)*native_sector_surface_stride))return -1;
+        if(!jkgm::cog_sector_contains_point(pos,int(count),
+            [&sectors,surfaces](int i,jkgm::cog_sector_plane& plane) {
+                uintptr_t const surface=uintptr_t(surfaces)+
+                    uintptr_t(i)*native_sector_surface_stride;
+                uint32_t indices=0,vertex=0;
+                // Native face position-index pointer +0x2c, normal +0x48.
+                std::memcpy(&indices,reinterpret_cast<void const*>(surface+0x2cU),4);
+                if(!gpu_span_readable(reinterpret_cast<void const*>(uintptr_t(indices)),4))return false;
+                std::memcpy(&vertex,reinterpret_cast<void const*>(uintptr_t(indices)),4);
+                if(vertex>=sectors.vertex_count)return false;
+                uintptr_t const point=sectors.vertices+uintptr_t(vertex)*12U;
+                if(!gpu_span_readable(reinterpret_cast<void const*>(point),12))return false;
+                std::memcpy(plane.vertex.data(),reinterpret_cast<void const*>(point),12);
+                std::memcpy(plane.normal.data(),reinterpret_cast<void const*>(surface+0x48U),12);
+                return true;
+            }))return -1;
         return cog_sector_id_at_ptr(sectors,sector);
     }
-    // IsInSector(position,sectorId): exact native point-in-sector logic,
-    // but test only the requested sector, never the whole sector array.
+    // IsInSector(position,sectorId): strict geometric containment,
+    // test only the requested sector, never the whole sector array.
     // This query is independent of First/NextSectorAtPos's COG cursor.
     void __cdecl cog_is_in_sector(void *ctx) {
         int const id=cog_pop_int(ctx);
@@ -11591,12 +11621,11 @@ namespace {
             LOG_WARNING("RayCast disabled: JKGM native collision "
                         "search signatures do not match");
         }
-        native_sector_contains=cog_sector_native_matches()
-            ? reinterpret_cast<native_sector_contains_fn>(
-                native_sector_contains_address) : nullptr;
-        if(!native_sector_contains)
+        cog_sector_layout_verified=cog_sector_native_matches();
+        if(!cog_sector_layout_verified)
             LOG_WARNING("Sector query verbs disabled: incompatible "
-                        "JKGM native containment routine");
+                        "JKGM native geometry layout");
+        else LOG_INFO("Sector query verbs: geometric all-surface containment; no authored-box shortcuts");
         cog_sector_history.clear();
         cog_raycast_history.clear();
         if(getter_replaced && register_verb) {

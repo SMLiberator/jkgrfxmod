@@ -63,6 +63,11 @@ jobs:
         cl.exe /nologo /EHsc /std:c++17 /I. tests\jk_palette_effects.cpp /Fe:jk_palette_effects_test.exe
         jk_palette_effects_test.exe
 
+    - name: Geometric COG sector containment regression tests
+      shell: cmd
+      run: |
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\cog_sector_geometry.cpp /Fe:cog_sector_geometry_test.exe || exit /b 1
+        cog_sector_geometry_test.exe || exit /b 1
     - name: COG vector symbol initializer and instance override regression tests
       shell: cmd
       run: |
