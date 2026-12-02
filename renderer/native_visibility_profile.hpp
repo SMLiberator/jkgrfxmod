@@ -22,6 +22,7 @@ namespace memo_policy=native_visibility_clip_memo;
 namespace simple_policy=native_visibility_simple;
 inline int simple_mode=0;
 inline bool prepared_frustum_enabled=false, temporal_clip_memo_enabled=false;
+inline bool early_duplicates_enabled=false, outcodes_enabled=false;
 // Native renderer uses shared globals and is single-threaded. Only nonzero
 // during the primary work queue, never during the secondary Thing walk.
 inline volatile int simple_active_mode=0;
@@ -63,6 +64,8 @@ struct sample {
     uint64_t simple_roots=0,simple_fallback_roots=0,simple_queued=0,
         simple_duplicates=0,simple_invalid=0,simple_bounds_accept=0,
         simple_bounds_reject=0,simple_native_clips=0,simple_connectivity=0;
+    uint64_t simple_early_duplicates=0, outcode_accept=0,outcode_reject=0,
+        outcode_checks=0,outcode_mismatches=0;
     uint64_t memo_hits=0,memo_misses=0,memo_bypass=0,memo_checks=0,memo_mismatches=0;
     uint64_t aperture_exact=0,aperture_contained=0,
         aperture_misses=0,aperture_unavailable=0,aperture_evictions=0,
@@ -81,6 +84,8 @@ struct thread_state {
     aperture_policy::aperture simple_aperture{};
     void const *simple_frustum=nullptr;
     bool temporal_memo_initialized=false;
+    bool outcode_bad=false;
+    unsigned outcode_check_counter=0;
     memo_policy::cache clip_cache{};
     bool memo_ready=false,memo_bad=false;
     unsigned memo_check_counter=0;
@@ -147,6 +152,14 @@ inline simple_policy::enqueue_result queue_sector(void *sector,float distance) {
         else ++state.data.simple_invalid;
     }
     return result;
+}
+// Called before native adjoin material/facing/vertex work, but after the
+// destination and recursion flag have been checked. Only a destination
+// already scheduled in this exact root can be skipped.
+__declspec(noinline) inline int __cdecl early_duplicate(uintptr_t destination) {
+    if(!simple_active_mode || !state.simple_queue.contains(destination))return 0;
+    if(profiling)++state.data.simple_early_duplicates;
+    return 1;
 }
 inline bool run_simple(void *sector,void *frustum,float distance) {
     aperture_policy::aperture a{};
@@ -323,14 +336,58 @@ inline simple_policy::test_result portal_bounds(void const *frustum,void const *
         if(!b.add(vertices[indices[i]]))return simple_policy::test_result::native;
     return prepared?simple_policy::test_prevalidated(b,state.simple_aperture):simple_policy::test(b,a);
 }
+inline simple_policy::test_result portal_outcodes(void const *frustum,void const *src) {
+    if(frustum!=state.simple_frustum)return simple_policy::test_result::native;
+    auto const *s=static_cast<unsigned char const*>(src);
+    auto const count=*reinterpret_cast<uint32_t const*>(s);
+    auto const *indices=*reinterpret_cast<uint32_t const* const*>(s+4);
+    auto const *vertices=*reinterpret_cast<simple_policy::point const* const*>(s+12);
+    if(!indices || !vertices)return simple_policy::test_result::native;
+    return simple_policy::polygon_outcodes(count,
+        [=](uint32_t i){return vertices[indices[i]];},state.simple_aperture);
+}
 __declspec(noinline) inline void __cdecl clip(void const *frustum,int geo,int light,int tex,
                          void *src,void *dst,void *uv) {
     bool const portal=state.visible_depth && reinterpret_cast<uintptr_t>(_ReturnAddress())==0x004C6C41U;
     if(!portal) { real_clip(frustum,geo,light,tex,src,dst,uv); return; }
     auto &d=state.data;
-    bool restored=false,executed=false;
+    bool restored=false,executed=false,synthetic_outcode=false;
     bool const temporal=simple_active_mode==1 && temporal_clip_memo_enabled && state.memo_ready;
-    if(simple_active_mode && !temporal) {
+    // Independent of temporal memo: trivial decisions precede memo lookup,
+    // but leave ambiguous polygons to the existing exact path.
+    if(simple_active_mode==1 && outcodes_enabled && !state.outcode_bad &&
+       geo==2 && light==1 && tex==0 &&
+       reinterpret_cast<uintptr_t>(src)==0x0082F690U &&
+       reinterpret_cast<uintptr_t>(dst)==0x0082F4D8U) {
+        auto const outcome=portal_outcodes(frustum,src);
+        if(outcome!=simple_policy::test_result::native) {
+            bool const accept=outcome==simple_policy::test_result::accept;
+            if(profiling && (++state.outcode_check_counter&127U)==0U) {
+                ++d.outcode_checks;
+                real_clip(frustum,geo,light,tex,src,dst,uv);
+                uint32_t count=0; std::memcpy(&count,dst,4);
+                auto const status=clip_status();
+                bool const matches=accept?(count>=3U && !(status&0x41U)):
+                                           (count<3U && !(status&0x40U));
+                if(!matches) {
+                    ++d.outcode_mismatches;
+                    state.outcode_bad=true;
+                    LOG_WARNING("Native portal outcode mismatch; fast path disabled");
+                }
+                executed=true;
+                if(!temporal)++d.simple_native_clips;
+            } else {
+                uint32_t const count=accept?3U:0U;
+                std::memcpy(dst,&count,4);
+                clip_status()=0;
+                executed=true; synthetic_outcode=true;
+                if(profiling) {
+                    if(accept)++d.outcode_accept; else ++d.outcode_reject;
+                }
+            }
+        }
+    }
+    if(simple_active_mode && !temporal && !executed) {
         auto outcome=simple_policy::test_result::native;
         if(geo==2 && light==1 && tex==0 &&
            reinterpret_cast<uintptr_t>(src)==0x0082F690U &&
@@ -389,7 +446,7 @@ __declspec(noinline) inline void __cdecl clip(void const *frustum,int geo,int li
     } else if(profiling && (clip_memo_enabled || temporal))++d.memo_bypass;
     if(!restored && !executed)real_clip(frustum,geo,light,tex,src,dst,uv);
     if(!profiling)return;
-    if(temporal && !restored)++d.simple_native_clips;
+    if(temporal && !restored && !synthetic_outcode)++d.simple_native_clips;
     ++d.clip_calls;
     if(!dst) { ++d.clip_unknown; return; }
     uint32_t vertices=0; std::memcpy(&vertices,dst,sizeof(vertices));
@@ -428,10 +485,15 @@ inline void present() {
     if(simple_mode)LOG_INFO("PERF native_visibility simple mode=",simple_mode,
         " roots=",d.simple_roots," fallback_roots=",d.simple_fallback_roots,
         " queued=",d.simple_queued," duplicate_requests=",d.simple_duplicates,
+        " early_duplicates=",d.simple_early_duplicates,
         " invalid_requests=",d.simple_invalid," native_clips=",d.simple_native_clips,
         " bounds_accept=",d.simple_bounds_accept," bounds_reject=",d.simple_bounds_reject,
         " connectivity_accept=",d.simple_connectivity,
         " NOTE=window_totals;queue_order;synthetic_counts_not_polygon_survival");
+    if(outcodes_enabled)LOG_INFO("PERF native_visibility outcodes accepts=",d.outcode_accept,
+        " rejects=",d.outcode_reject," replay_checks=",d.outcode_checks,
+        " mismatches=",d.outcode_mismatches," disabled_after_mismatch=",state.outcode_bad,
+        " NOTE=window_totals;native_fallback_for_ambiguous_polygons");
     if(clip_memo_enabled || temporal_clip_memo_enabled)LOG_INFO("PERF native_visibility clip_memo hits=",d.memo_hits,
         " misses=",d.memo_misses," bypass=",d.memo_bypass,
         " replay_checks=",d.memo_checks," mismatches=",d.memo_mismatches,
@@ -477,13 +539,14 @@ inline bool direct_call_matches(uintptr_t addr,uintptr_t target) {
     int32_t rel=0; std::memcpy(&rel,code+1U,sizeof(rel));
     return uintptr_t(int64_t(addr+5U)+rel)==target;
 }
-// Three guarded mid-function branches retain the original instructions
+// Guarded mid-function branches retain the original instructions
 // outside a simplified root. No synthetic clip result reaches projection.
 // The stubs preserve all live registers except those written by the
 // displaced instruction, and do not change the stack/x87 state.
 inline uintptr_t pool_resume=0x004C68B6U,pool_share=0x004C68D5U;
 inline uintptr_t projection_resume=0x004C6C9FU,projection_share=0x004C6CB9U;
 inline uintptr_t facing_resume=0x004C6B17U,facing_skip=0x004C6B6EU;
+inline uintptr_t duplicate_resume=0x004C6AF8U,duplicate_skip=0x004C6E15U;
 __declspec(naked) inline void pool_stub() {
     __asm {
         cmp dword ptr [simple_active_mode],0
@@ -516,10 +579,37 @@ __declspec(naked) inline void facing_stub() {
         jmp dword ptr [facing_skip]
     }
 }
+// EAX holds the destination sector; EBX is the current adjoin. Preserve
+// flags and registers across the integer-only helper. The skip target
+// advances the adjoin list without consuming a clipped polygon.
+__declspec(naked) inline void duplicate_stub() {
+    __asm {
+        pushfd
+        cmp dword ptr [simple_active_mode],0
+        je original
+        pushad
+        push eax
+        call early_duplicate
+        add esp,4
+        test eax,eax
+        jnz skip_duplicate
+        popad
+    original:
+        popfd
+        mov esi,dword ptr [ebx+8]
+        mov eax,dword ptr [esi+34h]
+        jmp dword ptr [duplicate_resume]
+    skip_duplicate:
+        popad
+        popfd
+        jmp dword ptr [duplicate_skip]
+    }
+}
+constexpr unsigned char duplicate_original[]={0x8b,0x73,0x08,0x8b,0x46,0x34};
 constexpr unsigned char pool_original[]={0xa1,0x30,0xff,0x82,0x00};
 constexpr unsigned char projection_original[]={0x8b,0x15,0x18,0xa4,0x73,0x00};
 constexpr unsigned char facing_original[]={0x8b,0x46,0x2c,0x8b,0xba,0x8c,0x00,0x00,0x00};
-inline bool pool_patched=false,projection_patched=false,facing_patched=false;
+inline bool pool_patched=false,projection_patched=false,facing_patched=false,duplicate_patched=false;
 template<size_t N>
 inline bool set_jump(uintptr_t addr,unsigned char const (&original)[N],
                      void (*stub)(),bool attach) {
@@ -544,10 +634,11 @@ inline bool set_jump(uintptr_t addr,unsigned char const (&original)[N],
 }
 inline void remove_simple_patches() {
     simple_active_mode=0;
+    if(duplicate_patched && set_jump(0x004C6AF2U,duplicate_original,duplicate_stub,false))duplicate_patched=false;
     if(facing_patched && set_jump(0x004C6B0EU,facing_original,facing_stub,false))facing_patched=false;
     if(projection_patched && set_jump(0x004C6C99U,projection_original,projection_stub,false))projection_patched=false;
     if(pool_patched && set_jump(0x004C68B1U,pool_original,pool_stub,false))pool_patched=false;
-    if(facing_patched || projection_patched || pool_patched)
+    if(duplicate_patched || facing_patched || projection_patched || pool_patched)
         LOG_WARNING("Native visibility patch removal failed");
 }
 inline bool install_simple_patches(int mode) {
@@ -573,6 +664,16 @@ inline bool install_simple_patches(int mode) {
     remove_simple_patches();
     return false;
 }
+inline bool install_duplicate_patch() {
+    constexpr unsigned char predecessor[]={0x8b,0x43,0x04,0x8b,0xb0,0x90,0,0,0,0x85,0xf6,0x0f,0x85,0x23,0x03,0,0};
+    constexpr unsigned char target[]={0x8b,0x5b,0x10,0x85,0xdb,0x89,0x5d,0xe0,0x0f,0x85,0xbe,0xfc,0xff,0xff};
+    constexpr unsigned char resume[]={0x85,0xc0,0x74,0x12};
+    if(!entry_matches(0x004C6AE1U,predecessor) ||
+       !entry_matches(duplicate_resume,resume) ||
+       !entry_matches(duplicate_skip,target))return false;
+    duplicate_patched=set_jump(0x004C6AF2U,duplicate_original,duplicate_stub,true);
+    return duplicate_patched;
+}
 inline bool change_hooks(bool attach) {
     LONG err=DetourTransactionBegin();
     if(err!=NO_ERROR)return false;
@@ -592,7 +693,8 @@ inline bool change_hooks(bool attach) {
     return DetourTransactionCommit()==NO_ERROR;
 }
 inline bool install(bool known_native_hooks,bool profile,bool memo,int mode,
-                    bool audit_requested=false,bool prepared_requested=false,bool temporal_requested=false) {
+                    bool audit_requested=false,bool prepared_requested=false,bool temporal_requested=false,
+                    bool early_requested=false,bool outcodes_requested=false) {
     profiling=profile;
     bool verified=true;
     auto require=[&](bool ok,char const *name) {
@@ -665,6 +767,12 @@ inline bool install(bool known_native_hooks,bool profile,bool memo,int mode,
     simple_mode=mode;
     prepared_frustum_enabled=prepared_requested && mode==2;
     temporal_clip_memo_enabled=temporal_requested && mode==1;
+    early_duplicates_enabled=early_requested && mode && install_duplicate_patch();
+    outcodes_enabled=outcodes_requested && mode==1;
+    if(early_requested && !early_duplicates_enabled)
+        LOG_WARNING("Early native visibility duplicate rejection disabled: requires simplified mode and verified patch");
+    if(outcodes_requested && !outcodes_enabled)
+        LOG_WARNING("Native portal outcodes require simplified mode 1");
     if(prepared_requested && !prepared_frustum_enabled)
         LOG_WARNING("Prepared native visibility frustum requires simplified mode 2");
     if(temporal_requested && !temporal_clip_memo_enabled)
@@ -675,7 +783,8 @@ inline bool install(bool known_native_hooks,bool profile,bool memo,int mode,
     if(enabled)LOG_INFO("Native visibility hooks attached (verified JKGM) profiling=",profiling,
         " aperture_audit=",aperture_audit," clip_memo=",clip_memo_enabled,
         " simple_mode=",simple_mode," prepared_frustum=",prepared_frustum_enabled,
-        " temporal_clip_memo=",temporal_clip_memo_enabled);
+        " temporal_clip_memo=",temporal_clip_memo_enabled,
+        " early_duplicates=",early_duplicates_enabled," outcodes=",outcodes_enabled);
     else LOG_WARNING("Native visibility profiler Detours transaction failed");
     return enabled;
 }

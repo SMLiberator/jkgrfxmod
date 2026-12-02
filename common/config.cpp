@@ -302,6 +302,12 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_native_visibility_temporal_clip_memo")) {
             j.at("experimental_native_visibility_temporal_clip_memo").get_to(rv->experimental_native_visibility_temporal_clip_memo);
         }
+        if(j.contains("experimental_native_visibility_early_duplicates")) {
+            j.at("experimental_native_visibility_early_duplicates").get_to(rv->experimental_native_visibility_early_duplicates);
+        }
+        if(j.contains("experimental_native_visibility_outcodes")) {
+            j.at("experimental_native_visibility_outcodes").get_to(rv->experimental_native_visibility_outcodes);
+        }
         if(j.contains("experimental_native_visibility_profiling")) {
             j.at("experimental_native_visibility_profiling").get_to(
                 rv->experimental_native_visibility_profiling);

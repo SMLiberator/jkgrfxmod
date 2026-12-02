@@ -24,6 +24,12 @@ public:
         std::fill_n(scheduled.begin(),count,uint8_t(0));
         return true;
     }
+    bool contains(uintptr_t sector) const {
+        if(!base || sector<base)return false;
+        auto const offset=sector-base;
+        if(offset%sector_stride || offset/sector_stride>=count)return false;
+        return scheduled[offset/sector_stride]!=0;
+    }
     enqueue_result push(uintptr_t sector,float distance) {
         if(!base || sector<base)return enqueue_result::invalid;
         auto const offset=sector-base;
@@ -52,6 +58,43 @@ struct bounds {
     }
 };
 enum class test_result { accept, reject, native };
+// Trivial polygon decisions for the shared perspective aperture. Leave
+// near/far crossings and numerically marginal side-plane cases native.
+// A common outside bit proves rejection; all strictly inside proves acceptance.
+// Mixed outcodes alone do NOT prove polygon/frustum intersection.
+template<class VertexAt>
+inline test_result polygon_outcodes(uint32_t count,VertexAt vertex_at,
+    native_visibility_aperture::aperture const &a) {
+    if(count<3 || count>32)return test_result::native;
+    auto margin=[](double u,double v) {
+        return 1e-5*(1.0+std::abs(u)+std::abs(v));
+    };
+    unsigned common=15U, combined=0;
+    bool boundary=false;
+    for(uint32_t i=0;i<count;++i) {
+        point const p=vertex_at(i);
+        if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z))
+            return test_result::native;
+        if(double(p.y)-a.near_plane<=margin(p.y,a.near_plane) ||
+           (a.clip_far && double(a.far_plane)-p.y<=margin(a.far_plane,p.y)))
+            return test_result::native;
+        unsigned mask=0;
+        auto plane=[&](double value,double limit,unsigned bit,bool lower) {
+            double const d=lower?value-limit:limit-value;
+            double const eps=margin(value,limit);
+            if(d < -eps)mask|=bit;
+            else if(d<=eps)boundary=true;
+        };
+        plane(p.x,double(a.left)*p.y,1U,true);
+        plane(p.x,double(a.right)*p.y,2U,false);
+        plane(p.z,double(a.bottom)*p.y,4U,true);
+        plane(p.z,double(a.top)*p.y,8U,false);
+        common&=mask; combined|=mask;
+    }
+    if(common)return test_result::reject;
+    if(!combined && !boundary)return test_result::accept;
+    return test_result::native;
+}
 // The caller must have validated the immutable root aperture before using this path.
 inline test_result test_prevalidated(bounds const &b,native_visibility_aperture::aperture const &a) {
     if(!b.ready)return test_result::native;
