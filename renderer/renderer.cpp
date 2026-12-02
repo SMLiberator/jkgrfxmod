@@ -449,13 +449,10 @@ namespace jkgm {
                 return;
             }
             std::vector<gpu_3do_packed_vertex> packed_vertices;
-            uint32_t rejection_reasons=0;
-            packed_vertex_format=gpu_3do_pack_vertices(source.vertices,packed_vertices,
-                pack_profile?&rejection_reasons:nullptr);
+            packed_vertex_format=gpu_3do_pack_vertices(source.vertices,packed_vertices);
             vertex_format=packed_vertex_format?1:0;
             if(pack_profile)
-                pack_profile->record(packed_vertex_format,
-                                     source.vertices.size(),rejection_reasons);
+                pack_profile->record(packed_vertex_format,source.vertices.size());
             gl::bind_vertex_array(vao);
             gl::bind_buffer(gl::buffer_bind_target::array,vertices);
             if(packed_vertex_format) {
@@ -1307,30 +1304,21 @@ namespace jkgm {
             std::array<uint64_t,7> cpu_ns{};
             uint64_t search_ns=0,search_frames=0;
             uint64_t attempts=0,completed=0;
-            uint64_t eligibility_frames=0,eligibility_requested_frames=0;
-            uint64_t eligibility_culled_frames=0;
-            uint64_t eligibility_3do_rejected=0,eligibility_world_rejected=0;
             uint64_t acquired_nodes=0,groups_checked=0,groups_selected=0;
             uint64_t acquire_pose_ns=0,acquire_sector_ns=0,acquire_mesh_ns=0,acquire_native_ns=0;
             uint64_t acquire_mesh_hits=0,acquire_mesh_entries=0,acquire_sector_hits=0;
             uint64_t acquire_pose_accessor_calls=0;
-            uint64_t acquire_initial_capacity=0,acquire_final_capacity=0;
             uint64_t model_batches=0,model_ranges=0;
             uint64_t world_batches=0,world_ranges=0;
-            uint64_t model_single_batches=0,model_small_batches=0;
-            uint64_t model_large_batches=0;
             uint64_t whole_mesh_rejections=0,group_walks_avoided=0;
             uint64_t visibility_ns=0,visibility_dispatch_us=0;
             uint64_t visibility_dispatches=0,visibility_failures=0;
-            uint64_t visibility_lane_samples=0;
-            std::array<uint64_t,cpu_render_workers::max_lanes> visibility_lane_busy_us{};
             uint64_t accepted_meshes=0,frustum_tests_avoided=0;
             uint64_t range_accepted_meshes=0,range_tests_avoided=0;
             uint64_t compact_meshes=0,compact_groups_skipped=0;
             uint64_t prepared_meshes=0,prepared_ranges=0,prepared_order_fallbacks=0;
             uint64_t instance_buckets=0,instance_candidates=0,instance_batched_meshes=0;
             uint64_t instance_draws=0,instance_ranges=0,instance_baseline_batches=0;
-            uint64_t reorder_opaque_ranges=0,reorder_barriers=0,reorder_spans=0;
         } shared_capture_profile_window{};
 
         static uint64_t elapsed_profile_us(profile_clock::time_point a,
@@ -1504,18 +1492,6 @@ namespace jkgm {
                      " compact_meshes_avg=",profile_window.gpu_parallel_compact_meshes/frames,
                      " compact_skipped_groups_avg=",profile_window.gpu_parallel_compact_skipped/frames,
                      " NOTE=main_camera_CPU_group_cull_prepass;included_in_collect_cpu;serial_below_threshold");
-            auto const lane_average_string=[&](auto const &values) {
-                std::string out;
-                for(unsigned lane=0U;lane<configured_workers+1U && lane<values.size();++lane) {
-                    if(lane)out+="/";
-                    out+=std::to_string(values[lane]/frames);
-                }
-                return out;
-            };
-            { if(the_config->profile_renderer_verbose) LOG_INFO("PERF gpu_3do parallel_schedule lane_groups_avg=",
-                     lane_average_string(profile_window.gpu_parallel_lane_groups),
-                     " lane_busy_us_avg=",lane_average_string(profile_window.gpu_parallel_lane_busy_us),
-                     " NOTE=background_workers_then_render_lane;assigned_groups;busy_CPU_wall_time_per_frame"); }
             { if(the_config->profile_renderer_verbose) LOG_INFO("PERF gpu_3do collection_layout hits_avg=",
                 profile_window.gpu_collection_layout_hits/frames,
                 " misses_avg=",profile_window.gpu_collection_layout_misses/frames,
@@ -1718,14 +1694,6 @@ namespace jkgm {
                 auto per_capture=[&](size_t stage)->uint64_t {
                     return s.attempts?(s.cpu_ns[stage]/1000U)/s.attempts:0U;
                 };
-                { if(the_config->profile_renderer_verbose) LOG_INFO("PERF shared_capture_eligibility checked_frames=",
-                         s.eligibility_frames,
-                         " requested_frames=",s.eligibility_requested_frames,
-                         " matched_3do_but_culled_frames=",
-                         s.eligibility_culled_frames,
-                         " rejected_3do_groups=",s.eligibility_3do_rejected,
-                         " rejected_world_faces=",s.eligibility_world_rejected,
-                         " NOTE=main_camera_conservative_frustum_only;no_GPU_readback"); }
                 LOG_INFO("PERF shared_capture_gpu_us mode=cube",
                          " capture_per_sample=",
                          shared_capture_gpu_samples_window
@@ -1753,12 +1721,7 @@ namespace jkgm {
                     return s.attempts?ns/1000U/s.attempts:0U;
                 };
                 auto const accounted=s.acquire_pose_ns+s.acquire_sector_ns+s.acquire_mesh_ns;
-                LOG_INFO("PERF shared_capture_acquisition memo=",
-                         1,
-                         " pose_scratch=",1,
-                         " pose_accessor_calls=",s.attempts?s.acquire_pose_accessor_calls/s.attempts:0U,
-                         " initial_node_capacity=",s.attempts?s.acquire_initial_capacity/s.attempts:0U,
-                         " final_node_capacity=",s.attempts?s.acquire_final_capacity/s.attempts:0U,
+                LOG_INFO("PERF shared_capture_acquisition",
                          " scan_filter_sort_us=",acquisition_us(
                              s.cpu_ns[1]>s.acquire_native_ns?s.cpu_ns[1]-s.acquire_native_ns:0U),
                          " pose_us=",acquisition_us(s.acquire_pose_ns),
@@ -1796,26 +1759,9 @@ namespace jkgm {
                     " draws_per_refresh=",s.attempts?s.instance_draws/s.attempts:0U,
                     " logical_ranges_per_refresh=",s.attempts?s.instance_ranges/s.attempts:0U,
                     " original_batches_per_refresh=",s.attempts?s.instance_baseline_batches/s.attempts:0U);
-                if(the_config->profile_renderer_verbose && s.visibility_lane_samples) {
-                    std::string lane_busy;
-                    unsigned const lanes=cpu_visibility_workers
-                        ?cpu_visibility_workers->lane_count():0U;
-                    for(unsigned lane=0;lane<lanes;++lane) {
-                        if(lane)lane_busy+="/";
-                        lane_busy+=std::to_string(s.visibility_lane_busy_us[lane]/
-                            s.visibility_lane_samples);
-                    }
-                    LOG_INFO("PERF shared_capture_parallel_schedule lane_busy_us_avg=",
-                         lane_busy,
-                         " samples=",s.visibility_lane_samples,
-                         " NOTE=background_workers_then_render_lane;model_and_world_jobs");
-                }
                 { if(the_config->profile_renderer_verbose) LOG_INFO("PERF shared_capture_batches per_refresh_models=",
                          s.attempts?s.model_batches/s.attempts:0U,
                          " model_ranges=",s.attempts?s.model_ranges/s.attempts:0U,
-                         " single=",s.model_single_batches,
-                         " two_or_three=",s.model_small_batches,
-                         " four_plus=",s.model_large_batches,
                          " world_calls=",s.world_batches,
                          " world_ranges=",s.world_ranges,
                          " nodes_acquired=",s.acquired_nodes,
@@ -1826,11 +1772,6 @@ namespace jkgm {
                          s.whole_mesh_rejections,
                          " group_walks_avoided=",s.group_walks_avoided,
                          " NOTE=window_totals;conservative_mesh_bounds"); }
-                { if(the_config->profile_renderer_verbose) LOG_INFO("PERF shared_capture_opaque_order sortable_ranges=",
-                         s.reorder_opaque_ranges,
-                         " source_order_barriers=",s.reorder_barriers,
-                         " sorted_spans=",s.reorder_spans,
-                         " NOTE=window_totals;shared_only;cutout_order_preserved"); }
                 shared_capture_profile_window={};
             }
             if(the_config->use_gpu_cache ||
@@ -5439,31 +5380,21 @@ namespace jkgm {
                         // before dispatch, and retain the synchronous barrier.
                         auto const active_lanes=workers.lane_count();
                         std::array<size_t,cpu_render_workers::max_lanes> completed{};
-                        std::array<size_t,cpu_render_workers::max_lanes> lane_groups{};
-                        std::array<uint64_t,cpu_render_workers::max_lanes> lane_busy_us{};
                         prepared_parallel=workers.execute(
                             [&,indices=&prepared_indices,visibility=&prepared_visibility,
                              active_lanes,
-                             profile_workers=gpu_profiling,
                              accept_mesh=true,compact=false,compact_visibility=true]
                             (unsigned lane) {
-                            auto const begin=profile_workers
-                                ?profile_clock::now():profile_clock::time_point{};
-                            size_t count=0U,groups=0U;
+                            size_t count=0U;
                             for(size_t k=lane;k<indices->size();k+=active_lanes) {
                                 size_t const index=(*indices)[k];
                                 prepare_gpu_3do_parallel_visibility(
                                     instances[index],native_view,native_frustum,
                                     have_perspective_frustum,
                                     (*visibility)[index],accept_mesh,compact,compact_visibility);
-                                if(profile_workers)groups+=instances[index].geometry->groups.size();
                                 ++count;
                             }
                             completed[lane]=count;
-                            if(profile_workers) {
-                                lane_groups[lane]=groups;
-                                lane_busy_us[lane]=elapsed_profile_us(begin,profile_clock::now());
-                            }
                         });
                         // A successful barrier alone does not prove that
                         // the job visited all assigned indices. Fail open
@@ -5482,10 +5413,6 @@ namespace jkgm {
                             profile_frame.gpu_parallel_visibility_instances+=
                                 prepared_indices.size();
                             profile_frame.gpu_parallel_visibility_groups+=group_work;
-                            for(unsigned lane=0U;lane<active_lanes;++lane) {
-                                profile_frame.gpu_parallel_lane_groups[lane]+=lane_groups[lane];
-                                profile_frame.gpu_parallel_lane_busy_us[lane]+=lane_busy_us[lane];
-                            }
                             profile_frame.gpu_parallel_visibility_wall_us+=
                                 elapsed_profile_us(work_begin,profile_clock::now());
                             if(!prepared_parallel)

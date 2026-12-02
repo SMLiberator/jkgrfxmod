@@ -150,10 +150,7 @@
             // currently eligible visible 3DO or world material requests it.
             // It is outside the per-Thing probe budget.
             bool shared_requested=false;
-            bool shared_material_seen=false;
             if(realtime_supported) {
-                if(the_config->profile_renderer)
-                    ++shared_capture_profile_window.eligibility_frames;
                 for(auto const &inst:frame_gpu_3do_instances) {
                     if(!inst.geometry || inst.shadow_only || inst.camera_hud ||
                        inst.is_sprite_quad || inst.is_projected_decal ||
@@ -173,9 +170,7 @@
                                  get<0>(it->second.clearcoat_params)>0.0f));
                     };
                     auto visible_shared=[&](gpu_3do_group const &group) {
-                        shared_material_seen=true;
-                        // Visibility and rejection accounting are per instance,
-                        // even when the matching material groups are shared.
+                        // Visibility is per instance, even for shared materials.
                         // Invalid transforms/bounds still fail open.
                         if(!main_modelview_ready) {
                             main_modelview=gpu_3do_native_modelview(
@@ -186,8 +181,6 @@
                         if(gpu_3do_batch_outside_frustum(
                                frame_world_cache_camera.frustum,
                                main_modelview,group.bounds_min,group.bounds_max)) {
-                            if(the_config->profile_renderer)
-                                ++shared_capture_profile_window.eligibility_3do_rejected;
                             return false;
                         }
                         return true;
@@ -241,8 +234,6 @@
                                            frame_world_cache_camera.frustum,
                                            frame_world_cache_camera.native_view,
                                            surface.bounds_min,surface.bounds_max)) {
-                                        if(the_config->profile_renderer)
-                                            ++shared_capture_profile_window.eligibility_world_rejected;
                                         continue;
                                     }
                                 }
@@ -259,7 +250,6 @@
                                (mat.reflection_strength>0.0f ||
                                 (fragment_units>=28 &&
                                  get<0>(mat.clearcoat_params)>0.0f))) {
-                                shared_material_seen=true;
                                 return true;
                             }
                         }
@@ -267,11 +257,6 @@
                     };
                     shared_requested=wants_shared(cache.sector_candidates) ||
                         wants_shared(cache.sector_special_candidates);
-                }
-                if(the_config->profile_renderer) {
-                    auto &diag=shared_capture_profile_window;
-                    if(shared_requested)++diag.eligibility_requested_frames;
-                    else if(shared_material_seen)++diag.eligibility_culled_frames;
                 }
             }
             if(the_config->debug_reflection_mode=="shared" && debug_supported)
@@ -604,8 +589,6 @@
                     diag.acquired_nodes+=capture_offscreen.stats.ready_nodes;
                     auto const &stats=capture_offscreen.stats;
                     diag.acquire_pose_ns+=stats.pose_ns;
-                    diag.acquire_initial_capacity+=stats.initial_node_capacity;
-                    diag.acquire_final_capacity+=stats.final_node_capacity;
                     diag.acquire_pose_accessor_calls+=stats.pose_accessor_calls;
                     diag.acquire_sector_ns+=stats.sector_ns;
                     diag.acquire_mesh_ns+=stats.mesh_ns;
@@ -722,12 +705,8 @@
                                 capture_world_visibility.assign(
                                     size_t(face_count)*surface_count,
                                     reflection_capture_cull::visible);
-                                bool const profile_lanes=profile_shared && the_config->profile_renderer_verbose;
-                                std::array<uint64_t,cpu_render_workers::max_lanes> lane_busy_us{};
                                 auto const parallel_started=profile_clock::now();
                                 capture_parallel=workers.execute([&](unsigned lane) {
-                                    auto const lane_started=profile_lanes
-                                        ?profile_clock::now():profile_clock::time_point{};
                                     workers.for_each_lane_job(lane,size_t(face_count)*count,[&](size_t job) {
                                         size_t const f=job/count;
                                         prepare_reflection_capture_parallel_visibility(
@@ -751,8 +730,6 @@
                                             0.0f,
                                             surface.bounds_min,surface.bounds_max);
                                     });
-                                    if(profile_lanes)
-                                        lane_busy_us[lane]=elapsed_profile_us(lane_started,profile_clock::now());
                                 });
                                 capture_parallel_wall_us=elapsed_profile_us(parallel_started,profile_clock::now());
                                 if(profile_shared) {
@@ -760,11 +737,6 @@
                                     ++diag.visibility_dispatches;
                                     if(!capture_parallel)++diag.visibility_failures;
                                     diag.visibility_dispatch_us+=capture_parallel_wall_us;
-                                    if(profile_lanes && capture_parallel) {
-                                        ++diag.visibility_lane_samples;
-                                        for(unsigned lane=0;lane<workers.lane_count();++lane)
-                                            diag.visibility_lane_busy_us[lane]+=lane_busy_us[lane];
-                                    }
                                 }
                             }
                         }
@@ -1115,7 +1087,6 @@
                                 auto &diag=shared_capture_profile_window;
                                 diag.model_batches+=draw_range_count;
                                 diag.model_ranges+=draw_range_count*instance_count;
-                                diag.model_single_batches+=draw_range_count;
                                 diag.instance_draws+=draw_range_count;
                                 diag.instance_ranges+=draw_range_count*instance_count;
                                 diag.instance_baseline_batches+=instance_count;
@@ -1127,10 +1098,6 @@
                             auto &diag=shared_capture_profile_window;
                             ++diag.model_batches;
                             diag.model_ranges+=draw_range_count;
-                            if(draw_range_count==1U)++diag.model_single_batches;
-                            else if(draw_range_count<=3U)
-                                ++diag.model_small_batches;
-                            else ++diag.model_large_batches;
                         }
                         glMultiDrawElements(GL_TRIANGLES,draw_counts,
                             it->second->raw_index_type(),draw_offsets,
@@ -1371,7 +1338,7 @@
                 // VAO binding and material resolution for this 3DO node.
                 if(prepared?prepared->counts.empty():model_group_scratch.empty())return;
                 if(candidate.is_shared) {
-                    auto const order=prepared?prepared_order:order_reflection_capture_opaque_spans(
+                    if(!prepared)order_reflection_capture_opaque_spans(
                         model_group_scratch,
                         [&](gpu_3do_group_submission const *entry) {
                             if(entry->native_translucent)return false;
@@ -1383,12 +1350,6 @@
                             if(ak!=bk)return ak<bk;
                             return a->group_index<b->group_index;
                         });
-                    if(profile_shared) {
-                        auto &diag=shared_capture_profile_window;
-                        diag.reorder_opaque_ranges+=order.opaque_ranges;
-                        diag.reorder_barriers+=order.source_order_ranges;
-                        diag.reorder_spans+=order.sorted_spans;
-                    }
                 }
                 // Cross-Thing reordering is experimental: capture has
                 // depth writes and no blending, but equal-depth ties can

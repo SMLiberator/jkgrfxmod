@@ -1467,10 +1467,7 @@ namespace {
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now()-start).count());
     }
-    // Diagnostic scope: never calls the joint builder or changes draw state.
-    // Native pose generation remains authoritative. We compare the independently
-    // predicted node index with the actual callback's joint-array address and
-    // validate its matrix values; this is NOT independent animation math.
+    // Native pose generation remains authoritative; prepare only the draw state.
     struct direct_model_draw_state {
         uint32_t rd=0;
         jkgm::direct_model_modes modes;

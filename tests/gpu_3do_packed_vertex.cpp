@@ -110,18 +110,14 @@ int main()
     assert(has(gpu_3do_pack_mode_out_of_range));
     assert(has(gpu_3do_pack_light_normal_nonfinite));
     gpu_3do_pack_profile profile;
-    profile.record(false,source.size(),reasons);
+    profile.record(false,source.size());
     assert(profile.rejected_uploads==1 && profile.accepted_uploads==0);
-    assert(profile.reasons[gpu_3do_pack_rgb_out_of_range]==1);
-    assert(profile.reasons[gpu_3do_pack_mode_out_of_range]==1);
-    assert(profile.reasons[gpu_3do_pack_face_normal_out_of_range]==1);
-    assert(profile.reasons[gpu_3do_pack_light_normal_nonfinite]==1);
     source[0].cr=0.25f;source[0].nx=0.0f;
     source[1].light_mode=1.0f;
     source[2].lnx=0.0f;
     assert(gpu_3do_pack_vertices(source,packed,&reasons));
     assert(reasons==0);
-    profile.record(true,source.size(),reasons);
+    profile.record(true,source.size());
     assert(profile.accepted_uploads==1 && profile.packed_vertices==4);
     assert(profile.rejected_uploads==1 && profile.legacy_vertices==4);
     // Half precision limits apply per mesh, not per triangle; the

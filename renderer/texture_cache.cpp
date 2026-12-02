@@ -8,7 +8,6 @@
 #include "base/log.hpp"
 #include "glad/gl.h"
 #include <array>
-#include <chrono>
 #include <set>
 #include <tuple>
 #include <algorithm>
@@ -139,10 +138,7 @@ namespace jkgm {
             uint64_t current_capacity = 0U;
             bool bc1_supported=false,bc3_supported=false;
             std::set<fs::path> compression_albedo_paths;
-            uint64_t bc1_uploads=0,bc1_fallbacks=0,bc1_upload_us=0;
-            uint64_t native_bc1_uploads=0,native_bc1_fallbacks=0,native_bc1_upload_us=0;
-            uint64_t bc3_uploads=0,bc3_fallbacks=0,bc3_upload_us=0;
-            uint64_t native_bc3_uploads=0,native_bc3_fallbacks=0,native_bc3_upload_us=0;
+            uint64_t compressed_uploads=0,compressed_fallbacks=0;
 
             explicit texture_cache_impl(config const *the_config)
                 : the_config(the_config)
@@ -380,22 +376,14 @@ namespace jkgm {
 
                 if(storage!=format::srgb_a8) {
                     bool const bc1=storage==format::srgb_bc1;
-                    auto const started=std::chrono::steady_clock::now();
                     auto bytes=upload_compressed_albedo(dims,data,storage);
-                    auto const elapsed=static_cast<uint64_t>(
-                        std::chrono::duration_cast<std::chrono::microseconds>(
-                            std::chrono::steady_clock::now()-started).count());
-                    (bc1?bc1_upload_us:bc3_upload_us)+=elapsed;
-                    if(native)(bc1?native_bc1_upload_us:native_bc3_upload_us)+=elapsed;
                     if(bytes) {
                         em.storage=storage;
                         em.compressed_bytes=*bytes;
-                        ++(bc1?bc1_uploads:bc3_uploads);
-                        if(native)++(bc1?native_bc1_uploads:native_bc3_uploads);
+                        ++compressed_uploads;
                     }
                     else {
-                        ++(bc1?bc1_fallbacks:bc3_fallbacks);
-                        if(native)++(bc1?native_bc1_fallbacks:native_bc3_fallbacks);
+                        ++compressed_fallbacks;
                         LOG_WARNING("TEXTURE ",bc1?"BC1":"BC3"," upload failed dims=",get<x>(dims),
                                     "x",get<y>(dims),"; retrying RGBA8");
                         // A partial mip chain cannot be reused. A fresh GL
@@ -576,50 +564,25 @@ namespace jkgm {
 
             void log_texture_profile() const override
             {
-                uint64_t srgb_bytes=0,linear_bytes=0,bc1_bytes=0,bc1_reference_bytes=0;
-                uint64_t bc1_count=0,bc1_referenced=0,srgb_referenced=0,linear_referenced=0;
-                uint64_t native_count=0,native_referenced=0,native_bc1_count=0,native_bc1_referenced=0;
-                uint64_t native_bc1_bytes=0,native_bc1_reference_bytes=0,native_bytes=0;
-                uint64_t bc3_count=0,bc3_referenced=0,bc3_bytes=0,bc3_reference_bytes=0;
-                uint64_t native_bc3_count=0,native_bc3_referenced=0;
-                uint64_t native_bc3_bytes=0,native_bc3_reference_bytes=0;
+                uint64_t srgb_bytes=0,linear_bytes=0,native_bytes=0;
+                uint64_t compressed_bytes=0,compressed_reference=0,native_saved=0;
+                uint64_t bc1_count=0,bc3_count=0,srgb_referenced=0,linear_referenced=0;
                 for(auto const &em:srgb_textures) {
                     if(em.refct>0)++srgb_referenced;
                     uint64_t const reference=rgba_mip_bytes(em.dims);
                     bool const bc1=em.storage==gl::texture_internal_format::srgb_bc1;
                     bool const bc3=em.storage==gl::texture_internal_format::srgb_bc3;
+                    uint64_t const bytes=(bc1||bc3)?em.compressed_bytes:reference;
+                    srgb_bytes+=bytes;
                     if(em.native_albedo) {
-                        ++native_count;
-                        if(em.refct>0)++native_referenced;
-                        native_bytes+=(bc1||bc3)?em.compressed_bytes:reference;
-                        if(bc1) {
-                            ++native_bc1_count;
-                            if(em.refct>0)++native_bc1_referenced;
-                            native_bc1_bytes+=em.compressed_bytes;
-                            native_bc1_reference_bytes+=reference;
-                        }
-                        if(bc3) {
-                            ++native_bc3_count;
-                            if(em.refct>0)++native_bc3_referenced;
-                            native_bc3_bytes+=em.compressed_bytes;
-                            native_bc3_reference_bytes+=reference;
-                        }
+                        native_bytes+=bytes;
+                        if(reference>bytes)native_saved+=reference-bytes;
                     }
-                    if(bc1) {
-                        ++bc1_count;
-                        if(em.refct>0)++bc1_referenced;
-                        bc1_bytes+=em.compressed_bytes;
-                        bc1_reference_bytes+=reference;
-                        srgb_bytes+=em.compressed_bytes;
+                    if(bc1||bc3) {
+                        if(bc1)++bc1_count;else ++bc3_count;
+                        compressed_bytes+=bytes;
+                        compressed_reference+=reference;
                     }
-                    else if(bc3) {
-                        ++bc3_count;
-                        if(em.refct>0)++bc3_referenced;
-                        bc3_bytes+=em.compressed_bytes;
-                        bc3_reference_bytes+=reference;
-                        srgb_bytes+=em.compressed_bytes;
-                    }
-                    else srgb_bytes+=reference;
                 }
                 for(auto const &em:linear_textures) {
                     if(em.refct>0)++linear_referenced;
@@ -629,33 +592,14 @@ namespace jkgm {
                     " srgb_referenced=",srgb_referenced,
                     " linear_allocated=",linear_textures.size(),
                     " linear_referenced=",linear_referenced,
-                    " bc1_allocated=",bc1_count," bc1_referenced=",bc1_referenced,
                     " srgb_bytes=",srgb_bytes," linear_rgba8_est_bytes=",linear_bytes,
-                    " bc1_bytes=",bc1_bytes," bc1_rgba8_equiv_bytes=",bc1_reference_bytes,
-                    " bc1_uploads_total=",bc1_uploads," bc1_fallbacks_total=",bc1_fallbacks,
-                    " bc1_upload_us_total=",bc1_upload_us,
-                    " native_albedo_allocated=",native_count,
-                    " native_albedo_referenced=",native_referenced,
-                    " native_albedo_bytes=",native_bytes,
-                    " native_bc1_allocated=",native_bc1_count,
-                    " native_bc1_referenced=",native_bc1_referenced,
-                    " native_bc1_bytes=",native_bc1_bytes,
-                    " native_bc1_rgba8_equiv_bytes=",native_bc1_reference_bytes,
-                    " native_bc1_uploads_total=",native_bc1_uploads,
-                    " native_bc1_fallbacks_total=",native_bc1_fallbacks,
-                    " native_bc1_upload_us_total=",native_bc1_upload_us,
-                    " bc3_allocated=",bc3_count," bc3_referenced=",bc3_referenced,
-                    " bc3_bytes=",bc3_bytes," bc3_rgba8_equiv_bytes=",bc3_reference_bytes,
-                    " bc3_uploads_total=",bc3_uploads," bc3_fallbacks_total=",bc3_fallbacks,
-                    " bc3_upload_us_total=",bc3_upload_us,
-                    " native_bc3_allocated=",native_bc3_count,
-                    " native_bc3_referenced=",native_bc3_referenced,
-                    " native_bc3_bytes=",native_bc3_bytes,
-                    " native_bc3_rgba8_equiv_bytes=",native_bc3_reference_bytes,
-                    " native_bc3_uploads_total=",native_bc3_uploads,
-                    " native_bc3_fallbacks_total=",native_bc3_fallbacks,
-                    " native_bc3_upload_us_total=",native_bc3_upload_us,
-                    " NOTE=pooled_and_referenced;mip_payload_not_driver_overhead;upload_wall_time");
+                    " bc1_allocated=",bc1_count," bc3_allocated=",bc3_count,
+                    " compressed_bytes=",compressed_bytes,
+                    " compressed_rgba8_equiv_bytes=",compressed_reference,
+                    " native_albedo_bytes=",native_bytes," native_saved_bytes=",native_saved,
+                    " compressed_uploads_total=",compressed_uploads,
+                    " compressed_fallbacks_total=",compressed_fallbacks,
+                    " NOTE=pooled_and_referenced;mip_payload_not_driver_overhead");
                 LOG_INFO("PERF native_texture_dedup entries=",native_albedo_map.size(),
                         " live_hits_total=",native_dedup_live_hits,
                         " idle_hits_total=",native_dedup_idle_hits,

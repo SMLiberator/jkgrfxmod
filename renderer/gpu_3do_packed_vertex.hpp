@@ -202,17 +202,13 @@ inline uint32_t gpu_3do_pack_vertex_rejections(gpu_3do_vertex const &v)
 struct gpu_3do_pack_profile {
     uint64_t accepted_uploads=0,rejected_uploads=0;
     uint64_t packed_vertices=0,legacy_vertices=0;
-    std::array<uint64_t,gpu_3do_pack_reject_reason_count> reasons{};
-    void record(bool packed,size_t vertex_count,uint32_t rejection_bits) {
+    void record(bool packed,size_t vertex_count) {
         if(packed) {
             ++accepted_uploads;
             packed_vertices+=uint64_t(vertex_count);
         } else {
             ++rejected_uploads;
             legacy_vertices+=uint64_t(vertex_count);
-            for(unsigned i=0;i<reasons.size();++i)
-                if((rejection_bits&(uint32_t(1U)<<i))!=0)
-                    ++reasons[i];
         }
     }
 };
@@ -232,9 +228,7 @@ inline bool gpu_3do_pack_vertices(
     out.reserve(source.size());
     uint32_t reasons=0;
     for(auto const &v:source) {
-        // Ordinary uploads still exit on the first bad vertex. Only when
-        // profiling is enabled do we scan the rest of a rejected mesh to
-        // identify ALL distinct fallback causes (without counting vertices).
+        // Normal uploads stop at the first invalid vertex; tests may ask for all reasons.
         uint32_t const invalid=gpu_3do_pack_vertex_rejections(v);
         if(invalid!=0) {
             reasons|=invalid;
