@@ -523,36 +523,6 @@
                     }
                     if(!complete)all_directions_visibility={};
                 }
-                if((candidate.is_shared || candidate.is_debug) &&
-                   (the_config->profile_renderer ||
-                    the_config->debug_reflection_mode!="off") &&
-                   gpu_3do_present_serial%120U==0U) {
-                    uint32_t valid_faces=0U,visible_sector_sum=0U;
-                    uint32_t extra_thing_sum=0U,thing_fail_open_faces=0U;
-                    uint32_t near_portal_sum=0U;
-                    char const *first_failure="none";
-                    for(auto const &face:cube_visibility) {
-                        if(face.valid) {
-                            ++valid_faces;
-                            visible_sector_sum+=face.visible_sectors;
-                            near_portal_sum+=face.near_portal_inherited;
-                            extra_thing_sum+=face.extra_thing_sectors;
-                            if(face.thing_mask_fail_open)
-                                ++thing_fail_open_faces;
-                        } else if(first_failure[0]=='n')
-                            first_failure=face.reason;
-                    }
-                    LOG_INFO("REFLECTION portal audit mode=",selected_mode,
-                             " graph_ready=",portal_ready?1:0,
-                             " face_masks_ready=",valid_faces,"/6",
-                             " sector_reach_sum=",visible_sector_sum,
-                             " near_portal_inherited_sum=",near_portal_sum,
-                             " adjacent_thing_sector_sum=",extra_thing_sum,
-                             " thing_mask_failopen_faces=",thing_fail_open_faces,
-                             " all_views_union_ready=",
-                                 all_directions_visibility.valid?1:0,
-                             " first_failure=",first_failure);
-                }
                 if(profile_shared)
                     shared_capture_profile_window.cpu_ns[0]+=
                         elapsed_profile_ns(
@@ -1161,26 +1131,10 @@
                             else if(draw_range_count<=3U)
                                 ++diag.model_small_batches;
                             else ++diag.model_large_batches;
-                            // Sample 1/32 calls instead of timing each one;
-                            // GL driver work can be deferred to later calls.
-                            if((diag.model_batches&31U)==0U) {
-                                auto const gl_started=profile_clock::now();
-                                glMultiDrawElements(GL_TRIANGLES,draw_counts,
-                                    it->second->raw_index_type(),draw_offsets,
-                                    GLsizei(draw_range_count));
-                                diag.sampled_gl_ns+=elapsed_profile_ns(
-                                    gl_started,profile_clock::now());
-                                ++diag.sampled_gl_calls;
-                            } else {
-                                glMultiDrawElements(GL_TRIANGLES,draw_counts,
-                                    it->second->raw_index_type(),draw_offsets,
-                                    GLsizei(draw_range_count));
-                            }
-                        } else {
-                            glMultiDrawElements(GL_TRIANGLES,draw_counts,
-                                it->second->raw_index_type(),draw_offsets,
-                                GLsizei(draw_range_count));
                         }
+                        glMultiDrawElements(GL_TRIANGLES,draw_counts,
+                            it->second->raw_index_type(),draw_offsets,
+                            GLsizei(draw_range_count));
                         model_drawn+=draw_range_count;
                         ++total_model_batches;
                     }

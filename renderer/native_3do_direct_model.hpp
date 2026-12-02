@@ -1,5 +1,5 @@
 #pragma once
-// Read-only prediction of JKGM's rdModel3_Draw / DrawHNode callback order.
+// Native rdModel3_Draw topology and mode helpers for direct GPU submission.
 // Layout verified against jkgm(5).exe SHA-256 afb4605c8259075c151ad6b034b98562be87ebe90369d4d9abaee09b396ed50f.
 // 0x44623e-0x4462ba and 0x4462e0-0x44635d. No native draw globals.
 #include <algorithm>

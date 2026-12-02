@@ -293,7 +293,7 @@
     <ClInclude Include="gpu_3do_index_packing.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="gpu_3do_instancing_audit.hpp">
+    <ClInclude Include="gpu_3do_instancing.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="gpu_3do_parallel_visibility.hpp">
@@ -377,7 +377,7 @@
     <ClInclude Include="mots_sphere_tree.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="native_3do_direct_model_audit.hpp">
+    <ClInclude Include="native_3do_direct_model.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="native_3do_draw_memo.hpp">

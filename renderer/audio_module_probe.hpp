@@ -1,9 +1,6 @@
 #pragma once
-// JKGM audio diagnostics: engine reads plus a read-only listener COM getter.
-// Never hooks, loads or creates DirectSound/A3D objects. The COM query is only
-// made for an audited EXE and a vtable method owned by loaded dsound.dll.
+// Audio backend and native sound-slot inventory; no COM calls or audio hooks.
 #include <Windows.h>
-#include <dsound.h>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -78,118 +75,10 @@ class audio_module_probe {
               <<" ds3d_listener=0x"<<listener;
 
 
-        // Verify that the interface's GetAllParameters vtable entry is
-        // implemented inside the already loaded DSOUND.dll. This is a
-        // read-only COM getter; it does NOT create devices, call setters,
-        // rewrite vtables or alter the game's audio state. Do not call an
-        // unknown third-party implementation through an untrusted pointer.
-        if(listener && readable(listener,sizeof(uint32_t))) {
-            uint32_t const vtable=read32(listener);
-            constexpr uintptr_t get_all_index=3U*sizeof(uint32_t);
-            if(vtable && readable(uintptr_t(vtable)+get_all_index,
-                                  sizeof(uint32_t))) {
-                uint32_t const method=
-                    read32(uintptr_t(vtable)+get_all_index);
-                MEMORY_BASIC_INFORMATION method_info{};
-                HMODULE const dsound=GetModuleHandleA("dsound.dll");
-                if(dsound && method &&
-                   VirtualQuery(reinterpret_cast<void const *>(
-                       uintptr_t(method)),&method_info,
-                       sizeof(method_info))==sizeof(method_info) &&
-                   method_info.State==MEM_COMMIT &&
-                   method_info.AllocationBase==dsound &&
-                   (method_info.Protect&(PAGE_GUARD|PAGE_NOACCESS))==0 &&
-                   (method_info.Protect&0xffU)==PAGE_EXECUTE_READ) {
-                    auto *iface=reinterpret_cast<IDirectSound3DListener *>(
-                        uintptr_t(listener));
-                    DS3DLISTENER actual{};
-                    actual.dwSize=sizeof(actual);
-                    HRESULT const hr=iface->GetAllParameters(&actual);
-                    if(SUCCEEDED(hr)) {
-                        auto const precision=report.precision();
-                        report<<std::dec<<std::fixed;
-                        report.precision(2);
-                        report<<" ds3d_actual_pos=("
-                              <<actual.vPosition.x<<","
-                              <<actual.vPosition.y<<","
-                              <<actual.vPosition.z<<")"
-                              <<" ds3d_actual_front=("
-                              <<actual.vOrientFront.x<<","
-                              <<actual.vOrientFront.y<<","
-                              <<actual.vOrientFront.z<<")"
-                              <<" ds3d_actual_up=("
-                              <<actual.vOrientTop.x<<","
-                              <<actual.vOrientTop.y<<","
-                              <<actual.vOrientTop.z<<")";
-                        report.unsetf(std::ios_base::floatfield);
-                        report.precision(precision);
-                        report<<std::hex;
-                    } else {
-                        report<<" ds3d_readback_hr=0x"<<std::hex
-                              <<static_cast<uint32_t>(hr);
-                    }
-                } else {
-                    report<<" ds3d_readback=unverified-dsound-method";
-                }
-            } else {
-                report<<" ds3d_readback=invalid-vtable";
-            }
-        } else {
-            report<<" ds3d_readback=no-listener";
-        }
-
-        // Audio tick (0x004DC580) supplies the listener's orientation and
-        // position to 0x00437770. Sample the ORIGINAL engine-side inputs
-        // instead of calling COM methods or patching the game's code.
-        constexpr uintptr_t tick_address=0x004DC580U;
-        constexpr std::array<uint8_t,8> tick_signature{{
-            0xa1,0x4c,0xf1,0x82,0x00,0x83,0xec,0x10
-        }};
-        constexpr uintptr_t listener_call=0x004DC9CEU;
-        constexpr std::array<uint8_t,5> call_signature{{
-            0xe8,0x9d,0xad,0xf5,0xff
-        }};
-        if(readable(tick_address,tick_signature.size()) &&
-           readable(listener_call,call_signature.size()) &&
-           std::memcmp(reinterpret_cast<void const *>(tick_address),
-                       tick_signature.data(),tick_signature.size())==0 &&
-           std::memcmp(reinterpret_cast<void const *>(listener_call),
-                       call_signature.data(),call_signature.size())==0 &&
-           readable(0x0082F14CU,sizeof(uint32_t))) {
-            uint32_t const camera=read32(0x0082F14CU);
-            report<<" listener_input_camera=0x"<<camera;
-            if(readable(0x0083602CU,sizeof(uint32_t)))
-                report<<" sound_slots="<<std::dec
-                      <<read32(0x0083602CU)<<std::hex;
-            if(camera && readable(uintptr_t(camera)+0x40U,0x30U)) {
-                float front[3]{},up[3]{},position[3]{};
-                std::memcpy(front,reinterpret_cast<void const *>(
-                    uintptr_t(camera)+0x40U),sizeof(front));
-                std::memcpy(up,reinterpret_cast<void const *>(
-                    uintptr_t(camera)+0x4CU),sizeof(up));
-                std::memcpy(position,reinterpret_cast<void const *>(
-                    uintptr_t(camera)+0x64U),sizeof(position));
-                // Rounded values keep the low-frequency log readable.
-                auto const previous_precision=report.precision();
-                report<<std::dec<<std::fixed;
-                report.precision(2);
-                report<<" listener_input_pos=("<<position[0]<<","
-                      <<position[1]<<","<<position[2]<<")"
-                      <<" listener_input_front=("<<front[0]<<","
-                      <<front[1]<<","<<front[2]<<")"
-                      <<" listener_input_up=("<<up[0]<<","
-                      <<up[1]<<","<<up[2]<<")";
-                report.unsetf(std::ios_base::floatfield);
-                report.precision(previous_precision);
-            }
-        } else {
-            report<<" listener_input=signature-unverified";
-        }
         // Audited JKGM sound slot array (0x4DB43B and 0x4DC98E):
         // 32 records, stride 0x5C; +0 is IDirectSoundBuffer,
         // +4 is IDirectSound3DBuffer, +8 is the engine sound descriptor.
-        // Count live source interfaces and query at most three read-only
-        // parameters, only for verified Wine DSOUND vtable entries.
+        // Count live source interfaces without invoking any COM methods.
         constexpr uintptr_t slot_init=0x004DB43BU;
         constexpr std::array<uint8_t,5> slot_init_signature{{
             0xbf,0x30,0x60,0x83,0x00
@@ -209,8 +98,7 @@ class audio_module_probe {
            readable(0x0083602CU,sizeof(uint32_t))) {
             uint32_t const slot_count=read32(0x0083602CU);
             if(slot_count<=32U) {
-                unsigned allocated=0,live=0,spatial=0,sampled=0;
-                HMODULE const dsound=GetModuleHandleA("dsound.dll");
+                unsigned allocated=0,live=0,spatial=0;
                 for(uint32_t i=0;i<slot_count;++i) {
                     uintptr_t const slot=0x00836030U+uintptr_t(i)*0x5CU;
                     if(!readable(slot,3U*sizeof(uint32_t)))break;
@@ -222,49 +110,11 @@ class audio_module_probe {
                     ++live;
                     if(!spatial_iface)continue;
                     ++spatial;
-                    if(sampled>=3U ||
-                       !readable(spatial_iface,sizeof(uint32_t)))
-                        continue;
-                    uint32_t const vtable=read32(spatial_iface);
-                    if(!vtable ||
-                       !readable(uintptr_t(vtable)+12U,sizeof(uint32_t)))
-                        continue;
-                    uint32_t const method=read32(uintptr_t(vtable)+12U);
-                    MEMORY_BASIC_INFORMATION method_info{};
-                    if(!dsound || !method ||
-                       VirtualQuery(reinterpret_cast<void const *>(
-                           uintptr_t(method)),&method_info,
-                           sizeof(method_info))!=sizeof(method_info) ||
-                       method_info.State!=MEM_COMMIT ||
-                       method_info.AllocationBase!=dsound ||
-                       (method_info.Protect&(PAGE_GUARD|PAGE_NOACCESS))!=0 ||
-                       (method_info.Protect&0xffU)!=PAGE_EXECUTE_READ)
-                        continue;
-
-                    auto *iface=reinterpret_cast<IDirectSound3DBuffer *>(
-                        uintptr_t(spatial_iface));
-                    DS3DBUFFER parameters{};
-                    parameters.dwSize=sizeof(parameters);
-                    HRESULT const hr=iface->GetAllParameters(&parameters);
-                    if(FAILED(hr))continue;
-                    auto const precision=report.precision();
-                    report<<std::dec<<std::fixed;
-                    report.precision(2);
-                    report<<" ds3d_source["<<i<<"]=(mode="
-                          <<parameters.dwMode<<",pos="
-                          <<parameters.vPosition.x<<","
-                          <<parameters.vPosition.y<<","
-                          <<parameters.vPosition.z<<")";
-                    report.unsetf(std::ios_base::floatfield);
-                    report.precision(precision);
-                    report<<std::hex;
-                    ++sampled;
                 }
                 report<<std::dec
                       <<" allocated_sounds="<<allocated
                       <<" live_sound_buffers="<<live
                       <<" live_ds3d_sources="<<spatial
-                      <<" queried_ds3d_sources="<<sampled
                       <<std::hex;
             } else {
                 report<<" source_pool=invalid-count";

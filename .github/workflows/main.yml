@@ -201,8 +201,8 @@ jobs:
     - name: GPU 3DO CloneModel-safe instancing audit
       shell: cmd
       run: |
-        cl.exe /nologo /EHsc /std:c++17 /I. tests\gpu_3do_instancing_audit.cpp /Fe:gpu_3do_instancing_audit_test.exe || exit /b 1
-        gpu_3do_instancing_audit_test.exe || exit /b 1
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\gpu_3do_instancing.cpp /Fe:gpu_3do_instancing_test.exe || exit /b 1
+        gpu_3do_instancing_test.exe || exit /b 1
 
     - name: GPU 3DO light budget clipping
       shell: cmd

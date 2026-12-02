@@ -9,7 +9,6 @@
 // the optimized GPU cache revision fast path remains safe for this session.
 namespace mesh_revision {
     constexpr std::size_t mutator_count=16U;
-    using mutator_counts=std::array<uint64_t,mutator_count>;
 
     // A COG model mutation is not necessarily a mutation of an rdMesh.
     // Preserve the original global generation for collision/model consumers,
@@ -49,7 +48,4 @@ namespace mesh_revision {
     uint64_t current(); // unchanged global generation for collision caches
     uint64_t source_current(); // full-source changes (lazy validation)
     uint64_t material_current(); // face-material changes (lazy validation)
-    // Profiling only; reading counters does not change revision epochs.
-    mutator_counts take_mutator_counts();
-    char const *mutator_name(std::size_t index);
 }

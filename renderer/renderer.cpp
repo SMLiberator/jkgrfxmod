@@ -7,7 +7,7 @@
 #include "native_visibility_profile.hpp"
 #include "gpu_3do_preview.hpp"
 #include "gpu_3do_index_coalescing.hpp"
-#include "gpu_3do_instancing_audit.hpp"
+#include "gpu_3do_instancing.hpp"
 #include "gpu_3do_parallel_visibility.hpp"
 #include "reflection_capture_parallel_visibility.hpp"
 #include "cpu_render_workers.hpp"
@@ -723,12 +723,6 @@ namespace jkgm {
             uint64_t sweeps=0,scanned=0,evicted=0;
             uint64_t no_timestamp=0,expired=0,estimated_bytes=0;
             uint64_t cpu_ns=0,peak_ns=0,peak_scanned=0,peak_evicted=0;
-            uint64_t reappeared=0,reappeared_within_64=0;
-            uint64_t reappearance_scan_ns=0;
-        } gpu_gl_sweep_window{};
-        // Only hold profiling IDs for 256 frames; a reappearance at the next
-        // sweep indicates the previously deleted GL mesh was recreated.
-        std::unordered_map<uint64_t,uint64_t> gpu_gl_recent_swept_ids;
         // Lazy CPU simplification per immutable source, keyed by original
         // GPU mesh ID. Variant GL IDs are distinct from the authored mesh.
         struct auto_3do_lod_entry {
@@ -1063,14 +1057,6 @@ namespace jkgm {
             std::chrono::steady_clock::now();
         double animation_seconds = 0.0;
 
-        std::chrono::steady_clock::time_point last_matlink_scan{};
-        uint32_t last_matlink_world = 0;
-        uint32_t last_matlink_materials = 0;
-        uint32_t last_matlink_static_materials = 0;
-        std::string last_matlink_level;
-        bool matlink_first_scan = true;
-        std::map<uint64_t, std::string> reported_mat_links;
-        bool matlink_build_warning_logged = false;
 
         // Stage 3: sampled only when COG material overrides are present.
         runtime_material_snapshot runtime_controls;
@@ -1345,9 +1331,6 @@ namespace jkgm {
             uint64_t instance_buckets=0,instance_candidates=0,instance_batched_meshes=0;
             uint64_t instance_draws=0,instance_ranges=0,instance_baseline_batches=0;
             uint64_t reorder_opaque_ranges=0,reorder_barriers=0,reorder_spans=0;
-            // Only every 32nd model MultiDraw is clocked, to keep profiler
-            // overhead small. This is a sample, not an exact total.
-            uint64_t sampled_gl_ns=0,sampled_gl_calls=0;
         } shared_capture_profile_window{};
 
         static uint64_t elapsed_profile_us(profile_clock::time_point a,
@@ -1459,20 +1442,6 @@ namespace jkgm {
                              " rollbacks=",profile_window.native_direct_rollbacks,
                              " queue_us_avg=",(profile_window.native_direct_queue_ns/1000)/frames,
                              " NOTE=window_totals_except_queue_us;native_mesh_calls_exclude_direct"); }
-                if(profile_window.native_audit_models)
-                    LOG_INFO("PERF native_3do direct_model_audit models=",
-                             profile_window.native_audit_models,
-                             " matched=",profile_window.native_audit_matched,
-                             " unavailable=",profile_window.native_audit_unavailable,
-                             " rejected=",profile_window.native_audit_rejected,
-                             " callbacks=",profile_window.native_audit_callbacks,
-                             " order=",profile_window.native_audit_order,
-                             " matrix=",profile_window.native_audit_matrix,
-                             " modes=",profile_window.native_audit_modes,
-                             " geoset=",profile_window.native_audit_geoset,
-                             " result=",profile_window.native_audit_result,
-                             " nested=",profile_window.native_audit_nested,
-                             " NOTE=window_totals;order_matrix_modes_geoset_result_are_mismatching_models");
             }
             if(native_sprite_available()) {
                 LOG_INFO("PERF native_sprite calls_avg type0/1/2/3/4=",
@@ -1547,12 +1516,6 @@ namespace jkgm {
                      lane_average_string(profile_window.gpu_parallel_lane_groups),
                      " lane_busy_us_avg=",lane_average_string(profile_window.gpu_parallel_lane_busy_us),
                      " NOTE=background_workers_then_render_lane;assigned_groups;busy_CPU_wall_time_per_frame"); }
-            LOG_INFO("PERF gpu_3do instancing_CPU_us_avg prep=",
-                     profile_window.gpu_instancing_prepare_us/frames,
-                     " audit=",profile_window.gpu_instancing_audit_us/frames,
-                     " schedule=",profile_window.gpu_instancing_schedule_us/frames,
-                     " reorder=",profile_window.gpu_instancing_reorder_us/frames,
-                     " NOTE=CPU_us_per_frame;audit_opt_in_sampled_every_30_frames");
             { if(the_config->profile_renderer_verbose) LOG_INFO("PERF gpu_3do collection_layout hits_avg=",
                 profile_window.gpu_collection_layout_hits/frames,
                 " misses_avg=",profile_window.gpu_collection_layout_misses/frames,
@@ -1606,14 +1569,6 @@ namespace jkgm {
                          " peak_examined=",s.peak_scanned,
                          " peak_evicted=",s.peak_evicted,
                          " NOTE=instrumented_CPU_wall_clock;GL_vertex_and_index_payload_only");
-                { if(the_config->profile_renderer_verbose) LOG_INFO("PERF gpu_gl_sweep_reuse reappeared_within_256_frames=",
-                         s.reappeared,
-                         " reappeared_within_64_frames=",s.reappeared_within_64,
-                         " recent_evicted_ids_remaining=",
-                         gpu_gl_recent_swept_ids.size(),
-                         " reappearance_scan_us_total=",
-                         s.reappearance_scan_ns/1000U,
-                         " NOTE=observed_at_subsequent_sweep;lower_bound_of_reuploads"); }
                 gpu_gl_sweep_window={};
             }
             LOG_INFO("PERF sorting_us opaque=", avg(profile_stage::sort_opaque),
@@ -1876,12 +1831,6 @@ namespace jkgm {
                          " source_order_barriers=",s.reorder_barriers,
                          " sorted_spans=",s.reorder_spans,
                          " NOTE=window_totals;shared_only;cutout_order_preserved"); }
-                { if(the_config->profile_renderer_verbose) LOG_INFO("PERF shared_capture_gl_sample call_us=",
-                         s.sampled_gl_calls
-                            ?(s.sampled_gl_ns/1000U)/s.sampled_gl_calls:0U,
-                         " samples=",s.sampled_gl_calls,
-                         " every_n_model_calls=32",
-                         " NOTE=sampled_glMultiDrawElements_CPU_entry_only"); }
                 shared_capture_profile_window={};
             }
             if(the_config->use_gpu_cache ||
@@ -1975,25 +1924,6 @@ namespace jkgm {
                              " packed_vertices=",packing.packed_vertices,
                              " rejected_vertices=",packing.legacy_vertices,
                              " NOTE=counts_uploads_since_renderer_creation_including_reuploads");
-                    auto const &why=packing.reasons;
-                    LOG_INFO("PERF gpu_3do packing_rejections empty=",
-                             why[gpu_3do_pack_empty],
-                             " mode_nonfinite=",why[gpu_3do_pack_mode_nonfinite],
-                             " mode_out_of_range=",why[gpu_3do_pack_mode_out_of_range],
-                             " mode_fractional=",why[gpu_3do_pack_mode_fractional],
-                             " face_normal_nonfinite=",
-                             why[gpu_3do_pack_face_normal_nonfinite],
-                             " face_normal_range=",
-                             why[gpu_3do_pack_face_normal_out_of_range],
-                             " smooth_normal_nonfinite=",
-                             why[gpu_3do_pack_light_normal_nonfinite],
-                             " smooth_normal_range=",
-                             why[gpu_3do_pack_light_normal_out_of_range],
-                             " rgb_nonfinite=",why[gpu_3do_pack_rgb_nonfinite],
-                             " rgb_out_of_range=",why[gpu_3do_pack_rgb_out_of_range],
-                             " half_light=",why[gpu_3do_pack_half_light],
-                             " half_anchor=",why[gpu_3do_pack_half_anchor],
-                             " NOTE=reason_buckets_overlap_one_mesh_can_have_multiple_reasons");
                     uint64_t live_packed=0,live_legacy=0;
                     uint64_t live_packed_vertices=0,live_legacy_vertices=0;
                     for(auto const &entry:gpu_3do_gl_cache) {
@@ -2026,10 +1956,10 @@ namespace jkgm {
                         live_legacy_vertices*sizeof(gpu_3do_vertex);
                     auto const vertex_bytes_saved=live_packed_vertices*
                         (sizeof(gpu_3do_vertex)-sizeof(gpu_3do_packed_vertex));
-                    LOG_INFO("PERF gpu_3do packing_live_cache packed44=",
-                             live_packed," legacy80=",live_legacy,
-                             " vertices44=",live_packed_vertices,
-                             " vertices80=",live_legacy_vertices,
+                    LOG_INFO("PERF gpu_3do packing_live_cache packed_meshes=",
+                             live_packed," fallback_meshes=",live_legacy,
+                             " packed_vertices=",live_packed_vertices,
+                             " fallback_vertices=",live_legacy_vertices,
                              " vertex_bytes=",vertex_bytes,
                              " vertex_kib=",vertex_bytes/1024U,
                              " vertex_kib_saved=",vertex_bytes_saved/1024U);
@@ -2057,73 +1987,6 @@ namespace jkgm {
                          " avoided_glTexParameter_calls_avg=",
                          (profile_window.gpu_filter_state_skips*3U)/frames,
                          " NOTE=albedo_emission_and_transition_textures_only"); }
-                if(profile_window.gpu_instancing_audit_samples>0U) {
-                    auto const sample_count=
-                        profile_window.gpu_instancing_audit_samples;
-                    LOG_INFO("PERF gpu_3do instancing_feasibility samples=",
-                        sample_count,
-                        " opaque_ranges_per_sample=",
-                        profile_window.gpu_instancing_source_draws/sample_count,
-                        " exact_mesh_repeat_ranges_per_sample=",
-                        profile_window.gpu_instancing_geometry_duplicates/sample_count,
-                        " exact_mesh_repeat_groups_per_sample=",
-                        profile_window.gpu_instancing_geometry_groups/sample_count,
-                        " conservative_eligible_ranges_per_sample=",
-                        profile_window.gpu_instancing_conservative_draws/sample_count,
-                        " compatible_repeat_ranges_per_sample=",
-                        profile_window.gpu_instancing_compatible_duplicates/sample_count,
-                        " compatible_repeat_groups_per_sample=",
-                        profile_window.gpu_instancing_compatible_groups/sample_count,
-                        " NOTE=sampled_profile_only_no_instancing;identity=cache_snapshot_id+geometry+group+MAT;not_filename;range_savings_upper_bound_not_GL_calls");
-                    // Count actual opaque-pass alpha routing, rather than
-                    // inferring mode solely from authored MAT properties.
-                    auto const &alpha=profile_window.gpu_instancing_alpha_policies;
-                    LOG_INFO("PERF gpu_3do instancing_alpha_modes samples=",
-                        sample_count,
-                        " solid=",alpha[0]/sample_count,
-                        " masked=",alpha[2]/sample_count,
-                        " mixed=",alpha[1]/sample_count,
-                        " blend_only=",alpha[3]/sample_count,
-                        " dithered=",alpha[4]/sample_count,
-                        " NOTE=sampled_opaque_ranges_per_sample");
-                    // Values in the histogram are raw totals over the
-                    // sample_count audits, avoiding truncated rare reasons.
-                    auto rejection_text=[&](std::array<uint64_t,32> const &counts) {
-                        std::string out;
-                        for(size_t i=0;i<gpu_3do_instancing_rejection_count;++i) {
-                            if(counts[i]==0U)continue;
-                            out+=" ";
-                            out+=gpu_3do_instancing_rejection_names[i];
-                            out+="=";
-                            out+=std::to_string(counts[i]);
-                        }
-                        return out.empty()?std::string{" none"}:out;
-                    };
-                    LOG_INFO("PERF gpu_3do instancing_rejections_all",
-                        " samples=",sample_count,
-                        " ranges_per_sample=",
-                        profile_window.gpu_instancing_source_draws/sample_count,
-                        " rejected_per_sample=",
-                        profile_window.gpu_instancing_rejected_ranges/sample_count,
-                        " reason_totals:",
-                        rejection_text(profile_window.gpu_instancing_rejects_all),
-                        " NOTE=overlapping_reasons;sampled_opaque_ranges_not_GL_calls");
-                    LOG_INFO("PERF gpu_3do instancing_rejections_repeated",
-                        " samples=",sample_count,
-                        " repeat_member_ranges_per_sample=",
-                        profile_window.gpu_instancing_repeated_member_ranges/sample_count,
-                        " eligible_repeat_members_per_sample=",
-                        profile_window.gpu_instancing_repeated_eligible_ranges/sample_count,
-                        " rejected_repeat_members_per_sample=",
-                        profile_window.gpu_instancing_repeated_rejected_ranges/sample_count,
-                        " eligible_repeat_extras_per_sample=",
-                        profile_window.gpu_instancing_eligible_repeat_extras/sample_count,
-                        " state_split_extras_per_sample=",
-                        profile_window.gpu_instancing_state_split_extras/sample_count,
-                        " reason_totals:",
-                        rejection_text(profile_window.gpu_instancing_rejects_repeated),
-                        " NOTE=overlapping_reasons;members_include_first;extras_exclude_first;not_GL_calls");
-                }
                 LOG_INFO("PERF gpu_3do batch GL_calls_avg=",
                          profile_window.gpu_draw_calls/frames,
                          " source_ranges_avg=",
@@ -2377,7 +2240,6 @@ namespace jkgm {
                     reset_gpu_3do_instances();
                     gpu_3do_gl_cache.clear();
                     gpu_3do_last_drawn.clear();
-                    gpu_gl_recent_swept_ids.clear();
                     gpu_gl_sweep_window={};
                     auto_3do_lod_cache.clear();
                     auto_3do_lod_history.clear();
@@ -2871,96 +2733,6 @@ namespace jkgm {
                 from,to,weight);
         }
 
-        // Diagnostic only: correlate JK material cels to live D3D texture
-        // instances already mapped to replacement packs. Logs changed links,
-        // and never writes to engine memory or creates an engine hook.
-        void log_mat_links()
-        {
-            if(!the_config->log_path.has_value()) {
-                return;
-            }
-            auto const now = std::chrono::steady_clock::now();
-            if(now - last_matlink_scan < std::chrono::seconds(3)) {
-                return;
-            }
-            last_matlink_scan = now;
-
-            auto const snapshot = engine_material_debug::scan();
-            if(the_config->profile_renderer && snapshot.supported_build)
-                LOG_INFO("PERF native_MAT_table_scan region_cache_hits=",
-                         snapshot.region_cache_hits,
-                         " VirtualQuery_calls=",snapshot.region_queries,
-                         " materials_valid=",snapshot.visited_materials,
-                         " NOTE=scan_local_positive_regions_only");
-            if(!snapshot.supported_build) {
-                if(!matlink_build_warning_logged) {
-                    LOG_WARNING("JK MAT link diagnostic disabled: unknown engine build");
-                    matlink_build_warning_logged = true;
-                }
-                return;
-            }
-            bool const new_world = matlink_first_scan ||
-                snapshot.current_world != last_matlink_world ||
-                snapshot.current_materials != last_matlink_materials ||
-                snapshot.static_materials != last_matlink_static_materials ||
-                snapshot.level_name != last_matlink_level;
-            if(new_world) {
-                matlink_first_scan = false;
-                reported_mat_links.clear();
-                last_matlink_world = snapshot.current_world;
-                last_matlink_materials = snapshot.current_materials;
-                last_matlink_static_materials = snapshot.static_materials;
-                last_matlink_level = snapshot.level_name;
-                LOG_DEBUG("JK MAT diagnostic: level=", snapshot.level_name,
-                          " world=", snapshot.current_world,
-                          " materials=", snapshot.current_count,
-                          " static materials=", snapshot.static_count,
-                          " validated=", snapshot.visited_materials,
-                          " rejected=", snapshot.rejected_materials);
-            }
-
-            size_t matched = 0;
-            std::map<uint32_t, std::set<std::string>> packs_per_mat;
-            for(auto const &link : snapshot.textures) {
-                if(link.handle == 0 || link.handle > vidmem_texture_surfaces.size()) {
-                    continue; // Not a live renderer texture handle.
-                }
-                auto const &surface = vidmem_texture_surfaces[link.handle - 1];
-                if(!surface || !surface->replacement_material) {
-                    continue;
-                }
-                auto const *replacement = surface->replacement_material;
-                std::string const pack = replacement->pack_root.generic_string();
-                packs_per_mat[link.mat_id].insert(pack);
-                ++matched;
-
-                uint64_t const key = (uint64_t(link.mat_id) << 16) |
-                    (uint64_t(link.cel) << 8) |
-                    (uint64_t(link.mip) << 1) | uint64_t(link.alpha);
-                std::string const identity = std::to_string(link.handle) + ":" +
-                                             pack + ":" + replacement->source_name;
-                auto const it = reported_mat_links.find(key);
-                if(it == reported_mat_links.end() || it->second != identity) {
-                    reported_mat_links[key] = identity;
-                    LOG_DEBUG("JK MAT link: id=", link.mat_id,
-                              " name=", link.name, " cel=", link.cel,
-                              " mip=", link.mip, " alpha=", link.alpha,
-                              " D3D=", link.handle, " pack=", pack,
-                              " material=", replacement->source_name);
-                }
-            }
-            for(auto const &entry : packs_per_mat) {
-                if(entry.second.size() > 1) {
-                    // The image-ID source for this MAT would be ambiguous.
-                    LOG_WARNING("JK MAT ", entry.first,
-                                " has replacement cels in multiple packs");
-                }
-            }
-            if(new_world) {
-                LOG_DEBUG("JK MAT diagnostic: native cache links=", snapshot.textures.size(),
-                          " live replacement links=", matched);
-            }
-        }
 
         // Keep each image referenced by the deferred Camera HUD alive
         // through the following presentation. GL texture_view stores only
@@ -3284,9 +3056,6 @@ namespace jkgm {
                 ++present_gpu_samples;
             }
             if(completed.skipped)++present_gpu_skipped;
-            if(mode == renderer_mode::ingame && !the_config->profile_renderer) {
-                log_mat_links(); // Don't add diagnostic scans to profiling overhead.
-            }
             // Resolve the scene, e.g. the final MSAA color blit.
             {
                 profile_scope cpu(measure,profile_frame.timings[
@@ -5562,15 +5331,9 @@ namespace jkgm {
             bool const collect_sprite_batches=
                 the_config->enable_gpu_instancing &&
                 !transparent && !post_exempt && !decals_only;
-            bool const sample_instancing=gpu_profiling && prepare_both &&
-                the_config->profile_gpu_3do_instancing_audit &&
-                gpu_3do_present_serial%30U==0U;
-            bool const submit_instancing=
+            bool const collect_model_batches=
                 the_config->enable_gpu_instancing && prepare_both &&
                 !transparent && !post_exempt && !decals_only;
-            // The expensive audit needs the original source-order records.
-            // Sampled audit frames keep the legacy collector and scheduler.
-            bool const collect_model_batches=submit_instancing && !sample_instancing;
             bool const share_model_layout=collect_model_batches;
             bool const specialize_model_layout=share_model_layout;
             struct indexed_model_member {
@@ -5598,8 +5361,7 @@ namespace jkgm {
                      material.has_environment2 ||
                      effective_capture_reflection_mode(
                         material.reflection_mode)>=5);
-                // Classify material blockers before applying the opt-in
-                // shared-material policy. Audit and both collectors agree.
+                // Classify material blockers before applying the shared-material policy.
                 using Reject=gpu_3do_instancing_rejection;
                 uint32_t material_rejections=0U;
                 auto reason=[&](bool active,Reject cause) {
@@ -6362,118 +6124,6 @@ namespace jkgm {
                     draws.swap(merged_draws);
                 }
             }
-            // A sampled feasibility audit and actual opt-in opaque batching
-            // share the same CloneModel-safe identity and rejection rules.
-            if(sample_instancing || (submit_instancing && !collect_model_batches)) {
-                auto const prep_begin=gpu_profiling
-                    ?profile_clock::now():profile_clock::time_point{};
-                static thread_local
-                    std::vector<gpu_3do_instancing_audit_record> records;
-                records.clear();
-                records.reserve(draws.size());
-                // These fields depend on the instance, not its material
-                // range. Opaque collection keeps each model contiguous.
-                // Cache only the previous instance, never across frames.
-                gpu_3do_instance const *state_instance=nullptr;
-                std::array<uint32_t,11> instance_state{};
-                bool valid_state=false;
-                for(auto const &draw:draws) {
-                    auto const &inst=*draw.instance;
-                    auto const &material=*draw.texture;
-                    uint32_t const material_rejections=
-                        instancing_material_rejections(inst,material);
-                    bool const view_dependent=material_rejections!=0U;
-                    gpu_3do_instancing_audit_record record{};
-                    record.mesh_id=inst.id;
-                    record.geometry=reinterpret_cast<uintptr_t>(
-                        inst.geometry.get());
-                    record.group=reinterpret_cast<uintptr_t>(draw.group);
-                    record.material=reinterpret_cast<uintptr_t>(draw.texture);
-                    record.instance=reinterpret_cast<uintptr_t>(draw.instance);
-                    record.policy=draw.policy;
-                    if(state_instance!=draw.instance) {
-                        state_instance=draw.instance;
-                        instance_state={};
-                        valid_state=gpu_3do_instancing_capture_state(
-                            inst,draw.context->reversed_winding,instance_state);
-                    }
-                    record.state=instance_state;
-                    // The scheduler uses the same conservative predicate;
-                    // only the diagnostic audit needs every rejection bit.
-                    if(sample_instancing)
-                        record.rejection_mask=gpu_3do_instancing_rejection_mask(
-                            inst,*draw.group,draw.policy,material_rejections,valid_state);
-                    record.state_eligible=
-                        gpu_3do_instancing_conservative_candidate(
-                            inst,*draw.group,draw.policy,view_dependent) &&
-                        valid_state;
-                    records.push_back(record);
-                }
-                if(gpu_profiling)
-                    profile_frame.gpu_instancing_prepare_us+=elapsed_profile_us(
-                        prep_begin,profile_clock::now());
-                if(sample_instancing) {
-                auto const audit_begin=profile_clock::now();
-                auto const audit=audit_gpu_3do_instancing(records);
-                profile_frame.gpu_instancing_audit_us+=elapsed_profile_us(
-                    audit_begin,profile_clock::now());
-                ++profile_frame.gpu_instancing_audit_samples;
-                for(size_t i=0;i<audit.alpha_policy_ranges.size();++i)
-                    profile_frame.gpu_instancing_alpha_policies[i]+=
-                        audit.alpha_policy_ranges[i];
-                profile_frame.gpu_instancing_source_draws+=audit.source_draws;
-                profile_frame.gpu_instancing_geometry_duplicates+=
-                    audit.geometry_repeated_draws;
-                profile_frame.gpu_instancing_geometry_groups+=
-                    audit.geometry_repeated_groups;
-                profile_frame.gpu_instancing_conservative_draws+=
-                    audit.conservative_draws;
-                profile_frame.gpu_instancing_compatible_duplicates+=
-                    audit.compatible_repeated_draws;
-                profile_frame.gpu_instancing_compatible_groups+=
-                    audit.compatible_groups;
-                profile_frame.gpu_instancing_repeated_member_ranges+=
-                    audit.repeated_member_ranges;
-                profile_frame.gpu_instancing_repeated_eligible_ranges+=
-                    audit.repeated_eligible_member_ranges;
-                profile_frame.gpu_instancing_rejected_ranges+=
-                    audit.rejected_ranges;
-                profile_frame.gpu_instancing_repeated_rejected_ranges+=
-                    audit.repeated_rejected_ranges;
-                profile_frame.gpu_instancing_eligible_repeat_extras+=
-                    audit.eligible_repeat_extras;
-                profile_frame.gpu_instancing_state_split_extras+=
-                    audit.state_split_extras;
-                for(size_t i=0;i<gpu_3do_instancing_rejection_count;++i) {
-                    profile_frame.gpu_instancing_rejects_all[i]+=
-                        audit.rejects_all[i];
-                    profile_frame.gpu_instancing_rejects_repeated[i]+=
-                        audit.rejects_repeated[i];
-                }
-                }
-                if(submit_instancing) {
-                    auto const schedule_begin=gpu_profiling
-                        ?profile_clock::now():profile_clock::time_point{};
-                    auto const order=schedule_gpu_3do_instancing(records);
-                    if(gpu_profiling)
-                        profile_frame.gpu_instancing_schedule_us+=elapsed_profile_us(
-                            schedule_begin,profile_clock::now());
-                    auto const reorder_begin=gpu_profiling
-                        ?profile_clock::now():profile_clock::time_point{};
-                    static thread_local std::vector<pending_draw> reordered;
-                    reordered.clear();
-                    reordered.reserve(draws.size());
-                    for(auto const &item:order) {
-                        auto next=draws[item.source_index];
-                        next.model_batch_group=item.batch_id;
-                        reordered.push_back(next);
-                    }
-                    draws.swap(reordered);
-                    if(gpu_profiling)
-                        profile_frame.gpu_instancing_reorder_us+=elapsed_profile_us(
-                            reorder_begin,profile_clock::now());
-                }
-            }
             if(transparent && !(post_exempt &&
                                 !the_config->camera_hud_depth_sort)) {
                 // JK's own translucent polygons are depth-sorted. Our faces
@@ -6840,17 +6490,6 @@ namespace jkgm {
                         ?compact_members->size()-compact_offset
                         :std::min(compact_members->size()-compact_offset,
                             size_t(shaders::gpu_3do_preview_shader::max_sprite_instances));
-                } else if(draw.model_batch_group!=0U && !transparent) {
-                    size_t end=draw_start+1;
-                    while(end<draws.size() &&
-                          end-draw_start<
-                              shaders::gpu_3do_preview_shader::max_sprite_instances &&
-                          draws[end].model_batch_group==draw.model_batch_group)
-                        ++end;
-                    if(end>draw_start+1) {
-                        draw_end=end;
-                        model_batch_count=end-draw_start;
-                    }
                 }
                 // Adjacent exact-state alpha instances only. Do not reorder
                 // even one transparent range, and do not batch view-dependent
@@ -16038,27 +15677,6 @@ namespace jkgm {
                 the_config->enable_sun_shadows) &&
                (gpu_3do_present_serial%16U)==0U) {
                 bool const profile_sweep=the_config->profile_renderer;
-                // Identify previous sweep victims recreated since their
-                // deletion, without adding work to the normal draw paths.
-                if(profile_sweep) {
-                    auto const lookup_started=profile_clock::now();
-                    for(auto it=gpu_gl_recent_swept_ids.begin();
-                        it!=gpu_gl_recent_swept_ids.end();) {
-                        uint64_t const age=gpu_3do_present_serial>=it->second
-                            ?gpu_3do_present_serial-it->second:~uint64_t(0);
-                        if(age>256U) {
-                            it=gpu_gl_recent_swept_ids.erase(it);
-                        } else if(gpu_3do_gl_cache.find(it->first)!=
-                                  gpu_3do_gl_cache.end()) {
-                            ++gpu_gl_sweep_window.reappeared;
-                            if(age<=64U)
-                                ++gpu_gl_sweep_window.reappeared_within_64;
-                            it=gpu_gl_recent_swept_ids.erase(it);
-                        } else ++it;
-                    }
-                    gpu_gl_sweep_window.reappearance_scan_ns+=
-                        elapsed_profile_ns(lookup_started,profile_clock::now());
-                }
                 auto const sweep_started=profile_sweep
                     ?profile_clock::now():profile_clock::time_point{};
                 uint64_t scanned=0,evicted=0;
@@ -16083,8 +15701,6 @@ namespace jkgm {
                                 (mesh.packed_vertex_format?sizeof(gpu_3do_packed_vertex):
                                     sizeof(gpu_3do_vertex))+
                                 uint64_t(mesh.num_indices)*mesh.index_stride;
-                            gpu_gl_recent_swept_ids[it->first]=
-                                gpu_3do_present_serial;
                         }
                         if(!no_timestamp)
                             gpu_3do_last_drawn.erase(used);
@@ -16183,17 +15799,6 @@ namespace jkgm {
                 profile_frame.native_static_decal_capture_calls += native.static_decal_capture_calls;
                 profile_frame.native_static_decal_capture_skipped += native.static_decal_capture_skipped;
                 profile_frame.native_mesh_camera_reads += native.mesh_camera_reads;
-                profile_frame.native_audit_models += native.audit_models;
-                profile_frame.native_audit_matched += native.audit_matched;
-                profile_frame.native_audit_unavailable += native.audit_unavailable;
-                profile_frame.native_audit_rejected += native.audit_rejected;
-                profile_frame.native_audit_callbacks += native.audit_callbacks;
-                profile_frame.native_audit_order += native.audit_order;
-                profile_frame.native_audit_matrix += native.audit_matrix;
-                profile_frame.native_audit_modes += native.audit_modes;
-                profile_frame.native_audit_geoset += native.audit_geoset;
-                profile_frame.native_audit_result += native.audit_result;
-                profile_frame.native_audit_nested += native.audit_nested;
                 profile_frame.native_direct_attempts += native.direct_attempts;
                 profile_frame.native_direct_drawn += native.direct_drawn;
                 profile_frame.native_direct_rejected += native.direct_rejected;

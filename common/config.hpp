@@ -68,7 +68,6 @@ namespace jkgm {
         bool experimental_cog_verb_profiling = false; // requires simulation profiling; optional per-verb clocks
         bool experimental_cog_vm_fast = false; // scalar binary operations on the native stack
         bool experimental_cog_vm_direct_dispatch = false; // flattened native opcode table
-        bool profile_gpu_3do_instancing_audit = false; // expensive sampled feasibility diagnostics
         bool profile_renderer_verbose = false; // opt-in detailed renderer diagnostics
         bool profile_audio = false; // read-only A3D/DirectSound DLL diagnostics
         bool use_gpu_cache = true; // unified GPU 3DO, sprite, and SithWorld rendering
@@ -93,7 +92,6 @@ namespace jkgm {
         unsigned int reflection_probe_max_owners = 4U; // max independently cached cube owners
         float reflection_probe_max_distance = 64.0f; // JK units; dedicated cube only, 0=unlimited
         bool enable_gpu_instancing = true; // Compatible cached 3DO and SPR batches.
-        bool experimental_gpu_3do_direct_model_audit = false;
         int render_multithreading_mode = 1; // 0=serial, 1=reflection only, 2=reflection and main camera
         int render_worker_threads = 5; // background workers, 1..5; render thread participates
         bool experimental_half_res_fluid_sprites = false; // opt-in half-size fluid SPR layer

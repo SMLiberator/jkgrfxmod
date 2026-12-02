@@ -37,17 +37,6 @@ struct profile_sample {
   uint64_t native_mesh_queue_ns=0,native_mesh_native_ns=0,native_mesh_decal_ns=0;
   uint64_t native_static_decal_capture_calls=0,native_static_decal_capture_skipped=0;
   uint64_t native_mesh_camera_reads=0;
-  uint64_t native_audit_models=0;
-  uint64_t native_audit_matched=0;
-  uint64_t native_audit_unavailable=0;
-  uint64_t native_audit_rejected=0;
-  uint64_t native_audit_callbacks=0;
-  uint64_t native_audit_order=0;
-  uint64_t native_audit_matrix=0;
-  uint64_t native_audit_modes=0;
-  uint64_t native_audit_geoset=0;
-  uint64_t native_audit_result=0;
-  uint64_t native_audit_nested=0;
   uint64_t native_direct_attempts=0;
   uint64_t native_direct_drawn=0;
   uint64_t native_direct_rejected=0;
@@ -89,34 +78,11 @@ struct profile_sample {
   // batches count as one subdraw and are excluded from merge savings.
   uint64_t gpu_index_subdraws=0,gpu_index_coalesced_ranges=0;
   uint64_t gpu_index_coalesced_singles=0;
-  // Profile-only, sampled candidate counts for cross-Thing 3DO instancing.
-  // Conservative candidates are a subset of repeated live GPU identities.
-  uint64_t gpu_instancing_audit_samples=0;
-  // Per-frame opaque instancing CPU work, separately from sampled audit.
+  // Live opaque instancing buffer and collection statistics.
   uint64_t gpu_instance_buffer_bytes=0,gpu_instance_buffer_uploads=0,gpu_instance_buffer_draws=0;
   uint64_t gpu_collection_layout_hits=0,gpu_collection_layout_misses=0,gpu_collection_direct_members=0;
   uint64_t gpu_specialized_collection_meshes=0,gpu_specialized_collection_groups=0;
   uint64_t gpu_simd_backface_groups=0,gpu_simd_backface_uncertain=0;
-  uint64_t gpu_instancing_prepare_us=0,gpu_instancing_audit_us=0;
-  uint64_t gpu_instancing_schedule_us=0,gpu_instancing_reorder_us=0;
-  uint64_t gpu_instancing_source_draws=0;
-  uint64_t gpu_instancing_geometry_duplicates=0;
-  uint64_t gpu_instancing_geometry_groups=0;
-  uint64_t gpu_instancing_conservative_draws=0;
-  uint64_t gpu_instancing_compatible_duplicates=0;
-  uint64_t gpu_instancing_compatible_groups=0;
-  uint64_t gpu_instancing_repeated_member_ranges=0;
-  uint64_t gpu_instancing_repeated_eligible_ranges=0;
-  uint64_t gpu_instancing_rejected_ranges=0;
-  uint64_t gpu_instancing_repeated_rejected_ranges=0;
-  uint64_t gpu_instancing_eligible_repeat_extras=0;
-  uint64_t gpu_instancing_state_split_extras=0;
-  // One slot per bit in the audit's 32-bit mask. The audit header names
-  // active reason slots without including heavy 3DO types here.
-  std::array<uint64_t,32> gpu_instancing_rejects_all{};
-  std::array<uint64_t,32> gpu_instancing_rejects_repeated{};
-  // Sampled opaque-pass policies: solid/mixed/masked/blend_only/dithered.
-  std::array<uint64_t,5> gpu_instancing_alpha_policies{};
   uint64_t gpu_3do_instanced_calls=0,gpu_3do_instanced_ranges=0;
   uint64_t gpu_sprite_instanced_calls=0,gpu_sprite_instanced_quads=0;
   uint64_t gpu_sprite_instancing_eligible=0;
@@ -187,17 +153,6 @@ struct profile_sample {
     native_static_decal_capture_calls+=o.native_static_decal_capture_calls;
     native_static_decal_capture_skipped+=o.native_static_decal_capture_skipped;
     native_mesh_camera_reads+=o.native_mesh_camera_reads;
-    native_audit_models+=o.native_audit_models;
-    native_audit_matched+=o.native_audit_matched;
-    native_audit_unavailable+=o.native_audit_unavailable;
-    native_audit_rejected+=o.native_audit_rejected;
-    native_audit_callbacks+=o.native_audit_callbacks;
-    native_audit_order+=o.native_audit_order;
-    native_audit_matrix+=o.native_audit_matrix;
-    native_audit_modes+=o.native_audit_modes;
-    native_audit_geoset+=o.native_audit_geoset;
-    native_audit_result+=o.native_audit_result;
-    native_audit_nested+=o.native_audit_nested;
     native_direct_attempts+=o.native_direct_attempts;
     native_direct_drawn+=o.native_direct_drawn;
     native_direct_rejected+=o.native_direct_rejected;
@@ -264,7 +219,6 @@ struct profile_sample {
     gpu_index_subdraws+=o.gpu_index_subdraws;
     gpu_index_coalesced_ranges+=o.gpu_index_coalesced_ranges;
     gpu_index_coalesced_singles+=o.gpu_index_coalesced_singles;
-    gpu_instancing_audit_samples+=o.gpu_instancing_audit_samples;
     gpu_collection_layout_hits+=o.gpu_collection_layout_hits;
     gpu_collection_layout_misses+=o.gpu_collection_layout_misses;
     gpu_collection_direct_members+=o.gpu_collection_direct_members;
@@ -275,29 +229,6 @@ struct profile_sample {
     gpu_instance_buffer_bytes+=o.gpu_instance_buffer_bytes;
     gpu_instance_buffer_uploads+=o.gpu_instance_buffer_uploads;
     gpu_instance_buffer_draws+=o.gpu_instance_buffer_draws;
-    gpu_instancing_prepare_us+=o.gpu_instancing_prepare_us;
-    gpu_instancing_audit_us+=o.gpu_instancing_audit_us;
-    gpu_instancing_schedule_us+=o.gpu_instancing_schedule_us;
-    gpu_instancing_reorder_us+=o.gpu_instancing_reorder_us;
-    gpu_instancing_source_draws+=o.gpu_instancing_source_draws;
-    gpu_instancing_geometry_duplicates+=o.gpu_instancing_geometry_duplicates;
-    gpu_instancing_geometry_groups+=o.gpu_instancing_geometry_groups;
-    gpu_instancing_conservative_draws+=o.gpu_instancing_conservative_draws;
-    gpu_instancing_compatible_duplicates+=o.gpu_instancing_compatible_duplicates;
-    gpu_instancing_compatible_groups+=o.gpu_instancing_compatible_groups;
-    gpu_instancing_repeated_member_ranges+=o.gpu_instancing_repeated_member_ranges;
-    gpu_instancing_repeated_eligible_ranges+=o.gpu_instancing_repeated_eligible_ranges;
-    gpu_instancing_rejected_ranges+=o.gpu_instancing_rejected_ranges;
-    gpu_instancing_repeated_rejected_ranges+=o.gpu_instancing_repeated_rejected_ranges;
-    gpu_instancing_eligible_repeat_extras+=o.gpu_instancing_eligible_repeat_extras;
-    gpu_instancing_state_split_extras+=o.gpu_instancing_state_split_extras;
-    for(size_t i=0;i<gpu_instancing_rejects_all.size();++i) {
-        gpu_instancing_rejects_all[i]+=o.gpu_instancing_rejects_all[i];
-        gpu_instancing_rejects_repeated[i]+=
-            o.gpu_instancing_rejects_repeated[i];
-    }
-    for(size_t i=0;i<gpu_instancing_alpha_policies.size();++i)
-        gpu_instancing_alpha_policies[i]+=o.gpu_instancing_alpha_policies[i];
     gpu_3do_instanced_calls+=o.gpu_3do_instanced_calls;
     gpu_3do_instanced_ranges+=o.gpu_3do_instanced_ranges;
     gpu_sprite_instanced_calls+=o.gpu_sprite_instanced_calls;

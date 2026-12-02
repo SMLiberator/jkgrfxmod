@@ -303,10 +303,6 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_cog_vm_direct_dispatch")) {
             j.at("experimental_cog_vm_direct_dispatch").get_to(rv->experimental_cog_vm_direct_dispatch);
         }
-        if(j.contains("profile_gpu_3do_instancing_audit")) {
-            j.at("profile_gpu_3do_instancing_audit").get_to(
-                rv->profile_gpu_3do_instancing_audit);
-        }
         if(j.contains("profile_renderer_verbose")) {
             j.at("profile_renderer_verbose").get_to(rv->profile_renderer_verbose);
         }
@@ -491,9 +487,6 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                 throw std::runtime_error(
                     "reflection_probe_max_distance must be 0 (unlimited) or between 4 and 4096");
             rv->reflection_probe_max_distance=static_cast<float>(distance);
-        }
-        if(j.contains("experimental_gpu_3do_direct_model_audit")) {
-            j.at("experimental_gpu_3do_direct_model_audit").get_to(rv->experimental_gpu_3do_direct_model_audit);
         }
         if(j.contains("enable_gpu_instancing")) {
             j.at("enable_gpu_instancing").get_to(rv->enable_gpu_instancing);

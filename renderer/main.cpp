@@ -15,7 +15,7 @@
 #include "native_cog_vm_fast_hook.hpp"
 #include "native_collision_fast_hook.hpp"
 #include "native_3do_draw_memo.hpp"
-#include "native_3do_direct_model_audit.hpp"
+#include "native_3do_direct_model.hpp"
 #include <optional>
 #include "native_3do_lod_override.hpp"
 #include "native_mesh_revision.hpp"
@@ -1471,36 +1471,31 @@ namespace {
     // Native pose generation remains authoritative. We compare the independently
     // predicted node index with the actual callback's joint-array address and
     // validate its matrix values; this is NOT independent animation math.
-    struct direct_model_audit_scope {
+    struct direct_model_draw_state {
         uint32_t rd=0;
-        jkgm::direct_model_plan plan;
         jkgm::direct_model_modes modes;
-        bool valid=false,rejected=false,nested=false;
-        bool order_bad=false,matrix_bad=false,modes_bad=false,geo_bad=false;
-        size_t callbacks=0;
+        bool rejected=false;
     };
-    thread_local direct_model_audit_scope *active_direct_audit=nullptr;
-    bool direct_audit_read(uintptr_t at,void *dst,size_t bytes) {
+    bool direct_model_read(uintptr_t at,void *dst,size_t bytes) {
         if(!jkgm::direct_model_span(at,bytes) ||
            !gpu_span_readable(reinterpret_cast<void const *>(at),bytes))return false;
         std::memcpy(dst,reinterpret_cast<void const *>(at),bytes);
         return true;
     }
-    template<class T> bool direct_audit_read_value(uintptr_t at,T &v) {
-        return direct_audit_read(at,&v,sizeof(v));
+    template<class T> bool direct_model_read_value(uintptr_t at,T &v) {
+        return direct_model_read(at,&v,sizeof(v));
     }
-    bool prepare_direct_audit(direct_model_audit_scope &a,void *thing,void *placement,
-                              bool enumerate=true) {
+    bool prepare_direct_model(direct_model_draw_state &a,void *thing,void *placement) {
         a.rd=static_cast<uint32_t>(reinterpret_cast<uintptr_t>(thing));
         uint32_t flags=0,cam=0,model=0,options=0,frustum=0;
         int32_t cull=0;
         float radius=0,ambient=0;
         jkgm::direct_model_modes local{},global{};
-        if(!direct_audit_read_value(a.rd+4,model) ||
-           !direct_audit_read_value(0x889e44U,flags) ||
-           !direct_audit_read_value(0x73a418U,cam) ||
-           !direct_audit_read_value(a.rd+0x40,cull) ||
-           !direct_audit_read_value(model+0x5c,radius) ||
+        if(!direct_model_read_value(a.rd+4,model) ||
+           !direct_model_read_value(0x889e44U,flags) ||
+           !direct_model_read_value(0x73a418U,cam) ||
+           !direct_model_read_value(a.rd+0x40,cull) ||
+           !direct_model_read_value(model+0x5c,radius) ||
            !std::isfinite(radius) || radius<0)return false;
         // Use the same verified native math helpers as rdModel3_Draw.
         // Calling these read-only helpers avoids float-rounding differences
@@ -1510,11 +1505,11 @@ namespace {
             constexpr uint8_t transform_sig[]={0x8b,0x44,0x24,0x0c,0x8b,0x4c,0x24,0x08};
             constexpr uint8_t clip_sig[]={0x83,0xec,0x0c,0x8b,0x54,0x24,0x14};
             uint8_t tb[sizeof(transform_sig)]{},cb[sizeof(clip_sig)]{};
-            if(!direct_audit_read(transform,tb,sizeof(tb)) ||
-               !direct_audit_read(clip,cb,sizeof(cb)) ||
+            if(!direct_model_read(transform,tb,sizeof(tb)) ||
+               !direct_model_read(clip,cb,sizeof(cb)) ||
                std::memcmp(tb,transform_sig,sizeof(tb)) ||
                std::memcmp(cb,clip_sig,sizeof(cb)) ||
-               !direct_audit_read_value(cam+0x48,frustum) ||
+               !direct_model_read_value(cam+0x48,frustum) ||
                !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(frustum)),0x30) ||
                !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(cam)+8),48) ||
                !gpu_span_readable(placement,48))return false;
@@ -1531,73 +1526,17 @@ namespace {
         if(cull<0 || cull>2)return false;
         a.rejected=cull==2;
         if(a.rejected)return true;
-        if(!direct_audit_read_value(a.rd+0x34,local.geo) ||
-           !direct_audit_read_value(a.rd+0x38,local.light) ||
-           !direct_audit_read_value(a.rd+0x3c,local.tex) ||
-           !direct_audit_read_value(0x889de8U,global.geo) ||
-           !direct_audit_read_value(0x889de0U,global.light) ||
-           !direct_audit_read_value(0x889e3cU,global.tex) ||
-           !direct_audit_read_value(0x889e40U,options) ||
-           !direct_audit_read_value(cam+0x54,ambient) || !std::isfinite(ambient))
+        if(!direct_model_read_value(a.rd+0x34,local.geo) ||
+           !direct_model_read_value(a.rd+0x38,local.light) ||
+           !direct_model_read_value(a.rd+0x3c,local.tex) ||
+           !direct_model_read_value(0x889de8U,global.geo) ||
+           !direct_model_read_value(0x889de0U,global.light) ||
+           !direct_model_read_value(0x889e3cU,global.tex) ||
+           !direct_model_read_value(0x889e40U,options) ||
+           !direct_model_read_value(cam+0x54,ambient) || !std::isfinite(ambient))
             return false;
         a.modes=jkgm::predict_direct_model_modes(local,global,options,ambient);
-        return !enumerate || jkgm::predict_direct_model_nodes(direct_audit_read,a.rd,a.plan);
-    }
-    void check_direct_audit_globals(direct_model_audit_scope &a) {
-        jkgm::direct_model_modes observed{};
-        uint32_t geo=0;
-        if(!direct_audit_read_value(0x73a5d8U,observed.geo) ||
-           !direct_audit_read_value(0x73c218U,observed.light) ||
-           !direct_audit_read_value(0x73a9e4U,observed.tex) ||
-           observed.geo!=a.modes.geo || observed.light!=a.modes.light ||
-           observed.tex!=a.modes.tex)a.modes_bad=true;
-        if(!direct_audit_read_value(0x73a420U,geo) ||
-           geo!=a.plan.geoset_address)a.geo_bad=true;
-    }
-    void observe_direct_audit(void *mesh,void *placement) {
-        auto &a=*active_direct_audit;
-        size_t const i=a.callbacks++;
-        if(!a.valid || a.nested)return;
-        if(a.rejected || i>=a.plan.nodes.size()) {a.order_bad=true;return;}
-        if(i==0)check_direct_audit_globals(a);
-        auto const &node=a.plan.nodes[i];
-        if(reinterpret_cast<uintptr_t>(mesh)!=node.mesh)a.order_bad=true;
-        uint32_t matrices=0;
-        float matrix[12]{};
-        if(!direct_audit_read_value(a.rd+0x20,matrices) ||
-           !jkgm::direct_model_span(uint64_t(matrices)+node.node*48U,48) ||
-           reinterpret_cast<uintptr_t>(placement)!=uint64_t(matrices)+node.node*48U ||
-           !direct_audit_read(reinterpret_cast<uintptr_t>(placement),matrix,sizeof(matrix)))
-            a.matrix_bad=true;
-        else for(float v:matrix)if(!std::isfinite(v))a.matrix_bad=true;
-    }
-    void finish_direct_audit(direct_model_audit_scope &a,int result) {
-        ++native_totals.audit_models;
-        native_totals.audit_callbacks+=a.callbacks;
-        if(a.nested) {++native_totals.audit_nested;return;}
-        if(!a.valid) {++native_totals.audit_unavailable;return;}
-        if(a.rejected)++native_totals.audit_rejected;
-        if(!a.rejected && a.callbacks==0 && result==1)check_direct_audit_globals(a);
-        a.order_bad=a.order_bad || a.callbacks!=(a.rejected?0:a.plan.nodes.size());
-        bool const result_bad=result!=(a.rejected?0:1);
-        native_totals.audit_order+=a.order_bad;
-        native_totals.audit_matrix+=a.matrix_bad;
-        native_totals.audit_modes+=a.modes_bad;
-        native_totals.audit_geoset+=a.geo_bad;
-        native_totals.audit_result+=result_bad;
-        if(!(a.order_bad || a.matrix_bad || a.modes_bad || a.geo_bad || result_bad))
-            ++native_totals.audit_matched;
-        else {
-            static unsigned reports=0;
-            if(reports<16U) {
-                ++reports;
-                LOG_WARNING("DIRECT MODEL AUDIT mismatch rdthing=",a.rd,
-                    " expected_callbacks=",a.rejected?0:a.plan.nodes.size(),
-                    " observed_callbacks=",a.callbacks," expected_result=",a.rejected?0:1,
-                    " result=",result," order=",a.order_bad," matrix=",a.matrix_bad,
-                    " modes=",a.modes_bad," geoset=",a.geo_bad);
-            }
-        }
+        return true;
     }
     jkgm::direct_model_topology_cache direct_model_topologies;
     void capture_static_sprite_decal_mesh(void *mesh,void *placement);
@@ -1614,10 +1553,10 @@ namespace {
         if(profiling)++native_totals.direct_attempts;
         jkgm::native_draw_scope<native_model_mesh_state> direct_scope(
             active_model_mesh_state,true);
-        direct_model_audit_scope state{};
-        if(!prepare_direct_audit(state,thing,placement,false))return false;
+        direct_model_draw_state state{};
+        if(!prepare_direct_model(state,thing,placement))return false;
         uint32_t model=0;
-        if(!direct_audit_read_value(state.rd+4,model))return false;
+        if(!direct_model_read_value(state.rd+4,model))return false;
         if(state.rejected) {
             set_direct_model_global(0x73c320U,state.rd);
             set_direct_model_global(0x73c210U,model);
@@ -1631,7 +1570,7 @@ namespace {
         bool hit=false;
         bool const force_lod0=the_config->experimental_auto_3do_lod;
         auto const *cached=direct_model_topologies.get(
-            direct_audit_read,state.rd,hit,force_lod0);
+            direct_model_read,state.rd,hit,force_lod0);
         if(!cached)return false;
         if(profiling) {
             if(hit)++native_totals.direct_topology_hits;
@@ -1640,9 +1579,9 @@ namespace {
         auto const &plan=*cached;
         uint32_t matrices=0,cuts_ptr=0;
         std::array<uint32_t,1024> cuts;
-        if(!direct_audit_read_value(state.rd+0x20,matrices) ||
-           !direct_audit_read_value(state.rd+0x28,cuts_ptr) ||
-           !direct_audit_read(cuts_ptr,cuts.data(),size_t(plan.node_count)*4) ||
+        if(!direct_model_read_value(state.rd+0x20,matrices) ||
+           !direct_model_read_value(state.rd+0x28,cuts_ptr) ||
+           !direct_model_read(cuts_ptr,cuts.data(),size_t(plan.node_count)*4) ||
            !jkgm::direct_model_span(matrices,uint64_t(plan.node_count)*48) ||
            !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(matrices)),
                               size_t(plan.node_count)*48) ||
@@ -1662,8 +1601,8 @@ namespace {
         set_direct_model_global(0x73c1ecU,1U);
         set_direct_model_global(0x73a420U,plan.geoset_address);
         uint32_t pose_frame=0,frame=0;
-        if(!direct_audit_read_value(state.rd+0x1c,pose_frame) ||
-           !direct_audit_read_value(0x5703d8U,frame))return false;
+        if(!direct_model_read_value(state.rd+0x1c,pose_frame) ||
+           !direct_model_read_value(0x5703d8U,frame))return false;
         bool const refreshed_pose=pose_frame!=frame;
         if(refreshed_pose) {
             using accessor_fn=int(__cdecl *)(void *,float const *,unsigned,float *);
@@ -1671,7 +1610,7 @@ namespace {
             if(!reinterpret_cast<accessor_fn>(jkgm::jkgm_node_matrix_address)(
                 thing,static_cast<float const *>(placement),0U,root))return false;
             if(profiling)++native_totals.direct_pose_refreshes;
-            if(!direct_audit_read_value(state.rd+0x20,matrices) ||
+            if(!direct_model_read_value(state.rd+0x20,matrices) ||
                !jkgm::direct_model_span(matrices,uint64_t(plan.node_count)*48) ||
                !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(matrices)),
                                   size_t(plan.node_count)*48))return false;
@@ -1748,7 +1687,7 @@ namespace {
             set_direct_model_global(0x73c1e8U,last_mesh);
         }
         uint32_t drawn=0;
-        if(direct_audit_read_value(0x73c32cU,drawn))
+        if(direct_model_read_value(0x73c32cU,drawn))
             set_direct_model_global(0x73c32cU,drawn+1U);
         result=1;
         if(profiling) {
@@ -2154,18 +2093,7 @@ namespace {
         {
             jkgm::native_draw_scope<native_model_mesh_state> scope(
                 active_model_mesh_state,the_config!=nullptr);
-            if(profiling && the_config->experimental_gpu_3do_direct_model_audit) {
-                direct_model_audit_scope audit{};
-                auto *const previous=active_direct_audit;
-                if(previous)previous->nested=true;
-                auto const lod0=begin_native_lod0();
-                audit.valid=prepare_direct_audit(audit,thing,placement);
-                active_direct_audit=&audit;
-                result=RealNativeModel(thing,placement);
-                active_direct_audit=previous;
-                finish_direct_audit(audit,result);
-                end_native_lod0(lod0);
-            } else if(the_config && the_config->use_gpu_cache) {
+            if(the_config && the_config->use_gpu_cache) {
                 if(!try_direct_model_draw(thing,placement,result)) {
                     if(profiling)++native_totals.direct_fallbacks;
                     result=draw_native();
@@ -2284,7 +2212,6 @@ namespace {
     }
     void __cdecl HookedNativeMesh(void *mesh, void *placement)
     {
-        if(active_direct_audit)observe_direct_audit(mesh,placement);
         auto const profiling=the_config && the_config->profile_renderer;
         auto const start=profiling ? std::chrono::steady_clock::now()
                                    : std::chrono::steady_clock::time_point{};
@@ -3522,10 +3449,6 @@ jkgm::gpu_3do_native_stats jkgm::consume_gpu_3do_native_stats()
     if(the_config && the_config->profile_renderer) {
         static unsigned frames=0;
         static gpu_3do_native_stats window{};
-        static mesh_revision::mutator_counts mutation_window{};
-        auto const mutations=mesh_revision::take_mutator_counts();
-        for(size_t i=0;i<mutations.size();++i)
-            mutation_window[i]+=mutations[i];
         ++frames;
         window.geometry_native+=sample.geometry_native;
         window.geo_thing_not_full+=sample.geo_thing_not_full;
@@ -3558,21 +3481,8 @@ jkgm::gpu_3do_native_stats jkgm::consume_gpu_3do_native_stats()
                      " light_budget_dropped=",window.light_budget_dropped,
                      " malformed_lights_skipped=",window.light_records_skipped,
                      " nonrigid_lit_GPU=",window.nonrigid_lit_cached);
-            uint64_t mutation_total=0;
-            std::ostringstream mutation_detail;
-            for(size_t i=0;i<mutation_window.size();++i) {
-                auto const count=mutation_window[i];
-                mutation_total+=count;
-                if(count)
-                    mutation_detail<<" "<<mesh_revision::mutator_name(i)
-                                   <<"="<<count;
-            }
-            LOG_INFO("PERF JK.dll model_mutators frames=",frames,
-                     " total=",mutation_total,mutation_detail.str(),
-                     " NOTE=each_call_bumps_global_revision_once");
             frames=0;
             window={};
-            mutation_window.fill(0U);
         }
     }
     return sample;
