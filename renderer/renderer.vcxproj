@@ -204,6 +204,8 @@
     <ClInclude Include="native_sprite_cel.hpp" />
     <ClInclude Include="native_sprite_profile.hpp" />
     <ClInclude Include="native_thingface_friction.hpp" />
+    <ClInclude Include="native_thing_view.hpp" />
+    <ClInclude Include="thing_view_axes.hpp" />
     <ClInclude Include="planar_reflection_camera.hpp" />
     <ClInclude Include="cube_reflection_camera.hpp" />
     <ClInclude Include="reflection_capture_world_buckets.hpp" />
