@@ -278,7 +278,7 @@ inline bool change_hooks(bool attach) {
     if(err!=NO_ERROR) { DetourTransactionAbort(); return false; }
     return DetourTransactionCommit()==NO_ERROR;
 }
-inline bool install(bool known_native_hooks,bool audit=false) {
+inline bool install(bool known_native_hooks) {
     bool verified=true;
     auto require=[&](bool ok,char const *name) {
         if(!ok) {
@@ -310,8 +310,10 @@ inline bool install(bool known_native_hooks,bool audit=false) {
         LOG_WARNING("Native visibility profiler skipped: executable/call topology not verified");
         return false;
     }
-    if(audit) {
-        // Audit-only data layout checks, independent of the hook entry checks.
+    bool audit=false;
+    {
+        // Always attempt the aperture audit with profiling enabled. Keep its
+        // layout checks independent so unsupported images retain basic profiling.
         constexpr unsigned char copy52[]={0xb9,0x0d,0x00,0x00,0x00,0x8b,0xfa,0xf3,0xa5};
         constexpr unsigned char project[]={0x8b,0x0d,0x18,0xa4,0x73,0x00,0x56,0x83,0x39,0x01};
         constexpr unsigned char dist_flag[]={0xf6,0x05,0xa4,0xc2,0x8e,0x00,0x04};
