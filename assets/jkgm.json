@@ -44,7 +44,7 @@
     "render_multithreading_mode": 1,
     "render_worker_threads": 5,
     "profile_renderer": false,
-    "experimental_cog_sector_bounds": false,
+    "experimental_cog_sector_bounds": true,
     "profile_audio": false,
     "use_gpu_cache": true,
     "experimental_world_surface_descriptors": 2,
