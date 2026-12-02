@@ -1,0 +1,34 @@
+#include "renderer/native_visibility_simple.hpp"
+#include <cassert>
+#include <limits>
+using namespace jkgm::native_visibility_simple;
+int main() {
+    queue q;
+    constexpr uintptr_t base=0x100000;
+    assert(!q.reset(base,capacity+1));
+    assert(q.reset(base,3));
+    assert(q.push(base,0)==enqueue_result::added);
+    assert(q.push(base+sector_stride,1)==enqueue_result::added);
+    assert(q.push(base+sector_stride,2)==enqueue_result::duplicate);
+    assert(q.push(base+1,0)==enqueue_result::invalid);
+    assert(q.push(base+3*sector_stride,0)==enqueue_result::invalid);
+    work w{};
+    assert(q.pop(w) && w.sector==base);
+    assert(q.push(base,0)==enqueue_result::duplicate);
+    assert(q.pop(w) && w.sector==base+sector_stride && w.distance==1);
+    assert(!q.pop(w));
+    assert(q.reset(base,3) && q.push(base,0)==enqueue_result::added);
+    jkgm::native_visibility_aperture::aperture a{1,0.01f,100.0f,1,-1,-1,1,1,-1,0,false};
+    auto check=[&](point lo,point hi,test_result expected) {
+        bounds b; assert(b.add(lo)&&b.add(hi)); assert(test(b,a)==expected);
+    };
+    check({-1,2,-1},{1,3,1},test_result::accept);
+    check({5,2,-1},{6,3,1},test_result::reject);
+    check({-6,2,-1},{-5,3,1},test_result::reject);
+    check({-1,2,5},{1,3,6},test_result::reject);
+    check({-1,2,-6},{1,3,-5},test_result::reject);
+    check({-1,101,-1},{1,102,1},test_result::reject);
+    check({5,0,-1},{6,3,1},test_result::native);
+    check({-1,2,-1},{4,3,1},test_result::accept);
+    bounds b; assert(!b.add({std::numeric_limits<float>::infinity(),1,1}));
+}

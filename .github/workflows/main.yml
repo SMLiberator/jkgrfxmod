@@ -188,6 +188,8 @@ jobs:
         native_visibility_aperture_test.exe || exit /b 1
         cl.exe /nologo /EHsc /std:c++17 /I. tests\native_visibility_clip_memo.cpp /Fe:native_visibility_clip_memo_test.exe || exit /b 1
         native_visibility_clip_memo_test.exe || exit /b 1
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\native_visibility_simple.cpp /Fe:native_visibility_simple_test.exe || exit /b 1
+        native_visibility_simple_test.exe || exit /b 1
     - name: GPU 3DO parallel visibility A/B
       shell: cmd
       run: |

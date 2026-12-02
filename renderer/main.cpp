@@ -12312,10 +12312,12 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpRese
             native_3do_hooks_active = attach_native_3do_hooks(the_config->profile_renderer);
         }
         if(the_config->experimental_native_visibility_profiling ||
-           the_config->experimental_native_portal_clip_memo)
+           the_config->experimental_native_portal_clip_memo ||
+           the_config->experimental_native_sector_visibility_mode)
             jkgm::native_visibility_profile::install(native_node_attachment_hooks_active,
                 the_config->experimental_native_visibility_profiling,
-                the_config->experimental_native_portal_clip_memo);
+                the_config->experimental_native_portal_clip_memo,
+                the_config->experimental_native_sector_visibility_mode);
         LOG_DEBUG("Finished attaching renderer to process");
     }
     else if(ul_reason_for_call == DLL_PROCESS_DETACH && renderer_hooks_active) {

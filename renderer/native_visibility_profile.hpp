@@ -5,6 +5,7 @@
 #include "base/log.hpp"
 #include "native_visibility_aperture.hpp"
 #include "native_visibility_clip_memo.hpp"
+#include "native_visibility_simple.hpp"
 #include <intrin.h>
 #include <windows.h>
 #include <detours/detours.h>
@@ -18,6 +19,11 @@ namespace jkgm::native_visibility_profile {
 using clock=std::chrono::steady_clock;
 inline bool enabled=false, aperture_audit=false, profiling=false, clip_memo_enabled=false;
 namespace memo_policy=native_visibility_clip_memo;
+namespace simple_policy=native_visibility_simple;
+inline int simple_mode=0;
+// Native renderer uses shared globals and is single-threaded. Only nonzero
+// during the primary work queue, never during the secondary Thing walk.
+inline volatile int simple_active_mode=0;
 namespace aperture_policy=native_visibility_aperture;
 constexpr uintptr_t draw_addr=0x004C65D0U, visible_addr=0x004C6850U,
     thing_addr=0x004C7910U, lights_addr=0x004C7B90U, clip_addr=0x00447CB0U;
@@ -52,6 +58,10 @@ struct sample {
         lights_calls=0,lights_ns=0,clip_calls=0,
         clip_nondegenerate=0,clip_degenerate=0,clip_unknown=0;
     visits visible{},things{};
+    uint64_t native_visible_list_sum=0,native_thing_list_sum=0,native_light_list_sum=0;
+    uint64_t simple_roots=0,simple_fallback_roots=0,simple_queued=0,
+        simple_duplicates=0,simple_invalid=0,simple_bounds_accept=0,
+        simple_bounds_reject=0,simple_native_clips=0,simple_connectivity=0;
     uint64_t memo_hits=0,memo_misses=0,memo_bypass=0,memo_checks=0,memo_mismatches=0;
     uint64_t aperture_exact=0,aperture_contained=0,
         aperture_misses=0,aperture_unavailable=0,aperture_evictions=0,
@@ -66,6 +76,7 @@ struct thread_state {
     unsigned draw_depth=0,visible_depth=0,thing_depth=0;
     aperture_policy::completed_cache completed{};
     bool audit_ready=false, candidate_active=false;
+    simple_policy::queue simple_queue{};
     memo_policy::cache clip_cache{};
     bool memo_ready=false,memo_bad=false;
     unsigned memo_check_counter=0;
@@ -88,12 +99,20 @@ inline thing_fn real_thing=reinterpret_cast<thing_fn>(thing_addr);
 inline noargs real_lights=reinterpret_cast<noargs>(lights_addr);
 inline clip_fn real_clip=reinterpret_cast<clip_fn>(clip_addr);
 inline void __cdecl draw() {
+    auto const saved_simple=simple_active_mode;
+    if(state.draw_depth)simple_active_mode=0;
     if(state.draw_depth++==0U && profiling) {
         ++state.data.draws;
         state.visible_seen.reset(); state.thing_seen.reset();
     }
     real_draw();
+    if(profiling && state.draw_depth==1U) {
+        state.data.native_visible_list_sum+=*reinterpret_cast<uint32_t const*>(0x00831938U);
+        state.data.native_thing_list_sum+=*reinterpret_cast<uint32_t const*>(0x0082F688U);
+        state.data.native_light_list_sum+=*reinterpret_cast<uint32_t const*>(0x008319C0U);
+    }
     --state.draw_depth;
+    simple_active_mode=saved_simple;
 }
 // 13 dwords copied at 0x4c68cc; 0x443a80 initializes the first
 // three and final six dwords. Do not read uninitialized orthographic slots.
@@ -116,7 +135,57 @@ inline bool read_aperture(void const *frustum,float distance,
     a.distance=a.distance_limited?distance:0.0f;
     return aperture_policy::valid(a);
 }
+inline simple_policy::enqueue_result queue_sector(void *sector,float distance) {
+    auto const result=state.simple_queue.push(reinterpret_cast<uintptr_t>(sector),distance);
+    if(profiling) {
+        if(result==simple_policy::enqueue_result::added)++state.data.simple_queued;
+        else if(result==simple_policy::enqueue_result::duplicate)++state.data.simple_duplicates;
+        else ++state.data.simple_invalid;
+    }
+    return result;
+}
+inline bool run_simple(void *sector,void *frustum,float distance) {
+    aperture_policy::aperture a{};
+    if(!read_aperture(frustum,distance,a) || a.distance_limited)return false;
+    auto const camera=*reinterpret_cast<uintptr_t const*>(0x0073A418U);
+    if(frustum!=*reinterpret_cast<void* const*>(camera+0x48U))return false;
+    auto const world=*reinterpret_cast<uintptr_t const*>(0x00833A10U);
+    if(!world)return false;
+    auto const count=*reinterpret_cast<uint32_t const*>(world+0x4cU);
+    auto const table=*reinterpret_cast<uintptr_t const*>(world+0x50U);
+    if(!state.simple_queue.reset(table,count) ||
+       state.simple_queue.push(reinterpret_cast<uintptr_t>(sector),distance)!=
+           simple_policy::enqueue_result::added)return false;
+    auto const start=profiling?clock::now():clock::time_point{};
+    if(profiling) { ++state.data.simple_roots; ++state.data.simple_queued; }
+    simple_active_mode=simple_mode;
+    state.visible_depth=1;
+    state.memo_ready=false;
+    simple_policy::work next{};
+    while(state.simple_queue.pop(next)) {
+        auto *s=reinterpret_cast<void*>(next.sector);
+        if(profiling)state.visible_seen.record(state.data.visible,s,1);
+        // First-visit bookkeeping, list insertion, COG and light discovery
+        // remain in the original function. Recursive calls enqueue instead.
+        real_visible(s,frustum,next.distance);
+    }
+    state.visible_depth=0;
+    simple_active_mode=0;
+    if(profiling) {
+        ++state.data.visible_roots;
+        state.data.visible_ns+=elapsed(start);
+    }
+    return true;
+}
 inline void __cdecl visible(void *sector,void *frustum,float distance) {
+    if(simple_active_mode && state.visible_depth && state.draw_depth==1U) {
+        queue_sector(sector,distance);
+        return;
+    }
+    if(simple_mode && !state.visible_depth && state.draw_depth==1U) {
+        if(run_simple(sector,frustum,distance))return;
+        if(profiling)++state.data.simple_fallback_roots;
+    }
     if(!state.draw_depth) { real_visible(sector,frustum,distance); return; }
     bool const root=state.visible_depth++==0U;
     if(root && clip_memo_enabled)
@@ -225,13 +294,51 @@ inline void restore_clip_result(void *dst,memo_policy::result const &r) {
     clip_status()=r.status;
     if(r.count)std::memcpy(reinterpret_cast<void*>(0x0082F358U),r.vertices.data(),r.count*12U);
 }
+inline simple_policy::test_result portal_bounds(void const *frustum,void const *src) {
+    aperture_policy::aperture a{};
+    if(!read_aperture(frustum,0,a) || a.distance_limited)return simple_policy::test_result::native;
+    auto const *s=static_cast<unsigned char const*>(src);
+    auto const count=*reinterpret_cast<uint32_t const*>(s);
+    auto const *indices=*reinterpret_cast<uint32_t const* const*>(s+4);
+    auto const *vertices=*reinterpret_cast<simple_policy::point const* const*>(s+12);
+    if(count<3 || count>32 || !indices || !vertices)return simple_policy::test_result::native;
+    simple_policy::bounds b{};
+    for(uint32_t i=0;i<count;++i)
+        if(!b.add(vertices[indices[i]]))return simple_policy::test_result::native;
+    return simple_policy::test(b,a);
+}
 __declspec(noinline) inline void __cdecl clip(void const *frustum,int geo,int light,int tex,
                          void *src,void *dst,void *uv) {
     bool const portal=state.visible_depth && reinterpret_cast<uintptr_t>(_ReturnAddress())==0x004C6C41U;
     if(!portal) { real_clip(frustum,geo,light,tex,src,dst,uv); return; }
     auto &d=state.data;
     bool restored=false,executed=false;
-    if(state.memo_ready && geo==2 && light==1 && tex==0 &&
+    if(simple_active_mode) {
+        auto outcome=simple_policy::test_result::native;
+        if(geo==2 && light==1 && tex==0 &&
+           reinterpret_cast<uintptr_t>(src)==0x0082F690U &&
+           reinterpret_cast<uintptr_t>(dst)==0x0082F4D8U) {
+            if(simple_active_mode==2)outcome=portal_bounds(frustum,src);
+            if(simple_active_mode==3)outcome=simple_policy::test_result::accept;
+        }
+        if(outcome==simple_policy::test_result::native) {
+            real_clip(frustum,geo,light,tex,src,dst,uv);
+            if(profiling)++d.simple_native_clips;
+        } else {
+            // Native acceptance consumes count/status only. The verified
+            // projection bypass prevents reading synthetic output vertices.
+            uint32_t const count=outcome==simple_policy::test_result::accept?3U:0U;
+            std::memcpy(dst,&count,4);
+            clip_status()=0;
+            if(profiling) {
+                if(simple_active_mode==3)++d.simple_connectivity;
+                else if(count)++d.simple_bounds_accept;
+                else ++d.simple_bounds_reject;
+            }
+        }
+        executed=true;
+    }
+    if(!executed && state.memo_ready && geo==2 && light==1 && tex==0 &&
         reinterpret_cast<uintptr_t>(src)==0x0082F690U &&
         reinterpret_cast<uintptr_t>(dst)==0x0082F4D8U &&
         *reinterpret_cast<uintptr_t const*>(0x0082F4E4U)==0x0082F358U) {
@@ -294,15 +401,25 @@ inline void present() {
         " thing_max_depth=",d.things.max_depth,
         " lights_calls=",d.lights_calls,
         " NOTE=window_totals;repeats_not_proof_of_redundancy");
+    LOG_INFO("PERF native_visibility lists world_sectors_sum=",d.native_visible_list_sum,
+        " thing_sectors_sum=",d.native_thing_list_sum," primary_light_candidates_sum=",d.native_light_list_sum,
+        " NOTE=post_draw_window_totals;divide_by_draws");
     LOG_INFO("PERF native_visibility clips calls=",d.clip_calls,
         " nondegenerate=",d.clip_nondegenerate," degenerate=",d.clip_degenerate,
-        " unknown=",d.clip_unknown," NOTE=polygon_survival_not_portal_acceptance");
+        " unknown=",d.clip_unknown," NOTE=counts_include_synthetic_bounds_or_connectivity_results");
+    if(simple_mode)LOG_INFO("PERF native_visibility simple mode=",simple_mode,
+        " roots=",d.simple_roots," fallback_roots=",d.simple_fallback_roots,
+        " queued=",d.simple_queued," duplicate_requests=",d.simple_duplicates,
+        " invalid_requests=",d.simple_invalid," native_clips=",d.simple_native_clips,
+        " bounds_accept=",d.simple_bounds_accept," bounds_reject=",d.simple_bounds_reject,
+        " connectivity_accept=",d.simple_connectivity,
+        " NOTE=window_totals;queue_order;synthetic_counts_not_polygon_survival");
     if(clip_memo_enabled)LOG_INFO("PERF native_visibility clip_memo hits=",d.memo_hits,
         " misses=",d.memo_misses," bypass=",d.memo_bypass,
         " replay_checks=",d.memo_checks," mismatches=",d.memo_mismatches,
         " disabled_after_mismatch=",state.memo_bad,
         " NOTE=window_totals;hits_include_sampled_native_replays");
-    if(aperture_audit)LOG_INFO("PERF native_visibility aperture_audit exact=",d.aperture_exact,
+    if(aperture_audit && (!simple_mode || d.simple_fallback_roots))LOG_INFO("PERF native_visibility aperture_audit exact=",d.aperture_exact,
         " contained_only=",d.aperture_contained," misses=",d.aperture_misses,
         " unavailable=",d.aperture_unavailable," history_evictions=",d.aperture_evictions,
         " distance_limited_visits=",d.aperture_distance_limited,
@@ -341,6 +458,102 @@ inline bool direct_call_matches(uintptr_t addr,uintptr_t target) {
     int32_t rel=0; std::memcpy(&rel,code+1U,sizeof(rel));
     return uintptr_t(int64_t(addr+5U)+rel)==target;
 }
+// Three guarded mid-function branches retain the original instructions
+// outside a simplified root. No synthetic clip result reaches projection.
+// The stubs preserve all live registers except those written by the
+// displaced instruction, and do not change the stack/x87 state.
+inline uintptr_t pool_resume=0x004C68B6U,pool_share=0x004C68D5U;
+inline uintptr_t projection_resume=0x004C6C9FU,projection_share=0x004C6CB9U;
+inline uintptr_t facing_resume=0x004C6B17U,facing_skip=0x004C6B6EU;
+__declspec(naked) inline void pool_stub() {
+    __asm {
+        cmp dword ptr [simple_active_mode],0
+        je original
+        mov edx,dword ptr [ebp+0Ch]
+        jmp dword ptr [pool_share]
+    original:
+        mov eax,dword ptr [0082FF30h]
+        jmp dword ptr [pool_resume]
+    }
+}
+__declspec(naked) inline void projection_stub() {
+    __asm {
+        cmp dword ptr [simple_active_mode],0
+        jne share
+        mov edx,dword ptr [0073A418h]
+        jmp dword ptr [projection_resume]
+    share:
+        jmp dword ptr [projection_share]
+    }
+}
+__declspec(naked) inline void facing_stub() {
+    __asm {
+        cmp dword ptr [simple_active_mode],3
+        je skip_facing
+        mov eax,dword ptr [esi+2Ch]
+        mov edi,dword ptr [edx+8Ch]
+        jmp dword ptr [facing_resume]
+    skip_facing:
+        jmp dword ptr [facing_skip]
+    }
+}
+constexpr unsigned char pool_original[]={0xa1,0x30,0xff,0x82,0x00};
+constexpr unsigned char projection_original[]={0x8b,0x15,0x18,0xa4,0x73,0x00};
+constexpr unsigned char facing_original[]={0x8b,0x46,0x2c,0x8b,0xba,0x8c,0x00,0x00,0x00};
+inline bool pool_patched=false,projection_patched=false,facing_patched=false;
+template<size_t N>
+inline bool set_jump(uintptr_t addr,unsigned char const (&original)[N],
+                     void (*stub)(),bool attach) {
+    static_assert(N>=5);
+    std::array<unsigned char,N> jump{};
+    jump.fill(0x90); jump[0]=0xe9;
+    uint32_t const relative=uint32_t(reinterpret_cast<uintptr_t>(stub))-uint32_t(addr+5U);
+    std::memcpy(jump.data()+1,&relative,4);
+    auto const *expected=attach?original:jump.data();
+    auto const *replacement=attach?jump.data():original;
+    if(!executable_span(addr,addr+N) ||
+       std::memcmp(reinterpret_cast<void const*>(addr),expected,N)!=0)return false;
+    DWORD previous=0;
+    auto *dst=reinterpret_cast<void*>(addr);
+    if(!VirtualProtect(dst,N,PAGE_EXECUTE_READWRITE,&previous))return false;
+    std::memcpy(dst,replacement,N);
+    FlushInstructionCache(GetCurrentProcess(),dst,N);
+    DWORD ignored=0;
+    if(!VirtualProtect(dst,N,previous,&ignored))
+        LOG_WARNING("Native visibility patch: failed to restore page protection");
+    return true;
+}
+inline void remove_simple_patches() {
+    simple_active_mode=0;
+    if(facing_patched && set_jump(0x004C6B0EU,facing_original,facing_stub,false))facing_patched=false;
+    if(projection_patched && set_jump(0x004C6C99U,projection_original,projection_stub,false))projection_patched=false;
+    if(pool_patched && set_jump(0x004C68B1U,pool_original,pool_stub,false))pool_patched=false;
+    if(facing_patched || projection_patched || pool_patched)
+        LOG_WARNING("Native visibility patch removal failed");
+}
+inline bool install_simple_patches(int mode) {
+    // Check displaced instructions AND the verified destination code.
+    constexpr unsigned char pool_target[]={0x8b,0x7d,0x08,0x8b,0x77,0x30,0x89,0x97,0x94,0x00,0x00,0x00};
+    constexpr unsigned char projection_target[]={0x8b,0x4d,0x0c,0xe9,0x0f,0x01,0x00,0x00};
+    constexpr unsigned char facing_target[]={0x8b,0x4e,0x04,0xa1,0xb8,0xe5,0x8e,0x00};
+    constexpr unsigned char cap[]={0x3d,0x58,0x1b,0x00,0x00};
+    constexpr unsigned char thing_list[]={0x89,0x3c,0x85,0x68,0x6c,0x6b,0x00};
+    if(!entry_matches(0x004C68B1U,pool_original) ||
+       !entry_matches(0x004C68D5U,pool_target) ||
+       !entry_matches(0x004C6C99U,projection_original) ||
+       !entry_matches(0x004C6CB9U,projection_target) ||
+       !entry_matches(0x004C687AU,cap) ||
+       !entry_matches(0x004C6A6FU,thing_list) ||
+       (mode==3 && (!entry_matches(0x004C6B0EU,facing_original) ||
+                    !entry_matches(0x004C6B6EU,facing_target))))return false;
+    pool_patched=set_jump(0x004C68B1U,pool_original,pool_stub,true);
+    if(pool_patched)projection_patched=set_jump(0x004C6C99U,projection_original,projection_stub,true);
+    if(pool_patched && projection_patched && mode==3)
+        facing_patched=set_jump(0x004C6B0EU,facing_original,facing_stub,true);
+    if(pool_patched && projection_patched && (mode!=3 || facing_patched))return true;
+    remove_simple_patches();
+    return false;
+}
 inline bool change_hooks(bool attach) {
     LONG err=DetourTransactionBegin();
     if(err!=NO_ERROR)return false;
@@ -359,7 +572,7 @@ inline bool change_hooks(bool attach) {
     if(err!=NO_ERROR) { DetourTransactionAbort(); return false; }
     return DetourTransactionCommit()==NO_ERROR;
 }
-inline bool install(bool known_native_hooks,bool profile,bool memo) {
+inline bool install(bool known_native_hooks,bool profile,bool memo,int mode) {
     profiling=profile;
     bool verified=true;
     auto require=[&](bool ok,char const *name) {
@@ -414,17 +627,33 @@ inline bool install(bool known_native_hooks,bool profile,bool memo) {
     constexpr unsigned char dispatch[]={0xcb,0x7c,0x44,0x00};
     constexpr unsigned char copy_positions[]={0x8b,0x44,0x24,0x38,0x8b,0x5c,0x24,0x3c,0x8b,0x30,0x85,0xf6,0x89,0x74,0x24,0x38,0x76,0x34,0x8b,0x78,0x0c,0x8b,0x53,0x0c,0x8b,0x48,0x04};
     constexpr unsigned char perspective[]={0x8b,0x44,0x24,0x0c,0x8b,0x54,0x24,0x08,0x83,0xec,0x08,0x89,0x15,0x98,0xec,0x82,0x00,0x8d,0x0c,0x40,0x53,0x8b,0x5c,0x24,0x10,0x55,0x56,0x33,0xed,0xbe,0x20,0xed,0x82,0x00,0x3b,0xc5,0x57,0x89,0x2d,0xa4,0xee,0x82,0x00,0x89,0x35,0x8c,0xeb,0x82,0x00};
-    clip_memo_enabled=memo && audit &&
+    bool const clip_layout=audit &&
         entry_matches(0x004C6C00U,setup) && entry_matches(0x004C6C41U,consumer) &&
         entry_matches(0x0044838CU,dispatch) && entry_matches(0x00447CCBU,copy_positions) &&
         direct_call_matches(0x00447D26U,0x0046ED20U) && entry_matches(0x0046ED20U,perspective);
-    if(memo && !clip_memo_enabled)LOG_WARNING("Native portal clip memo disabled: layout signature mismatch");
-    if(!profile && !clip_memo_enabled)return false;
+    if(mode<0 || mode>3) {
+        LOG_WARNING("Invalid native sector visibility mode; using native mode 0");
+        mode=0;
+    }
+    clip_memo_enabled=memo && !mode && clip_layout;
+    if(memo && !clip_memo_enabled)
+        LOG_WARNING("Native portal clip memo disabled: simplified mode or layout mismatch");
+    if(mode && (!clip_layout || !install_simple_patches(mode))) {
+        LOG_WARNING("Native sector visibility mode disabled: executable layout/patch verification failed");
+        mode=0;
+    }
+    simple_mode=mode;
+    if(!profile && !clip_memo_enabled && !simple_mode)return false;
     enabled=change_hooks(true);
+    if(!enabled) { simple_mode=0; remove_simple_patches(); }
     if(enabled)LOG_INFO("Native visibility hooks attached (verified JKGM) profiling=",profiling,
-        " aperture_audit=",aperture_audit," clip_memo=",clip_memo_enabled);
+        " aperture_audit=",aperture_audit," clip_memo=",clip_memo_enabled,
+        " simple_mode=",simple_mode);
     else LOG_WARNING("Native visibility profiler Detours transaction failed");
     return enabled;
 }
-inline void uninstall() { if(enabled && change_hooks(false))enabled=false; }
+inline void uninstall() {
+    remove_simple_patches(); simple_mode=0;
+    if(enabled && change_hooks(false))enabled=false;
+}
 } // namespace jkgm::native_visibility_profile

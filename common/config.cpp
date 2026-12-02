@@ -287,6 +287,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_collision_sector_scan")) {
             j.at("experimental_collision_sector_scan").get_to(rv->experimental_collision_sector_scan);
         }
+        if(j.contains("experimental_native_sector_visibility_mode")) {
+            j.at("experimental_native_sector_visibility_mode").get_to(rv->experimental_native_sector_visibility_mode);
+        }
         if(j.contains("experimental_native_portal_clip_memo")) {
             j.at("experimental_native_portal_clip_memo").get_to(rv->experimental_native_portal_clip_memo);
         }

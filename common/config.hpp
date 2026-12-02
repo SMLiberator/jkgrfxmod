@@ -63,6 +63,7 @@ namespace jkgm {
         bool experimental_collision_plane_fast = false; // fast native plane misses
         bool experimental_collision_mesh_fast = false; // ordered mesh face traversal
         bool experimental_collision_sector_scan = false; // live ordered sector candidate rejection
+        int experimental_native_sector_visibility_mode = 0; // 0 native, 1 camera clip, 2 bounds, 3 connectivity
         bool experimental_native_portal_clip_memo = false; // exact root-local portal clip results
         bool experimental_native_visibility_profiling = false; // native portal and Thing-sector traversal
         bool experimental_simulation_profiling = false; // native physics/COG elapsed timings
