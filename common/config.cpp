@@ -293,29 +293,21 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_collision_sector_scan")) {
             j.at("experimental_collision_sector_scan").get_to(rv->experimental_collision_sector_scan);
         }
-        if(j.contains("experimental_native_sector_visibility_mode")) {
-            j.at("experimental_native_sector_visibility_mode").get_to(rv->experimental_native_sector_visibility_mode);
+        if(j.contains("fast_sector_mode")) {
+            j.at("fast_sector_mode").get_to(rv->fast_sector_mode);
+        } else if(j.contains("experimental_native_sector_visibility_mode")) {
+            j.at("experimental_native_sector_visibility_mode").get_to(rv->fast_sector_mode);
+            if(rv->fast_sector_mode==3) {
+                LOG_WARNING("Legacy connectivity-only sector mode retired; using fast_sector_mode=1");
+                rv->fast_sector_mode=1;
+            }
         }
-        if(j.contains("experimental_native_portal_clip_memo")) {
-            j.at("experimental_native_portal_clip_memo").get_to(rv->experimental_native_portal_clip_memo);
-        }
-        if(j.contains("experimental_native_visibility_aperture_audit")) {
-            j.at("experimental_native_visibility_aperture_audit").get_to(rv->experimental_native_visibility_aperture_audit);
+        if(rv->fast_sector_mode<0 || rv->fast_sector_mode>2) {
+            LOG_WARNING("Invalid fast_sector_mode; using native mode 0");
+            rv->fast_sector_mode=0;
         }
         if(j.contains("experimental_native_visibility_prepared_frustum")) {
             j.at("experimental_native_visibility_prepared_frustum").get_to(rv->experimental_native_visibility_prepared_frustum);
-        }
-        if(j.contains("experimental_native_visibility_temporal_clip_memo")) {
-            j.at("experimental_native_visibility_temporal_clip_memo").get_to(rv->experimental_native_visibility_temporal_clip_memo);
-        }
-        if(j.contains("experimental_native_visibility_early_duplicates")) {
-            j.at("experimental_native_visibility_early_duplicates").get_to(rv->experimental_native_visibility_early_duplicates);
-        }
-        if(j.contains("experimental_native_visibility_outcodes")) {
-            j.at("experimental_native_visibility_outcodes").get_to(rv->experimental_native_visibility_outcodes);
-        }
-        if(j.contains("experimental_native_visibility_world_bounds")) {
-            j.at("experimental_native_visibility_world_bounds").get_to(rv->experimental_native_visibility_world_bounds);
         }
         if(j.contains("experimental_native_visibility_profiling")) {
             j.at("experimental_native_visibility_profiling").get_to(

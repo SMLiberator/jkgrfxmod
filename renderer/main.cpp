@@ -12370,19 +12370,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpRese
            the_config->enable_sun_shadows) {
             native_3do_hooks_active = attach_native_3do_hooks(the_config->profile_renderer);
         }
-        if(the_config->experimental_native_visibility_profiling ||
-           the_config->experimental_native_portal_clip_memo ||
-           the_config->experimental_native_sector_visibility_mode)
+        if(the_config->experimental_native_visibility_profiling || the_config->fast_sector_mode)
             jkgm::native_visibility_profile::install(native_node_attachment_hooks_active,
                 the_config->experimental_native_visibility_profiling,
-                the_config->experimental_native_portal_clip_memo,
-                the_config->experimental_native_sector_visibility_mode,
-                the_config->experimental_native_visibility_aperture_audit,
-                the_config->experimental_native_visibility_prepared_frustum,
-                the_config->experimental_native_visibility_temporal_clip_memo,
-                the_config->experimental_native_visibility_early_duplicates,
-                the_config->experimental_native_visibility_outcodes,
-                the_config->experimental_native_visibility_world_bounds);
+                the_config->fast_sector_mode,
+                the_config->experimental_native_visibility_prepared_frustum);
         LOG_DEBUG("Finished attaching renderer to process");
     }
     else if(ul_reason_for_call == DLL_PROCESS_DETACH && renderer_hooks_active) {
