@@ -6812,26 +6812,60 @@ void main() {
                 if(fit && gpu_3do_instance_buffer_can_fit(contexts.size(),membership,max_texels) &&
                    contexts.size()*3U+membership<=4194304U) {
                     static thread_local std::vector<std::array<float,4>> gpu_texels;
-                    gpu_texels.clear();gpu_texels.reserve(contexts.size()*3U+membership);
+                    static thread_local std::vector<opaque_compute::texel_span> gpu_texel_spans;
+                    bool const sparse=the_config->experimental_gpu_opaque_group_sparse_upload;
+                    gpu_texels.clear();gpu_texel_spans.clear();
+                    size_t const reserved_texels=contexts.size()*3U+membership;
+                    gpu_texels.reserve(sparse?contexts.size()*3U:reserved_texels);
                     for(auto const& c:contexts) {
                         auto const rows=gpu_3do_instance_transform_texels(c.modelview);
                         gpu_texels.insert(gpu_texels.end(),rows.begin(),rows.end());
                     }
+                    // Keep logical graphics offsets unchanged, but stage only
+                    // transform rows and CPU-visible seeds when enabled.
+                    // Interleaved jobs rewrite their complete membership list;
+                    // prefix jobs preserve the CPU prefix and overwrite the tail.
+                    size_t destination=gpu_texels.size();
+                    auto append_span=[&](size_t source,size_t dest,size_t count) {
+                        if(!count)return;
+                        if(!gpu_texel_spans.empty()) {
+                            auto& last=gpu_texel_spans.back();
+                            if(last.source+last.count==source &&
+                               last.destination+last.count==dest) {
+                                last.count+=count;return;
+                            }
+                        }
+                        gpu_texel_spans.push_back({source,dest,count});
+                    };
+                    if(sparse)append_span(0,0,destination);
                     for(auto const& anchor:draws) {
                         if(!anchor.model_batch_group)continue;
                         auto& slot=model_collector.range(anchor.model_batch_group);
-                        slot.buffer_offset=gpu_texels.size();
+                        slot.buffer_offset=destination;
                         size_t extra=0U;
+                        bool interleaved=false;
                         if(anchor.gpu_job) {
                             auto& job=gpu_jobs[anchor.gpu_job-1U];
                             job.output[0]=uint32_t(slot.buffer_offset*4U);
-                            extra=job.input[1];
+                            extra=job.input[1];interleaved=job.merge[1]!=0U;
                         }
-                        gpu_texels.resize(gpu_texels.size()+(slot.members.size()+extra+3U)/4U);
-                        for(size_t j=0;j<slot.members.size();++j)
-                            gpu_texels[slot.buffer_offset+j/4U][j%4U]=float(slot.members[j].context-contexts.data());
+                        size_t const reserved=(slot.members.size()+extra+3U)/4U;
+                        size_t const staged=sparse
+                            ?(interleaved?0U:(slot.members.size()+3U)/4U):reserved;
+                        size_t const source=gpu_texels.size();
+                        gpu_texels.resize(source+staged);
+                        if(!sparse||!interleaved) {
+                            for(size_t j=0;j<slot.members.size();++j)
+                                gpu_texels[source+j/4U][j%4U]=float(slot.members[j].context-contexts.data());
+                        }
+                        if(sparse)append_span(source,destination,staged);
+                        destination+=reserved;
                     }
-                    gpu_groups_active=opaque_group_compute.run(gpu_group_lease,gpu_candidates,gpu_planes,gpu_jobs,gpu_texels);
+                    // The whole GPU-written range is allocated and fenced
+                    // exactly as before, even though its bytes are not copied.
+                    gpu_groups_active=destination==reserved_texels &&
+                        opaque_group_compute.run(gpu_group_lease,gpu_candidates,gpu_planes,gpu_jobs,gpu_texels,
+                            reserved_texels,sparse?&gpu_texel_spans:nullptr);
                     if(gpu_groups_active) {
                         buffered_model_batches=true;
                         if(gpu_profiling) {
@@ -6855,6 +6889,10 @@ void main() {
                     " jobs=",opaque_group_compute.jobs_submitted," candidates=",opaque_group_compute.candidates_submitted,
                     " draws=",opaque_group_compute.draws," allocations=",opaque_group_compute.allocations,
                     " busy=",opaque_group_compute.busy," failures=",opaque_group_compute.failures,
+                    " sparse_upload=",the_config->experimental_gpu_opaque_group_sparse_upload,
+                    " membership_upload_bytes=",opaque_group_compute.membership_upload_bytes,
+                    " membership_reserved_bytes=",opaque_group_compute.membership_reserved_bytes,
+                    " membership_copy_spans=",opaque_group_compute.membership_copy_spans,
                     " NOTE=cumulative_GPU_counters;frame_plan;ordinary_range_triangle_counts_CPU_seed_only");
             if(collect_model_batches && !gpu_groups_active) {
                 bool const ssbo=modern_gl::instance_ssbo_bytes!=0;

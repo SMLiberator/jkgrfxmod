@@ -15,6 +15,9 @@ public:
         std::array<uint32_t,4> meta{}; // context ID, valid eye, seed merge rank, unused
     };
     struct plane {std::array<float,4> anchor{},normal{};};
+    // Offsets/counts are RGBA32F texels, not bytes. Source is a compact
+    // CPU staging array; destination retains the existing graphics ABI.
+    struct texel_span {size_t source,destination,count;};
     struct job {
         std::array<uint32_t,4> input{}; // candidate first/count, plane first/count
         std::array<uint32_t,4> output{}; // scalar membership offset, seed count, index count, first index
@@ -208,7 +211,7 @@ void main() {
         if(b.id)glDeleteBuffers(1,&b.id);
         b={};
     }
-    bool upload(storage& b,void const* data,size_t bytes) {
+    bool upload(storage& b,void const* data,size_t bytes,bool copy=true) {
         if(!bytes||bytes>limit_)return false;
         if(b.capacity<bytes) {
             size_t const capacity=stream_capacity(b.capacity,bytes,limit_);
@@ -230,12 +233,13 @@ void main() {
         }
         if(data) {
             if(!b.mapping)return false;
-            std::memcpy(b.mapping,data,bytes);
+            if(copy)std::memcpy(b.mapping,data,bytes);
         }
         return true;
     }
 public:
     uint64_t dispatches=0,failures=0,busy=0,allocations=0,jobs_submitted=0,candidates_submitted=0,draws=0;
+    uint64_t membership_upload_bytes=0,membership_reserved_bytes=0,membership_copy_spans=0;
     bool ready() const{return ready_;}
     bool tiled() const{return tiled_;}
     bool initialize(bool tiled) {
@@ -298,11 +302,30 @@ public:
     };
     bool run(lease& use,std::vector<candidate> const& candidates,
              std::vector<plane> const& planes,std::vector<job> const& jobs,
-             std::vector<std::array<float,4>> const& texels) {
+             std::vector<std::array<float,4>> const& texels,
+             size_t reserved_texels=0,
+             std::vector<texel_span> const* spans=nullptr) {
+        bool const sparse=spans!=nullptr;
+        size_t const capacity_texels=sparse?reserved_texels:texels.size();
         if(!ready_||jobs.empty()||candidates.empty()||texels.empty()||
            jobs.size()>limits_[0]||jobs.size()>limit_/sizeof(indexed_indirect_command)||
            jobs.size()>limit_/sizeof(job)||candidates.size()>limit_/sizeof(candidate)||
-           planes.size()>limit_/sizeof(plane)||texels.size()>limit_/16U)return false;
+           planes.size()>limit_/sizeof(plane)||capacity_texels>limit_/16U||
+           texels.size()>capacity_texels)return false;
+        if(sparse) {
+            // Validate an exact, ordered partition of the compact source.
+            // Destination gaps belong only to compute-written membership.
+            size_t source_end=0,destination_end=0;
+            for(auto const& span:*spans) {
+                if(!span.count || span.source!=source_end || span.destination<destination_end ||
+                   span.source>texels.size() || span.count>texels.size()-span.source ||
+                   span.destination>capacity_texels || span.count>capacity_texels-span.destination) {
+                    ++failures;return false;
+                }
+                source_end=span.source+span.count;destination_end=span.destination+span.count;
+            }
+            if(source_end!=texels.size()){++failures;return false;}
+        }
         for(GLuint i=2;i<=6;++i){GLint b=0;glGetIntegeri_v(0x90D3,i,&b);if(b){++failures;return false;}}
         int selected=-1;
         for(size_t n=0;n<slots_.size();++n) {
@@ -326,8 +349,14 @@ public:
         bool ok=upload(s.buffers[0],candidates.data(),candidates.size()*sizeof(candidate)) &&
             upload(s.buffers[1],planes.empty()?&dummy:planes.data(),planes.empty()?sizeof(dummy):planes.size()*sizeof(plane)) &&
             upload(s.buffers[2],jobs.data(),jobs.size()*sizeof(job)) &&
-            upload(s.buffers[3],texels.data(),texels.size()*sizeof(texels[0])) &&
+            upload(s.buffers[3],texels.data(),capacity_texels*sizeof(texels[0]),!sparse) &&
             upload(s.buffers[4],nullptr,jobs.size()*sizeof(indexed_indirect_command));
+        if(ok && sparse) {
+            auto* destination=static_cast<unsigned char*>(s.buffers[3].mapping);
+            for(auto const& span:*spans)
+                std::memcpy(destination+span.destination*sizeof(texels[0]),
+                    texels.data()+span.source,span.count*sizeof(texels[0]));
+        }
         if(ok) {
             for(GLuint i=0;i<5;++i)glBindBufferBase(shader_storage_buffer,i+2,s.buffers[i].id);
             glUseProgram(program_.id());
@@ -348,6 +377,9 @@ public:
         glBindBuffer(shader_storage_buffer,GLuint(generic));
         if(!ok){++failures;return false;}
         ++dispatches;jobs_submitted+=jobs.size();
+        membership_upload_bytes+=uint64_t(texels.size())*sizeof(texels[0]);
+        membership_reserved_bytes+=uint64_t(capacity_texels)*sizeof(texels[0]);
+        membership_copy_spans+=sparse?spans->size():1U;
         for(auto const& j:jobs)candidates_submitted+=j.input[1];
         return true;
     }
