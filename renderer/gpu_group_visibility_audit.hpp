@@ -33,12 +33,19 @@ struct Plane {vec4 anchor,normal;};
 layout(std430,binding=2) readonly buffer Instances {Instance instances[];};
 layout(std430,binding=3) readonly buffer Ranges {Range ranges[];};
 layout(std430,binding=4) readonly buffer Planes {Plane planes[];};
+// The lightweight program writes decisions only; no counter or reference SSBO.
+#ifdef GROUP_VISIBILITY_WRITE_ONLY
+layout(std430,binding=6) writeonly buffer Output {uint decisions[];};
+#else
 layout(std430,binding=5) readonly buffer Reference {uint reference[];};
 layout(std430,binding=6) buffer Output {uint totals[8];uint decisions[];};
+#endif
 uniform vec4 slopes;
 uniform vec3 near_far_clip;
+#ifndef GROUP_VISIBILITY_WRITE_ONLY
 uniform int compare_cpu;
 shared uint sum[8];
+#endif
 bool finite3(vec3 v){return !any(isnan(v))&&!any(isinf(v));}
 bool finite1(float v){return !isnan(v)&&!isinf(v);}
 bool outside(Instance a,Range g) {
@@ -80,10 +87,12 @@ bool backface(Instance a,Range g) {
 }
 void main() {
     uint lane=gl_LocalInvocationID.x;
+    Instance a=instances[gl_WorkGroupID.x];
+#ifndef GROUP_VISIBILITY_WRITE_ONLY
     if(lane<8u)sum[lane]=0u;
     barrier();
-    Instance a=instances[gl_WorkGroupID.x];
     uint local_counts[8]=uint[8](0u,0u,0u,0u,0u,0u,0u,0u);
+#endif
     for(uint j=lane;j<a.meta.y;j+=64u) {
         Range g=ranges[a.meta.x+j];
         uint result=0u;
@@ -92,6 +101,7 @@ void main() {
         else if(backface(a,g))result=2u;
         uint index=a.meta.z+j;
         decisions[index]=result;
+#ifndef GROUP_VISIBILITY_WRITE_ONLY
         local_counts[0]++;
         if(result==1u)local_counts[2]++;
         if(result==2u)local_counts[4]++;
@@ -103,10 +113,13 @@ void main() {
             if(result==0u && cpu!=0u)local_counts[6]++;
             if(result!=0u && cpu!=0u && result!=cpu)local_counts[7]++;
         }
+#endif
     }
+#ifndef GROUP_VISIBILITY_WRITE_ONLY
     for(uint k=0u;k<8u;++k)if(local_counts[k]!=0u)atomicAdd(sum[k],local_counts[k]);
     barrier();
     if(lane<8u && sum[lane]!=0u)atomicAdd(totals[lane],sum[lane]);
+#endif
 }
 )glsl";
 
@@ -121,10 +134,16 @@ class gpu_group_visibility_audit {
         GLuint instance=0,reference=0,output=0,timers[2]{};
         GLsync fence=nullptr;
         uint32_t groups=0;
+        size_t instance_capacity=0,output_capacity=0;
+        void* instance_mapping=nullptr;
         bool disabled=false,timed=false;
     };
     compute_program program_;
-    bool ready_=false,compare_=true,dirty_=true;
+    bool ready_=false,compare_=true,dirty_=true,write_only_=false;
+    bool persistent_input_=false;
+    size_t next_slot_=0;
+    uint64_t input_allocations_=0,output_allocations_=0,persistent_uploads_=0,
+        mutable_uploads_=0,persistent_failures_=0;
     GLint slopes_=-1,near_far_=-1,compare_uniform_=-1;
     size_t block_bytes_=0;
     std::array<GLuint,3> limits_{};
@@ -181,6 +200,10 @@ class gpu_group_visibility_audit {
         if(status!=GL_ALREADY_SIGNALED && status!=GL_CONDITION_SATISFIED) {
             ++failures_;s.disabled=true;return false;
         }
+        if(write_only_) {
+            // The fence protects reuse; no result or timer query is retrieved.
+            ++completed_;glDeleteSync(s.fence);s.fence=nullptr;return true;
+        }
         GLint old=0;glGetIntegerv(0x90D3,&old);
         glBindBuffer(shader_storage_buffer,s.output);
         counts c{};glGetBufferSubData(shader_storage_buffer,0,sizeof(c),c.data());
@@ -202,33 +225,92 @@ class gpu_group_visibility_audit {
         }
         glDeleteSync(s.fence);s.fence=nullptr;return true;
     }
+    // Only called with a fence-complete slot and the SSBO generic binding saved.
+    bool upload_write_only(slot& s,size_t input_bytes,size_t output_bytes) {
+        if(s.instance_capacity<input_bytes) {
+            size_t capacity=stream_capacity(s.instance_capacity,input_bytes,block_bytes_);
+            if(!capacity)return false;
+            if(s.instance_mapping) {
+                glBindBuffer(shader_storage_buffer,s.instance);
+                glUnmapBuffer(shader_storage_buffer);s.instance_mapping=nullptr;
+            }
+            if(s.instance)glDeleteBuffers(1,&s.instance);
+            s.instance=0;s.instance_capacity=0;
+            glGenBuffers(1,&s.instance);
+            if(!s.instance)return false;
+            glBindBuffer(shader_storage_buffer,s.instance);
+            if(persistent_input_) {
+                GLbitfield const flags=GL_MAP_WRITE_BIT|map_persistent_bit|map_coherent_bit;
+                api.buffer_storage(shader_storage_buffer,GLsizeiptr(capacity),nullptr,flags);
+                if(glGetError()==GL_NO_ERROR)
+                    s.instance_mapping=glMapBufferRange(shader_storage_buffer,0,GLsizeiptr(capacity),flags);
+                GLenum const map_error=glGetError();
+                if(!s.instance_mapping || map_error!=GL_NO_ERROR) {
+                    if(s.instance_mapping)glUnmapBuffer(shader_storage_buffer);
+                    s.instance_mapping=nullptr;glDeleteBuffers(1,&s.instance);s.instance=0;
+                    persistent_input_=false;++persistent_failures_;
+                    instance_stream::clear_errors();
+                    glGenBuffers(1,&s.instance);
+                    if(!s.instance)return false;
+                    glBindBuffer(shader_storage_buffer,s.instance);
+                }
+            }
+            if(!s.instance_mapping)
+                glBufferData(shader_storage_buffer,GLsizeiptr(capacity),nullptr,GL_STREAM_DRAW);
+            if(glGetError()!=GL_NO_ERROR)return false;
+            s.instance_capacity=capacity;++input_allocations_;
+        }
+        if(s.output_capacity<output_bytes) {
+            size_t capacity=stream_capacity(s.output_capacity,output_bytes,block_bytes_);
+            if(!capacity)return false;
+            glBindBuffer(shader_storage_buffer,s.output);
+            // GPU writes only; never allocate CPU-readback storage or zero it.
+            glBufferData(shader_storage_buffer,GLsizeiptr(capacity),nullptr,GL_DYNAMIC_COPY);
+            if(glGetError()!=GL_NO_ERROR)return false;
+            s.output_capacity=capacity;++output_allocations_;
+        }
+        if(s.instance_mapping) {
+            std::memcpy(s.instance_mapping,instances_.data(),input_bytes);
+            ++persistent_uploads_;
+        } else {
+            glBindBuffer(shader_storage_buffer,s.instance);
+            glBufferSubData(shader_storage_buffer,0,GLsizeiptr(input_bytes),instances_.data());
+            ++mutable_uploads_;
+        }
+        return glGetError()==GL_NO_ERROR;
+    }
 public:
     bool ready() const{return ready_;}
-    bool initialize(bool compare) {
-        compare_=compare;
+    bool initialize(bool compare,bool write_only=false) {
+        compare_=compare;write_only_=write_only;
+        persistent_input_=write_only_ && api.caps.buffer_storage && api.buffer_storage &&
+            glMapBufferRange && glUnmapBuffer;
         if(!api.caps.compute || !api.caps.ssbo || !glGetInteger64v ||
-           !glGetIntegeri_v || !glBindBufferBase || !glGetBufferSubData ||
+           !glGetIntegeri_v || !glBindBufferBase || (!write_only_ && !glGetBufferSubData) ||
            !glFenceSync || !glClientWaitSync || !glDeleteSync) {
             LOG_INFO("GL_GPU_GROUP_VISIBILITY unsupported");return false;
         }
         GLint bindings=0,blocks=0;GLint64 bytes=0;
         glGetIntegerv(max_shader_storage_buffer_bindings,&bindings);
         glGetIntegerv(0x90DB,&blocks);glGetInteger64v(0x90DE,&bytes);
-        if(bindings<7 || blocks<5 || bytes<96) {
+        if(bindings<7 || blocks<(write_only_?4:5) || bytes<96) {
             LOG_WARNING("GL_GPU_GROUP_VISIBILITY insufficient SSBO limits");return false;
         }
         block_bytes_=size_t((std::min)(uint64_t(bytes),
             uint64_t(std::numeric_limits<GLsizeiptr>::max())));
         limits_=compute_group_limits();
         std::string error;
-        if(!program_.build(group_audit_source,error)) {
+        std::string source=group_audit_source;
+        if(write_only_)source.insert(source.find('\n')+1,"#define GROUP_VISIBILITY_WRITE_ONLY 1\n");
+        if(!program_.build(source.c_str(),error)) {
             LOG_WARNING("GL_GPU_GROUP_VISIBILITY shader failed: ",error);return false;
         }
         slopes_=glGetUniformLocation(program_.id(),"slopes");
         near_far_=glGetUniformLocation(program_.id(),"near_far_clip");
         compare_uniform_=glGetUniformLocation(program_.id(),"compare_cpu");
-        ready_=slopes_>=0 && near_far_>=0 && compare_uniform_>=0;
+        ready_=slopes_>=0 && near_far_>=0 && (write_only_ || compare_uniform_>=0);
         LOG_INFO("GL_GPU_GROUP_VISIBILITY ready=",ready_," compare_cpu=",compare_,
+            " write_only=",write_only_," persistent_input=",persistent_input_,
             " range_bytes=",sizeof(group_audit_range)," plane_bytes=",sizeof(group_audit_plane),
             " instance_bytes=",sizeof(group_audit_instance)," NOTE=main_camera;diagnostic_only");
         return ready_;
@@ -243,6 +325,11 @@ public:
         for(auto& s:slots_) {
             if(current) {
                 if(s.fence)glDeleteSync(s.fence);
+                if(s.instance_mapping) {
+                    GLint previous=0;glGetIntegerv(0x90D3,&previous);
+                    glBindBuffer(shader_storage_buffer,s.instance);glUnmapBuffer(shader_storage_buffer);
+                    glBindBuffer(shader_storage_buffer,GLuint(previous));
+                }
                 if(s.instance)glDeleteBuffers(1,&s.instance);
                 if(s.reference)glDeleteBuffers(1,&s.reference);
                 if(s.output)glDeleteBuffers(1,&s.output);
@@ -262,7 +349,14 @@ public:
            !std::isfinite(frustum.far_top)||!std::isfinite(frustum.bottom)||
            frustum.far_left>=frustum.right||frustum.bottom>=frustum.far_top)return;
         slot* selected=nullptr;
-        for(auto& s:slots_)if(poll(s)&&!selected)selected=&s;
+        if(write_only_) {
+            for(size_t n=0;n<slots_.size();++n) {
+                size_t const i=(next_slot_+n)%slots_.size();
+                if(poll(slots_[i])) {
+                    selected=&slots_[i];next_slot_=(i+1)%slots_.size();break;
+                }
+            }
+        } else for(auto& s:slots_)if(poll(s)&&!selected)selected=&s;
         if(!selected){++busy_;return;}
         auto start=clock::now();
         instances_.clear();owners_.clear();reference_.clear();
@@ -328,11 +422,11 @@ public:
         auto& s=*selected;
         if(!ranges_buffer_)glGenBuffers(1,&ranges_buffer_);
         if(!planes_buffer_)glGenBuffers(1,&planes_buffer_);
-        if(!s.instance)glGenBuffers(1,&s.instance);
+        if(!write_only_&&!s.instance)glGenBuffers(1,&s.instance);
         if(compare_&&!s.reference)glGenBuffers(1,&s.reference);
         if(!s.output)glGenBuffers(1,&s.output);
         bool ok=false;
-        if(ranges_buffer_&&planes_buffer_&&s.instance&&s.output&&(!compare_||s.reference)) {
+        if(ranges_buffer_&&planes_buffer_&&(write_only_||s.instance)&&s.output&&(!compare_||s.reference)) {
             auto upload=[](GLuint b,size_t bytes,void const* data,GLenum usage) {
                 glBindBuffer(shader_storage_buffer,b);
                 glBufferData(shader_storage_buffer,GLsizeiptr(bytes),data,usage);
@@ -344,27 +438,34 @@ public:
                     planes_.empty()?&dummy:planes_.data(),GL_STATIC_DRAW);
                 if(glGetError()==GL_NO_ERROR){dirty_=false;++mesh_uploads_;}
             }
-            if(!dirty_) {
-                upload(s.instance,instances_.size()*sizeof(instances_[0]),instances_.data(),GL_STREAM_DRAW);
-                if(compare_)upload(s.reference,reference_.size()*sizeof(uint32_t),reference_.data(),GL_STREAM_DRAW);
-                upload(s.output,sizeof(counts)+size_t(total)*sizeof(uint32_t),nullptr,GL_STREAM_READ);
-                counts zero{};glBufferSubData(shader_storage_buffer,0,sizeof(zero),zero.data());
+            bool inputs_ready=!dirty_;
+            if(inputs_ready && write_only_)
+                inputs_ready=upload_write_only(s,instances_.size()*sizeof(instances_[0]),size_t(total)*sizeof(uint32_t));
+            if(inputs_ready) {
+                if(!write_only_) {
+                    upload(s.instance,instances_.size()*sizeof(instances_[0]),instances_.data(),GL_STREAM_DRAW);
+                    if(compare_)upload(s.reference,reference_.size()*sizeof(uint32_t),reference_.data(),GL_STREAM_DRAW);
+                    upload(s.output,sizeof(counts)+size_t(total)*sizeof(uint32_t),nullptr,GL_STREAM_READ);
+                    counts zero{};glBufferSubData(shader_storage_buffer,0,sizeof(zero),zero.data());
+                }
                 glBindBufferBase(shader_storage_buffer,2,s.instance);
                 glBindBufferBase(shader_storage_buffer,3,ranges_buffer_);
                 glBindBufferBase(shader_storage_buffer,4,planes_buffer_);
-                glBindBufferBase(shader_storage_buffer,5,compare_?s.reference:s.instance);
+                if(!write_only_)glBindBufferBase(shader_storage_buffer,5,compare_?s.reference:s.instance);
                 glBindBufferBase(shader_storage_buffer,6,s.output);
                 glUseProgram(program_.id());
                 glUniform4f(slopes_,frustum.far_left,frustum.right,frustum.far_top,frustum.bottom);
                 glUniform3f(near_far_,frustum.near_plane,frustum.far_plane,frustum.clip_far?1.f:0.f);
-                glUniform1i(compare_uniform_,compare_?1:0);
-                if(profile&&!s.timers[0]&&glGenQueries&&glQueryCounter&&glGetQueryObjectui64v)
+                if(!write_only_)glUniform1i(compare_uniform_,compare_?1:0);
+                if(!write_only_&&profile&&!s.timers[0]&&glGenQueries&&glQueryCounter&&glGetQueryObjectui64v)
                     glGenQueries(2,s.timers);
-                s.timed=profile&&s.timers[0]&&s.timers[1];
+                s.timed=!write_only_&&profile&&s.timers[0]&&s.timers[1];
                 if(glGetError()==GL_NO_ERROR) {
                     if(s.timed)glQueryCounter(s.timers[0],GL_TIMESTAMP);
                     ok=dispatch_groups({GLuint(instances_.size()),1,1},limits_,
-                        shader_storage_barrier_bit|buffer_update_barrier_bit);
+                        write_only_?0U:(shader_storage_barrier_bit|buffer_update_barrier_bit));
+                    // No consumer of mode-6 decisions exists. Fenced slot reuse
+                    // prevents overlap; add the consumer-specific barrier when used by draws.
                     if(s.timed)glQueryCounter(s.timers[1],GL_TIMESTAMP);
                     s.fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
                     if(!s.fence){s.disabled=true;ok=false;}
@@ -380,6 +481,20 @@ public:
         submit_us_+=elapsed(start);
     }
     void log_profile() const {
+        if(write_only_) {
+            LOG_INFO("PERF gpu_group_visibility view=main write_only=true dispatches=",dispatches_,
+                " fence_completed=",completed_," submitted=",submitted_,
+                " failures=",failures_," busy_skips=",busy_,
+                " cached_ranges=",ranges_.size()," cached_planes=",planes_.size(),
+                " mesh_uploads=",mesh_uploads_," mesh_hits=",mesh_hits_," mesh_misses=",mesh_misses_,
+                " cache_resets=",resets_," input_allocations=",input_allocations_,
+                " output_allocations=",output_allocations_," persistent_uploads=",persistent_uploads_,
+                " mutable_uploads=",mutable_uploads_," persistent_failures=",persistent_failures_,
+                " prepare_us_per_dispatch=",dispatches_?prepare_us_/dispatches_:0,
+                " submit_us_per_dispatch=",dispatches_?submit_us_/dispatches_:0,
+                " NOTE=cumulative;no_readback;no_aggregation;no_GPU_timers;no_draw_changes");
+            return;
+        }
         LOG_INFO("PERF gpu_group_visibility view=main compare_cpu=",compare_,
             " dispatches=",dispatches_," completed=",completed_," submitted=",submitted_,
             " processed=",totals_[0]," cpu_frustum=",totals_[1]," gpu_frustum=",totals_[2],

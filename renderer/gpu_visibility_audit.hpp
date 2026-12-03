@@ -250,7 +250,7 @@ public:
     bool ready() const{return group_mode_?group_audit_.ready():ready_;}
     bool initialize(int mode=1) {
         group_mode_=mode>=4;
-        if(group_mode_)return group_audit_.initialize(mode==4);
+        if(group_mode_)return group_audit_.initialize(mode==4,mode==6);
         compare_cpu_enabled_=mode!=3;
         if(!api.caps.compute || !api.caps.ssbo || !glGetInteger64v ||
            !glGetIntegeri_v || !glBindBufferBase || !glBindSampler ||
