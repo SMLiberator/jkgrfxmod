@@ -2966,7 +2966,7 @@ void main() {
             if(the_config->experimental_gpu_visibility_audit) {
                 LOG_INFO("GL_GPU_VISIBILITY_AUDIT mode=",
                     the_config->experimental_gpu_visibility_audit);
-                visibility_audit.initialize(the_config->experimental_gpu_visibility_audit!=3);
+                visibility_audit.initialize(the_config->experimental_gpu_visibility_audit);
             }
             if(the_config->experimental_gpu_indirect_draw) {
                 if(the_config->experimental_gpu_geometry_pool)indirect_draw.initialize();

@@ -4,6 +4,7 @@
 #include "hiz_depth_pyramid.hpp"
 #include "gpu_3do_preview.hpp"
 #include "gpu_3do_frustum.hpp"
+#include "gpu_group_visibility_audit.hpp"
 #include <array>
 #include <chrono>
 #include <vector>
@@ -155,6 +156,10 @@ void main() {
 
 class gpu_visibility_audit {
     compute_program program_;
+    gpu_group_visibility_audit group_audit_;
+    bool group_mode_=false;
+    // Main prepare/run are consecutive; borrowed references avoid copying full instances.
+    std::vector<gpu_3do_instance const*> group_instances_;
     GLint count_=-1,slopes_=-1,near_far_=-1,projection_=-1,hiz_levels_=-1;
     std::array<GLuint,3> limits_{};
     size_t block_bytes_=0;
@@ -242,9 +247,11 @@ class gpu_visibility_audit {
         return true;
     }
 public:
-    bool ready() const{return ready_;}
-    bool initialize(bool compare_cpu=true) {
-        compare_cpu_enabled_=compare_cpu;
+    bool ready() const{return group_mode_?group_audit_.ready():ready_;}
+    bool initialize(int mode=1) {
+        group_mode_=mode>=4;
+        if(group_mode_)return group_audit_.initialize(mode==4);
+        compare_cpu_enabled_=mode!=3;
         if(!api.caps.compute || !api.caps.ssbo || !glGetInteger64v ||
            !glGetIntegeri_v || !glBindBufferBase || !glBindSampler ||
            !glGetBufferSubData || !glFenceSync || !glClientWaitSync || !glDeleteSync) {
@@ -285,6 +292,7 @@ public:
         return ready_;
     }
     void release(bool current=true) {
+        group_audit_.release(current);group_instances_.clear();
         ready_=false;scene_valid_=false;
         if(current) {
             if(scene_buffer_)glDeleteBuffers(1,&scene_buffer_);
@@ -310,6 +318,16 @@ public:
     template<class Range,class Deref>
     bool prepare(size_t view_index,Range const& instances,Deref deref,uint64_t serial) {
         scene_valid_=false;
+        if(group_mode_) {
+            if(view_index!=hiz_depth_pyramid::main_view || !group_audit_.ready())return false;
+            group_instances_.clear();
+            for(auto const& item:instances) {
+                auto const& inst=deref(item);
+                if(visibility_audit_eligible(inst))group_instances_.push_back(&inst);
+            }
+            scene_serial_=serial;
+            return !group_instances_.empty();
+        }
         if(!ready_ || view_index>=views_.size())return false;
         auto const started=clock::now();
         scene_group_=group(view_index);scene_serial_=serial;
@@ -400,6 +418,12 @@ public:
         gpu_3do_matrix34 const& view,gpu_3do_native_frustum const& frustum,
         float half_h,float aspect,float inverse_far,hiz_image const* depth,
         uint64_t serial,bool profile) {
+        if(group_mode_) {
+            if(view_index==hiz_depth_pyramid::main_view && scene_serial_==serial)
+                group_audit_.run(group_instances_,[](gpu_3do_instance const* i)->gpu_3do_instance const&{return *i;},
+                    visibility_audit_eligible,view,frustum,profile);
+            group_instances_.clear();return;
+        }
         if(!ready_ || view_index>=views_.size() || !frustum_valid(frustum) ||
            !gpu_3do_matrix_finite(view) || !scene_valid_ ||
            scene_group_!=group(view_index) || scene_serial_!=serial)return;
@@ -519,6 +543,7 @@ public:
             clock::now()-started).count());
     }
     void log_profile() const {
+        if(group_mode_){group_audit_.log_profile();return;}
         static constexpr char const* names[]={"main","planar","shared_face"};
         for(size_t i=0;i<stats_.size();++i) {
             auto const& scene=scene_stats_[i];

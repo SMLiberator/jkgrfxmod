@@ -85,6 +85,7 @@
     <ClInclude Include="modern_gl.hpp" />
     <ClInclude Include="hiz_depth_pyramid.hpp" />
     <ClInclude Include="gpu_visibility_audit.hpp" />
+    <ClInclude Include="gpu_group_visibility_audit.hpp" />
     <ClInclude Include="frameblend.hpp" />
     <ClInclude Include="spatialblur.hpp" />
     <ClInclude Include="primary_menu_surface.hpp" />
