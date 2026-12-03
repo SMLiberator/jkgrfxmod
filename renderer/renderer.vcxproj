@@ -174,7 +174,6 @@
     <ClInclude Include="native_simulation_profile.hpp" />
     <ClInclude Include="native_visibility_profile.hpp" />
     <ClInclude Include="native_visibility_aperture.hpp" />
-    <ClInclude Include="native_visibility_clip_memo.hpp" />
     <ClInclude Include="native_visibility_simple.hpp" />
     <ClInclude Include="native_cog_vm_fast.hpp" />
     <ClInclude Include="native_cog_vm_fast_hook.hpp" />
