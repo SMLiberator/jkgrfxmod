@@ -131,6 +131,15 @@ inline bool visibility_audit_counts_valid(std::array<uint32_t,8> const& v,uint32
     return v[0]==n && uint64_t(v[2])+v[7]==n && parity &&
         v[5]<=v[7] && v[6]<=v[5];
 }
+// Offset calculations use element units (not bytes) for indirect commands.
+inline bool geometry_pool_fits(size_t used,size_t count,size_t stride,size_t capacity) {
+    return stride!=0 && used<=capacity && count!=0 &&
+        count<=(capacity-used)/stride && used%stride==0;
+}
+inline bool geometry_pool_range_valid(uint32_t first,uint32_t count,size_t indices) {
+    return count!=0 && count%3U==0 && size_t(first)<=indices &&
+        size_t(count)<=indices-size_t(first);
+}
 inline int hiz_next_size(int n) {return n>1?n/2:1;}
 inline int hiz_level_count(int w,int h) {
     if(w<1 || h<1)return 0;

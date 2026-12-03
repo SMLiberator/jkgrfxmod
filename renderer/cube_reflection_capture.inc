@@ -1015,7 +1015,8 @@
                         std::make_unique<gpu_3do_gl_mesh>(
                             *inst.geometry,
                             the_config->profile_renderer
-                                ?&packed_3do_upload_profile:nullptr)).first;
+                                ?&packed_3do_upload_profile:nullptr,
+                            pool_for(inst))).first;
                 }
                 // The normal view and shadow passes update last_drawn, but
                 // offscreen-only meshes may be invisible to both. Without

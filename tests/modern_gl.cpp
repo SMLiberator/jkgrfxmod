@@ -28,6 +28,15 @@ int main() {
     assert(!visibility_audit_counts_valid({100,40,39,0,1,50,20,60},100));
     assert(!visibility_audit_counts_valid({100,40,39,2,1,50,20,61},100));
     assert(!visibility_audit_counts_valid({100,40,39,0,1,50,51,61},100));
+    assert(geometry_pool_fits(44,2,44,132));
+    assert(!geometry_pool_fits(44,3,44,132));
+    assert(!geometry_pool_fits(45,1,44,132));
+    assert(!geometry_pool_fits(0,1,0,132));
+    assert(!geometry_pool_fits(0,std::numeric_limits<size_t>::max(),44,132));
+    assert(geometry_pool_range_valid(3,6,9));
+    assert(!geometry_pool_range_valid(3,9,9));
+    assert(!geometry_pool_range_valid(0,4,9));
+    assert(!geometry_pool_range_valid(0,0,9));
     assert(hiz_level_count(1920,1080)==11);
     assert(hiz_level_count(5,3)==3);
     assert(hiz_level_count(1,1)==1);

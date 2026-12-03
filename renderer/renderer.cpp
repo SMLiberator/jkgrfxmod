@@ -415,9 +415,141 @@ namespace jkgm {
     }
 
 
+    // Fixed-size append-only geometry pages. No reallocating a live buffer,
+    // no rebasing mesh-local indices, no GPU wait or readback on cache hits.
+    // A page is reclaimed when its last mesh goes away. Future MDI uses
+    // base_vertex and first_index with one zero-offset VAO per page.
+    struct gpu_3do_pool_range {
+        uint32_t first_index,count,material_lo,material_hi;
+        int32_t cel;
+        uint32_t face_type,flags,group_index;
+    };
+    static_assert(sizeof(gpu_3do_pool_range)==32,"Pool range descriptor stride");
+    struct gpu_3do_pool_page {
+        GLuint buffers[3]{}; // vertex, element, material ranges
+        size_t vertex_used=0,index_used=0,range_used=0;
+        bool packed_vertices=false,packed_indices=false;
+        void release(bool current=true) {
+            if(current)glDeleteBuffers(3,buffers);
+            for(auto& b:buffers)b=0;
+        }
+        ~gpu_3do_pool_page(){if(buffers[0]||buffers[1]||buffers[2])release();}
+    };
+    struct gpu_3do_pool_allocation {
+        std::shared_ptr<gpu_3do_pool_page> page;
+        uint32_t base_vertex=0,first_index=0,first_range=0,range_count=0;
+    };
+    class gpu_3do_geometry_pool {
+        static constexpr size_t vertex_capacity=2U*1024U*1024U;
+        static constexpr size_t index_capacity=512U*1024U;
+        static constexpr size_t range_capacity=512U*1024U;
+        static constexpr size_t max_pages=32U;
+        static constexpr GLenum copy_write=0x8F37;
+        std::vector<std::weak_ptr<gpu_3do_pool_page>> pages;
+        std::vector<gpu_3do_pool_range> ranges;
+        uint64_t uploads=0,fallbacks=0,failures=0,created=0,bytes=0;
+    public:
+        gpu_3do_pool_allocation append(gpu_3do_geometry const& source,
+            bool packed_v,bool packed_i,void const* vertices,void const* indices) {
+            gpu_3do_pool_allocation out{};
+            size_t const vs=packed_v?sizeof(gpu_3do_packed_vertex):sizeof(gpu_3do_vertex);
+            size_t const is=packed_i?sizeof(uint16_t):sizeof(uint32_t);
+            size_t const nv=source.vertices.size(),ni=source.indices.size(),nr=source.groups.size();
+            auto const fits=[&](gpu_3do_pool_page const& page) {
+                return page.packed_vertices==packed_v && page.packed_indices==packed_i &&
+                    modern_gl::geometry_pool_fits(page.vertex_used,nv,vs,vertex_capacity) &&
+                    modern_gl::geometry_pool_fits(page.index_used,ni,is,index_capacity) &&
+                    modern_gl::geometry_pool_fits(page.range_used,nr,sizeof(gpu_3do_pool_range),range_capacity);
+            };
+            gpu_3do_pool_page empty{};
+            empty.packed_vertices=packed_v;empty.packed_indices=packed_i;
+            if(!vertices || !indices || !fits(empty) || ni%3U!=0) {
+                ++fallbacks;return out;
+            }
+            for(auto i:source.indices)if(size_t(i)>=nv){++fallbacks;return out;}
+            for(auto const& g:source.groups)
+                if(g.count && !modern_gl::geometry_pool_range_valid(g.offset,g.count,ni)) {
+                    ++fallbacks;return out;
+                }
+            std::shared_ptr<gpu_3do_pool_page> page;
+            for(auto it=pages.begin();it!=pages.end();) {
+                auto live=it->lock();
+                if(!live)it=pages.erase(it);
+                else {if(!page && fits(*live))page=live;++it;}
+            }
+            if(!page && pages.size()>=max_pages){++fallbacks;return out;}
+            GLint previous=0;glGetIntegerv(copy_write,&previous);
+            modern_gl::instance_stream::clear_errors();
+            if(!page) {
+                page=std::make_shared<gpu_3do_pool_page>();
+                page->packed_vertices=packed_v;page->packed_indices=packed_i;
+                glGenBuffers(3,page->buffers);
+                size_t const capacities[]={vertex_capacity,index_capacity,range_capacity};
+                for(size_t i=0;i<3;++i) {
+                    if(!page->buffers[i])break;
+                    glBindBuffer(copy_write,page->buffers[i]);
+                    glBufferData(copy_write,GLsizeiptr(capacities[i]),nullptr,GL_STATIC_DRAW);
+                }
+                if(glGetError()!=GL_NO_ERROR || !page->buffers[0] || !page->buffers[1] || !page->buffers[2]) {
+                    glBindBuffer(copy_write,GLuint(previous));
+                    ++failures;++fallbacks;return out;
+                }
+                ++created;
+                pages.push_back(page);
+            }
+            out.base_vertex=uint32_t(page->vertex_used/vs);
+            out.first_index=uint32_t(page->index_used/is);
+            out.first_range=uint32_t(page->range_used/sizeof(gpu_3do_pool_range));
+            out.range_count=uint32_t(nr);
+            ranges.clear();ranges.reserve(nr);
+            for(size_t i=0;i<nr;++i) {
+                auto const& g=source.groups[i];
+                uint64_t const mat=uint64_t(g.material);
+                // Material is an opaque native identity, not a GL texture.
+                // Live cel/alpha resolution and per-instance overrides remain CPU-side.
+                uint32_t const flags=(g.nonplanar?1U:0U)|(g.solid_color?2U:0U)|
+                    (g.saber_trail_join?4U:0U)|(g.saber_trail_tip_bridge?8U:0U);
+                ranges.push_back({g.count?out.first_index+g.offset:out.first_index,g.count,
+                    uint32_t(mat),uint32_t(mat>>32),g.cel,g.face_type,flags,uint32_t(i)});
+            }
+            void const* data[]={vertices,indices,ranges.data()};
+            size_t const offsets[]={page->vertex_used,page->index_used,page->range_used};
+            size_t const sizes[]={nv*vs,ni*is,nr*sizeof(gpu_3do_pool_range)};
+            for(size_t i=0;i<3;++i) {
+                glBindBuffer(copy_write,page->buffers[i]);
+                glBufferSubData(copy_write,GLintptr(offsets[i]),GLsizeiptr(sizes[i]),data[i]);
+            }
+            bool const ok=glGetError()==GL_NO_ERROR;
+            glBindBuffer(copy_write,GLuint(previous));
+            if(!ok){++failures;++fallbacks;return {};}
+            page->vertex_used+=sizes[0];page->index_used+=sizes[1];page->range_used+=sizes[2];
+            ++uploads;bytes+=sizes[0]+sizes[1]+sizes[2];
+            out.page=std::move(page);return out;
+        }
+        void release(bool current) {
+            for(auto const& weak:pages)if(auto page=weak.lock())page->release(current);
+            pages.clear();
+        }
+        void log_profile(size_t live_meshes) const {
+            size_t live_pages=0,used=0,range_bytes=0;
+            for(auto const& weak:pages)if(auto page=weak.lock()) {
+                ++live_pages;used+=page->vertex_used+page->index_used+page->range_used;
+                range_bytes+=page->range_used;
+            }
+            LOG_INFO("PERF gpu_geometry_pool live_meshes=",live_meshes,
+                " live_pages=",live_pages," pages_created=",created,
+                " reserved_bytes=",live_pages*(vertex_capacity+index_capacity+range_capacity),
+                " used_bytes=",used," range_bytes=",range_bytes,
+                " uploads=",uploads," upload_bytes=",bytes,
+                " fallbacks=",fallbacks," failures=",failures,
+                " NOTE=cumulative;page_payload_includes_dead_slots;existing_draw_path");
+        }
+    };
+
     // Persistent per-mesh buffers. Allocated/uploaded exactly once per cached
     // source geometry, never rebuilt when the camera moves.
     struct gpu_3do_gl_mesh {
+        gpu_3do_pool_allocation pooled{};
         gl::vertex_array vao;
         gl::buffer vertices;
         gl::buffer indices;
@@ -433,10 +565,11 @@ namespace jkgm {
             return packed_index_format?GL_UNSIGNED_SHORT:GL_UNSIGNED_INT;
         }
         uintptr_t index_offset(uint64_t first_index) const {
-            return uintptr_t(first_index)*index_stride;
+            return (uintptr_t(pooled.first_index)+uintptr_t(first_index))*index_stride;
         }
         explicit gpu_3do_gl_mesh(gpu_3do_geometry const &source,
-                                 gpu_3do_pack_profile *pack_profile=nullptr)
+                                 gpu_3do_pack_profile *pack_profile=nullptr,
+                                 gpu_3do_geometry_pool *pool=nullptr)
         {
             num_indices=static_cast<unsigned>(source.indices.size());
             vertex_count=uint64_t(source.vertices.size());
@@ -456,89 +589,101 @@ namespace jkgm {
             vertex_format=packed_vertex_format?1:0;
             if(pack_profile)
                 pack_profile->record(packed_vertex_format,source.vertices.size());
-            gl::bind_vertex_array(vao);
-            gl::bind_buffer(gl::buffer_bind_target::array,vertices);
-            if(packed_vertex_format) {
-                gl::buffer_data(gl::buffer_bind_target::array,
-                    make_span(packed_vertices).as_const_bytes(),
-                    gl::buffer_usage::static_draw);
-                constexpr auto stride=sizeof(gpu_3do_packed_vertex);
-                gl::enable_vertex_attrib_array(0U);
-                gl::vertex_attrib_pointer(0U,3U,gl::vertex_element_type::float32,
-                    false,stride,offsetof(gpu_3do_packed_vertex,x));
-                gl::enable_vertex_attrib_array(1U);
-                gl::vertex_attrib_pointer(1U,2U,gl::vertex_element_type::float32,
-                    false,stride,offsetof(gpu_3do_packed_vertex,u));
-                gl::enable_vertex_attrib_array(2U);
-                gl::vertex_attrib_pointer(2U,4U,
-                    gl::vertex_element_type::uint_2_10_10_10_rev,
-                    true,stride,offsetof(gpu_3do_packed_vertex,normal_mode));
-                gl::enable_vertex_attrib_array(3U);
-                gl::vertex_attrib_pointer(3U,1U,gl::vertex_element_type::float16,
-                    false,stride,offsetof(gpu_3do_packed_vertex,static_light));
-                gl::enable_vertex_attrib_array(4U);
-                gl::vertex_attrib_pointer(4U,4U,
-                    gl::vertex_element_type::uint_2_10_10_10_rev,
-                    true,stride,offsetof(gpu_3do_packed_vertex,light_normal));
-                gl::enable_vertex_attrib_array(5U);
-                gl::vertex_attrib_pointer(5U,3U,gl::vertex_element_type::float16,
-                    false,stride,offsetof(gpu_3do_packed_vertex,fax));
-                gl::enable_vertex_attrib_array(6U);
-                gl::vertex_attrib_pointer(6U,1U,gl::vertex_element_type::float16,
-                    false,stride,offsetof(gpu_3do_packed_vertex,face_extra));
-                // Location 7 is disabled: mode occupies the two spare
-                // face-normal bits at location 2.
-                gl::enable_vertex_attrib_array(8U);
-                gl::vertex_attrib_pointer(8U,4U,gl::vertex_element_type::uint8,
-                    true,stride,offsetof(gpu_3do_packed_vertex,rgba));
-            } else {
-                gl::buffer_data(gl::buffer_bind_target::array,
-                                make_span(source.vertices).as_const_bytes(),
-                                gl::buffer_usage::static_draw);
-                gl::enable_vertex_attrib_array(0U);
-                gl::vertex_attrib_pointer(0U,3U,gl::vertex_element_type::float32,
-                                          false,sizeof(gpu_3do_vertex),
-                                          offsetof(gpu_3do_vertex,x));
-                gl::enable_vertex_attrib_array(1U);
-                gl::vertex_attrib_pointer(1U,2U,gl::vertex_element_type::float32,
-                                          false,sizeof(gpu_3do_vertex),
-                                          offsetof(gpu_3do_vertex,u));
-                gl::enable_vertex_attrib_array(2U);
-                gl::vertex_attrib_pointer(2U,3U,gl::vertex_element_type::float32,
-                                          false,sizeof(gpu_3do_vertex),
-                                          offsetof(gpu_3do_vertex,nx));
-                gl::enable_vertex_attrib_array(3U);
-                gl::vertex_attrib_pointer(3U,1U,gl::vertex_element_type::float32,
-                                          false,sizeof(gpu_3do_vertex),
-                                          offsetof(gpu_3do_vertex,static_light));
-                gl::enable_vertex_attrib_array(4U);
-                gl::vertex_attrib_pointer(4U,3U,gl::vertex_element_type::float32,
-                                          false,sizeof(gpu_3do_vertex),
-                                          offsetof(gpu_3do_vertex,lnx));
-                gl::enable_vertex_attrib_array(5U);
-                gl::vertex_attrib_pointer(5U,3U,gl::vertex_element_type::float32,
-                                          false,sizeof(gpu_3do_vertex),
-                                          offsetof(gpu_3do_vertex,fax));
-                gl::enable_vertex_attrib_array(6U);
-                gl::vertex_attrib_pointer(6U,1U,gl::vertex_element_type::float32,
-                                          false,sizeof(gpu_3do_vertex),
-                                          offsetof(gpu_3do_vertex,face_extra));
-                gl::enable_vertex_attrib_array(7U);
-                gl::vertex_attrib_pointer(7U,1U,gl::vertex_element_type::float32,
-                                          false,sizeof(gpu_3do_vertex),
-                                          offsetof(gpu_3do_vertex,light_mode));
-                gl::enable_vertex_attrib_array(8U);
-                gl::vertex_attrib_pointer(8U,3U,gl::vertex_element_type::float32,
-                                          false,sizeof(gpu_3do_vertex),
-                                          offsetof(gpu_3do_vertex,cr));
-            }
-            gl::bind_buffer(gl::buffer_bind_target::element_array,indices);
             std::vector<uint16_t> packed_indices;
             packed_index_format=gpu_3do_pack_indices_u16(
                     source.indices,source.vertices.size(),packed_indices);
             if(packed_index_format) {
                 index_format=gl::index_type::uint16;
                 index_stride=sizeof(uint16_t);
+            }
+            if(pool)pooled=pool->append(source,packed_vertex_format,packed_index_format,
+                packed_vertex_format?static_cast<void const*>(packed_vertices.data()):
+                    static_cast<void const*>(source.vertices.data()),
+                packed_index_format?static_cast<void const*>(packed_indices.data()):
+                    static_cast<void const*>(source.indices.data()));
+            size_t const vertex_offset=size_t(pooled.base_vertex)*
+                (packed_vertex_format?sizeof(gpu_3do_packed_vertex):sizeof(gpu_3do_vertex));
+            gl::bind_vertex_array(vao);
+            gl::bind_buffer(gl::buffer_bind_target::array,pooled.page?
+                gl::buffer_view(pooled.page->buffers[0]):gl::buffer_view(vertices));
+            if(packed_vertex_format) {
+                if(!pooled.page)gl::buffer_data(gl::buffer_bind_target::array,
+                    make_span(packed_vertices).as_const_bytes(),
+                    gl::buffer_usage::static_draw);
+                constexpr auto stride=sizeof(gpu_3do_packed_vertex);
+                gl::enable_vertex_attrib_array(0U);
+                gl::vertex_attrib_pointer(0U,3U,gl::vertex_element_type::float32,
+                    false,stride,vertex_offset+offsetof(gpu_3do_packed_vertex,x));
+                gl::enable_vertex_attrib_array(1U);
+                gl::vertex_attrib_pointer(1U,2U,gl::vertex_element_type::float32,
+                    false,stride,vertex_offset+offsetof(gpu_3do_packed_vertex,u));
+                gl::enable_vertex_attrib_array(2U);
+                gl::vertex_attrib_pointer(2U,4U,
+                    gl::vertex_element_type::uint_2_10_10_10_rev,
+                    true,stride,vertex_offset+offsetof(gpu_3do_packed_vertex,normal_mode));
+                gl::enable_vertex_attrib_array(3U);
+                gl::vertex_attrib_pointer(3U,1U,gl::vertex_element_type::float16,
+                    false,stride,vertex_offset+offsetof(gpu_3do_packed_vertex,static_light));
+                gl::enable_vertex_attrib_array(4U);
+                gl::vertex_attrib_pointer(4U,4U,
+                    gl::vertex_element_type::uint_2_10_10_10_rev,
+                    true,stride,vertex_offset+offsetof(gpu_3do_packed_vertex,light_normal));
+                gl::enable_vertex_attrib_array(5U);
+                gl::vertex_attrib_pointer(5U,3U,gl::vertex_element_type::float16,
+                    false,stride,vertex_offset+offsetof(gpu_3do_packed_vertex,fax));
+                gl::enable_vertex_attrib_array(6U);
+                gl::vertex_attrib_pointer(6U,1U,gl::vertex_element_type::float16,
+                    false,stride,vertex_offset+offsetof(gpu_3do_packed_vertex,face_extra));
+                // Location 7 is disabled: mode occupies the two spare
+                // face-normal bits at location 2.
+                gl::enable_vertex_attrib_array(8U);
+                gl::vertex_attrib_pointer(8U,4U,gl::vertex_element_type::uint8,
+                    true,stride,vertex_offset+offsetof(gpu_3do_packed_vertex,rgba));
+            } else {
+                if(!pooled.page)gl::buffer_data(gl::buffer_bind_target::array,
+                                make_span(source.vertices).as_const_bytes(),
+                                gl::buffer_usage::static_draw);
+                gl::enable_vertex_attrib_array(0U);
+                gl::vertex_attrib_pointer(0U,3U,gl::vertex_element_type::float32,
+                                          false,sizeof(gpu_3do_vertex),
+                                          vertex_offset+offsetof(gpu_3do_vertex,x));
+                gl::enable_vertex_attrib_array(1U);
+                gl::vertex_attrib_pointer(1U,2U,gl::vertex_element_type::float32,
+                                          false,sizeof(gpu_3do_vertex),
+                                          vertex_offset+offsetof(gpu_3do_vertex,u));
+                gl::enable_vertex_attrib_array(2U);
+                gl::vertex_attrib_pointer(2U,3U,gl::vertex_element_type::float32,
+                                          false,sizeof(gpu_3do_vertex),
+                                          vertex_offset+offsetof(gpu_3do_vertex,nx));
+                gl::enable_vertex_attrib_array(3U);
+                gl::vertex_attrib_pointer(3U,1U,gl::vertex_element_type::float32,
+                                          false,sizeof(gpu_3do_vertex),
+                                          vertex_offset+offsetof(gpu_3do_vertex,static_light));
+                gl::enable_vertex_attrib_array(4U);
+                gl::vertex_attrib_pointer(4U,3U,gl::vertex_element_type::float32,
+                                          false,sizeof(gpu_3do_vertex),
+                                          vertex_offset+offsetof(gpu_3do_vertex,lnx));
+                gl::enable_vertex_attrib_array(5U);
+                gl::vertex_attrib_pointer(5U,3U,gl::vertex_element_type::float32,
+                                          false,sizeof(gpu_3do_vertex),
+                                          vertex_offset+offsetof(gpu_3do_vertex,fax));
+                gl::enable_vertex_attrib_array(6U);
+                gl::vertex_attrib_pointer(6U,1U,gl::vertex_element_type::float32,
+                                          false,sizeof(gpu_3do_vertex),
+                                          vertex_offset+offsetof(gpu_3do_vertex,face_extra));
+                gl::enable_vertex_attrib_array(7U);
+                gl::vertex_attrib_pointer(7U,1U,gl::vertex_element_type::float32,
+                                          false,sizeof(gpu_3do_vertex),
+                                          vertex_offset+offsetof(gpu_3do_vertex,light_mode));
+                gl::enable_vertex_attrib_array(8U);
+                gl::vertex_attrib_pointer(8U,3U,gl::vertex_element_type::float32,
+                                          false,sizeof(gpu_3do_vertex),
+                                          vertex_offset+offsetof(gpu_3do_vertex,cr));
+            }
+            gl::bind_buffer(gl::buffer_bind_target::element_array,pooled.page?
+                gl::buffer_view(pooled.page->buffers[1]):gl::buffer_view(indices));
+            if(pooled.page)return;
+            if(packed_index_format) {
                 gl::buffer_data(gl::buffer_bind_target::element_array,
                     make_span(packed_indices).as_const_bytes(),
                     gl::buffer_usage::static_draw);
@@ -700,7 +845,14 @@ namespace jkgm {
 
         std::unique_ptr<opengl_state> ogs;
         // One opt-in, level/world-space projector for initial decal parity tests.
+        gpu_3do_geometry_pool geometry_pool;
         std::unordered_map<uint64_t,std::unique_ptr<gpu_3do_gl_mesh>> gpu_3do_gl_cache;
+        gpu_3do_geometry_pool* pool_for(gpu_3do_instance const& inst) {
+            return the_config->experimental_gpu_geometry_pool &&
+                modern_gl::api.caps.indirect && !inst.transient_procedural &&
+                !inst.is_sprite_quad && !inst.is_projected_decal && !inst.camera_hud &&
+                !inst.saber_trail_active ? &geometry_pool : nullptr;
+        }
         gpu_3do_pack_profile packed_3do_upload_profile;
         std::unordered_map<uint64_t,uint64_t> gpu_3do_last_drawn;
         uint64_t gpu_3do_present_serial=0;
@@ -1890,6 +2042,12 @@ namespace jkgm {
                             live_legacy_vertices+=mesh.vertex_count;
                         }
                     }
+                    if(the_config->experimental_gpu_geometry_pool) {
+                        size_t pooled_meshes=0;
+                        for(auto const& entry:gpu_3do_gl_cache)
+                            if(entry.second->pooled.page)++pooled_meshes;
+                        geometry_pool.log_profile(pooled_meshes);
+                    }
                     uint64_t index_u16=0,index_u32=0;
                     uint64_t index_bytes=0,index_bytes_saved=0;
                     for(auto const &entry:gpu_3do_gl_cache) {
@@ -2086,6 +2244,7 @@ namespace jkgm {
             // Context-owned GL queries must be deleted before the context
             // disappears. If the context is already gone, its objects go
             // away with it; do not issue GL calls on an invalid context.
+            geometry_pool.release(hGLRC && wglGetCurrentContext()==hGLRC);
             visibility_audit.release(hGLRC && wglGetCurrentContext()==hGLRC);
             hiz_depth.release(hGLRC && wglGetCurrentContext()==hGLRC);
             if(hGLRC && wglGetCurrentContext()==hGLRC) {
@@ -6668,7 +6827,8 @@ namespace jkgm {
                         auto ptr=std::make_unique<gpu_3do_gl_mesh>(
                             *inst.geometry,
                             the_config->profile_renderer
-                                ? &packed_3do_upload_profile : nullptr);
+                                ? &packed_3do_upload_profile : nullptr,
+                            pool_for(inst));
                         if(the_config->profile_renderer)
                             ++profile_frame.gpu_uploads;
                         it=gpu_3do_gl_cache.emplace(
@@ -7918,7 +8078,8 @@ namespace jkgm {
                             std::make_unique<gpu_3do_gl_mesh>(
                             *item.sprite_geometry,
                             the_config->profile_renderer
-                                ? &packed_3do_upload_profile : nullptr)).first;
+                                ? &packed_3do_upload_profile : nullptr,
+                            nullptr)).first;
                     }
                     sprite_mesh=mesh->second.get();
                 }
@@ -7936,7 +8097,7 @@ namespace jkgm {
                     program.set_sprite_pose(item.sprite_pose);
                     gl::bind_vertex_array(sprite_mesh->vao);
                     glDrawElements(GL_TRIANGLES,6,
-                        sprite_mesh->raw_index_type(),nullptr);
+                        sprite_mesh->raw_index_type(),reinterpret_cast<void const*>(sprite_mesh->index_offset(0)));
                     gpu_3do_last_drawn[item.sprite_id]=gpu_3do_present_serial;
                 } else {
                     gl::bind_vertex_array_raw(thing_occlusion_proxy_vao);
@@ -8182,7 +8343,7 @@ namespace jkgm {
                     program.set_sprite_pose(item.sprite_pose);
                     gl::bind_vertex_array(sprite->second->vao);
                     glDrawElements(GL_TRIANGLES,6,
-                        sprite->second->raw_index_type(),nullptr);
+                        sprite->second->raw_index_type(),reinterpret_cast<void const*>(sprite->second->index_offset(0)));
                     gpu_3do_last_drawn[item.sprite_id]=gpu_3do_present_serial;
                 } else {
                     gl::bind_vertex_array_raw(thing_occlusion_proxy_vao);
@@ -9045,7 +9206,8 @@ namespace jkgm {
                         std::make_unique<gpu_3do_gl_mesh>(
                             *instance.geometry,
                             the_config->profile_renderer
-                                ? &packed_3do_upload_profile : nullptr)).first;
+                                ? &packed_3do_upload_profile : nullptr,
+                            pool_for(instance))).first;
                     if(the_config->profile_renderer)
                         ++profile_frame.gpu_uploads;
                 }
@@ -9332,7 +9494,8 @@ namespace jkgm {
                             std::make_unique<gpu_3do_gl_mesh>(
                             *inst->geometry,
                             the_config->profile_renderer
-                                ? &packed_3do_upload_profile : nullptr)).first;
+                                ? &packed_3do_upload_profile : nullptr,
+                            pool_for(*inst))).first;
                     bool part_drawn=false;
                     for(auto const &g:inst->geometry->groups) {
                         if(g.count<3U || inst->thing_opacity<=0.0f)continue;
@@ -10756,7 +10919,8 @@ namespace jkgm {
                                     std::make_unique<gpu_3do_gl_mesh>(
                             *inst.geometry,
                             the_config->profile_renderer
-                                ? &packed_3do_upload_profile : nullptr)).first;
+                                ? &packed_3do_upload_profile : nullptr,
+                            pool_for(inst))).first;
                             if(shadow_no_cull(d))
                                 gl::disable(gl::capability::cull_face);
                             else {
@@ -10835,7 +10999,8 @@ namespace jkgm {
                             std::make_unique<gpu_3do_gl_mesh>(
                             *instance.geometry,
                             the_config->profile_renderer
-                                ? &packed_3do_upload_profile : nullptr)).first;
+                                ? &packed_3do_upload_profile : nullptr,
+                            pool_for(instance))).first;
                     auto const &m=instance.transform;
                     prog.set_model(make_point(m[0],m[1],m[2]),
                         make_point(m[3],m[4],m[5]),make_point(m[6],m[7],m[8]),
@@ -11494,7 +11659,8 @@ namespace jkgm {
                             std::make_unique<gpu_3do_gl_mesh>(
                             *inst.geometry,
                             the_config->profile_renderer
-                                ? &packed_3do_upload_profile : nullptr)).first;
+                                ? &packed_3do_upload_profile : nullptr,
+                            pool_for(inst))).first;
                     auto const &m=inst.transform;
                     prog.set_model(make_point(m[0],m[1],m[2]),
                         make_point(m[3],m[4],m[5]),
@@ -15163,7 +15329,8 @@ namespace jkgm {
                         std::make_unique<gpu_3do_gl_mesh>(
                             *inst.geometry,
                             the_config->profile_renderer
-                                ? &packed_3do_upload_profile : nullptr)).first;
+                                ? &packed_3do_upload_profile : nullptr,
+                            pool_for(inst))).first;
                 }
                 shader.set_modelview(modelview,true,
                     glmesh->second->vertex_format);
