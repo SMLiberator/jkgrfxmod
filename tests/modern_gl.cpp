@@ -19,6 +19,25 @@ int main() {
     assert(instance_ssbo_limit(1,2,134217728,2147483647)==134217728);
     assert(instance_ssbo_limit(1,2,4294967296ULL,2147483647)==2147483632);
     assert(instance_ssbo_limit(1,2,15,2147483647)==0);
+    assert(hiz_level_count(1920,1080)==11);
+    assert(hiz_level_count(5,3)==3);
+    assert(hiz_level_count(1,1)==1);
+    assert(hiz_level_count(0,8)==0);
+    assert(hiz_next_size(5)==2 && hiz_next_size(1)==1);
+    assert((hiz_footprint(0,5,2)==std::array<int,2>{0,3}));
+    assert((hiz_footprint(1,5,2)==std::array<int,2>{2,5}));
+    assert((hiz_footprint(0,3,1)==std::array<int,2>{0,3}));
+    for(int source=1;source<=257;++source) {
+        int const dest=hiz_next_size(source);
+        int end=0;
+        for(int i=0;i<dest;++i) {
+            auto const bounds=hiz_footprint(i,source,dest);
+            assert(bounds[0]<=end && bounds[0]>=0 && bounds[1]<=source);
+            assert(bounds[1]>bounds[0] && bounds[1]-bounds[0]<=3);
+            end=bounds[1];
+        }
+        assert(end==source);
+    }
     assert(valid_dispatch({2,1,1},{2,1,1}));
     assert(!valid_dispatch({0,1,1},{2,1,1}));
     assert(!valid_dispatch({2,3,1},{2,2,1}));

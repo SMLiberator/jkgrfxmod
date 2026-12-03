@@ -1457,6 +1457,13 @@
             flush_instance_buckets();
             if(profile_shared)shared_capture_profile_window.cpu_ns[4]+=
                 elapsed_profile_ns(models_started,profile_clock::now());
+            // The source renderbuffer is reused by the next face; preserve
+            // an independent pyramid before that face clears depth.
+            if(candidate.is_shared && (the_config->experimental_hiz_mode&2) &&
+               hiz_depth.ready())
+                hiz_depth.build(modern_gl::hiz_depth_pyramid::first_cube_view+size_t(face),
+                    probe_target->framebuffer(),capture_side,capture_side,
+                    gpu_3do_present_serial,the_config->profile_renderer);
             total_world_drawn+=world_drawn;
             total_model_drawn+=model_drawn;
             if(face==0)

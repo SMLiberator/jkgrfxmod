@@ -121,6 +121,20 @@ struct functions {
     }
 };
 inline functions api{};
+inline int hiz_next_size(int n) {return n>1?n/2:1;}
+inline int hiz_level_count(int w,int h) {
+    if(w<1 || h<1)return 0;
+    int n=1;
+    while(w>1 || h>1){w=hiz_next_size(w);h=hiz_next_size(h);++n;}
+    return n;
+}
+// For an odd source dimension, adjacent footprints overlap instead of
+// dropping the final column/row. Coordinates are half-open.
+inline std::array<int,2> hiz_footprint(int i,int source,int destination) {
+    return {int(int64_t(i)*source/destination),
+        int((int64_t(i+1)*source+destination-1)/destination)};
+}
+
 // Chosen once per context, before any graphics shader is compiled.
 // A zero limit keeps the original GLSL 330 and texture/uniform paths.
 inline constexpr GLuint model_instance_binding=0;
@@ -199,7 +213,11 @@ public:
     compute_program()=default;
     compute_program(compute_program const&)=delete;
     compute_program& operator=(compute_program const&)=delete;
-    ~compute_program(){if(id_)glDeleteProgram(id_);}
+    ~compute_program(){release();}
+    void release(bool context_current=true) {
+        if(id_ && context_current)glDeleteProgram(id_);
+        id_=0;
+    }
     GLuint id() const{return id_;}
     bool build(char const* source,std::string& error) {
         error.clear();

@@ -57,6 +57,7 @@ namespace jkgm {
 
         void begin_opaque_pass() override;
         void end_opaque_pass() override;
+        unsigned int hiz_depth_framebuffer() const override {return *screen_gbuffer.fbo;}
         gl::texture_view get_resolved_color_texture() override;
         gl::texture_view get_resolved_emissive_texture() override;
         gl::texture_view get_resolved_normal_texture() override;

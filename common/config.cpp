@@ -265,6 +265,15 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_compute_ssbo_probe")) {
             j.at("experimental_compute_ssbo_probe").get_to(rv->experimental_compute_ssbo_probe);
         }
+        if(j.contains("experimental_hiz_mode")) {
+            auto const &v=j.at("experimental_hiz_mode");
+            if(!v.is_number_integer())
+                throw std::runtime_error("experimental_hiz_mode must be 0, 1, 2 or 3");
+            auto const n=v.get<int64_t>();
+            if(n<0 || n>3)
+                throw std::runtime_error("experimental_hiz_mode must be 0, 1, 2 or 3");
+            rv->experimental_hiz_mode=int(n);
+        }
         if(j.contains("experimental_ssbo_instance_buffer")) {
             j.at("experimental_ssbo_instance_buffer").get_to(rv->experimental_ssbo_instance_buffer);
         }

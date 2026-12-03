@@ -785,6 +785,9 @@
     <ClInclude Include="modern_gl.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="hiz_depth_pyramid.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="opengl_state.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>

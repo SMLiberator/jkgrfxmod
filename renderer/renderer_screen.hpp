@@ -18,6 +18,8 @@ namespace jkgm {
 
         virtual void begin_opaque_pass() = 0;
         virtual void end_opaque_pass() = 0;
+        // Only single-sample hardware depth is safe for this diagnostic.
+        virtual unsigned int hiz_depth_framebuffer() const {return 0;}
         virtual gl::texture_view get_resolved_color_texture() = 0;
         virtual gl::texture_view get_resolved_emissive_texture() = 0;
         virtual gl::texture_view get_resolved_normal_texture() = 0;
