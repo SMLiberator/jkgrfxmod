@@ -661,6 +661,33 @@
                     }
                     capture_model_distance_limits.push_back(limit);
                 }
+                // Resolve live MAT/cel once per distinct key per refresh,
+                // never persist the result into another game frame.
+                std::map<reflection_capture_material_key,gpu_3do_texture>
+                    resolved_capture_materials;
+                auto resolve_capture_material=[&](
+                    reflection_capture_material_key const &key)
+                    ->gpu_3do_texture const & {
+                    auto it=resolved_capture_materials.find(key);
+                    if(it!=resolved_capture_materials.end())return it->second;
+                    gpu_3do_group group{};
+                    group.material=std::get<0>(key);
+                    group.cel=std::get<1>(key);
+                    gpu_3do_texture mat=std::get<2>(key)
+                        ?resolve_gpu_3do_solid_material(group,false)
+                        :resolve_gpu_3do_material(group);
+                    return resolved_capture_materials.emplace(
+                        key,std::move(mat)).first->second;
+                };
+                auto gpu_capture_material_eligible=[&](gpu_3do_group_submission::capture_key const& key) {
+                    reflection_capture_material_key const mat_key{std::get<0>(key),std::get<1>(key),std::get<2>(key)};
+                    auto const& mat=resolve_capture_material(mat_key);
+                    bool const textured=!std::get<2>(key) && mat.albedo_source==1 && mat.has_image;
+                    return !mat.alpha && !mat.masked && !mat.dithered && !mat.special && !mat.emissive_only &&
+                        mat.blend!=material_blend_mode::fluid && mat.blend!=material_blend_mode::multiply &&
+                        std::isfinite(mat.opacity) && mat.opacity>=0.999f &&
+                        (textured || std::get<2>(key) || mat.albedo_source==2);
+                };
                 auto const visibility_started=profile_shared
                     ?profile_clock::now():profile_clock::time_point{};
                 auto &capture_model_visibility=probe_visibility_scratch;
@@ -680,9 +707,12 @@
                         bool const solid=inst.effective_geometry_mode==3U;
                         auto const key=std::make_pair(reinterpret_cast<uintptr_t>(inst.geometry.get()),solid);
                         auto it=geometry_memo.find(key);
-                        if(it==geometry_memo.end())it=geometry_memo.emplace(key,
-                            reflection_capture_gpu_group_geometry(*inst.geometry,solid)).first;
-                        gpu_geometry_eligible[i]=it->second?1U:0U;
+                        if(it==geometry_memo.end()) {
+                            bool const eligible=reflection_capture_gpu_group_geometry(*inst.geometry,solid) &&
+                                gpu_capture_material_eligible(inst.geometry->cached_group_submissions().front().capture_keys[solid?1U:0U]);
+                            it=geometry_memo.emplace(key,eligible).first;
+                        }
+                        gpu_geometry_eligible[i]=it->second && gpu_3do_gl_cache.find(inst.id)!=gpu_3do_gl_cache.end()?1U:0U;
                     }
                     reflection_group_compute.begin_plane_cache_frame();
                 }
@@ -779,24 +809,6 @@
                 std::vector<void const *> offsets;
                 std::vector<gpu_3do_group_submission const *>
                     model_group_scratch;
-                // Resolve live MAT/cel once per distinct key per refresh,
-                // never persist the result into another game frame.
-                std::map<reflection_capture_material_key,gpu_3do_texture>
-                    resolved_capture_materials;
-                auto resolve_capture_material=[&](
-                    reflection_capture_material_key const &key)
-                    ->gpu_3do_texture const & {
-                    auto it=resolved_capture_materials.find(key);
-                    if(it!=resolved_capture_materials.end())return it->second;
-                    gpu_3do_group group{};
-                    group.material=std::get<0>(key);
-                    group.cel=std::get<1>(key);
-                    gpu_3do_texture mat=std::get<2>(key)
-                        ?resolve_gpu_3do_solid_material(group,false)
-                        :resolve_gpu_3do_material(group);
-                    return resolved_capture_materials.emplace(
-                        key,std::move(mat)).first->second;
-                };
                 // The same immutable candidate snapshot serves every face.
                 // Upload only once before the first face, not six times.
                 bool const audit_scene_ready=candidate.is_shared &&
@@ -1544,15 +1556,7 @@
                         if(!capture_model_eligible(inst))continue;
                         bool const solid=inst.effective_geometry_mode==3U;
                         auto const key=inst.geometry->cached_group_submissions().front().capture_keys[solid?1U:0U];
-                        reflection_capture_material_key const mat_key{std::get<0>(key),std::get<1>(key),std::get<2>(key)};
-                        auto const& mat=resolve_capture_material(mat_key);
-                        bool const textured=!std::get<2>(key) && mat.albedo_source==1 && mat.has_image;
-                        if(mat.alpha || mat.masked || mat.dithered || mat.special || mat.emissive_only ||
-                           mat.blend==material_blend_mode::fluid || mat.blend==material_blend_mode::multiply ||
-                           !std::isfinite(mat.opacity) || mat.opacity<0.999f ||
-                           (!textured && !(std::get<2>(key) || mat.albedo_source==2))) {
-                            class_lookup.clear();continue;
-                        }
+                        // The material was resolved and validated before worker deferral.
                         auto const mesh=gpu_3do_gl_cache.find(inst.id);
                         if(mesh==gpu_3do_gl_cache.end()){class_lookup.clear();continue;}
                         auto const class_key=std::make_tuple(inst.id,reinterpret_cast<uintptr_t>(inst.geometry.get()),
@@ -1572,7 +1576,7 @@
                     std::vector<std::array<float,4>> texels;
                     std::vector<compute::plane> const no_planes;
                     for(auto &batch:gpu_batches) {
-                        if(batch.members.size()<2U || batch.members.size()>1048576U-gpu_candidates.size())continue;
+                        if(batch.members.size()<2U || batch.members.size()>699050U-gpu_candidates.size())continue;
                         auto const& inst=*capture_models[batch.members.front()];
                         auto const& geo=*inst.geometry;
                         if(geo.groups.size()>65536U-jobs.size())continue;
@@ -1645,12 +1649,13 @@
                     auto const& key=batch.key;
                     reflection_capture_material_key const mat_key{std::get<0>(key),std::get<1>(key),std::get<2>(key)};
                     auto const& mat=resolve_capture_material(mat_key);
+                    // set_material uses model_uv_ from set_modelview.
+                    shader.set_modelview(vis.modelview,true,batch.mesh->vertex_format);
                     if(!submit_material(mat,std::get<2>(key),mat_key,true)) {
                         for(auto index:batch.members)gpu_member_batch[index]=-1;
                         draw_model(inst,i);continue;
                     }
                     gpu_3do_last_drawn[inst.id]=gpu_3do_present_serial;
-                    shader.set_modelview(vis.modelview,true,batch.mesh->vertex_format);
                     shader.set_model_lighting(inst.ambient,inst.effective_light_mode,
                         make_point(inst.colormap_tint[0],inst.colormap_tint[1],inst.colormap_tint[2]),
                         make_point(inst.sector_tint[0],inst.sector_tint[1],inst.sector_tint[2]));
