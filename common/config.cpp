@@ -304,6 +304,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                 throw std::runtime_error("experimental_hiz_mode must be 0, 1, 2 or 3");
             rv->experimental_hiz_mode=int(n);
         }
+        if(j.contains("experimental_gpu_reflection_groups")) {
+            j.at("experimental_gpu_reflection_groups").get_to(rv->experimental_gpu_reflection_groups);
+        }
         if(j.contains("experimental_reflection_ssbo_large_batches")) {
             j.at("experimental_reflection_ssbo_large_batches").get_to(rv->experimental_reflection_ssbo_large_batches);
         }

@@ -1248,6 +1248,7 @@ void main() {
         modern_gl::hiz_depth_pyramid hiz_depth;
         modern_gl::gpu_visibility_audit visibility_audit;
         modern_gl::gpu_opaque_group_compute opaque_group_compute;
+        modern_gl::gpu_opaque_group_compute reflection_group_compute;
         modern_gl::instance_stream persistent_instance_stream;
         modern_gl::instance_stream capture_instance_stream;
         GLuint capture_instance_buffer=0;
@@ -2570,6 +2571,7 @@ void main() {
             geometry_pool.release(hGLRC && wglGetCurrentContext()==hGLRC);
             visibility_audit.release(hGLRC && wglGetCurrentContext()==hGLRC);
             opaque_group_compute.release(hGLRC && wglGetCurrentContext()==hGLRC);
+            reflection_group_compute.release(hGLRC && wglGetCurrentContext()==hGLRC);
             hiz_depth.release(hGLRC && wglGetCurrentContext()==hGLRC);
             if(hGLRC && wglGetCurrentContext()==hGLRC) {
                 if(model_instance_texture)glDeleteTextures(1,&model_instance_texture);
@@ -2979,6 +2981,11 @@ void main() {
             if(the_config->experimental_gpu_opaque_groups) {
                 if(!opaque_group_compute.initialize(the_config->experimental_gpu_opaque_group_tiled_compaction))LOG_WARNING("GL_GPU_OPAQUE_GROUPS unavailable; using CPU collector");
             }
+            modern_gl::reflection_group_mdi=the_config->experimental_gpu_reflection_groups &&
+                modern_gl::api.caps.draw_parameters && modern_gl::api.caps.multi_draw_indirect &&
+                reflection_group_compute.initialize(the_config->experimental_gpu_opaque_group_tiled_compaction,12U);
+            LOG_INFO("GL_GPU_REFLECTION_GROUPS requested=",the_config->experimental_gpu_reflection_groups,
+                " ready=",modern_gl::reflection_group_mdi);
             if(the_config->experimental_gpu_indirect_draw) {
                 if(the_config->experimental_gpu_geometry_pool)indirect_draw.initialize();
                 else LOG_WARNING("GL_GPU_INDIRECT requires experimental_gpu_geometry_pool");

@@ -69,6 +69,7 @@ namespace jkgm {
         int experimental_hiz_mode = 0; // bit 0 main, bit 1 realtime reflection captures
         bool experimental_ssbo_instance_buffer = false; // GL 4.3+, main and shared capture instancing
         bool experimental_reflection_ssbo_large_batches = false; // lift uniform chunk limit after successful capture SSBO upload
+        bool experimental_gpu_reflection_groups = false; // GL 4.6 fully accepted single-key shared capture meshes
         bool experimental_persistent_instance_buffer = false; // GL 4.4+, nonblocking fenced slots
         int experimental_gl_version = 0; // 0 auto, 33 legacy, 43..46 maximum requested core context
         double fps_limit = 0.0; // gameplay cap, 0 = disabled

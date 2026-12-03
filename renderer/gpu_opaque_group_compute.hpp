@@ -224,7 +224,7 @@ void main() {
         ++plane_generation_;++plane_cache_resets;
         plane_reset_pending_=false;
     }
-    std::array<slot,3> slots_{};
+    std::vector<slot> slots_=std::vector<slot>(3U);
     size_t next_=0,limit_=0;
     std::array<GLuint,3> limits_{};
     compute_program program_;
@@ -300,7 +300,8 @@ public:
         offset=base+first;return true;
     }
     bool tiled() const{return tiled_;}
-    bool initialize(bool tiled) {
+    bool initialize(bool tiled,size_t slot_count=3U) {
+        slots_.resize(slot_count);
         if(!api.caps.compute||!api.caps.ssbo||!api.caps.indirect||!api.caps.buffer_storage||
            !api.buffer_storage||!glMapBufferRange||!glUnmapBuffer||!glGetIntegeri_v||
            !glBindBufferBase||!glFenceSync||!glClientWaitSync||!glDeleteSync||!instance_ssbo_bytes)return false;
@@ -350,8 +351,15 @@ public:
             glBindBuffer(draw_indirect_buffer,owner.slots_[size_t(index)].buffers[4].id);
             indirect_bound=true;
         }
-        ~lease() {
+        GLuint membership_buffer() const {
+            return index<0?0U:owner.slots_[size_t(index)].buffers[3].id;
+        }
+        void unbind_commands() {
             if(indirect_bound)glBindBuffer(draw_indirect_buffer,GLuint(previous_indirect));
+            indirect_bound=false;
+        }
+        ~lease() {
+            unbind_commands();
             if(index<0)return;
             auto& s=owner.slots_[size_t(index)];
             s.fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
@@ -363,7 +371,7 @@ public:
              std::vector<std::array<float,4>> const& texels,
              size_t reserved_texels=0,
              std::vector<texel_span> const* spans=nullptr,
-             bool use_cached_planes=false) {
+             bool use_cached_planes=false,bool bind_output=true) {
         auto const& plane_data=use_cached_planes?cached_planes_:planes;
         bool const sparse=spans!=nullptr;
         size_t const capacity_texels=sparse?reserved_texels:texels.size();
@@ -442,7 +450,7 @@ public:
             for(GLuint i=2;i<=6;++i)glBindBufferBase(shader_storage_buffer,i,0);
             glUseProgram(GLuint(previous_program));
         }
-        if(ok) {
+        if(ok && bind_output) {
             glBindBufferBase(shader_storage_buffer,model_instance_binding,s.buffers[3].id);
             ok=glGetError()==GL_NO_ERROR;
         }

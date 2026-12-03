@@ -364,7 +364,8 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
         {
             bool const instance_ssbo=modern_gl::instance_ssbo_bytes!=0 &&
                 (name=="gpu_3do_preview" || name=="planar_capture");
-            bool const opaque_mdi=instance_ssbo && modern_gl::opaque_group_mdi && name=="gpu_3do_preview";
+            bool const opaque_mdi=instance_ssbo && ((modern_gl::opaque_group_mdi && name=="gpu_3do_preview") ||
+                (modern_gl::reflection_group_mdi && name=="planar_capture"));
             auto vx_shader = compile_shader_from_file(vx,gl::shader_type::vertex,
                 variant,false,0,instance_ssbo,opaque_mdi);
             auto fg_shader = compile_shader_from_file(

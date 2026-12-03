@@ -184,6 +184,7 @@ inline size_t instance_ssbo_bytes=0;
 // Selected before preview shaders are linked; only GL 4.6 core supports
 // the draw-parameter variant without relying on optional extensions.
 inline bool opaque_group_mdi=false;
+inline bool reflection_group_mdi=false;
 inline size_t instance_ssbo_limit(int vertex_blocks,int bindings,
                                   uint64_t block_bytes,size_t signed_limit) {
     if(vertex_blocks<1 || bindings<=int(capture_instance_binding))return 0;

@@ -127,6 +127,27 @@ int main() {
             missing,view,f,0.0f,reused,true,true,true);
         assert(!reused.ready && !reused.compact_ready && reused.visible_groups.empty());
     }
+    // Deferred meshes can replay the ordinary preparation without stale state.
+    {
+        auto g=std::make_shared<gpu_3do_geometry>();
+        g->groups.resize(2);
+        for(auto &group:g->groups) {
+            group.count=3U;group.material=1U;
+            group.bounds_min={{-0.2f,-0.2f,-0.2f}};
+            group.bounds_max={{0.2f,0.2f,0.2f}};
+        }
+        assert(reflection_capture_gpu_group_geometry(*g,false));
+        auto copy=*g;copy.groups[1].material=2U;
+        assert(!reflection_capture_gpu_group_geometry(copy,false));
+        copy=*g;copy.groups[1].nonplanar=true;
+        assert(!reflection_capture_gpu_group_geometry(copy,false));
+        auto sample=inst;sample.geometry=g;
+        reflection_capture_parallel_visibility deferred{};
+        prepare_reflection_capture_parallel_visibility(sample,view,f,0.0f,deferred,true,true,true,true,true);
+        assert(deferred.ready && deferred.gpu_deferred && deferred.visible_groups.empty() && !deferred.batches.ready);
+        prepare_reflection_capture_parallel_visibility(sample,view,f,0.0f,deferred,true,true,true,true,false);
+        assert(deferred.ready && !deferred.gpu_deferred && deferred.batches.ready && deferred.visible_groups.size()==2U);
+    }
     // Prepared runs must retain exactly the same ranges, index strides,
     // material/cel/solid keys and native-translucency barriers.
     {

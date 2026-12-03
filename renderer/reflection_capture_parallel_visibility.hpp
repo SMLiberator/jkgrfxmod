@@ -142,12 +142,22 @@ inline bool reflection_capture_instancing_worthwhile(
 inline size_t reflection_capture_instance_chunk_limit(size_t uniform_limit,bool buffered,bool large_batches) {
     return buffered && large_batches?(std::max)(uniform_limit,size_t(1024)):uniform_limit;
 }
+// One exact capture key per mesh; keep nonplanar and complex meshes on CPU.
+inline bool reflection_capture_gpu_group_geometry(gpu_3do_geometry const& geo,bool solid) {
+    auto const& meta=geo.cached_group_submissions();
+    if(meta.size()<2U || meta.size()>65536U || geo.procedural_sprite)return false;
+    auto const key=meta.front().capture_keys[solid?1U:0U];
+    for(auto const& e:meta)
+        if(e.native_translucent || !e.index_count || e.capture_keys[solid?1U:0U]!=key ||
+           geo.groups[e.group_index].nonplanar)return false;
+    return true;
+}
 struct reflection_capture_parallel_visibility {
     gpu_3do_matrix34 modelview{};
     std::vector<reflection_capture_cull> groups; // native group indices (noncompact path)
     std::vector<uint32_t> visible_groups; // source order, same indices as cached submissions
     size_t range_rejected=0U,backface_rejected=0U;
-    bool compact_ready=false;
+    bool compact_ready=false,gpu_deferred=false;
     reflection_capture_prepared_batches batches;
     reflection_capture_cull mesh=reflection_capture_cull::visible;
     bool ready=false,mesh_inside=false,mesh_range_inside=false;
@@ -161,10 +171,11 @@ inline void prepare_reflection_capture_parallel_visibility(
     float thing_radius,
     reflection_capture_parallel_visibility &out,
     bool accept_whole_mesh=false,bool test_backfaces=true,
-    bool compact=false,bool prepare_batches=false)
+    bool compact=false,bool prepare_batches=false,bool defer_gpu_groups=false)
 {
     out.ready=false;
     out.compact_ready=false;
+    out.gpu_deferred=false;
     out.batches.reset();
     out.visible_groups.clear();
     // Do not resize from zero on the existing classification path: retain
@@ -192,6 +203,10 @@ inline void prepare_reflection_capture_parallel_visibility(
             out.ready=true;
             return;
         }
+    }
+    if(defer_gpu_groups && compact && prepare_batches && out.mesh_inside &&
+       (thing_radius<=0.0f || out.mesh_range_inside)) {
+        out.gpu_deferred=true;out.ready=true;return;
     }
     std::array<float,3> local_eye{};
     bool const has_local_eye=test_backfaces &&

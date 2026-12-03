@@ -39,6 +39,9 @@ vec4 capture_instance_fetch(int i) {
 #ifdef JKGM_INSTANCE_SSBO
     if(capture_instance_offset>=0)
         return capture_instance_texels[capture_instance_offset+i];
+#ifdef JKGM_OPAQUE_GROUP_MDI
+    if(capture_instance_offset==-2)return capture_instance_texels[i];
+#endif
 #endif
     return capture_instance_data[i];
 }
@@ -71,6 +74,12 @@ void main() {
     vec3 cmp=model_cmp_tint,sector_tint=model_sector_tint;
     if(is_model!=0 && capture_instance_count>0) {
         int i=6*gl_InstanceID;
+#if defined(JKGM_INSTANCE_SSBO) && defined(JKGM_OPAQUE_GROUP_MDI)
+        if(capture_instance_offset==-2) {
+            vec4 ids=capture_instance_texels[gl_BaseInstance+gl_InstanceID/4];
+            i=6*int(ids[gl_InstanceID%4]);
+        }
+#endif
         basis_r=capture_instance_fetch(i);
         basis_f=capture_instance_fetch(i+1);
         basis_u=capture_instance_fetch(i+2);
