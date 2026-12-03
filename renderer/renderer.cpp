@@ -6601,6 +6601,7 @@ void main() {
             static thread_local std::vector<opaque_compute::job> gpu_jobs;
             static thread_local std::vector<size_t> gpu_class_bases;
             uint64_t gpu_deferred_meshes=0,gpu_fallback_slots=0,gpu_interleaved_jobs=0;
+            bool const cache_gpu_planes=gpu_group_draws && the_config->experimental_gpu_opaque_group_plane_cache;
             // Materialize exactly the deferred members of a slot if it
             // cannot use the GPU. All candidates after its original anchor
             // skipped that already-anchored range in the CPU collector.
@@ -6630,6 +6631,7 @@ void main() {
             };
             if(gpu_group_draws) {
                 gpu_candidates.clear();gpu_planes.clear();gpu_jobs.clear();
+                if(cache_gpu_planes)opaque_group_compute.begin_plane_cache_frame();
                 gpu_class_bases.resize(gpu_deferred.size());
                 for(size_t c=0;c<gpu_deferred.size();++c) {
                     gpu_class_bases[c]=gpu_candidates.size();
@@ -6666,10 +6668,15 @@ void main() {
                     uint32_t const plane_count=(!(g.face_type&1U) &&
                         g.plane_start<=geo.face_planes.size() &&
                         g.plane_count<=geo.face_planes.size()-g.plane_start)?g.plane_count:0U;
-                    if(plane_count>1048576U-gpu_planes.size()){restore_deferred(anchor);continue;}
+                    uint32_t plane_offset=uint32_t(gpu_planes.size());
+                    if(cache_gpu_planes) {
+                        if(!opaque_group_compute.cached_plane_range(anchor.instance->geometry,g.plane_start,plane_count,plane_offset)) {
+                            restore_deferred(anchor);continue;
+                        }
+                    } else if(plane_count>1048576U-gpu_planes.size()){restore_deferred(anchor);continue;}
                     opaque_compute::job job{};
                     job.input={uint32_t(gpu_class_bases[anchor.gpu_class]+size_t(first-list.begin())),
-                        uint32_t(list.end()-first),uint32_t(gpu_planes.size()),plane_count};
+                        uint32_t(list.end()-first),plane_offset,plane_count};
                     job.output={0U,uint32_t(members.size()),g.count,first_index};
                     // CPU seeds can interleave with fully contained deferred
                     // instances. Encode their ranks in the merged unculled
@@ -6691,7 +6698,7 @@ void main() {
                         }
                         ++gpu_interleaved_jobs;
                     }
-                    for(uint32_t k=0;k<plane_count;++k) {
+                    if(!cache_gpu_planes)for(uint32_t k=0;k<plane_count;++k) {
                         auto const& v=geo.face_planes[g.plane_start+k];
                         opaque_compute::plane q{};
                         for(size_t j=0;j<3;++j){q.anchor[j]=v.anchor[j];q.normal[j]=v.normal[j];}
@@ -6865,7 +6872,7 @@ void main() {
                     // exactly as before, even though its bytes are not copied.
                     gpu_groups_active=destination==reserved_texels &&
                         opaque_group_compute.run(gpu_group_lease,gpu_candidates,gpu_planes,gpu_jobs,gpu_texels,
-                            reserved_texels,sparse?&gpu_texel_spans:nullptr);
+                            reserved_texels,sparse?&gpu_texel_spans:nullptr,cache_gpu_planes);
                     if(gpu_groups_active) {
                         buffered_model_batches=true;
                         if(gpu_profiling) {
@@ -6893,6 +6900,15 @@ void main() {
                     " membership_upload_bytes=",opaque_group_compute.membership_upload_bytes,
                     " membership_reserved_bytes=",opaque_group_compute.membership_reserved_bytes,
                     " membership_copy_spans=",opaque_group_compute.membership_copy_spans,
+                    " plane_cache=",cache_gpu_planes,
+                    " cached_planes=",opaque_group_compute.cached_plane_count(),
+                    " plane_cache_hits=",opaque_group_compute.plane_cache_hits,
+                    " plane_cache_misses=",opaque_group_compute.plane_cache_misses,
+                    " plane_cache_resets=",opaque_group_compute.plane_cache_resets,
+                    " plane_cache_capacity_fallbacks=",opaque_group_compute.plane_cache_capacity_fallbacks,
+                    " plane_uploads=",opaque_group_compute.plane_uploads,
+                    " plane_upload_bytes=",opaque_group_compute.plane_upload_bytes,
+                    " plane_upload_skips=",opaque_group_compute.plane_upload_skips,
                     " NOTE=cumulative_GPU_counters;frame_plan;ordinary_range_triangle_counts_CPU_seed_only");
             if(collect_model_batches && !gpu_groups_active) {
                 bool const ssbo=modern_gl::instance_ssbo_bytes!=0;

@@ -1,5 +1,8 @@
 #pragma once
 #include "modern_gl.hpp"
+#include "gpu_3do_preview.hpp"
+#include <memory>
+#include <unordered_map>
 #include "base/log.hpp"
 #include <vector>
 #include <algorithm>
@@ -200,7 +203,27 @@ void main() {
 #endif
 )glsl";
     struct storage {GLuint id=0;size_t capacity=0;void* mapping=nullptr;};
-    struct slot {std::array<storage,5> buffers{};GLsync fence=nullptr;bool retired=false;};
+    struct slot {
+        std::array<storage,5> buffers{};
+        GLsync fence=nullptr;
+        uint64_t plane_generation=0;
+        bool retired=false;
+    };
+    // Immutable geometry only. Never retain a native material, draw anchor,
+    // GL mesh address, or frame-specific instance index in this cache.
+    struct cached_planes {
+        std::weak_ptr<gpu_3do_geometry const> owner;
+        uint32_t first=0;
+    };
+    std::unordered_map<gpu_3do_geometry const*,cached_planes> plane_lookup_;
+    std::vector<plane> cached_planes_;
+    uint64_t plane_generation_=1;
+    bool plane_reset_pending_=false;
+    void reset_plane_cache() {
+        plane_lookup_.clear();cached_planes_.clear();
+        ++plane_generation_;++plane_cache_resets;
+        plane_reset_pending_=false;
+    }
     std::array<slot,3> slots_{};
     size_t next_=0,limit_=0;
     std::array<GLuint,3> limits_{};
@@ -240,7 +263,41 @@ void main() {
 public:
     uint64_t dispatches=0,failures=0,busy=0,allocations=0,jobs_submitted=0,candidates_submitted=0,draws=0;
     uint64_t membership_upload_bytes=0,membership_reserved_bytes=0,membership_copy_spans=0;
+    uint64_t plane_cache_hits=0,plane_cache_misses=0,plane_cache_resets=0,
+        plane_cache_capacity_fallbacks=0,plane_uploads=0,plane_upload_bytes=0,plane_upload_skips=0;
     bool ready() const{return ready_;}
+    size_t cached_plane_count() const{return cached_planes_.size();}
+    void begin_plane_cache_frame() {
+        // Never reset while jobs from this CPU frame hold offsets. In-flight
+        // draws use their own fenced plane buffer, not the CPU vector.
+        if(plane_reset_pending_)reset_plane_cache();
+    }
+    bool cached_plane_range(std::shared_ptr<gpu_3do_geometry const> const& geo,
+                            uint32_t first,uint32_t count,uint32_t& offset) {
+        offset=0;
+        if(!count)return true;
+        if(!geo || first>geo->face_planes.size() || count>geo->face_planes.size()-first)return false;
+        auto it=plane_lookup_.find(geo.get());
+        if(it!=plane_lookup_.end() && !it->second.owner.expired() &&
+           !it->second.owner.owner_before(geo) && !geo.owner_before(it->second.owner)) {
+            offset=it->second.first+first;++plane_cache_hits;return true;
+        }
+        size_t const cap=(std::min)(size_t(1048576),limit_/sizeof(plane));
+        size_t const n=geo->face_planes.size();
+        if(n>cap) {++plane_cache_capacity_fallbacks;return false;}
+        if(n>cap-cached_planes_.size() || plane_lookup_.size()>=16384U) {
+            plane_reset_pending_=true;++plane_cache_capacity_fallbacks;return false;
+        }
+        uint32_t const base=uint32_t(cached_planes_.size());
+        for(auto const& v:geo->face_planes) {
+            plane q{};
+            for(size_t k=0;k<3;++k){q.anchor[k]=v.anchor[k];q.normal[k]=v.normal[k];}
+            cached_planes_.push_back(q);
+        }
+        plane_lookup_.insert_or_assign(geo.get(),cached_planes{geo,base});
+        ++plane_generation_;++plane_cache_misses;
+        offset=base+first;return true;
+    }
     bool tiled() const{return tiled_;}
     bool initialize(bool tiled) {
         if(!api.caps.compute||!api.caps.ssbo||!api.caps.indirect||!api.caps.buffer_storage||
@@ -275,7 +332,7 @@ public:
             }
             glBindBuffer(shader_storage_buffer,GLuint(generic));
         }
-        slots_={};program_.release(current);
+        slots_={};reset_plane_cache();program_.release(current);
     }
     // Fence after the final graphics consumer, not after dispatch.
     struct lease {
@@ -304,13 +361,15 @@ public:
              std::vector<plane> const& planes,std::vector<job> const& jobs,
              std::vector<std::array<float,4>> const& texels,
              size_t reserved_texels=0,
-             std::vector<texel_span> const* spans=nullptr) {
+             std::vector<texel_span> const* spans=nullptr,
+             bool use_cached_planes=false) {
+        auto const& plane_data=use_cached_planes?cached_planes_:planes;
         bool const sparse=spans!=nullptr;
         size_t const capacity_texels=sparse?reserved_texels:texels.size();
         if(!ready_||jobs.empty()||candidates.empty()||texels.empty()||
            jobs.size()>limits_[0]||jobs.size()>limit_/sizeof(indexed_indirect_command)||
            jobs.size()>limit_/sizeof(job)||candidates.size()>limit_/sizeof(candidate)||
-           planes.size()>limit_/sizeof(plane)||capacity_texels>limit_/16U||
+           plane_data.size()>limit_/sizeof(plane)||capacity_texels>limit_/16U||
            texels.size()>capacity_texels)return false;
         if(sparse) {
             // Validate an exact, ordered partition of the compact source.
@@ -346,11 +405,24 @@ public:
         glGetIntegeri_v(0x90D3,model_instance_binding,&previous_model);
         instance_stream::clear_errors();
         plane dummy{};
+        // The selected slot is fence-complete. An unchanged generation
+        // needs no allocation or copy. Invalidate before a potential upload
+        // failure so a partial update can never masquerade as a cache hit.
+        bool const reuse_planes=use_cached_planes && s.plane_generation==plane_generation_ && s.buffers[1].id;
+        if(!reuse_planes)s.plane_generation=0;
+        size_t const plane_bytes=plane_data.empty()?sizeof(dummy):plane_data.size()*sizeof(plane);
         bool ok=upload(s.buffers[0],candidates.data(),candidates.size()*sizeof(candidate)) &&
-            upload(s.buffers[1],planes.empty()?&dummy:planes.data(),planes.empty()?sizeof(dummy):planes.size()*sizeof(plane)) &&
+            (reuse_planes || upload(s.buffers[1],plane_data.empty()?&dummy:plane_data.data(),plane_bytes)) &&
             upload(s.buffers[2],jobs.data(),jobs.size()*sizeof(job)) &&
             upload(s.buffers[3],texels.data(),capacity_texels*sizeof(texels[0]),!sparse) &&
             upload(s.buffers[4],nullptr,jobs.size()*sizeof(indexed_indirect_command));
+        if(ok) {
+            if(reuse_planes)++plane_upload_skips;
+            else {
+                ++plane_uploads;plane_upload_bytes+=plane_bytes;
+                if(use_cached_planes)s.plane_generation=plane_generation_;
+            }
+        }
         if(ok && sparse) {
             auto* destination=static_cast<unsigned char*>(s.buffers[3].mapping);
             for(auto const& span:*spans)

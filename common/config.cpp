@@ -265,6 +265,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_compute_ssbo_probe")) {
             j.at("experimental_compute_ssbo_probe").get_to(rv->experimental_compute_ssbo_probe);
         }
+        if(j.contains("experimental_gpu_opaque_group_plane_cache")) {
+            j.at("experimental_gpu_opaque_group_plane_cache").get_to(rv->experimental_gpu_opaque_group_plane_cache);
+        }
         if(j.contains("experimental_gpu_opaque_group_sparse_upload")) {
             j.at("experimental_gpu_opaque_group_sparse_upload").get_to(rv->experimental_gpu_opaque_group_sparse_upload);
         }
