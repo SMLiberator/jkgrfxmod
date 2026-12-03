@@ -136,6 +136,12 @@ inline bool reflection_capture_instancing_worthwhile(
     return members>=2U && limit>0U && material_batches>0U &&
         ((members+limit-1U)/limit)*ranges<members*material_batches;
 }
+// SSBO records have no uniform-array limit. Keep a bounded maximum to
+// avoid very large individual draws on low-power drivers. The caller must
+// prove the entire bucket was uploaded before enabling the larger chunk.
+inline size_t reflection_capture_instance_chunk_limit(size_t uniform_limit,bool buffered,bool large_batches) {
+    return buffered && large_batches?(std::max)(uniform_limit,size_t(1024)):uniform_limit;
+}
 struct reflection_capture_parallel_visibility {
     gpu_3do_matrix34 modelview{};
     std::vector<reflection_capture_cull> groups; // native group indices (noncompact path)

@@ -195,6 +195,20 @@ int main() {
         assert(!reflection_capture_instancing_worthwhile(2U,6U,1U,24U));
         assert(reflection_capture_instancing_worthwhile(24U,6U,1U,24U));
         assert(reflection_capture_instancing_worthwhile(25U,6U,1U,24U));
+        assert(reflection_capture_instance_chunk_limit(24U,false,true)==24U);
+        assert(reflection_capture_instance_chunk_limit(24U,true,false)==24U);
+        assert(reflection_capture_instance_chunk_limit(24U,true,true)==1024U);
+        for(size_t members=1;members<4097U;++members) {
+            auto const limit=reflection_capture_instance_chunk_limit(24U,true,true);
+            size_t consumed=0,chunks=0;
+            while(consumed<members) {
+                size_t n=(std::min)(limit,members-consumed);
+                assert(n>0 && n<=limit);
+                consumed+=n;++chunks;
+            }
+            assert(consumed==members && chunks==(members+limit-1U)/limit);
+            assert(chunks<=(members+23U)/24U);
+        }
     }
     // Exercise all four containment combinations and retained group
     // rejections, reusing the same output across different radii.

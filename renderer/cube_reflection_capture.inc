@@ -468,6 +468,7 @@
                 size_t total_model_groups_culled=0,total_world_bounds_culled=0;
                 size_t total_model_backface_culled=0;
                 size_t total_thing_range_culled=0,capture_scene_preps=0;
+                size_t large_instance_chunks=0,instance_chunks_saved=0,max_instance_chunk=0;
                 uint32_t portal_views_used=0U,portal_sector_visits=0U,portal_duplicates=0U,portal_polygon_clips=0U;
                 bool const profile_shared=
                     candidate.is_shared && the_config->profile_renderer;
@@ -1215,6 +1216,8 @@
                         } else ++capture_ssbo_fallbacks;
                     } else if(!fits)++capture_ssbo_fallbacks;
                 }
+                size_t const chunk_limit=reflection_capture_instance_chunk_limit(limit,capture_buffered,
+                    the_config->experimental_reflection_ssbo_large_batches);
                 std::vector<gpu_3do_group_submission const *> const unused_groups;
                 // Unprofitable buckets are replayed at their original
                 // positions; profitable ones draw at their first occurrence.
@@ -1228,8 +1231,12 @@
                     }
                     if(bucket.submitted)continue;
                     bucket.submitted=true;
+                    instance_chunks_saved+=(bucket.members.size()+limit-1U)/limit-
+                        (bucket.members.size()+chunk_limit-1U)/chunk_limit;
                     for(size_t i=0;i<bucket.members.size();) {
-                        size_t const n=(std::min)(limit,bucket.members.size()-i);
+                        size_t const n=(std::min)(chunk_limit,bucket.members.size()-i);
+                        if(n>limit)++large_instance_chunks;
+                        max_instance_chunk=(std::max)(max_instance_chunk,n);
                         auto const &member=bucket.members[i];
                         if(profile_shared && n>1U)
                             shared_capture_profile_window.instance_batched_meshes+=n;
@@ -1679,6 +1686,9 @@
                          " world_faces=",total_world_drawn,
                          " model_groups=",total_model_drawn,
                          " multi_draw_batches=",total_model_batches,
+                         " large_instance_chunks=",large_instance_chunks,
+                         " instance_chunks_saved=",instance_chunks_saved,
+                         " max_instance_chunk=",max_instance_chunk,
                          " groups_bounds_culled=",total_model_groups_culled,
                          " groups_backface_culled=",total_model_backface_culled,
                          " world_bounds_culled=",total_world_bounds_culled,
