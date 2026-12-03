@@ -121,6 +121,13 @@ struct functions {
     }
 };
 inline functions api{};
+// Validate delayed GPU diagnostic counters without depending on GL.
+inline bool visibility_audit_counts_valid(std::array<uint32_t,8> const& v,uint32_t n) {
+    return v[0]==n && uint64_t(v[2])+v[7]==n && v[1]<=n &&
+        v[3]<=v[2] && v[4]<=v[1] &&
+        uint64_t(v[2])+v[4]==uint64_t(v[1])+v[3] &&
+        v[5]<=v[7] && v[6]<=v[5];
+}
 inline int hiz_next_size(int n) {return n>1?n/2:1;}
 inline int hiz_level_count(int w,int h) {
     if(w<1 || h<1)return 0;

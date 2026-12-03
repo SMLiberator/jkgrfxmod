@@ -1459,10 +1459,21 @@
                 elapsed_profile_ns(models_started,profile_clock::now());
             // The source renderbuffer is reused by the next face; preserve
             // an independent pyramid before that face clears depth.
+            bool face_hiz_built=false;
+            size_t const audit_view=modern_gl::hiz_depth_pyramid::first_cube_view+size_t(face);
             if(candidate.is_shared && (the_config->experimental_hiz_mode&2) &&
                hiz_depth.ready())
-                hiz_depth.build(modern_gl::hiz_depth_pyramid::first_cube_view+size_t(face),
+                face_hiz_built=hiz_depth.build(audit_view,
                     probe_target->framebuffer(),capture_side,capture_side,
+                    gpu_3do_present_serial,the_config->profile_renderer);
+            if(candidate.is_shared && the_config->experimental_gpu_visibility_audit &&
+               visibility_audit.ready())
+                visibility_audit.run(audit_view,capture_models,
+                    [](gpu_3do_instance const* inst)->gpu_3do_instance const& {return *inst;},
+                    view,frustum,projection.half_horizontal,projection.aspect,
+                    projection.reciprocal_far,
+                    face_hiz_built && the_config->experimental_gpu_visibility_audit==2
+                        ?&hiz_depth.view(audit_view):nullptr,
                     gpu_3do_present_serial,the_config->profile_renderer);
             total_world_drawn+=world_drawn;
             total_model_drawn+=model_drawn;

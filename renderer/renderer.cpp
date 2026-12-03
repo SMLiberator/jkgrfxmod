@@ -3,6 +3,7 @@
 #include "frame_profile.hpp"
 #include "presentation_gpu_profile.hpp"
 #include "hiz_depth_pyramid.hpp"
+#include "gpu_visibility_audit.hpp"
 #include "native_3do_profile.hpp"
 #include "native_simulation_profile.hpp"
 #include "native_visibility_profile.hpp"
@@ -772,6 +773,7 @@ namespace jkgm {
         GLuint sector_crossing_plane_buffer=0;
         GLuint model_instance_texture=0,model_instance_buffer=0;
         modern_gl::hiz_depth_pyramid hiz_depth;
+        modern_gl::gpu_visibility_audit visibility_audit;
         modern_gl::instance_stream persistent_instance_stream;
         modern_gl::instance_stream capture_instance_stream;
         GLuint capture_instance_buffer=0;
@@ -2084,6 +2086,7 @@ namespace jkgm {
             // Context-owned GL queries must be deleted before the context
             // disappears. If the context is already gone, its objects go
             // away with it; do not issue GL calls on an invalid context.
+            visibility_audit.release(hGLRC && wglGetCurrentContext()==hGLRC);
             hiz_depth.release(hGLRC && wglGetCurrentContext()==hGLRC);
             if(hGLRC && wglGetCurrentContext()==hGLRC) {
                 if(model_instance_texture)glDeleteTextures(1,&model_instance_texture);
@@ -2479,6 +2482,11 @@ namespace jkgm {
                     " main=",bool(the_config->experimental_hiz_mode&1),
                     " reflections=",bool(the_config->experimental_hiz_mode&2));
                 hiz_depth.initialize();
+            }
+            if(the_config->experimental_gpu_visibility_audit) {
+                LOG_INFO("GL_GPU_VISIBILITY_AUDIT mode=",
+                    the_config->experimental_gpu_visibility_audit);
+                visibility_audit.initialize();
             }
 
             ShowWindow(hWnd, SW_SHOW);
@@ -12109,9 +12117,10 @@ namespace jkgm {
             // This generation-only experiment samples hardware depth after
             // all opaque draws. No current or previous Hi-Z result is used
             // to reject Things; gun depth and temporal safety are future work.
+            bool main_hiz_built=false;
             if((the_config->experimental_hiz_mode&1) && hiz_depth.ready()) {
                 auto const source=frame_screen->hiz_depth_framebuffer();
-                if(source)hiz_depth.build(modern_gl::hiz_depth_pyramid::main_view,
+                if(source)main_hiz_built=hiz_depth.build(modern_gl::hiz_depth_pyramid::main_view,
                     source,get<x>(conf_scr_res),get<y>(conf_scr_res),
                     gpu_3do_present_serial,the_config->profile_renderer);
                 else {
@@ -12121,6 +12130,23 @@ namespace jkgm {
                         LOG_INFO("GL_HIZ main skipped: multisampled hardware depth");
                     }
                 }
+            }
+
+            if(the_config->experimental_gpu_visibility_audit &&
+               visibility_audit.ready() && frame_gpu_3do_camera.valid &&
+               frame_gpu_3do_camera.perspective) {
+                auto const& camera=frame_gpu_3do_camera;
+                auto const* depth=main_hiz_built &&
+                    the_config->experimental_gpu_visibility_audit==2
+                    ?&hiz_depth.view(modern_gl::hiz_depth_pyramid::main_view):nullptr;
+                visibility_audit.run(modern_gl::hiz_depth_pyramid::main_view,
+                    frame_gpu_3do_instances,
+                    [](gpu_3do_instance const& inst)->gpu_3do_instance const& {return inst;},
+                    camera.native_view,camera.frustum,
+                    std::tan(camera.camera.fov*0.008726646259971648f),
+                    get<x>(internal_scr_res_f)/get<y>(internal_scr_res_f),
+                    1.0f/camera.far_plane,depth,gpu_3do_present_serial,
+                    the_config->profile_renderer);
             }
 
             if(detail_timing)opaque_detail_gpu_queries.timestamp(1U,true);
@@ -15309,9 +15335,19 @@ namespace jkgm {
                 planar_gpu_queries.timestamp(1U,false);
                 planar_gpu_queries.timestamp(2U,true);
             }
+            bool planar_hiz_built=false;
             if((the_config->experimental_hiz_mode&2) && hiz_depth.ready())
-                hiz_depth.build(modern_gl::hiz_depth_pyramid::planar_view,
+                planar_hiz_built=hiz_depth.build(modern_gl::hiz_depth_pyramid::planar_view,
                     planar_capture_target->framebuffer(),setup.width,setup.height,
+                    gpu_3do_present_serial,the_config->profile_renderer);
+            if(the_config->experimental_gpu_visibility_audit && visibility_audit.ready())
+                visibility_audit.run(modern_gl::hiz_depth_pyramid::planar_view,
+                    planar_models,
+                    [](gpu_3do_instance const* inst)->gpu_3do_instance const& {return *inst;},
+                    view,reflected_frustum,projection.half_horizontal,projection.aspect,
+                    projection.reciprocal_far,
+                    planar_hiz_built && the_config->experimental_gpu_visibility_audit==2
+                        ?&hiz_depth.view(modern_gl::hiz_depth_pyramid::planar_view):nullptr,
                     gpu_3do_present_serial,the_config->profile_renderer);
             // Refresh the reflection mip chain once, not once per surface.
             // GL scope restores the previous unit-0 material binding.
@@ -15693,6 +15729,9 @@ namespace jkgm {
                 if(the_config->experimental_hiz_mode && hiz_depth.ready() &&
                    profiling && gpu_3do_present_serial%120U==0U)
                     hiz_depth.log_profile();
+                if(the_config->experimental_gpu_visibility_audit && visibility_audit.ready() &&
+                   profiling && gpu_3do_present_serial%120U==0U)
+                    visibility_audit.log_profile();
                 if(lighting_timing)lighting_gpu_queries.end();
                 if(scene_gpu_timing)scene_gpu_queries.timestamp(0U,false);
             }
