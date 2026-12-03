@@ -794,6 +794,9 @@
     <ClInclude Include="gpu_group_visibility_audit.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="gpu_opaque_group_compute.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="opengl_state.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>

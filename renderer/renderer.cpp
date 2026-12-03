@@ -4,6 +4,7 @@
 #include "presentation_gpu_profile.hpp"
 #include "hiz_depth_pyramid.hpp"
 #include "gpu_visibility_audit.hpp"
+#include "gpu_opaque_group_compute.hpp"
 #include "native_3do_profile.hpp"
 #include "native_simulation_profile.hpp"
 #include "native_visibility_profile.hpp"
@@ -1246,6 +1247,7 @@ void main() {
         GLuint model_instance_texture=0,model_instance_buffer=0;
         modern_gl::hiz_depth_pyramid hiz_depth;
         modern_gl::gpu_visibility_audit visibility_audit;
+        modern_gl::gpu_opaque_group_compute opaque_group_compute;
         modern_gl::instance_stream persistent_instance_stream;
         modern_gl::instance_stream capture_instance_stream;
         GLuint capture_instance_buffer=0;
@@ -2567,6 +2569,7 @@ void main() {
             indirect_draw.release(hGLRC && wglGetCurrentContext()==hGLRC);
             geometry_pool.release(hGLRC && wglGetCurrentContext()==hGLRC);
             visibility_audit.release(hGLRC && wglGetCurrentContext()==hGLRC);
+            opaque_group_compute.release(hGLRC && wglGetCurrentContext()==hGLRC);
             hiz_depth.release(hGLRC && wglGetCurrentContext()==hGLRC);
             if(hGLRC && wglGetCurrentContext()==hGLRC) {
                 if(model_instance_texture)glDeleteTextures(1,&model_instance_texture);
@@ -2967,6 +2970,9 @@ void main() {
                 LOG_INFO("GL_GPU_VISIBILITY_AUDIT mode=",
                     the_config->experimental_gpu_visibility_audit);
                 visibility_audit.initialize(the_config->experimental_gpu_visibility_audit);
+            }
+            if(the_config->experimental_gpu_opaque_groups) {
+                if(!opaque_group_compute.initialize())LOG_WARNING("GL_GPU_OPAQUE_GROUPS unavailable; using CPU collector");
             }
             if(the_config->experimental_gpu_indirect_draw) {
                 if(the_config->experimental_gpu_geometry_pool)indirect_draw.initialize();
@@ -5778,6 +5784,7 @@ void main() {
                 // Nonzero for opaque SPRs grouped at collection time.
                 size_t sprite_batch_group=0;
                 size_t model_batch_group=0; // exact cross-Thing opaque batch
+                size_t gpu_class=0,gpu_job=0; // job is one-based, zero = CPU draw
             };
             // Opaque SPR draw state, excluding each Thing's transform.
             using sprite_batch_key=std::tuple<
@@ -5855,6 +5862,11 @@ void main() {
             static thread_local gpu_3do_indexed_instancing_collector<
                 indexed_model_member> model_collector;
             if(collect_model_batches)model_collector.reset();
+            bool const gpu_group_draws=collect_model_batches && opaque_group_compute.ready() &&
+                the_config->experimental_gpu_opaque_groups && have_perspective_frustum &&
+                the_config->render_multithreading_mode!=2 && !the_config->experimental_gpu_visibility_audit;
+            static thread_local std::vector<std::vector<indexed_model_member>> gpu_deferred;
+            if(gpu_group_draws)for(auto& v:gpu_deferred)v.clear();
             auto instancing_material_rejections=[&](
                 gpu_3do_instance const &inst,gpu_3do_texture const &material) {
                 bool const default_spec_eligible=
@@ -6169,7 +6181,13 @@ void main() {
                     constexpr bool use_simd=false;
                     auto const &fast=model_collector.fast_layout(
                         model_class,*inst.geometry,*opaque_order,use_simd);
-                    if(!fast.anchored.empty()) {
+                    if(gpu_group_draws && !parallel && !fast.anchored.empty()) {
+                        // Once a slot has an anchor, a later fully contained
+                        // member needs only one class-list entry, not N appends.
+                        if(gpu_deferred.size()<=model_class)gpu_deferred.resize(model_class+1U);
+                        gpu_deferred[model_class].push_back({instance_index,&context});
+                        remaining=&fast.remaining;
+                    } else if(!fast.anchored.empty()) {
                         fast_failed.clear();
                         size_t rejected=0U,frustum_rejected=0U,inserted=0U;
                         auto const &planes=inst.geometry->face_planes;
@@ -6561,6 +6579,7 @@ void main() {
                             // instance/context/order, not full draw records.
                             if(model_collector.range(slot).members.size()==1U) {
                                 candidate.model_batch_group=slot;
+                                candidate.gpu_class=model_class;
                                 draws.push_back(std::move(candidate));
                             }
                         } else draws.push_back(std::move(candidate));
@@ -6576,6 +6595,94 @@ void main() {
                 draws.swap(ordinary_alpha_draws);
                 ordinary_alpha_serial=0;
             }
+            using opaque_compute=modern_gl::gpu_opaque_group_compute;
+            static thread_local std::vector<opaque_compute::candidate> gpu_candidates;
+            static thread_local std::vector<opaque_compute::plane> gpu_planes;
+            static thread_local std::vector<opaque_compute::job> gpu_jobs;
+            static thread_local std::vector<size_t> gpu_class_bases;
+            uint64_t gpu_deferred_meshes=0,gpu_fallback_slots=0;
+            // Materialize exactly the deferred members of a slot if it
+            // cannot use the GPU. All candidates after its original anchor
+            // skipped that already-anchored range in the CPU collector.
+            auto deferred_begin=[&](pending_draw const& anchor) {
+                auto const& list=gpu_deferred[anchor.gpu_class];
+                auto const first=model_collector.range(anchor.model_batch_group).members.front().instance_index;
+                return std::upper_bound(list.begin(),list.end(),first,
+                    [](size_t i,indexed_model_member const& m){return i<m.instance_index;});
+            };
+            auto restore_deferred=[&](pending_draw const& anchor) {
+                auto& members=model_collector.range(anchor.model_batch_group).members;
+                auto const& geo=*anchor.instance->geometry;
+                auto const& g=*anchor.group;
+                auto const& list=gpu_deferred[anchor.gpu_class];
+                for(auto i=deferred_begin(anchor);i!=list.end();++i) {
+                    auto const& c=*i->context;
+                    if(c.has_local_eye && !(g.face_type&1U) && g.plane_count &&
+                       g.plane_start<=geo.face_planes.size() &&
+                       g.plane_count<=geo.face_planes.size()-g.plane_start &&
+                       !gpu_3do_group_has_facing_plane(geo,g,c.local_eye,{}))continue;
+                    members.push_back(*i);
+                }
+                std::sort(members.begin(),members.end(),[](auto const& a,auto const& b){
+                    return a.instance_index<b.instance_index;
+                });
+                ++gpu_fallback_slots;
+            };
+            if(gpu_group_draws) {
+                gpu_candidates.clear();gpu_planes.clear();gpu_jobs.clear();
+                gpu_class_bases.resize(gpu_deferred.size());
+                for(size_t c=0;c<gpu_deferred.size();++c) {
+                    gpu_class_bases[c]=gpu_candidates.size();
+                    for(auto const& m:gpu_deferred[c]) {
+                        opaque_compute::candidate a{};
+                        for(size_t k=0;k<3;++k)a.eye[k]=m.context->local_eye[k];
+                        a.meta={uint32_t(m.context-contexts.data()),m.context->has_local_eye?1U:0U,0U,0U};
+                        gpu_candidates.push_back(a);
+                    }
+                }
+                gpu_deferred_meshes=gpu_candidates.size();
+                for(auto& anchor:draws) {
+                    if(!anchor.model_batch_group || anchor.gpu_class>=gpu_deferred.size())continue;
+                    auto const& list=gpu_deferred[anchor.gpu_class];
+                    if(list.empty())continue;
+                    auto const first=deferred_begin(anchor);
+                    if(first==list.end())continue;
+                    auto const& members=model_collector.range(anchor.model_batch_group).members;
+                    auto const& geo=*anchor.instance->geometry;
+                    auto const& g=*anchor.group;
+                    auto const mesh=gpu_3do_gl_cache.find(anchor.instance->id);
+                    uint32_t first_index=0;
+                    // Preserve original instance ordering: CPU members must
+                    // form a prefix. Interleaving / cold meshes use CPU.
+                    // Main mesh VAOs already include the vertex offset;
+                    // indirect baseVertex must therefore be zero.
+                    if(members.back().instance_index>=first->instance_index ||
+                       mesh==gpu_3do_gl_cache.end() ||
+                       !modern_gl::indirect_mesh_range(mesh->second->index_offset(g.offset),
+                           mesh->second->index_stride,mesh->second->pooled.first_index,
+                           mesh->second->num_indices,g.count,first_index) ||
+                       contexts.size()>16777216U ||
+                       gpu_jobs.size()>=65536U || gpu_candidates.size()>1048576U ||
+                       gpu_planes.size()>1048576U) {
+                        restore_deferred(anchor);continue;
+                    }
+                    uint32_t const plane_count=(!(g.face_type&1U) &&
+                        g.plane_start<=geo.face_planes.size() &&
+                        g.plane_count<=geo.face_planes.size()-g.plane_start)?g.plane_count:0U;
+                    if(plane_count>1048576U-gpu_planes.size()){restore_deferred(anchor);continue;}
+                    opaque_compute::job job{};
+                    job.input={uint32_t(gpu_class_bases[anchor.gpu_class]+size_t(first-list.begin())),
+                        uint32_t(list.end()-first),uint32_t(gpu_planes.size()),plane_count};
+                    job.output={0U,uint32_t(members.size()),g.count,first_index};
+                    for(uint32_t k=0;k<plane_count;++k) {
+                        auto const& v=geo.face_planes[g.plane_start+k];
+                        opaque_compute::plane q{};
+                        for(size_t j=0;j<3;++j){q.anchor[j]=v.anchor[j];q.normal[j]=v.normal[j];}
+                        gpu_planes.push_back(q);
+                    }
+                    gpu_jobs.push_back(job);anchor.gpu_job=gpu_jobs.size();
+                }
+            }
             if(gpu_profiling)
                 profile_frame.gpu_preview_collect_us[pass_index]+=
                     elapsed_profile_us(collect_begin,profile_clock::now());
@@ -6586,7 +6693,7 @@ void main() {
             // submission; no per-member pending_draw expansion.
             if(collect_model_batches)
                 for(auto &anchor:draws)
-                    if(anchor.model_batch_group!=0U &&
+                    if(anchor.model_batch_group!=0U && !anchor.gpu_job &&
                        model_collector.range(anchor.model_batch_group).
                            members.size()==1U)
                         anchor.model_batch_group=0U;
@@ -6668,7 +6775,70 @@ void main() {
             bool buffered_model_batches=false;
             // Fence after the final consumer in this pass, even on early exit.
             modern_gl::instance_stream::lease persistent_lease(persistent_instance_stream);
-            if(collect_model_batches) {
+            opaque_compute::lease gpu_group_lease(opaque_group_compute);
+            bool gpu_groups_active=false;
+            if(gpu_group_draws && !gpu_jobs.empty()) {
+                // All conventional buffered batches share the same graphics
+                // SSBO. GPU jobs reserve candidate capacity; only the GPU
+                // writes their tail and actual indirect instance count.
+                size_t membership=0;
+                size_t const max_texels=modern_gl::instance_ssbo_bytes/16U;
+                bool fit=true;
+                for(auto const& anchor:draws) {
+                    if(!anchor.model_batch_group)continue;
+                    auto const& slot=model_collector.range(anchor.model_batch_group);
+                    size_t const extra=anchor.gpu_job?gpu_jobs[anchor.gpu_job-1U].input[1]:0U;
+                    size_t const n=(slot.members.size()+extra+3U)/4U;
+                    if(n>max_texels-membership){fit=false;break;}
+                    membership+=n;
+                }
+                if(fit && gpu_3do_instance_buffer_can_fit(contexts.size(),membership,max_texels) &&
+                   contexts.size()*3U+membership<=4194304U) {
+                    static thread_local std::vector<std::array<float,4>> gpu_texels;
+                    gpu_texels.clear();gpu_texels.reserve(contexts.size()*3U+membership);
+                    for(auto const& c:contexts) {
+                        auto const rows=gpu_3do_instance_transform_texels(c.modelview);
+                        gpu_texels.insert(gpu_texels.end(),rows.begin(),rows.end());
+                    }
+                    for(auto const& anchor:draws) {
+                        if(!anchor.model_batch_group)continue;
+                        auto& slot=model_collector.range(anchor.model_batch_group);
+                        slot.buffer_offset=gpu_texels.size();
+                        size_t extra=0U;
+                        if(anchor.gpu_job) {
+                            auto& job=gpu_jobs[anchor.gpu_job-1U];
+                            job.output[0]=uint32_t(slot.buffer_offset*4U);
+                            extra=job.input[1];
+                        }
+                        gpu_texels.resize(gpu_texels.size()+(slot.members.size()+extra+3U)/4U);
+                        for(size_t j=0;j<slot.members.size();++j)
+                            gpu_texels[slot.buffer_offset+j/4U][j%4U]=float(slot.members[j].context-contexts.data());
+                    }
+                    gpu_groups_active=opaque_group_compute.run(gpu_group_lease,gpu_candidates,gpu_planes,gpu_jobs,gpu_texels);
+                    if(gpu_groups_active) {
+                        buffered_model_batches=true;
+                        if(gpu_profiling) {
+                            profile_frame.gpu_instance_buffer_bytes+=gpu_texels.size()*16U;
+                            ++profile_frame.gpu_instance_buffer_uploads;
+                        }
+                    }
+                }
+                if(!gpu_groups_active)for(auto& anchor:draws) {
+                    if(!anchor.gpu_job)continue;
+                    restore_deferred(anchor);anchor.gpu_job=0U;
+                    if(model_collector.range(anchor.model_batch_group).members.size()==1U)
+                        anchor.model_batch_group=0U;
+                }
+            }
+            if(gpu_group_draws && gpu_profiling && gpu_3do_present_serial%120U==0U)
+                LOG_INFO("PERF gpu_opaque_groups active=",gpu_groups_active,
+                    " deferred_meshes=",gpu_deferred_meshes," planned_jobs=",gpu_jobs.size(),
+                    " fallback_slots=",gpu_fallback_slots," dispatches=",opaque_group_compute.dispatches,
+                    " jobs=",opaque_group_compute.jobs_submitted," candidates=",opaque_group_compute.candidates_submitted,
+                    " draws=",opaque_group_compute.draws," allocations=",opaque_group_compute.allocations,
+                    " busy=",opaque_group_compute.busy," failures=",opaque_group_compute.failures,
+                    " NOTE=cumulative_GPU_counters;frame_plan;ordinary_range_triangle_counts_CPU_seed_only");
+            if(collect_model_batches && !gpu_groups_active) {
                 bool const ssbo=modern_gl::instance_ssbo_bytes!=0;
                 if(model_instance_max_texels<0 && ssbo)
                     model_instance_max_texels=GLint(modern_gl::instance_ssbo_bytes/16U);
@@ -7538,7 +7708,11 @@ void main() {
                 if(buffered_model_batches && compact_members) {
                     prog.set_buffered_instances(static_cast<int>(
                         model_collector.range(draw.model_batch_group).buffer_offset));
-                    glDrawElementsInstanced(GL_TRIANGLES,
+                    if(gpu_groups_active && draw.gpu_job) {
+                        modern_gl::api.draw_elements_indirect(GL_TRIANGLES,gpu_mesh.raw_index_type(),
+                            reinterpret_cast<void const *>((draw.gpu_job-1U)*sizeof(modern_gl::indexed_indirect_command)));
+                        ++opaque_group_compute.draws;
+                    } else glDrawElementsInstanced(GL_TRIANGLES,
                             static_cast<GLsizei>(group.count),
                             gpu_mesh.raw_index_type(),
                             reinterpret_cast<void const *>(gpu_mesh.index_offset(group.offset)),
@@ -7712,6 +7886,7 @@ void main() {
                 draw_start=draw_end;
             }
             };
+            if(gpu_groups_active)gpu_group_lease.bind_commands();
             submit_draws();
             if((simple_program || diffuse_program || ggx_program) && gpu_profiling &&
                gpu_3do_present_serial%120U==0U)

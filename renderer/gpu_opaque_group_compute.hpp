@@ -1,0 +1,229 @@
+#pragma once
+#include "modern_gl.hpp"
+#include "base/log.hpp"
+#include <vector>
+#include <algorithm>
+
+namespace jkgm::modern_gl {
+// Real main-camera opaque draw consumer. CPU supplies material anchors and
+// already accepted whole meshes; GPU culls the remaining group occurrences
+// and writes packed membership IDs plus one indirect command per anchor.
+class gpu_opaque_group_compute {
+public:
+    struct candidate {
+        std::array<float,4> eye{};
+        std::array<uint32_t,4> meta{}; // context ID, valid eye, unused, unused
+    };
+    struct plane {std::array<float,4> anchor{},normal{};};
+    struct job {
+        std::array<uint32_t,4> input{}; // candidate first/count, plane first/count
+        std::array<uint32_t,4> output{}; // scalar membership offset, seed count, index count, first index
+    };
+    static_assert(sizeof(candidate)==32 && sizeof(plane)==32 && sizeof(job)==32,"opaque compute std430 ABI");
+private:
+    static constexpr char source[]=R"glsl(#version 430 core
+layout(local_size_x=64) in;
+struct Candidate {vec4 eye;uvec4 meta;};
+struct Plane {vec4 anchor,normal;};
+struct Job {uvec4 input_data,output_data;};
+struct Command {uint count,instance_count,first_index;int base_vertex;uint base_instance;};
+layout(std430,binding=2) readonly buffer Candidates {Candidate candidates[];};
+layout(std430,binding=3) readonly buffer Planes {Plane planes[];};
+layout(std430,binding=4) readonly buffer Jobs {Job jobs[];};
+// Identical bytes to the graphics shader's vec4[] instance buffer.
+layout(std430,binding=5) buffer Membership {float data[];};
+layout(std430,binding=6) writeonly buffer Commands {Command commands[];};
+shared uint prefix[64];
+shared uint written;
+bool finite3(vec3 v){return !any(isnan(v))&&!any(isinf(v));}
+bool visible(Candidate c,Job j) {
+    if(c.meta.y==0u||j.input_data.w==0u||!finite3(c.eye.xyz))return true;
+    for(uint p=0u;p<j.input_data.w;++p) {
+        Plane v=planes[j.input_data.z+p];
+        if(!finite3(v.anchor.xyz)||!finite3(v.normal.xyz))return true;
+        precise vec3 d=c.eye.xyz-v.anchor.xyz;
+        precise float side=(d.x*v.normal.x+d.y*v.normal.y)+d.z*v.normal.z;
+        vec3 m=(abs(c.eye.xyz)+abs(v.anchor.xyz))*abs(v.normal.xyz);
+        float margin=1e-5*(m.x+m.y+m.z)+1e-30;
+        if(isnan(side)||isinf(side)||isnan(margin)||isinf(margin)||side>=-margin)return true;
+    }
+    return false;
+}
+void main() {
+    uint lane=gl_LocalInvocationID.x;
+    uint id=gl_WorkGroupID.x;
+    Job j=jobs[id];
+    if(lane==0u)written=j.output_data.y;
+    barrier();
+    // Stable compaction, including the original CPU seed prefix. Only
+    // classes whose seed members precede deferred candidates enter this path.
+    for(uint base=0u;base<j.input_data.y;base+=64u) {
+        uint i=base+lane;
+        bool keep=false;
+        Candidate c;
+        if(i<j.input_data.y) {c=candidates[j.input_data.x+i];keep=visible(c,j);}
+        prefix[lane]=keep?1u:0u;
+        barrier();
+        for(uint step=1u;step<64u;step*=2u) {
+            uint add=lane>=step?prefix[lane-step]:0u;
+            barrier();
+            prefix[lane]+=add;
+            barrier();
+        }
+        uint offset=written;
+        if(keep)data[j.output_data.x+offset+prefix[lane]-1u]=float(c.meta.x);
+        barrier();
+        if(lane==0u)written+=prefix[63];
+        barrier();
+    }
+    if(lane==0u)commands[id]=Command(j.output_data.z,written,j.output_data.w,0,0u);
+}
+)glsl";
+    struct storage {GLuint id=0;size_t capacity=0;void* mapping=nullptr;};
+    struct slot {std::array<storage,5> buffers{};GLsync fence=nullptr;bool retired=false;};
+    std::array<slot,3> slots_{};
+    size_t next_=0,limit_=0;
+    std::array<GLuint,3> limits_{};
+    compute_program program_;
+    bool ready_=false;
+    void destroy(storage& b) {
+        if(b.mapping) {glBindBuffer(shader_storage_buffer,b.id);glUnmapBuffer(shader_storage_buffer);}
+        if(b.id)glDeleteBuffers(1,&b.id);
+        b={};
+    }
+    bool upload(storage& b,void const* data,size_t bytes) {
+        if(!bytes||bytes>limit_)return false;
+        if(b.capacity<bytes) {
+            size_t const capacity=stream_capacity(b.capacity,bytes,limit_);
+            if(!capacity)return false;
+            destroy(b);glGenBuffers(1,&b.id);
+            if(!b.id)return false;
+            glBindBuffer(shader_storage_buffer,b.id);
+            if(data) {
+                GLbitfield const flags=GL_MAP_WRITE_BIT|map_persistent_bit|map_coherent_bit;
+                api.buffer_storage(shader_storage_buffer,GLsizeiptr(capacity),nullptr,flags);
+                if(glGetError()==GL_NO_ERROR)
+                    b.mapping=glMapBufferRange(shader_storage_buffer,0,GLsizeiptr(capacity),flags);
+                if(!b.mapping || glGetError()!=GL_NO_ERROR) {destroy(b);return false;}
+            } else {
+                glBufferData(shader_storage_buffer,GLsizeiptr(capacity),nullptr,GL_DYNAMIC_COPY);
+                if(glGetError()!=GL_NO_ERROR){destroy(b);return false;}
+            }
+            b.capacity=capacity;++allocations;
+        }
+        if(data) {
+            if(!b.mapping)return false;
+            std::memcpy(b.mapping,data,bytes);
+        }
+        return true;
+    }
+public:
+    uint64_t dispatches=0,failures=0,busy=0,allocations=0,jobs_submitted=0,candidates_submitted=0,draws=0;
+    bool ready() const{return ready_;}
+    bool initialize() {
+        if(!api.caps.compute||!api.caps.ssbo||!api.caps.indirect||!api.caps.buffer_storage||
+           !api.buffer_storage||!glMapBufferRange||!glUnmapBuffer||!glGetIntegeri_v||
+           !glBindBufferBase||!glFenceSync||!glClientWaitSync||!glDeleteSync||!instance_ssbo_bytes)return false;
+        GLint bindings=0,blocks=0;glGetIntegerv(max_shader_storage_buffer_bindings,&bindings);
+        glGetIntegerv(0x90DB,&blocks);
+        if(bindings<7||blocks<5)return false;
+        limit_=(std::min)(instance_ssbo_bytes,size_t(64U*1024U*1024U));
+        limits_=compute_group_limits();
+        std::string error;
+        ready_=program_.build(source,error);
+        if(!ready_)LOG_WARNING("GL_GPU_OPAQUE_GROUPS shader failed: ",error);
+        LOG_INFO("GL_GPU_OPAQUE_GROUPS ready=",ready_);
+        return ready_;
+    }
+    void release(bool current) {
+        ready_=false;
+        if(current) {
+            GLint generic=0;glGetIntegerv(0x90D3,&generic);
+            for(auto& s:slots_) {
+                if(s.fence)glDeleteSync(s.fence);
+                for(auto& b:s.buffers)destroy(b);
+            }
+            glBindBuffer(shader_storage_buffer,GLuint(generic));
+        }
+        slots_={};program_.release(current);
+    }
+    // Fence after the final graphics consumer, not after dispatch.
+    struct lease {
+        gpu_opaque_group_compute& owner;
+        int index=-1;
+        GLint previous_indirect=0;
+        bool indirect_bound=false;
+        explicit lease(gpu_opaque_group_compute& v):owner(v){}
+        lease(lease const&)=delete;
+        lease& operator=(lease const&)=delete;
+        void bind_commands() {
+            if(index<0)return;
+            glGetIntegerv(0x8F43,&previous_indirect);
+            glBindBuffer(draw_indirect_buffer,owner.slots_[size_t(index)].buffers[4].id);
+            indirect_bound=true;
+        }
+        ~lease() {
+            if(indirect_bound)glBindBuffer(draw_indirect_buffer,GLuint(previous_indirect));
+            if(index<0)return;
+            auto& s=owner.slots_[size_t(index)];
+            s.fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
+            if(!s.fence){s.retired=true;++owner.failures;}
+        }
+    };
+    bool run(lease& use,std::vector<candidate> const& candidates,
+             std::vector<plane> const& planes,std::vector<job> const& jobs,
+             std::vector<std::array<float,4>> const& texels) {
+        if(!ready_||jobs.empty()||candidates.empty()||texels.empty()||
+           jobs.size()>limits_[0]||jobs.size()>limit_/sizeof(indexed_indirect_command)||
+           jobs.size()>limit_/sizeof(job)||candidates.size()>limit_/sizeof(candidate)||
+           planes.size()>limit_/sizeof(plane)||texels.size()>limit_/16U)return false;
+        for(GLuint i=2;i<=6;++i){GLint b=0;glGetIntegeri_v(0x90D3,i,&b);if(b){++failures;return false;}}
+        int selected=-1;
+        for(size_t n=0;n<slots_.size();++n) {
+            size_t const i=(next_+n)%slots_.size();auto& s=slots_[i];
+            if(s.retired)continue;
+            if(s.fence) {
+                GLenum const status=glClientWaitSync(s.fence,0,0);
+                if(status==GL_TIMEOUT_EXPIRED)continue;
+                if(status!=GL_ALREADY_SIGNALED&&status!=GL_CONDITION_SATISFIED){s.retired=true;++failures;continue;}
+                glDeleteSync(s.fence);s.fence=nullptr;
+            }
+            selected=int(i);next_=(i+1)%slots_.size();break;
+        }
+        if(selected<0){++busy;return false;}
+        auto& s=slots_[size_t(selected)];
+        GLint generic=0,previous_program=0,previous_model=0;
+        glGetIntegerv(0x90D3,&generic);glGetIntegerv(GL_CURRENT_PROGRAM,&previous_program);
+        glGetIntegeri_v(0x90D3,model_instance_binding,&previous_model);
+        instance_stream::clear_errors();
+        plane dummy{};
+        bool ok=upload(s.buffers[0],candidates.data(),candidates.size()*sizeof(candidate)) &&
+            upload(s.buffers[1],planes.empty()?&dummy:planes.data(),planes.empty()?sizeof(dummy):planes.size()*sizeof(plane)) &&
+            upload(s.buffers[2],jobs.data(),jobs.size()*sizeof(job)) &&
+            upload(s.buffers[3],texels.data(),texels.size()*sizeof(texels[0])) &&
+            upload(s.buffers[4],nullptr,jobs.size()*sizeof(indexed_indirect_command));
+        if(ok) {
+            for(GLuint i=0;i<5;++i)glBindBufferBase(shader_storage_buffer,i+2,s.buffers[i].id);
+            glUseProgram(program_.id());
+            if(glGetError()==GL_NO_ERROR) {
+                use.index=selected; // even an errored dispatch may be in flight
+                ok=dispatch_groups({GLuint(jobs.size()),1,1},limits_,
+                    shader_storage_barrier_bit|command_barrier_bit);
+                ok=ok&&glGetError()==GL_NO_ERROR;
+            } else ok=false;
+            for(GLuint i=2;i<=6;++i)glBindBufferBase(shader_storage_buffer,i,0);
+            glUseProgram(GLuint(previous_program));
+        }
+        if(ok) {
+            glBindBufferBase(shader_storage_buffer,model_instance_binding,s.buffers[3].id);
+            ok=glGetError()==GL_NO_ERROR;
+        }
+        if(!ok)glBindBufferBase(shader_storage_buffer,model_instance_binding,GLuint(previous_model));
+        glBindBuffer(shader_storage_buffer,GLuint(generic));
+        if(!ok){++failures;return false;}
+        ++dispatches;jobs_submitted+=jobs.size();
+        for(auto const& j:jobs)candidates_submitted+=j.input[1];
+        return true;
+    }
+};
+} // namespace jkgm::modern_gl
