@@ -2447,6 +2447,17 @@ namespace jkgm {
                     " compute_group_size_x=",group_size);
             }
 
+            if(the_config->experimental_compute_ssbo_probe) {
+                auto const probe=modern_gl::run_compute_ssbo_probe();
+                using status=modern_gl::compute_probe_status;
+                if(probe.status==status::passed)
+                    LOG_INFO("GL_COMPUTE_PROBE passed: ",probe.detail);
+                else if(probe.status==status::unsupported)
+                    LOG_INFO("GL_COMPUTE_PROBE unsupported: ",probe.detail);
+                else
+                    LOG_WARNING("GL_COMPUTE_PROBE failed: ",probe.detail);
+            }
+
             ShowWindow(hWnd, SW_SHOW);
 
             gl::enable(gl::capability::framebuffer_srgb);

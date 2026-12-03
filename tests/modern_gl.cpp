@@ -14,6 +14,11 @@ int main() {
     assert(stream_capacity(65536,32,1048576)==65536);
     assert(stream_capacity(0,1001,1000)==0);
     assert(stream_capacity(0,0,1000)==0);
+    assert(valid_dispatch({2,1,1},{2,1,1}));
+    assert(!valid_dispatch({0,1,1},{2,1,1}));
+    assert(!valid_dispatch({2,3,1},{2,2,1}));
+    assert(!valid_dispatch({1,1,2},{2,2,1}));
+    assert(!valid_dispatch({1,1,1},{0,0,0}));
     functions f;
     // Fake loader: no actual GL calls; check core version + pointer gating.
     auto all=[](char const*){return reinterpret_cast<void*>(uintptr_t(0x10000));};

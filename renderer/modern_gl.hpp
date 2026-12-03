@@ -9,6 +9,7 @@
 #include <type_traits>
 #include <cstddef>
 #include <cstring>
+#include <string>
 
 namespace jkgm::modern_gl {
 inline std::array<int,5> context_candidates(int requested) {
@@ -120,6 +121,142 @@ struct functions {
     }
 };
 inline functions api{};
+
+// Dispatch limits are queried once per consumer/context; never silently clamp
+// a dispatch (that would leave part of the output unwritten).
+inline bool valid_dispatch(std::array<GLuint,3> const& groups,
+                           std::array<GLuint,3> const& limits) {
+    for(size_t i=0;i<3;++i)if(!groups[i] || groups[i]>limits[i])return false;
+    return true;
+}
+inline std::array<GLuint,3> compute_group_limits() {
+    std::array<GLuint,3> limits{};
+    if(!api.caps.compute || !glGetIntegeri_v)return limits;
+    for(GLuint i=0;i<3;++i) {
+        GLint value=0;
+        glGetIntegeri_v(max_compute_work_group_count,i,&value);
+        if(value>0)limits[i]=GLuint(value);
+    }
+    return limits;
+}
+// Caller binds the program and resources. Barriers describe the NEXT
+// consumer, not the producer. Do not insert a blanket glFinish.
+inline bool dispatch_groups(std::array<GLuint,3> const& groups,
+                            std::array<GLuint,3> const& limits,
+                            GLbitfield consumer_barriers) {
+    if(!api.caps.compute || !api.dispatch_compute || !api.memory_barrier ||
+       !valid_dispatch(groups,limits))return false;
+    api.dispatch_compute(groups[0],groups[1],groups[2]);
+    if(consumer_barriers)api.memory_barrier(consumer_barriers);
+    return true;
+}
+// Reusable compile/link lifetime. Binding is explicit so render-pass callers
+// can keep the renderer's existing program/state tracking synchronized.
+class compute_program {
+    GLuint id_=0;
+    static std::string info_log(GLuint id,bool shader) {
+        GLint length=0;
+        if(shader)glGetShaderiv(id,GL_INFO_LOG_LENGTH,&length);
+        else glGetProgramiv(id,GL_INFO_LOG_LENGTH,&length);
+        if(length<=1)return {};
+        std::string text(size_t(length),'\0');
+        GLsizei written=0;
+        if(shader)glGetShaderInfoLog(id,length,&written,text.data());
+        else glGetProgramInfoLog(id,length,&written,text.data());
+        text.resize(written>0?size_t(written):0U);
+        return text;
+    }
+public:
+    compute_program()=default;
+    compute_program(compute_program const&)=delete;
+    compute_program& operator=(compute_program const&)=delete;
+    ~compute_program(){if(id_)glDeleteProgram(id_);}
+    GLuint id() const{return id_;}
+    bool build(char const* source,std::string& error) {
+        error.clear();
+        if(id_ || !source || !api.caps.compute) {
+            error="compute unavailable, invalid source or program already built";return false;
+        }
+        GLuint shader=glCreateShader(compute_shader);
+        if(!shader){error="glCreateShader failed";return false;}
+        glShaderSource(shader,1,&source,nullptr);
+        glCompileShader(shader);
+        GLint ok=GL_FALSE;
+        glGetShaderiv(shader,GL_COMPILE_STATUS,&ok);
+        if(!ok) {
+            error="compute compile: "+info_log(shader,true);
+            glDeleteShader(shader);return false;
+        }
+        GLuint program=glCreateProgram();
+        if(!program){glDeleteShader(shader);error="glCreateProgram failed";return false;}
+        glAttachShader(program,shader);
+        glLinkProgram(program);
+        glDetachShader(program,shader);
+        glDeleteShader(shader);
+        glGetProgramiv(program,GL_LINK_STATUS,&ok);
+        if(!ok) {
+            error="compute link: "+info_log(program,false);
+            glDeleteProgram(program);return false;
+        }
+        id_=program;return true;
+    }
+};
+enum class compute_probe_status { unsupported, passed, failed };
+struct compute_probe_result {
+    compute_probe_status status=compute_probe_status::unsupported;
+    std::string detail;
+};
+// Startup-only diagnostic: intentionally read back eight integers to verify
+// dispatch, std430 layout, SSBO binding and synchronization end to end.
+// Never call this on the gameplay frame path.
+inline compute_probe_result run_compute_ssbo_probe() {
+    if(!api.caps.compute || !api.caps.ssbo || !glBindBufferBase ||
+       !glGetBufferSubData || !glGetIntegeri_v)
+        return {compute_probe_status::unsupported,"compute/SSBO unavailable"};
+    constexpr GLenum ssbo_binding=0x90D3;
+    GLint current=0,generic=0,indexed=0;
+    glGetIntegerv(GL_CURRENT_PROGRAM,&current);
+    glGetIntegerv(ssbo_binding,&generic);
+    glGetIntegeri_v(ssbo_binding,0,&indexed);
+    if(current || generic || indexed)
+        return {compute_probe_status::failed,"requires untouched startup GL state"};
+    for(unsigned i=0;i<8 && glGetError()!=GL_NO_ERROR;++i){}
+    compute_program program;
+    std::string error;
+    static constexpr char source[]=R"glsl(#version 430 core
+layout(local_size_x=4) in;
+layout(std430,binding=0) buffer Probe { uint values[]; };
+void main() {
+    uint i=gl_GlobalInvocationID.x;
+    values[i]=values[i]*3u+7u+i;
+}
+)glsl";
+    if(!program.build(source,error))return {compute_probe_status::failed,error};
+    std::array<GLuint,8> values{{0,1,2,3,4,5,6,7}};
+    auto const input=values;
+    GLuint buffer=0;
+    glGenBuffers(1,&buffer);
+    if(!buffer)return {compute_probe_status::failed,"SSBO allocation failed"};
+    glBindBuffer(shader_storage_buffer,buffer);
+    glBufferData(shader_storage_buffer,GLsizeiptr(sizeof(values)),values.data(),GL_DYNAMIC_DRAW);
+    glBindBufferBase(shader_storage_buffer,0,buffer);
+    glUseProgram(program.id());
+    bool const dispatched=glGetError()==GL_NO_ERROR &&
+        dispatch_groups({2,1,1},compute_group_limits(),buffer_update_barrier_bit);
+    if(dispatched)
+        glGetBufferSubData(shader_storage_buffer,0,GLsizeiptr(sizeof(values)),values.data());
+    GLenum const status=glGetError();
+    glUseProgram(0);
+    glBindBufferBase(shader_storage_buffer,0,0);
+    glBindBuffer(shader_storage_buffer,0);
+    glDeleteBuffers(1,&buffer);
+    if(!dispatched || status!=GL_NO_ERROR || glGetError()!=GL_NO_ERROR)
+        return {compute_probe_status::failed,"GL dispatch, transfer or cleanup failed"};
+    for(size_t i=0;i<values.size();++i)
+        if(values[i]!=input[i]*3U+7U+GLuint(i))
+            return {compute_probe_status::failed,"SSBO readback mismatch"};
+    return {compute_probe_status::passed,"8/8 SSBO values verified"};
+}
 
 // Slots retain independent buffer storage. Never overwrite a slot until
 // its final draw has completed; never wait for the GPU on the render thread.
