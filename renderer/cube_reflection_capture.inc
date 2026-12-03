@@ -323,6 +323,7 @@
                 bool valid=false,thing_mask_fail_open=false;
                 uint32_t visible_sectors=0U,extra_thing_sectors=0U;
                 uint32_t near_portal_inherited=0U;
+                uint32_t sectors_processed=0U,duplicate_portals_skipped=0U,polygon_clips=0U;
                 char const *reason="portal_graph_unavailable";
                 std::vector<uint8_t> surfaces,thing_sectors;
             };
@@ -338,8 +339,12 @@
                 auto const stats=portals.traverse(
                     read_portals,{},probe_world.mesh,
                     probe_world.cached_surface_lookup,view,camera.position,
-                    half_fov,1.0f,spans,&windows,&result.thing_sectors);
+                    half_fov,1.0f,spans,&windows,&result.thing_sectors,
+                    the_config->fast_sector_mode);
                 result.reason=stats.reason;
+                result.sectors_processed=stats.sectors_processed;
+                result.duplicate_portals_skipped=stats.duplicate_portals_skipped;
+                result.polygon_clips=stats.polygon_clips;
                 if(!stats.valid)return result;
                 result.visible_sectors=stats.visible_sectors;
                 result.near_portal_inherited=stats.near_portal_inherited;
@@ -463,7 +468,7 @@
                 size_t total_model_groups_culled=0,total_world_bounds_culled=0;
                 size_t total_model_backface_culled=0;
                 size_t total_thing_range_culled=0,capture_scene_preps=0;
-                uint32_t portal_views_used=0U;
+                uint32_t portal_views_used=0U,portal_sector_visits=0U,portal_duplicates=0U,portal_polygon_clips=0U;
                 bool const profile_shared=
                     candidate.is_shared && the_config->profile_renderer;
                 auto const shared_refresh_started=profile_shared
@@ -483,6 +488,9 @@
                         cube_visibility[direction]=
                             build_capture_portal_view(cube_camera);
                         auto const &face_visibility=cube_visibility[direction];
+                        portal_sector_visits+=face_visibility.sectors_processed;
+                        portal_duplicates+=face_visibility.duplicate_portals_skipped;
+                        portal_polygon_clips+=face_visibility.polygon_clips;
                         if(!face_visibility.valid) {
                             complete=false;continue;
                         }
@@ -1656,6 +1664,10 @@
                          " projection_far=",far_plane,
                          " source_faces=",face_count,
                          " portal_views=",portal_views_used,
+                         " fast_sector_mode=",the_config->fast_sector_mode,
+                         " portal_sector_visits=",portal_sector_visits,
+                         " portal_duplicates=",portal_duplicates,
+                         " portal_polygon_clips=",portal_polygon_clips,
                           " parallel=",capture_parallel?1:0,
                           " parallel_work=",capture_parallel_work,
                           " parallel_us=",capture_parallel_wall_us,

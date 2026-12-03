@@ -158,11 +158,13 @@ quality/performance tuning.
 
 ### Fast sector visibility and profiling
 
- `fast_sector_mode` (default `1`) selects primary sector visibility traversal (restart required):
+ `fast_sector_mode` (default `1`) selects primary sector visibility traversal for the main and reflected cameras (restart required):
 
 - `0`: original native recursive portal traversal, for compatibility and diagnostic comparisons.
 - `1`: visit each sector once against the original camera frustum; early rejection of already scheduled destinations and conservative polygon outcodes are built in. Ambiguous polygons use native clipping.
 - `2`: same queue and early duplicate rejection, using conservative camera-space portal bounds instead of polygon outcodes, with native clipping for ambiguous/unsupported inputs.
+
+Planar, shared cube, per-Thing cube and explicit EnvMap captures honor the same mode: 0 retains independent inherited portal windows; 1 uses the capture camera's original aperture with polygon outcodes; 2 uses conservative camera-space portal bounds. Both fast modes process each reachable sector once, skip scheduled destinations early, and retain exact reflected polygon clipping for near/marginal cases. Existing receiver/eye seeds, live adjoin reads, nearby-sector Thing expansion and fail-open behavior are unchanged. No native camera list is reused. Capture logs include the mode, sector visits, duplicates skipped and exact polygon clips. Mode 2 may admit extra geometry relative to mode 1. The reflection graph does not share the native 5000-sector array limit.
 
 The older `experimental_native_sector_visibility_mode` key remains a migration alias if the new key is absent. Legacy mode 3 maps to mode 1; invalid values select mode 0. Old early-duplicate and outcode switches are ignored: they are intrinsic to the relevant modes. Clip memoization (root-local and temporal), aperture-history audit, connectivity-only traversal and pre-transform world-space bounds experiments are retired from configuration. The unconfirmed `experimental_native_visibility_prepared_frustum` option remains opt-in (default false, mode 2 only).
 

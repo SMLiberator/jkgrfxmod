@@ -97,6 +97,13 @@ int main() {
     assert(result.visible_sectors==3U);
     assert(result.surfaces_reachable==3U);
     assert(spans.size()==3U);
+    for(int mode=1;mode<=2;++mode) {
+        auto fast=graph.traverse(read,{0U},mesh,lookup,view,{{0.0f,0.0f,0.0f}},1.0f,1.0f,spans,&windows,&thing_mask,mode);
+        assert(fast.valid && fast.fast_mode==mode && fast.visible_sectors==3U);
+        assert(fast.sectors_processed==3U && fast.duplicate_portals_skipped==1U);
+        assert(fast.fast_accepts==1U && fast.polygon_clips==0U);
+        for(auto const& window:windows)assert(window.left==-1.0f && window.right==1.0f);
+    }
     // Disconnected or unprojectable portals must not invent reachability.
     // Unlike the former AABB implementation, actual authored portal vertices
     // determine visibility. Moving only the GPU bounds must not affect it.
@@ -111,6 +118,10 @@ int main() {
     assert(graph.ensure(read,world,2U,distant_geometry,distant_mesh,lookup));
     result=graph.traverse(read,{0U},distant_mesh,lookup,view,{{0.0f,0.0f,0.0f}},1.0f,1.0f,spans);
     assert(result.valid && result.visible_sectors==2U);
+    for(int mode=1;mode<=2;++mode) {
+        auto fast=graph.traverse(read,{0U},distant_mesh,lookup,view,{{0.0f,0.0f,0.0f}},1.0f,1.0f,spans,&windows,&thing_mask,mode);
+        assert(fast.valid && fast.visible_sectors==2U && fast.fast_rejects==1U);
+    }
     // A near-plane crossing AABB fails OPEN to full viewport.
     auto near_rect=planar_reflection_portal_project_aabb(
         {{-1.0f,-1.0f,-1.0f}},{{1.0f,1.0f,1.0f}},
@@ -236,6 +247,10 @@ int main() {
     assert(thing_mask.size()==3U && thing_mask[0]==1U &&
            thing_mask[1]==0U && thing_mask[2]==0U);
     assert(!graph.thing_sector_visible(sectors+0x98U,thing_mask));
+    for(int mode=1;mode<=2;++mode) {
+        auto fast=graph.traverse(read,{0U},mesh,lookup,view,{{0.0f,0.0f,0.0f}},1.0f,1.0f,spans,&windows,&thing_mask,mode);
+        assert(fast.valid && fast.visible_sectors==1U && thing_mask[1]==0U);
+    }
     put(link0,1U);
     // A probe-eye seed requires a truly closed 3D sector, not just a
     // bounding box. Build six inward-facing collision planes in one sector.
@@ -349,6 +364,12 @@ int main() {
         assert(windows.size()==5U);
         assert(windows[3].left==-1.0f && windows[3].right==1.0f);
         assert(thing_mask.size()==5U && thing_mask[4]==1U);
+        for(int mode=1;mode<=2;++mode) {
+            auto fast=graph.traverse(read,{0U},fork_mesh,fork_lookup,view,{{0.0f,0.0f,0.0f}},1.0f,1.0f,spans,&windows,&thing_mask,mode);
+            assert(fast.valid && fast.visible_sectors==5U && fast.sectors_processed==5U);
+            assert(fast.duplicate_portals_skipped==1U);
+            assert(thing_mask.size()==5U && thing_mask[4]==1U);
+        }
     }
     return 0;
 }

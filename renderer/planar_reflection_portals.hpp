@@ -6,6 +6,7 @@
 // Probe cameras without a containing sector always fail open.
 #include "world_cache_portals.hpp"
 #include "planar_reflection_camera.hpp"
+#include "native_visibility_simple.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -21,6 +22,8 @@ struct planar_reflection_portal_stats {
     bool valid=false,used_portals=false,eye_sector_seed=false;
     uint32_t sectors_total=0,seed_sectors=0,visible_sectors=0;
     uint32_t portals_considered=0,portals_reached=0;
+    uint32_t sectors_processed=0,duplicate_portals_skipped=0,fast_accepts=0,fast_rejects=0,polygon_clips=0;
+    int fast_mode=0;
     uint32_t near_portal_inherited=0;
     uint32_t surfaces_reachable=0;
     uint32_t extra_thing_sectors=0; // nearby-sector Thing expansion
@@ -420,13 +423,16 @@ public:
         float tan_half_fov,float aspect,
         std::vector<world_cache_sector_span> &out,
         std::vector<planar_reflection_portal_rect> *sector_windows=nullptr,
-        std::vector<uint8_t> *thing_sector_mask=nullptr)const
+        std::vector<uint8_t> *thing_sector_mask=nullptr,
+        int fast_sector_mode=0)const
     {
         out.clear();
         if(sector_windows)sector_windows->clear();
         if(thing_sector_mask)thing_sector_mask->clear();
         planar_reflection_portal_stats stats{};
         stats.sectors_total=uint32_t(sectors_.size());
+        stats.fast_mode=fast_sector_mode==1 || fast_sector_mode==2?fast_sector_mode:0;
+        bool const fast=stats.fast_mode!=0;
         // Empty receivers are valid for cube/hemi/shared/COG probes.
         // Such views must find one unambiguous containing sector.
         if(!ready() || !read ||
@@ -454,6 +460,10 @@ public:
         std::vector<seed> seeds;
         std::vector<uint8_t> seeded(sectors_.size(),0U);
         planar_reflection_portal_rect const full{};
+        native_visibility_aperture::aperture root{};
+        root.near_plane=0.05f;
+        root.left=-tan_half_fov;root.right=tan_half_fov;
+        root.bottom=-tan_half_fov/aspect;root.top=tan_half_fov/aspect;
         // Prefer the actual virtual eye's containing sector, exactly as
         // normal JK does. Ambiguous/out-of-world points fail back to the
         // receiver-adjoin seeds rather than trusting a guessed sector.
@@ -535,9 +545,9 @@ public:
         auto enqueue=[&](seed const &next) {
             if(!reached[next.sector]) {
                 reached[next.sector]=1U;
-                windows[next.sector]=next.window;
-                pending.push_back(next);
-            } else if(!widened[next.sector]) {
+                windows[next.sector]=fast?full:next.window;
+                pending.push_back(fast?seed{next.sector,full,false}:next);
+            } else if(!fast && !widened[next.sector]) {
                 widened[next.sector]=1U;
                 windows[next.sector]=full;
                 pending.push_back({next.sector,full,true});
@@ -545,7 +555,7 @@ public:
         };
         for(auto const &entry:seeds)enqueue(entry);
         size_t processed=0;
-        size_t const work_limit=sectors_.size()*2U+1U;
+        size_t const work_limit=sectors_.size()*(fast?1U:2U)+1U;
         for(size_t head=0;head<pending.size();++head) {
             auto const current=pending[head]; // enqueue may reallocate
             // An incoming second path already superseded the narrow pass.
@@ -553,7 +563,11 @@ public:
             if(++processed>work_limit) {
                 failed=true;error="portal_work_limit";break;
             }
+            ++stats.sectors_processed;
             for(auto const &portal:sectors_[current.sector].portals) {
+                if(fast && reached[portal.destination]) {
+                    ++stats.duplicate_portals_skipped;continue;
+                }
                 ++stats.portals_considered;
                 uint32_t live_flags=0;
                 if(!read(portal.native_adjoin,&live_flags,4U)) {
@@ -572,6 +586,34 @@ public:
                 float normal2=0.0f;
                 for(float n:portal.normal)normal2+=n*n;
                 if(normal2>1e-8f && distance< -0.0001f)continue;
+                // Use the same conservative tests as native fast traversal.
+                // The capture aperture is independent of the player's camera.
+                auto outcome=native_visibility_simple::test_result::native;
+                if(fast && native_visibility_aperture::valid(root)) {
+                    auto vertex_at=[&](uint32_t i) {
+                        auto const q=gpu_3do_native_transform_point(reflection_view,portal.polygon[i]);
+                        return native_visibility_simple::point{q[0],q[1],q[2]};
+                    };
+                    if(stats.fast_mode==1) {
+                        outcome=native_visibility_simple::polygon_outcodes(uint32_t(portal.polygon.size()),vertex_at,root);
+                    } else {
+                        native_visibility_simple::bounds bounds{};
+                        bool valid=true;
+                        // Transform the actual vertices into camera-space bounds,
+                        // matching native mode 2, not a projected child window.
+                        for(uint32_t i=0;i<portal.polygon.size();++i)
+                            if(!bounds.add(vertex_at(i))){valid=false;break;}
+                        if(valid)outcome=native_visibility_simple::test_prevalidated(bounds,root);
+                    }
+                }
+                if(outcome==native_visibility_simple::test_result::reject) {
+                    ++stats.fast_rejects;continue;
+                }
+                if(outcome==native_visibility_simple::test_result::accept) {
+                    ++stats.fast_accepts;++stats.portals_reached;
+                    enqueue({portal.destination,full,false});continue;
+                }
+                ++stats.polygon_clips;
                 bool clip_valid=false,inherited_near=false;
                 auto const clipped=planar_reflection_portal_clip_polygon(
                     portal.polygon,reflection_view,tan_half_fov,aspect,

@@ -13556,7 +13556,7 @@ void main() {
                                         cache.cached_surface_lookup,
                                         reflection_view,reflected.position,
                                         half_fov,aspect,reflected_spans,
-                                        &sector_windows,&thing_sector_mask);
+                                        &sector_windows,&thing_sector_mask,the_config->fast_sector_mode);
                                 if(reflected_portal_stats.valid) {
                                     auto const stage=
                                         collect_world_cache_sector_candidates(
@@ -13652,7 +13652,11 @@ void main() {
                                      planar_thing_sector_visibility.end(),uint8_t(1)),
                                 " sectors_total=",reflected_portal_stats.sectors_total,
                                 " sectors_visible=",reflected_portal_stats.visible_sectors,
-                                " portal_tests=",reflected_portal_stats.portals_considered,
+                                " fast_sector_mode=",reflected_portal_stats.fast_mode,
+                                 " sector_visits=",reflected_portal_stats.sectors_processed,
+                                 " portal_duplicates=",reflected_portal_stats.duplicate_portals_skipped,
+                                 " portal_polygon_clips=",reflected_portal_stats.polygon_clips,
+                                 " portal_tests=",reflected_portal_stats.portals_considered,
                                 " portal_passes=",reflected_portal_stats.portals_reached,
                                 " reachable_surfaces=",reflected_portal_stats.surfaces_reachable,
                                 " staged=",reflected_candidates.size()+
