@@ -140,6 +140,10 @@ inline bool geometry_pool_range_valid(uint32_t first,uint32_t count,size_t indic
     return count!=0 && count%3U==0 && size_t(first)<=indices &&
         size_t(count)<=indices-size_t(first);
 }
+// Only a multi-range instanced batch replaces more than one legacy draw.
+inline bool indirect_batch_profitable(size_t ranges,size_t instances) {
+    return ranges>1U && instances>1U;
+}
 // OpenGL DrawElementsIndirectCommand: five tightly packed 32-bit words.
 struct indexed_indirect_command {
     uint32_t count,instance_count,first_index;

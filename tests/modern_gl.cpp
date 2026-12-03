@@ -37,6 +37,11 @@ int main() {
     assert(!geometry_pool_range_valid(3,9,9));
     assert(!geometry_pool_range_valid(0,4,9));
     assert(!geometry_pool_range_valid(0,0,9));
+    assert(indirect_batch_profitable(2,2));
+    assert(indirect_batch_profitable(100,24));
+    assert(!indirect_batch_profitable(1,24));
+    assert(!indirect_batch_profitable(100,1));
+    assert(!indirect_batch_profitable(0,0));
     uint32_t first=0;
     assert(indirect_mesh_range(206,2,100,9,6,first) && first==103);
     assert(indirect_mesh_range(412,4,100,9,6,first) && first==103);

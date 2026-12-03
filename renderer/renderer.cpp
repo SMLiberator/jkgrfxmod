@@ -725,13 +725,39 @@ namespace jkgm {
         GLint count_loc=-1,base_loc=-1,instances_loc=-1,output_loc=-1;
         std::array<GLuint,3> limits{};
         GLuint input=0;
-        bool ready_=false;
+        bool ready_=false,scope_active_=false;
+        GLuint prior_indirect_=0,bound_indirect_=0;
         std::vector<uint32_t> key;
+        std::vector<GLint> base_vertices;
         struct counters {
             uint64_t calls=0,commands=0,multi=0,saved_calls=0,hits=0,misses=0,
-                fallbacks=0,failures=0,generated=0;
+                fallbacks=0,failures=0,generated=0,
+                direct_batches=0,page_direct_batches=0,unprofitable=0,
+                capacity_fallbacks=0,binding_queries=0,buffer_binds=0;
         };
         std::array<counters,3> stats{};
+        // This experiment owns DRAW_INDIRECT_BUFFER only during a shared
+        // capture face's model pass. No other consumer runs in this scope.
+        void begin_capture(bool shared) {
+            if(!shared || !ready_)return;
+            GLint previous=0;glGetIntegerv(indirect_binding,&previous);
+            prior_indirect_=bound_indirect_=GLuint(previous);
+            scope_active_=true;++stats[2].binding_queries;
+        }
+        void end_capture() {
+            if(!scope_active_)return;
+            if(bound_indirect_!=prior_indirect_) {
+                glBindBuffer(modern_gl::draw_indirect_buffer,prior_indirect_);
+                ++stats[2].buffer_binds;
+            }
+            scope_active_=false;
+            prior_indirect_=bound_indirect_=0;
+        }
+        void bind_commands(GLuint buffer) {
+            if(bound_indirect_==buffer)return;
+            glBindBuffer(modern_gl::draw_indirect_buffer,buffer);
+            bound_indirect_=buffer;++stats[2].buffer_binds;
+        }
         static constexpr char source[]=R"glsl(#version 430 core
 layout(local_size_x=64) in;
 layout(std430,binding=6) readonly buffer Ranges {uvec2 ranges[];};
@@ -809,6 +835,17 @@ void main() {
             return ok;
         }
     public:
+        class capture_scope {
+            gpu_3do_indirect_cache& owner_;
+        public:
+            capture_scope(gpu_3do_indirect_cache& owner,bool shared):owner_(owner) {
+                owner_.begin_capture(shared);
+            }
+            capture_scope(capture_scope const&)=delete;
+            capture_scope& operator=(capture_scope const&)=delete;
+            ~capture_scope(){owner_.end_capture();}
+        };
+        bool capture_active() const{return scope_active_;}
         bool ready() const{return ready_;}
         bool initialize() {
             if(!modern_gl::api.caps.multi_draw_indirect || !modern_gl::api.caps.compute ||
@@ -864,7 +901,8 @@ void main() {
         }
         bool draw(size_t view,gpu_3do_gl_mesh const& mesh,GLsizei const* counts,
                   void const*const* offsets,size_t n,size_t instances) {
-            if(!ready_ || !mesh.pooled.page || view>=stats.size())return false;
+            if(!ready_ || !scope_active_ || !mesh.pooled.page || view>=stats.size() ||
+               !modern_gl::indirect_batch_profitable(n,instances))return false;
             auto& s=stats[view];
             auto& page=*mesh.pooled.page;
             if(!n || n>capacity || !instances ||
@@ -887,7 +925,9 @@ void main() {
             if(found!=page.command_cache.end()) {first=found->second;++s.hits;}
             else {
                 ++s.misses;
-                if(n>capacity-page.commands_used){++s.fallbacks;return false;}
+                if(n>capacity-page.commands_used){
+                    ++s.fallbacks;++s.capacity_fallbacks;return false;
+                }
                 if(!ensure_page(mesh) || !generate(page.command_buffer,page.commands_used,
                     key[0],key[1],key.data()+2U,uint32_t(n))) {
                     ++s.failures;++s.fallbacks;ready_=false;
@@ -897,36 +937,79 @@ void main() {
                 first=page.commands_used;page.commands_used+=uint32_t(n);
                 page.command_cache.emplace(key,first);s.generated+=n;
             }
-            GLint old=0;glGetIntegerv(indirect_binding,&old);
             gl::bind_vertex_array_raw(page.indirect_vao);
-            glBindBuffer(modern_gl::draw_indirect_buffer,page.command_buffer);
+            bind_commands(page.command_buffer);
             auto const offset=reinterpret_cast<void const*>(uintptr_t(first)*sizeof(command));
-            if(n==1U)modern_gl::api.draw_elements_indirect(GL_TRIANGLES,mesh.raw_index_type(),offset);
-            else modern_gl::api.multi_draw_elements_indirect(GL_TRIANGLES,mesh.raw_index_type(),
+            modern_gl::api.multi_draw_elements_indirect(GL_TRIANGLES,mesh.raw_index_type(),
                 offset,GLsizei(n),sizeof(command));
-            glBindBuffer(modern_gl::draw_indirect_buffer,GLuint(old));
-            gl::bind_vertex_array(mesh.vao);
-            ++s.calls;s.commands+=n;if(n>1U)++s.multi;
-            if(instances>1U)s.saved_calls+=n-1U;
+            // Keep the shared page VAO and command buffer bound; the
+            // capture scope restores the indirect binding once per face.
+            ++s.calls;s.commands+=n;++s.multi;s.saved_calls+=n-1U;
             return true;
         }
-        bool one(size_t view,gpu_3do_gl_mesh const& mesh,uint32_t first,
-                 uint32_t count,size_t instances=1U) {
-            GLsizei const c=GLsizei(count);
-            auto const offset=reinterpret_cast<void const*>(mesh.index_offset(first));
-            return draw(view,mesh,&c,&offset,1U,instances);
+        void submit_capture(gpu_3do_gl_mesh const& mesh,GLsizei const* counts,
+                            void const*const* offsets,size_t n,size_t instances) {
+            if(!n || !instances)return;
+            auto& s=stats[2];
+            bool const profitable=modern_gl::indirect_batch_profitable(n,instances);
+            if(scope_active_ && ready_ && mesh.pooled.page) {
+                if(profitable) {
+                    if(draw(2,mesh,counts,offsets,n,instances))return;
+                } else ++s.unprofitable;
+            }
+            // Direct draws on an already initialized pooled page use
+            // the same zero-offset VAO as MDI. This also avoids switching
+            // back to a mesh VAO for single-range and capacity fallbacks.
+            auto const* page=mesh.pooled.page.get();
+            bool const page_direct=scope_active_ && page && page->indirect_vao &&
+                glDrawElementsInstancedBaseVertex && glDrawElementsBaseVertex &&
+                glMultiDrawElementsBaseVertex;
+            if(scope_active_) {
+                ++s.direct_batches;
+                if(page_direct)++s.page_direct_batches;
+            }
+            if(page_direct) {
+                gl::bind_vertex_array_raw(page->indirect_vao);
+                GLint const base=GLint(mesh.pooled.base_vertex);
+                if(instances>1U) {
+                    for(size_t k=0;k<n;++k)
+                        glDrawElementsInstancedBaseVertex(GL_TRIANGLES,counts[k],
+                            mesh.raw_index_type(),offsets[k],GLsizei(instances),base);
+                } else if(n==1U) {
+                    glDrawElementsBaseVertex(GL_TRIANGLES,counts[0],
+                        mesh.raw_index_type(),offsets[0],base);
+                } else {
+                    base_vertices.resize(n);
+                    std::fill(base_vertices.begin(),base_vertices.end(),base);
+                    glMultiDrawElementsBaseVertex(GL_TRIANGLES,counts,mesh.raw_index_type(),
+                        offsets,GLsizei(n),base_vertices.data());
+                }
+                return;
+            }
+            // No shared VAO exists yet, unsupported mesh, or option off:
+            // use the established mesh-local vertex attribute offsets.
+            if(scope_active_)gl::bind_vertex_array(mesh.vao);
+            if(instances>1U) {
+                for(size_t k=0;k<n;++k)
+                    glDrawElementsInstanced(GL_TRIANGLES,counts[k],
+                        mesh.raw_index_type(),offsets[k],GLsizei(instances));
+            } else glMultiDrawElements(GL_TRIANGLES,counts,mesh.raw_index_type(),
+                offsets,GLsizei(n));
         }
         void log_profile() const {
             static constexpr char const* names[]={"main","planar","shared"};
             for(size_t i=0;i<stats.size();++i) {
                 auto const& s=stats[i];
-                if(!s.calls && !s.fallbacks && !s.failures)continue;
+                if(!s.calls && !s.fallbacks && !s.failures && !s.direct_batches)continue;
                 LOG_INFO("PERF gpu_indirect view=",names[i]," calls=",s.calls,
                     " commands=",s.commands," multi_calls=",s.multi,
                     " saved_calls=",s.saved_calls," cache_hits=",s.hits,
                     " cache_misses=",s.misses," generated=",s.generated,
                     " fallbacks=",s.fallbacks," failures=",s.failures,
-                    " NOTE=cumulative;CPU_selected_ranges;GPU_generated_cached_commands");
+                    " direct_batches=",s.direct_batches," page_direct_batches=",s.page_direct_batches,
+                    " unprofitable=",s.unprofitable," capacity_fallbacks=",s.capacity_fallbacks,
+                    " binding_queries=",s.binding_queries," buffer_binds=",s.buffer_binds,
+                    " NOTE=cumulative;profitable_instanced_MDI_only;CPU_selected_ranges");
             }
         }
     };
@@ -7452,17 +7535,10 @@ void main() {
                 // a single glDrawElements can replace a multi-draw when
                 // the exact index sequence would remain unchanged.
                 size_t emitted_subranges=1U;
-                bool const use_indirect=!transparent && !post_exempt &&
-                    !inst.camera_hud && !inst.is_sprite_quad &&
-                    !inst.is_projected_decal && !inst.transient_procedural &&
-                    !inst.saber_trail_active && indirect_draw.ready() &&
-                    gpu_mesh.pooled.page;
                 if(buffered_model_batches && compact_members) {
                     prog.set_buffered_instances(static_cast<int>(
                         model_collector.range(draw.model_batch_group).buffer_offset));
-                    if(!use_indirect || !indirect_draw.one(0,gpu_mesh,group.offset,
-                        group.count,model_batch_count))
-                        glDrawElementsInstanced(GL_TRIANGLES,
+                    glDrawElementsInstanced(GL_TRIANGLES,
                             static_cast<GLsizei>(group.count),
                             gpu_mesh.raw_index_type(),
                             reinterpret_cast<void const *>(gpu_mesh.index_offset(group.offset)),
@@ -7485,8 +7561,7 @@ void main() {
                     size_t const count=
                         std::max(sprite_batch_count,model_batch_count);
                     prog.set_sprite_instances(sprite_models,count);
-                    if(!use_indirect || !indirect_draw.one(0,gpu_mesh,group.offset,group.count,count))
-                        glDrawElementsInstanced(GL_TRIANGLES,
+                    glDrawElementsInstanced(GL_TRIANGLES,
                             static_cast<GLsizei>(group.count),
                             gpu_mesh.raw_index_type(),
                             reinterpret_cast<void const *>(gpu_mesh.index_offset(group.offset)),
@@ -7495,7 +7570,6 @@ void main() {
                     // Restore the normal per-Thing uniform path.
                     active_instance=nullptr;
                 } else if(draw_end==draw_start+1) {
-                    if(!use_indirect || !indirect_draw.one(0,gpu_mesh,group.offset,group.count))
                     gl::draw_elements(gl::element_type::triangles,group.count,
                                       gpu_mesh.gl_index_type(),
                                       static_cast<ptrdiff_t>(
@@ -7514,7 +7588,6 @@ void main() {
                     emitted_subranges=index_runs.size();
                     if(index_runs.size()==1U) {
                         auto const &run=index_runs.front();
-                        if(!use_indirect || !indirect_draw.one(0,gpu_mesh,run.first_index,run.count))
                         gl::draw_elements(gl::element_type::triangles,run.count,
                             gpu_mesh.gl_index_type(),
                             static_cast<ptrdiff_t>(
@@ -7531,9 +7604,6 @@ void main() {
                                 reinterpret_cast<void const *>(
                                     gpu_mesh.index_offset(run.first_index)));
                         }
-                        if(!use_indirect || !indirect_draw.draw(0,gpu_mesh,
-                            multidraw_counts.data(),multidraw_offsets.data(),
-                            multidraw_counts.size(),1U))
                         glMultiDrawElements(GL_TRIANGLES,multidraw_counts.data(),
                                             gpu_mesh.raw_index_type(),multidraw_offsets.data(),
                                             static_cast<GLsizei>(multidraw_counts.size()));
@@ -15646,7 +15716,6 @@ void main() {
                     if(group.nonplanar || (group.face_type&1U)) {
                         gl::set_cull_face_enabled(false);
                     } else gl::set_cull_face_enabled(true);
-                    if(!indirect_draw.one(1,*glmesh->second,group.offset,group.count))
                     gl::draw_elements(gl::element_type::triangles,
                         static_cast<GLsizei>(group.count),
                         glmesh->second->gl_index_type(),

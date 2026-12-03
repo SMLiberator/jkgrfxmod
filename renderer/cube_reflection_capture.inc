@@ -1043,7 +1043,10 @@
                     }
                 }
                 shader.set_thing_fade(1.0f,0);
-                gl::bind_vertex_array(it->second->vao);
+                // Bind the correct VAO only at submission time, not at
+                // mesh entry; consecutive pooled draws can retain the page.
+                // Leave the disabled/local-capture baseline unchanged.
+                if(!indirect_draw.capture_active())gl::bind_vertex_array(it->second->vao);
                 // Keep the projection-specific front convention, but use
                 // the same mirrored-Thing CullFace policy as the main view.
                 gl::set_front_face_raw(GL_CCW);
@@ -1101,14 +1104,10 @@
                             draw_range_count=counts.size();
                         }
                         if(instance_count>1U) {
-                            // Preserve each mesh's exact group sequence. One
-                            // instanced draw per original selected range.
-                            if(!candidate.is_shared || !indirect_draw.draw(2,*it->second,
-                                draw_counts,draw_offsets,draw_range_count,instance_count))
-                            for(size_t k=0;k<draw_range_count;++k)
-                                glDrawElementsInstanced(GL_TRIANGLES,draw_counts[k],
-                                    it->second->raw_index_type(),draw_offsets[k],
-                                    GLsizei(instance_count));
+                            // Preserve the exact selected sequence and
+                            // instance uniforms; merge only profitable MDI.
+                            indirect_draw.submit_capture(*it->second,draw_counts,
+                                draw_offsets,draw_range_count,instance_count);
                             model_drawn+=draw_range_count*instance_count;
                             total_model_batches+=draw_range_count;
                             if(profile_shared) {
@@ -1127,11 +1126,8 @@
                             ++diag.model_batches;
                             diag.model_ranges+=draw_range_count;
                         }
-                        if(!candidate.is_shared || !indirect_draw.draw(2,*it->second,
-                            draw_counts,draw_offsets,draw_range_count,1U))
-                        glMultiDrawElements(GL_TRIANGLES,draw_counts,
-                            it->second->raw_index_type(),draw_offsets,
-                            GLsizei(draw_range_count));
+                        indirect_draw.submit_capture(*it->second,draw_counts,
+                            draw_offsets,draw_range_count,1U);
                         model_drawn+=draw_range_count;
                         ++total_model_batches;
                     }
@@ -1475,9 +1471,12 @@
             };
             auto const models_started=profile_shared
                 ?profile_clock::now():profile_clock::time_point{};
-            for(size_t i=0;i<capture_models.size();++i)
-                draw_model(*capture_models[i],i);
-            flush_instance_buckets();
+            {
+                gpu_3do_indirect_cache::capture_scope indirect_scope(indirect_draw,candidate.is_shared);
+                for(size_t i=0;i<capture_models.size();++i)
+                    draw_model(*capture_models[i],i);
+                flush_instance_buckets();
+            }
             if(profile_shared)shared_capture_profile_window.cpu_ns[4]+=
                 elapsed_profile_ns(models_started,profile_clock::now());
             // The source renderbuffer is reused by the next face; preserve
