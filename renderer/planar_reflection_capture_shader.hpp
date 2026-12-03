@@ -2,6 +2,7 @@
 // Dedicated minimal shader for a planar reflected scene. This lives outside
 // the main G-buffer and never alters the native JK camera or its draw queue.
 #include "shaders.hpp"
+#include "modern_gl.hpp"
 #include "texture_units.hpp"
 #include "gpu_3do_modelview.hpp"
 #include "gpu_3do_uv.hpp"
@@ -18,7 +19,7 @@ class planar_reflection_capture_shader : public opengl_shader {
     gl::uniform_location_id tint_,has_albedo_,alpha_;
     gl::uniform_location_id fog_params_,fog_color_,jk_filter_,jk_tint_,jk_fade_,jk_limit_;
     gl::uniform_location_id model_ambient_,model_mode_,model_cmp_,model_sector_;
-    gl::uniform_location_id capture_instance_count_,capture_instance_data_;
+    gl::uniform_location_id capture_instance_count_,capture_instance_data_,capture_instance_offset_;
     bool capture_instances_active_=false;
     gl::uniform_location_id packed_vertex_format_;
     gl::uniform_location_id world_surface_descriptor_mode_,world_surface_descriptors_;
@@ -63,6 +64,7 @@ public:
          model_sector_(gl::get_uniform_location(the_program,"model_sector_tint")),
          capture_instance_count_(gl::get_uniform_location(the_program,"capture_instance_count")),
          capture_instance_data_(gl::get_uniform_location(the_program,"capture_instance_data[0]")),
+         capture_instance_offset_(gl::get_uniform_location(the_program,"capture_instance_offset")),
          packed_vertex_format_(gl::get_uniform_location(the_program,"packed_vertex_format")),
          world_surface_descriptor_mode_(gl::get_uniform_location(the_program,"world_surface_descriptor_mode")),
          world_surface_descriptors_(gl::get_uniform_location(the_program,"world_surface_descriptors")),
@@ -149,7 +151,14 @@ public:
             }
             return;
         }
+        if(modern_gl::instance_ssbo_bytes)
+            gl::set_uniform_integer(capture_instance_offset_,-1);
         glUniform4fv(capture_instance_data_.get(),GLsizei(count*6U),data.data());
+        gl::set_uniform_integer(capture_instance_count_,int(count));
+        capture_instances_active_=true;
+    }
+    void set_capture_buffered_instances(int texel_offset,size_t count) {
+        gl::set_uniform_integer(capture_instance_offset_,texel_offset);
         gl::set_uniform_integer(capture_instance_count_,int(count));
         capture_instances_active_=true;
     }

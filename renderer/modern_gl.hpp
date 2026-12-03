@@ -121,6 +121,35 @@ struct functions {
     }
 };
 inline functions api{};
+// Chosen once per context, before any graphics shader is compiled.
+// A zero limit keeps the original GLSL 330 and texture/uniform paths.
+inline constexpr GLuint model_instance_binding=0;
+inline constexpr GLuint capture_instance_binding=1;
+inline size_t instance_ssbo_bytes=0;
+inline size_t instance_ssbo_limit(int vertex_blocks,int bindings,
+                                  uint64_t block_bytes,size_t signed_limit) {
+    if(vertex_blocks<1 || bindings<=int(capture_instance_binding))return 0;
+    uint64_t const n=block_bytes<uint64_t(signed_limit)?block_bytes:uint64_t(signed_limit);
+    return size_t(n/16U)*16U;
+}
+inline void configure_instance_ssbo(bool requested) {
+    instance_ssbo_bytes=0;
+    if(!requested || !api.caps.ssbo || !glBindBufferBase || !glGetInteger64v)return;
+    GLint vertex_blocks=0,bindings=0;
+    GLint64 block_bytes=0;
+    glGetIntegerv(0x90D6,&vertex_blocks); // GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS
+    glGetIntegerv(max_shader_storage_buffer_bindings,&bindings);
+    glGetInteger64v(0x90DE,&block_bytes); // GL_MAX_SHADER_STORAGE_BLOCK_SIZE
+    if(block_bytes>0)
+        instance_ssbo_bytes=instance_ssbo_limit(vertex_blocks,bindings,
+            uint64_t(block_bytes),size_t(std::numeric_limits<GLsizeiptr>::max()));
+}
+inline bool bind_instance_ssbo(GLuint binding,GLuint buffer) {
+    if(!instance_ssbo_bytes || !buffer)return false;
+    glBindBufferBase(shader_storage_buffer,binding,buffer);
+    glBindBuffer(shader_storage_buffer,0);
+    return glGetError()==GL_NO_ERROR;
+}
 
 // Dispatch limits are queried once per consumer/context; never silently clamp
 // a dispatch (that would leave part of the output unwritten).

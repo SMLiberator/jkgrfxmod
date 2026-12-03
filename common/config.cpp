@@ -265,6 +265,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_compute_ssbo_probe")) {
             j.at("experimental_compute_ssbo_probe").get_to(rv->experimental_compute_ssbo_probe);
         }
+        if(j.contains("experimental_ssbo_instance_buffer")) {
+            j.at("experimental_ssbo_instance_buffer").get_to(rv->experimental_ssbo_instance_buffer);
+        }
         if(j.contains("experimental_persistent_instance_buffer")) {
             j.at("experimental_persistent_instance_buffer").get_to(rv->experimental_persistent_instance_buffer);
         }

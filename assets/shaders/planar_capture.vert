@@ -29,6 +29,19 @@ uniform vec3 model_cmp_tint,model_sector_tint;
 // components carry ambient and effective light mode. Last two carry tints.
 uniform int capture_instance_count;
 uniform vec4 capture_instance_data[144];
+#ifdef JKGM_INSTANCE_SSBO
+layout(std430,binding=1) readonly buffer CaptureInstanceStorage {
+    vec4 capture_instance_texels[];
+};
+uniform int capture_instance_offset; // negative selects the original uniform array
+#endif
+vec4 capture_instance_fetch(int i) {
+#ifdef JKGM_INSTANCE_SSBO
+    if(capture_instance_offset>=0)
+        return capture_instance_texels[capture_instance_offset+i];
+#endif
+    return capture_instance_data[i];
+}
 out vec2 pixel_uv;
 out vec3 baked_light;
 out float clip_side;
@@ -58,14 +71,14 @@ void main() {
     vec3 cmp=model_cmp_tint,sector_tint=model_sector_tint;
     if(is_model!=0 && capture_instance_count>0) {
         int i=6*gl_InstanceID;
-        basis_r=capture_instance_data[i];
-        basis_f=capture_instance_data[i+1];
-        basis_u=capture_instance_data[i+2];
-        basis_o=capture_instance_data[i+3];
+        basis_r=capture_instance_fetch(i);
+        basis_f=capture_instance_fetch(i+1);
+        basis_u=capture_instance_fetch(i+2);
+        basis_o=capture_instance_fetch(i+3);
         ambient=basis_r.w;
         effective_mode=basis_f.w;
-        cmp=capture_instance_data[i+4].xyz;
-        sector_tint=capture_instance_data[i+5].xyz;
+        cmp=capture_instance_fetch(i+4).xyz;
+        sector_tint=capture_instance_fetch(i+5).xyz;
     }
     vec3 p=local_position.x*basis_r.xyz+
            local_position.y*basis_f.xyz+

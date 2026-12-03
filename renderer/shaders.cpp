@@ -1,4 +1,5 @@
 #include "shaders.hpp"
+#include "modern_gl.hpp"
 #include "texture_units.hpp"
 #include "base/file_stream.hpp"
 #include "base/log.hpp"
@@ -167,11 +168,19 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
         gl::shader compile_shader_from_file(fs::path const &filename,
                                             gl::shader_type type,
                                             material_shader_variant variant=material_shader_variant::full,
-                                            bool fused_ssao=false,int grain_style=0)
+                                            bool fused_ssao=false,int grain_style=0,
+                                            bool instance_ssbo=false)
         {
             diagnostic_context dc(filename.generic_string());
             gl::shader rv(type);
             auto source=load_shader_source(filename);
+            if(instance_ssbo) {
+                // Keep the linked vertex and fragment stages on the same GLSL version.
+                auto const newline=source.find('\n');
+                source.replace(0,newline,"#version 430 core");
+                if(type==gl::shader_type::vertex)
+                    source.insert(source.find('\n')+1U,"#define JKGM_INSTANCE_SSBO 1\n");
+            }
             if(fused_ssao && type==gl::shader_type::fragment)
                 source.insert(source.find('\n')+1U,"#define JKGM_COMPOSITE_FUSED_SSAO 1\n");
             if(type==gl::shader_type::fragment) {
@@ -351,9 +360,12 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
                                      material_shader_variant variant,bool fused_ssao,
                                      int grain_style)
         {
-            auto vx_shader = compile_shader_from_file(vx,gl::shader_type::vertex,variant);
+            bool const instance_ssbo=modern_gl::instance_ssbo_bytes!=0 &&
+                (name=="gpu_3do_preview" || name=="planar_capture");
+            auto vx_shader = compile_shader_from_file(vx,gl::shader_type::vertex,
+                variant,false,0,instance_ssbo);
             auto fg_shader = compile_shader_from_file(
-                fg,gl::shader_type::fragment,variant,fused_ssao,grain_style);
+                fg,gl::shader_type::fragment,variant,fused_ssao,grain_style,instance_ssbo);
 
             gl::attach_shader(prog, vx_shader);
             gl::attach_shader(prog, fg_shader);

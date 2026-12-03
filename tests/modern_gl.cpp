@@ -14,6 +14,11 @@ int main() {
     assert(stream_capacity(65536,32,1048576)==65536);
     assert(stream_capacity(0,1001,1000)==0);
     assert(stream_capacity(0,0,1000)==0);
+    assert(instance_ssbo_limit(0,80,134217728,2147483647)==0);
+    assert(instance_ssbo_limit(1,1,134217728,2147483647)==0);
+    assert(instance_ssbo_limit(1,2,134217728,2147483647)==134217728);
+    assert(instance_ssbo_limit(1,2,4294967296ULL,2147483647)==2147483632);
+    assert(instance_ssbo_limit(1,2,15,2147483647)==0);
     assert(valid_dispatch({2,1,1},{2,1,1}));
     assert(!valid_dispatch({0,1,1},{2,1,1}));
     assert(!valid_dispatch({2,3,1},{2,2,1}));

@@ -970,16 +970,31 @@
             struct capture_instance_bucket {
                 std::vector<capture_instance_member> members;
                 bool reversed=false,worthwhile=false,submitted=false;
+                int ssbo_offset=-1;
             };
             std::vector<capture_instance_bucket> instance_buckets;
             std::vector<std::pair<size_t,size_t>> instance_source_order;
             std::unordered_multimap<uint64_t,size_t> instance_bucket_lookup;
+            // Preserve the original six-vec4 capture record, including the
+            // per-instance ambient, effective light mode and sector/CMP tints.
+            auto pack_capture_member=[](float *d,capture_instance_member const &member) {
+                auto const &m=member.visibility->modelview;
+                auto const &source=*member.instance;
+                for(size_t axis=0;axis<4U;++axis)
+                    for(size_t k=0;k<3U;++k)d[4U*axis+k]=m[3U*axis+k];
+                d[3]=source.ambient;
+                d[7]=float(source.effective_light_mode);
+                for(size_t k=0;k<3U;++k) {
+                    d[16U+k]=source.colormap_tint[k];
+                    d[20U+k]=source.sector_tint[k];
+                }
+            };
             auto submit_model=[&](gpu_3do_instance const &inst,
                 gpu_3do_matrix34 const &modelview,
                 reflection_capture_prepared_batches const *prepared,
                 std::vector<gpu_3do_group_submission const *> const &model_group_scratch,
                 std::vector<capture_instance_member> const *members,
-                size_t first_member,size_t instance_count) {
+                size_t first_member,size_t instance_count,int ssbo_offset=-1) {
                 bool const force_solid=inst.effective_geometry_mode==3U;
                 auto group_key=[force_solid](gpu_3do_group_submission const *entry)
                     ->gpu_3do_group_submission::capture_key const & {
@@ -1009,22 +1024,14 @@
                     make_point(inst.sector_tint[0],inst.sector_tint[1],
                                inst.sector_tint[2]));
                 if(instance_count>1U) {
-                    std::array<float,24U*planar_reflection_capture_shader::max_capture_instances> data{};
-                    for(size_t n=0;n<instance_count;++n) {
-                        auto const &member=(*members)[first_member+n];
-                        auto const &m=member.visibility->modelview;
-                        auto const &source=*member.instance;
-                        float *d=data.data()+24U*n;
-                        for(size_t axis=0;axis<4U;++axis)
-                            for(size_t c=0;c<3U;++c)d[4U*axis+c]=m[3U*axis+c];
-                        d[3]=source.ambient;
-                        d[7]=float(source.effective_light_mode);
-                        for(size_t c=0;c<3U;++c) {
-                            d[16U+c]=source.colormap_tint[c];
-                            d[20U+c]=source.sector_tint[c];
-                        }
+                    if(ssbo_offset>=0) {
+                        shader.set_capture_buffered_instances(ssbo_offset,instance_count);
+                    } else {
+                        std::array<float,24U*planar_reflection_capture_shader::max_capture_instances> data{};
+                        for(size_t n=0;n<instance_count;++n)
+                            pack_capture_member(data.data()+24U*n,(*members)[first_member+n]);
+                        shader.set_capture_instances(data,instance_count);
                     }
-                    shader.set_capture_instances(data,instance_count);
                 }
                 shader.set_thing_fade(1.0f,0);
                 gl::bind_vertex_array(it->second->vao);
@@ -1125,6 +1132,62 @@
                         diag.instance_candidates+=bucket.members.size();
                     }
                 }
+                // Upload once for this ordered flush, rather than once per
+                // uniform batch. Keep identical bucket/chunk sizes for A/B.
+                // This is a separate fenced stream: no main-camera slot can
+                // be recycled while a reflection face is still using it.
+                modern_gl::instance_stream::lease capture_lease(capture_instance_stream);
+                bool capture_buffered=false;
+                if(modern_gl::instance_ssbo_bytes) {
+                    size_t const max_records=modern_gl::instance_ssbo_bytes/(24U*sizeof(float));
+                    size_t records=0;
+                    bool fits=true;
+                    for(auto const &bucket:instance_buckets) {
+                        if(!bucket.worthwhile)continue;
+                        if(bucket.members.size()>max_records-records) {fits=false;break;}
+                        records+=bucket.members.size();
+                    }
+                    if(fits && records) {
+                        static thread_local std::vector<std::array<float,24>> packed;
+                        packed.clear();
+                        packed.reserve(records);
+                        for(auto &bucket:instance_buckets) {
+                            if(!bucket.worthwhile)continue;
+                            bucket.ssbo_offset=int(packed.size()*6U);
+                            for(auto const &member:bucket.members) {
+                                packed.emplace_back(std::array<float,24>{});
+                                pack_capture_member(packed.back().data(),member);
+                            }
+                        }
+                        size_t const bytes=packed.size()*sizeof(packed[0]);
+                        modern_gl::instance_stream::clear_errors();
+                        if(the_config->experimental_persistent_instance_buffer) {
+                            capture_lease.index=capture_instance_stream.upload(
+                                packed.data(),bytes,modern_gl::instance_ssbo_bytes);
+                            if(capture_lease.index>=0)
+                                capture_buffered=modern_gl::bind_instance_ssbo(
+                                    modern_gl::capture_instance_binding,
+                                    capture_instance_stream.buffer(capture_lease.index));
+                        }
+                        if(!capture_buffered) {
+                            modern_gl::instance_stream::clear_errors();
+                            if(!capture_instance_buffer)glGenBuffers(1,&capture_instance_buffer);
+                            if(capture_instance_buffer) {
+                                glBindBuffer(modern_gl::shader_storage_buffer,capture_instance_buffer);
+                                glBufferData(modern_gl::shader_storage_buffer,GLsizeiptr(bytes),
+                                    packed.data(),GL_STREAM_DRAW);
+                                if(glGetError()==GL_NO_ERROR)
+                                    capture_buffered=modern_gl::bind_instance_ssbo(
+                                        modern_gl::capture_instance_binding,capture_instance_buffer);
+                                glBindBuffer(modern_gl::shader_storage_buffer,0);
+                            }
+                        }
+                        if(capture_buffered) {
+                            ++capture_ssbo_uploads;
+                            capture_ssbo_bytes+=bytes;
+                        } else ++capture_ssbo_fallbacks;
+                    } else if(!fits)++capture_ssbo_fallbacks;
+                }
                 std::vector<gpu_3do_group_submission const *> const unused_groups;
                 // Unprofitable buckets are replayed at their original
                 // positions; profitable ones draw at their first occurrence.
@@ -1144,7 +1207,8 @@
                         if(profile_shared && n>1U)
                             shared_capture_profile_window.instance_batched_meshes+=n;
                         submit_model(*member.instance,member.visibility->modelview,
-                            &member.visibility->batches,unused_groups,&bucket.members,i,n);
+                            &member.visibility->batches,unused_groups,&bucket.members,i,n,
+                            capture_buffered?bucket.ssbo_offset+int(i*6U):-1);
                         i+=n;
                     }
                 }
@@ -1534,6 +1598,15 @@
                 }
                 reflection_probes.erase(0U);
                 continue;
+            }
+            if(the_config->profile_renderer && candidate.is_shared &&
+               modern_gl::instance_ssbo_bytes && gpu_3do_present_serial%120U==0U) {
+                auto const &s=capture_instance_stream.stats;
+                LOG_INFO("PERF reflection_instance_ssbo uploads=",capture_ssbo_uploads,
+                    " bytes=",capture_ssbo_bytes," uniform_fallbacks=",capture_ssbo_fallbacks,
+                    " persistent_uploads=",s.uploads," persistent_busy=",s.busy,
+                    " persistent_failures=",s.failures," persistent_allocations=",s.allocations,
+                    " NOTE=cumulative;unchanged_batch_sizes_and_order");
             }
             if(the_config->profile_renderer && gpu_3do_present_serial%120U==0U)
                 LOG_INFO(candidate.is_shared

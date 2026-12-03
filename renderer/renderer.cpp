@@ -771,6 +771,10 @@ namespace jkgm {
         GLuint sector_crossing_plane_buffer=0;
         GLuint model_instance_texture=0,model_instance_buffer=0;
         modern_gl::instance_stream persistent_instance_stream;
+        modern_gl::instance_stream capture_instance_stream;
+        GLuint capture_instance_buffer=0;
+        uint64_t capture_ssbo_uploads=0,capture_ssbo_bytes=0,capture_ssbo_fallbacks=0;
+        uint64_t model_ssbo_uploads=0,model_ssbo_bytes=0,model_ssbo_fallbacks=0;
         uint64_t persistent_instance_attempts=0;
         GLint model_instance_max_texels=-1;
         // The scene is rendered AFTER the prior scene is presented. Retain
@@ -2082,6 +2086,8 @@ namespace jkgm {
                 if(model_instance_texture)glDeleteTextures(1,&model_instance_texture);
                 if(model_instance_buffer)glDeleteBuffers(1,&model_instance_buffer);
                 persistent_instance_stream.release();
+                capture_instance_stream.release();
+                if(capture_instance_buffer)glDeleteBuffers(1,&capture_instance_buffer);
                 if(smoke_half_stencil) {
                     glDeleteRenderbuffers(1,&smoke_half_stencil);
                     smoke_half_stencil=0;
@@ -2457,6 +2463,12 @@ namespace jkgm {
                 else
                     LOG_WARNING("GL_COMPUTE_PROBE failed: ",probe.detail);
             }
+
+            modern_gl::configure_instance_ssbo(the_config->experimental_ssbo_instance_buffer);
+            LOG_INFO("GL_INSTANCE_STORAGE requested=",the_config->experimental_ssbo_instance_buffer,
+                " main=",modern_gl::instance_ssbo_bytes?"ssbo":"texture_buffer",
+                " reflection=",modern_gl::instance_ssbo_bytes?"ssbo":"uniform_array",
+                " max_block_bytes=",modern_gl::instance_ssbo_bytes);
 
             ShowWindow(hWnd, SW_SHOW);
 
@@ -6146,13 +6158,17 @@ namespace jkgm {
                                     draws.begin()+tail+1);
                 }
             }
-            // One streaming texture buffer for this opaque pass. Transform
-            // rows use stable context indices, membership lists pack four IDs
-            // per texel. Capacity failure preserves 32-instance batches.
+            // One streaming buffer for this opaque pass. Transform rows
+            // use stable context indices; membership lists pack four IDs per
+            // vec4, regardless of the shader storage backend. Capacity or
+            // allocation failure preserves the original 32-instance batches.
             bool buffered_model_batches=false;
             // Fence after the final consumer in this pass, even on early exit.
             modern_gl::instance_stream::lease persistent_lease(persistent_instance_stream);
             if(collect_model_batches) {
+                bool const ssbo=modern_gl::instance_ssbo_bytes!=0;
+                if(model_instance_max_texels<0 && ssbo)
+                    model_instance_max_texels=GLint(modern_gl::instance_ssbo_bytes/16U);
                 if(model_instance_max_texels<0) {
                     GLint combined=0,vertex=0;
                     glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS,&combined);
@@ -6191,10 +6207,12 @@ namespace jkgm {
                             texels.push_back(ids);
                         }
                     }
-                    if(!model_instance_texture)glGenTextures(1,&model_instance_texture);
-                    if(model_instance_texture) {
+                    if(!ssbo && !model_instance_texture)glGenTextures(1,&model_instance_texture);
+                    if(ssbo || model_instance_texture) {
                         size_t const bytes=texels.size()*sizeof(texels[0]);
-                        auto bind_instance_texture=[&](GLuint buffer) {
+                        auto bind_instance_storage=[&](GLuint buffer) {
+                            if(ssbo)return modern_gl::bind_instance_ssbo(
+                                modern_gl::model_instance_binding,buffer);
                             gl::set_active_texture_unit_raw(texture_units::forward_model_instance_data);
                             gl::bind_texture_raw(GL_TEXTURE_BUFFER,model_instance_texture);
                             glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,buffer);
@@ -6204,14 +6222,14 @@ namespace jkgm {
                         };
                         if(the_config->experimental_persistent_instance_buffer) {
                             modern_gl::instance_stream::clear_errors();
-                            // Limit capacity to the hardware texture-buffer limit
+                            // Limit capacity to the selected storage backend
                             // and the signed 32-bit GLsizeiptr range on JKGM.
                             size_t const max_texels=size_t(model_instance_max_texels);
                             size_t const signed_limit=size_t(std::numeric_limits<GLsizeiptr>::max())/16U;
                             size_t const limit=std::min(max_texels,signed_limit)*16U;
                             persistent_lease.index=persistent_instance_stream.upload(texels.data(),bytes,limit);
                             if(persistent_lease.index>=0)
-                                buffered_model_batches=bind_instance_texture(
+                                buffered_model_batches=bind_instance_storage(
                                     persistent_instance_stream.buffer(persistent_lease.index));
                             if(gpu_profiling && (++persistent_instance_attempts%120U)==0U) {
                                 auto const& s=persistent_instance_stream.stats;
@@ -6226,11 +6244,20 @@ namespace jkgm {
                             modern_gl::instance_stream::clear_errors();
                             if(!model_instance_buffer)glGenBuffers(1,&model_instance_buffer);
                             if(model_instance_buffer) {
-                                glBindBuffer(GL_TEXTURE_BUFFER,model_instance_buffer);
-                                glBufferData(GL_TEXTURE_BUFFER,static_cast<GLsizeiptr>(bytes),
+                                GLenum const target=ssbo?modern_gl::shader_storage_buffer:GL_TEXTURE_BUFFER;
+                                glBindBuffer(target,model_instance_buffer);
+                                glBufferData(target,static_cast<GLsizeiptr>(bytes),
                                     texels.data(),GL_STREAM_DRAW);
-                                buffered_model_batches=bind_instance_texture(model_instance_buffer);
+                                if(glGetError()==GL_NO_ERROR)
+                                    buffered_model_batches=bind_instance_storage(model_instance_buffer);
+                                glBindBuffer(target,0);
                             }
+                        }
+                        if(ssbo) {
+                            if(buffered_model_batches) {
+                                ++model_ssbo_uploads;
+                                model_ssbo_bytes+=bytes;
+                            } else ++model_ssbo_fallbacks;
                         }
                         if(gpu_profiling && buffered_model_batches) {
                             profile_frame.gpu_instance_buffer_bytes+=bytes;
@@ -6239,6 +6266,11 @@ namespace jkgm {
                     }
                 }
             }
+            if(gpu_profiling && collect_model_batches && modern_gl::instance_ssbo_bytes &&
+               gpu_3do_present_serial%120U==0U)
+                LOG_INFO("PERF model_instance_ssbo uploads=",model_ssbo_uploads,
+                    " bytes=",model_ssbo_bytes," upload_fallbacks=",model_ssbo_fallbacks,
+                    " NOTE=cumulative;uniform_fallback_on_capacity_or_upload_failure");
             if(gpu_profiling)
                 profile_frame.gpu_preview_sort_us[pass_index]+=
                     elapsed_profile_us(sort_begin,profile_clock::now());

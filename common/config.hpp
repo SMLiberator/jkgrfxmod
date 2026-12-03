@@ -58,6 +58,7 @@ namespace jkgm {
         bool enable_posterized_lighting = false;
         bool enable_vsync = false;
         bool experimental_compute_ssbo_probe = false; // startup-only GL 4.3 compute and SSBO readback
+        bool experimental_ssbo_instance_buffer = false; // GL 4.3+, main and shared capture instancing
         bool experimental_persistent_instance_buffer = false; // GL 4.4+, nonblocking fenced slots
         int experimental_gl_version = 0; // 0 auto, 33 legacy, 43..46 maximum requested core context
         double fps_limit = 0.0; // gameplay cap, 0 = disabled
