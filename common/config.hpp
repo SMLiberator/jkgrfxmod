@@ -61,6 +61,7 @@ namespace jkgm {
         bool experimental_gpu_geometry_pool = false;
         bool experimental_gpu_indirect_draw = false;
         bool experimental_gpu_opaque_groups = false; // actual main opaque GPU group compaction and indirect draws
+        bool experimental_gpu_opaque_group_tiled_compaction = true; // stable 256-candidate tiles; false = original scan
         int experimental_gpu_visibility_audit = 0; // 1 mesh parity, 2 mesh + Hi-Z, 3 mesh GPU-only, 4 group parity, 5 group GPU-only, 6 group write-only
         int experimental_hiz_mode = 0; // bit 0 main, bit 1 realtime reflection captures
         bool experimental_ssbo_instance_buffer = false; // GL 4.3+, main and shared capture instancing

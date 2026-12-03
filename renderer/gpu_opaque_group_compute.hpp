@@ -34,8 +34,14 @@ layout(std430,binding=4) readonly buffer Jobs {Job jobs[];};
 // Identical bytes to the graphics shader's vec4[] instance buffer.
 layout(std430,binding=5) buffer Membership {float data[];};
 layout(std430,binding=6) writeonly buffer Commands {Command commands[];};
+#ifdef OPAQUE_TILED_COMPACTION
+shared uint lane_counts[64];
+shared uint lane_offsets[64];
+shared uint block_totals[8];
+#else
 shared uint prefix[64];
 shared uint written;
+#endif
 bool finite3(vec3 v){return !any(isnan(v))&&!any(isinf(v));}
 bool visible(Candidate c,Job j) {
     if(c.meta.y==0u||j.input_data.w==0u||!finite3(c.eye.xyz))return true;
@@ -50,6 +56,98 @@ bool visible(Candidate c,Job j) {
     }
     return false;
 }
+#ifdef OPAQUE_TILED_COMPACTION
+// Merge CPU-visible seeds with the deferred class list by source rank.
+// Exactly the same rank lookup as the original scan.
+Candidate source_candidate(Job j,uint i,out bool seed) {
+    seed=false;
+    if(j.merge_data.y!=0u) {
+        uint lo=0u,hi=j.output_data.y;
+        while(lo<hi) {
+            uint mid=lo+(hi-lo)/2u;
+            if(candidates[j.merge_data.x+mid].meta.z<i)lo=mid+1u;
+            else hi=mid;
+        }
+        if(lo<j.output_data.y && candidates[j.merge_data.x+lo].meta.z==i) {
+            seed=true;
+            return candidates[j.merge_data.x+lo];
+        }
+        return candidates[j.input_data.x+i-lo];
+    }
+    return candidates[j.input_data.x+i];
+}
+void main() {
+    uint lane=gl_LocalInvocationID.x;
+    uint id=gl_WorkGroupID.x;
+    Job j=jobs[id];
+    bool interleaved=j.merge_data.y!=0u;
+    uint total=j.input_data.y+(interleaved?j.output_data.y:0u);
+    uint initial=interleaved?0u:j.output_data.y;
+    // No planes means every candidate is visible, including double-sided
+    // ranges. No workgroup scan or synchronization is needed.
+    if(j.input_data.w==0u) {
+        for(uint i=lane;i<total;i+=64u) {
+            bool seed;
+            Candidate c=source_candidate(j,i,seed);
+            data[j.output_data.x+initial+i]=float(c.meta.x);
+        }
+        if(lane==0u)commands[id]=Command(j.output_data.z,initial+total,j.output_data.w,0,0u);
+        return;
+    }
+    // Each lane owns four consecutive ranks, preserving source order.
+    // A tile contains 256 candidates, with eight independent 8-lane
+    // scans. The first eight lanes produce block-local exclusive
+    // offsets and totals; all lanes then add preceding block totals.
+    // Keep the running output offset private and identical in each lane.
+    uint written_local=initial;
+    uint block=lane/8u;
+    for(uint base=0u;base<total;base+=256u) {
+        uint first=base+lane*4u;
+        uint mask=0u;
+        uvec4 ids=uvec4(0u);
+        for(uint k=0u;k<4u;++k) {
+            uint i=first+k;
+            if(i<total) {
+                bool seed;
+                Candidate c=source_candidate(j,i,seed);
+                if(seed||visible(c,j)) {
+                    mask|=1u<<k;
+                    ids[k]=c.meta.x;
+                }
+            }
+        }
+        lane_counts[lane]=uint(bitCount(mask));
+        barrier();
+        if(lane<8u) {
+            uint sum=0u;
+            for(uint k=0u;k<8u;++k) {
+                uint index=lane*8u+k;
+                lane_offsets[index]=sum;
+                sum+=lane_counts[index];
+            }
+            block_totals[lane]=sum;
+        }
+        barrier();
+        uint before=lane_offsets[lane];
+        uint tile_total=0u;
+        for(uint k=0u;k<8u;++k) {
+            uint count=block_totals[k];
+            tile_total+=count;
+            if(k<block)before+=count;
+        }
+        uint offset=j.output_data.x+written_local+before;
+        for(uint k=0u;k<4u;++k) {
+            if((mask&(1u<<k))!=0u)data[offset++]=float(ids[k]);
+        }
+        written_local+=tile_total;
+        // Next tile writes only lane_counts before its first barrier.
+        // That barrier protects all previous reads of lane_offsets and
+        // block_totals before the block leaders overwrite them. No third
+        // barrier or shared running counter is required.
+    }
+    if(lane==0u)commands[id]=Command(j.output_data.z,written_local,j.output_data.w,0,0u);
+}
+#else
 void main() {
     uint lane=gl_LocalInvocationID.x;
     uint id=gl_WorkGroupID.x;
@@ -96,6 +194,7 @@ void main() {
     }
     if(lane==0u)commands[id]=Command(j.output_data.z,written,j.output_data.w,0,0u);
 }
+#endif
 )glsl";
     struct storage {GLuint id=0;size_t capacity=0;void* mapping=nullptr;};
     struct slot {std::array<storage,5> buffers{};GLsync fence=nullptr;bool retired=false;};
@@ -103,7 +202,7 @@ void main() {
     size_t next_=0,limit_=0;
     std::array<GLuint,3> limits_{};
     compute_program program_;
-    bool ready_=false;
+    bool ready_=false,tiled_=false;
     void destroy(storage& b) {
         if(b.mapping) {glBindBuffer(shader_storage_buffer,b.id);glUnmapBuffer(shader_storage_buffer);}
         if(b.id)glDeleteBuffers(1,&b.id);
@@ -138,7 +237,8 @@ void main() {
 public:
     uint64_t dispatches=0,failures=0,busy=0,allocations=0,jobs_submitted=0,candidates_submitted=0,draws=0;
     bool ready() const{return ready_;}
-    bool initialize() {
+    bool tiled() const{return tiled_;}
+    bool initialize(bool tiled) {
         if(!api.caps.compute||!api.caps.ssbo||!api.caps.indirect||!api.caps.buffer_storage||
            !api.buffer_storage||!glMapBufferRange||!glUnmapBuffer||!glGetIntegeri_v||
            !glBindBufferBase||!glFenceSync||!glClientWaitSync||!glDeleteSync||!instance_ssbo_bytes)return false;
@@ -148,9 +248,17 @@ public:
         limit_=(std::min)(instance_ssbo_bytes,size_t(64U*1024U*1024U));
         limits_=compute_group_limits();
         std::string error;
-        ready_=program_.build(source,error);
+        tiled_=tiled;
+        std::string shader=source;
+        if(tiled_)shader.insert(shader.find('\n')+1,"#define OPAQUE_TILED_COMPACTION 1\n");
+        ready_=program_.build(shader.c_str(),error);
+        if(!ready_&&tiled_) {
+            LOG_WARNING("GL_GPU_OPAQUE_GROUPS tiled shader failed; retrying original scan: ",error);
+            program_.release(true);error.clear();tiled_=false;
+            ready_=program_.build(source,error);
+        }
         if(!ready_)LOG_WARNING("GL_GPU_OPAQUE_GROUPS shader failed: ",error);
-        LOG_INFO("GL_GPU_OPAQUE_GROUPS ready=",ready_);
+        LOG_INFO("GL_GPU_OPAQUE_GROUPS ready=",ready_," compaction=",tiled_?"tiled256":"scan64");
         return ready_;
     }
     void release(bool current) {

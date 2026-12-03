@@ -2972,7 +2972,7 @@ void main() {
                 visibility_audit.initialize(the_config->experimental_gpu_visibility_audit);
             }
             if(the_config->experimental_gpu_opaque_groups) {
-                if(!opaque_group_compute.initialize())LOG_WARNING("GL_GPU_OPAQUE_GROUPS unavailable; using CPU collector");
+                if(!opaque_group_compute.initialize(the_config->experimental_gpu_opaque_group_tiled_compaction))LOG_WARNING("GL_GPU_OPAQUE_GROUPS unavailable; using CPU collector");
             }
             if(the_config->experimental_gpu_indirect_draw) {
                 if(the_config->experimental_gpu_geometry_pool)indirect_draw.initialize();
@@ -6849,6 +6849,7 @@ void main() {
             }
             if(gpu_group_draws && gpu_profiling && gpu_3do_present_serial%120U==0U)
                 LOG_INFO("PERF gpu_opaque_groups active=",gpu_groups_active,
+                    " compaction=",opaque_group_compute.tiled()?"tiled256":"scan64",
                     " deferred_meshes=",gpu_deferred_meshes," planned_jobs=",gpu_jobs.size(),
                     " interleaved_jobs=",gpu_interleaved_jobs," fallback_slots=",gpu_fallback_slots," dispatches=",opaque_group_compute.dispatches,
                     " jobs=",opaque_group_compute.jobs_submitted," candidates=",opaque_group_compute.candidates_submitted,
