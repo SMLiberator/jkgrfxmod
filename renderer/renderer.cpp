@@ -2486,7 +2486,7 @@ namespace jkgm {
             if(the_config->experimental_gpu_visibility_audit) {
                 LOG_INFO("GL_GPU_VISIBILITY_AUDIT mode=",
                     the_config->experimental_gpu_visibility_audit);
-                visibility_audit.initialize();
+                visibility_audit.initialize(the_config->experimental_gpu_visibility_audit!=3);
             }
 
             ShowWindow(hWnd, SW_SHOW);
@@ -12139,9 +12139,11 @@ namespace jkgm {
                 auto const* depth=main_hiz_built &&
                     the_config->experimental_gpu_visibility_audit==2
                     ?&hiz_depth.view(modern_gl::hiz_depth_pyramid::main_view):nullptr;
-                visibility_audit.run(modern_gl::hiz_depth_pyramid::main_view,
+                if(visibility_audit.prepare(modern_gl::hiz_depth_pyramid::main_view,
                     frame_gpu_3do_instances,
                     [](gpu_3do_instance const& inst)->gpu_3do_instance const& {return inst;},
+                    gpu_3do_present_serial))
+                    visibility_audit.run(modern_gl::hiz_depth_pyramid::main_view,
                     camera.native_view,camera.frustum,
                     std::tan(camera.camera.fov*0.008726646259971648f),
                     get<x>(internal_scr_res_f)/get<y>(internal_scr_res_f),
@@ -15340,10 +15342,12 @@ namespace jkgm {
                 planar_hiz_built=hiz_depth.build(modern_gl::hiz_depth_pyramid::planar_view,
                     planar_capture_target->framebuffer(),setup.width,setup.height,
                     gpu_3do_present_serial,the_config->profile_renderer);
-            if(the_config->experimental_gpu_visibility_audit && visibility_audit.ready())
-                visibility_audit.run(modern_gl::hiz_depth_pyramid::planar_view,
+            if(the_config->experimental_gpu_visibility_audit && visibility_audit.ready() &&
+               visibility_audit.prepare(modern_gl::hiz_depth_pyramid::planar_view,
                     planar_models,
                     [](gpu_3do_instance const* inst)->gpu_3do_instance const& {return *inst;},
+                    gpu_3do_present_serial))
+                visibility_audit.run(modern_gl::hiz_depth_pyramid::planar_view,
                     view,reflected_frustum,projection.half_horizontal,projection.aspect,
                     projection.reciprocal_far,
                     planar_hiz_built && the_config->experimental_gpu_visibility_audit==2

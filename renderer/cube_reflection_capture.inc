@@ -767,6 +767,14 @@
                     return resolved_capture_materials.emplace(
                         key,std::move(mat)).first->second;
                 };
+                // The same immutable candidate snapshot serves every face.
+                // Upload only once before the first face, not six times.
+                bool const audit_scene_ready=candidate.is_shared &&
+                    the_config->experimental_gpu_visibility_audit && visibility_audit.ready() &&
+                    visibility_audit.prepare(modern_gl::hiz_depth_pyramid::first_cube_view,
+                        capture_models,
+                        [](gpu_3do_instance const* inst)->gpu_3do_instance const& {return *inst;},
+                        gpu_3do_present_serial);
                 engine_camera first_camera{};
                 bool all_faces_ready=true;
                 bool shared_gpu_timing=false;
@@ -1466,10 +1474,8 @@
                 face_hiz_built=hiz_depth.build(audit_view,
                     probe_target->framebuffer(),capture_side,capture_side,
                     gpu_3do_present_serial,the_config->profile_renderer);
-            if(candidate.is_shared && the_config->experimental_gpu_visibility_audit &&
-               visibility_audit.ready())
-                visibility_audit.run(audit_view,capture_models,
-                    [](gpu_3do_instance const* inst)->gpu_3do_instance const& {return *inst;},
+            if(audit_scene_ready)
+                visibility_audit.run(audit_view,
                     view,frustum,projection.half_horizontal,projection.aspect,
                     projection.reciprocal_far,
                     face_hiz_built && the_config->experimental_gpu_visibility_audit==2

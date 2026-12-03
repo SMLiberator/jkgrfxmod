@@ -58,7 +58,7 @@ namespace jkgm {
         bool enable_posterized_lighting = false;
         bool enable_vsync = false;
         bool experimental_compute_ssbo_probe = false; // startup-only GL 4.3 compute and SSBO readback
-        int experimental_gpu_visibility_audit = 0; // 1 frustum, 2 frustum + current-view Hi-Z
+        int experimental_gpu_visibility_audit = 0; // 1 parity, 2 parity + Hi-Z, 3 GPU-only frustum
         int experimental_hiz_mode = 0; // bit 0 main, bit 1 realtime reflection captures
         bool experimental_ssbo_instance_buffer = false; // GL 4.3+, main and shared capture instancing
         bool experimental_persistent_instance_buffer = false; // GL 4.4+, nonblocking fenced slots

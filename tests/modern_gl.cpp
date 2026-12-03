@@ -19,6 +19,9 @@ int main() {
     assert(instance_ssbo_limit(1,2,134217728,2147483647)==134217728);
     assert(instance_ssbo_limit(1,2,4294967296ULL,2147483647)==2147483632);
     assert(instance_ssbo_limit(1,2,15,2147483647)==0);
+    assert(visibility_audit_counts_valid({100,0,39,0,0,0,0,61},100,false));
+    assert(!visibility_audit_counts_valid({100,40,39,0,1,50,20,61},100,false));
+    assert(!visibility_audit_counts_valid({100,0,39,0,0,0,0,60},100,false));
     assert(visibility_audit_counts_valid({100,40,39,0,1,50,20,61},100));
     assert(visibility_audit_counts_valid({100,40,40,1,1,50,20,60},100));
     assert(!visibility_audit_counts_valid({99,40,39,0,1,50,20,61},100));
