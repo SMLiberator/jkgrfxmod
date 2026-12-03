@@ -12,20 +12,21 @@ class gpu_opaque_group_compute {
 public:
     struct candidate {
         std::array<float,4> eye{};
-        std::array<uint32_t,4> meta{}; // context ID, valid eye, unused, unused
+        std::array<uint32_t,4> meta{}; // context ID, valid eye, seed merge rank, unused
     };
     struct plane {std::array<float,4> anchor{},normal{};};
     struct job {
         std::array<uint32_t,4> input{}; // candidate first/count, plane first/count
         std::array<uint32_t,4> output{}; // scalar membership offset, seed count, index count, first index
+        std::array<uint32_t,4> merge{}; // seed record first, interleaved, unused, unused
     };
-    static_assert(sizeof(candidate)==32 && sizeof(plane)==32 && sizeof(job)==32,"opaque compute std430 ABI");
+    static_assert(sizeof(candidate)==32 && sizeof(plane)==32 && sizeof(job)==48,"opaque compute std430 ABI");
 private:
     static constexpr char source[]=R"glsl(#version 430 core
 layout(local_size_x=64) in;
 struct Candidate {vec4 eye;uvec4 meta;};
 struct Plane {vec4 anchor,normal;};
-struct Job {uvec4 input_data,output_data;};
+struct Job {uvec4 input_data,output_data,merge_data;};
 struct Command {uint count,instance_count,first_index;int base_vertex;uint base_instance;};
 layout(std430,binding=2) readonly buffer Candidates {Candidate candidates[];};
 layout(std430,binding=3) readonly buffer Planes {Plane planes[];};
@@ -53,15 +54,32 @@ void main() {
     uint lane=gl_LocalInvocationID.x;
     uint id=gl_WorkGroupID.x;
     Job j=jobs[id];
-    if(lane==0u)written=j.output_data.y;
+    bool interleaved=j.merge_data.y!=0u;
+    uint total=j.input_data.y+(interleaved?j.output_data.y:0u);
+    if(lane==0u)written=interleaved?0u:j.output_data.y;
     barrier();
-    // Stable compaction, including the original CPU seed prefix. Only
-    // classes whose seed members precede deferred candidates enter this path.
-    for(uint base=0u;base<j.input_data.y;base+=64u) {
+    // CPU seeds are already known visible. The common prefix path needs no
+    // merge. For interleaving, seed ranks encode their positions in the
+    // unculled input; binary search removes the need to expand class lists.
+    for(uint base=0u;base<total;base+=64u) {
         uint i=base+lane;
         bool keep=false;
         Candidate c;
-        if(i<j.input_data.y) {c=candidates[j.input_data.x+i];keep=visible(c,j);}
+        if(i<total) {
+            if(interleaved) {
+                uint lo=0u,hi=j.output_data.y;
+                while(lo<hi) {
+                    uint mid=lo+(hi-lo)/2u;
+                    if(candidates[j.merge_data.x+mid].meta.z<i)lo=mid+1u;
+                    else hi=mid;
+                }
+                if(lo<j.output_data.y && candidates[j.merge_data.x+lo].meta.z==i) {
+                    c=candidates[j.merge_data.x+lo];keep=true;
+                } else {
+                    c=candidates[j.input_data.x+i-lo];keep=visible(c,j);
+                }
+            } else {c=candidates[j.input_data.x+i];keep=visible(c,j);}
+        }
         prefix[lane]=keep?1u:0u;
         barrier();
         for(uint step=1u;step<64u;step*=2u) {

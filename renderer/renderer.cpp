@@ -6600,7 +6600,7 @@ void main() {
             static thread_local std::vector<opaque_compute::plane> gpu_planes;
             static thread_local std::vector<opaque_compute::job> gpu_jobs;
             static thread_local std::vector<size_t> gpu_class_bases;
-            uint64_t gpu_deferred_meshes=0,gpu_fallback_slots=0;
+            uint64_t gpu_deferred_meshes=0,gpu_fallback_slots=0,gpu_interleaved_jobs=0;
             // Materialize exactly the deferred members of a slot if it
             // cannot use the GPU. All candidates after its original anchor
             // skipped that already-anchored range in the CPU collector.
@@ -6652,12 +6652,9 @@ void main() {
                     auto const& g=*anchor.group;
                     auto const mesh=gpu_3do_gl_cache.find(anchor.instance->id);
                     uint32_t first_index=0;
-                    // Preserve original instance ordering: CPU members must
-                    // form a prefix. Interleaving / cold meshes use CPU.
                     // Main mesh VAOs already include the vertex offset;
                     // indirect baseVertex must therefore be zero.
-                    if(members.back().instance_index>=first->instance_index ||
-                       mesh==gpu_3do_gl_cache.end() ||
+                    if(mesh==gpu_3do_gl_cache.end() ||
                        !modern_gl::indirect_mesh_range(mesh->second->index_offset(g.offset),
                            mesh->second->index_stride,mesh->second->pooled.first_index,
                            mesh->second->num_indices,g.count,first_index) ||
@@ -6674,6 +6671,26 @@ void main() {
                     job.input={uint32_t(gpu_class_bases[anchor.gpu_class]+size_t(first-list.begin())),
                         uint32_t(list.end()-first),uint32_t(gpu_planes.size()),plane_count};
                     job.output={0U,uint32_t(members.size()),g.count,first_index};
+                    // CPU seeds can interleave with fully contained deferred
+                    // instances. Encode their ranks in the merged unculled
+                    // input, preserving original order without expanding the
+                    // candidate list per range. Prefix-only jobs stay cheap.
+                    if(members.back().instance_index>=first->instance_index) {
+                        if(members.size()>1048576U-gpu_candidates.size()) {
+                            restore_deferred(anchor);continue;
+                        }
+                        job.merge={uint32_t(gpu_candidates.size()),1U,0U,0U};
+                        for(size_t k=0;k<members.size();++k) {
+                            auto const& m=members[k];
+                            auto const before=std::lower_bound(first,list.end(),m.instance_index,
+                                [](indexed_model_member const& a,size_t i){return a.instance_index<i;});
+                            opaque_compute::candidate seed{};
+                            seed.meta={uint32_t(m.context-contexts.data()),0U,
+                                uint32_t(k+size_t(before-first)),0U};
+                            gpu_candidates.push_back(seed);
+                        }
+                        ++gpu_interleaved_jobs;
+                    }
                     for(uint32_t k=0;k<plane_count;++k) {
                         auto const& v=geo.face_planes[g.plane_start+k];
                         opaque_compute::plane q{};
@@ -6833,7 +6850,7 @@ void main() {
             if(gpu_group_draws && gpu_profiling && gpu_3do_present_serial%120U==0U)
                 LOG_INFO("PERF gpu_opaque_groups active=",gpu_groups_active,
                     " deferred_meshes=",gpu_deferred_meshes," planned_jobs=",gpu_jobs.size(),
-                    " fallback_slots=",gpu_fallback_slots," dispatches=",opaque_group_compute.dispatches,
+                    " interleaved_jobs=",gpu_interleaved_jobs," fallback_slots=",gpu_fallback_slots," dispatches=",opaque_group_compute.dispatches,
                     " jobs=",opaque_group_compute.jobs_submitted," candidates=",opaque_group_compute.candidates_submitted,
                     " draws=",opaque_group_compute.draws," allocations=",opaque_group_compute.allocations,
                     " busy=",opaque_group_compute.busy," failures=",opaque_group_compute.failures,
