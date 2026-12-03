@@ -140,6 +140,24 @@ inline bool geometry_pool_range_valid(uint32_t first,uint32_t count,size_t indic
     return count!=0 && count%3U==0 && size_t(first)<=indices &&
         size_t(count)<=indices-size_t(first);
 }
+// OpenGL DrawElementsIndirectCommand: five tightly packed 32-bit words.
+struct indexed_indirect_command {
+    uint32_t count,instance_count,first_index;
+    int32_t base_vertex;
+    uint32_t base_instance;
+};
+static_assert(sizeof(indexed_indirect_command)==20 &&
+    offsetof(indexed_indirect_command,base_vertex)==12 &&
+    offsetof(indexed_indirect_command,base_instance)==16,"indirect command ABI");
+inline bool indirect_mesh_range(uintptr_t offset_bytes,size_t stride,
+    uint32_t mesh_first,uint32_t mesh_count,uint32_t count,uint32_t& first) {
+    if((stride!=2U && stride!=4U) || offset_bytes%stride)return false;
+    uint64_t const index=offset_bytes/stride;
+    if(index<mesh_first || index>std::numeric_limits<uint32_t>::max() ||
+       !geometry_pool_range_valid(uint32_t(index-mesh_first),count,mesh_count))
+        return false;
+    first=uint32_t(index);return true;
+}
 inline int hiz_next_size(int n) {return n>1?n/2:1;}
 inline int hiz_level_count(int w,int h) {
     if(w<1 || h<1)return 0;

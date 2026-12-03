@@ -1077,6 +1077,16 @@
                             auto const &prepared_offsets=it->second->packed_index_format
                                 ?prepared->offsets16:prepared->offsets32;
                             draw_offsets=prepared_offsets.data()+first;
+                            // Prepared batches hold mesh-local byte offsets.
+                            // Rebase even when indirect rendering is disabled.
+                            if(it->second->pooled.page) {
+                                offsets.clear();offsets.reserve(draw_range_count);
+                                uintptr_t const base=it->second->index_offset(0);
+                                for(size_t k=0;k<draw_range_count;++k)
+                                    offsets.push_back(reinterpret_cast<void const*>(
+                                        base+reinterpret_cast<uintptr_t>(draw_offsets[k])));
+                                draw_offsets=offsets.data();
+                            }
                         } else {
                             counts.clear();offsets.clear();
                             for(size_t k=i;k<group_end;++k) {
@@ -1093,6 +1103,8 @@
                         if(instance_count>1U) {
                             // Preserve each mesh's exact group sequence. One
                             // instanced draw per original selected range.
+                            if(!candidate.is_shared || !indirect_draw.draw(2,*it->second,
+                                draw_counts,draw_offsets,draw_range_count,instance_count))
                             for(size_t k=0;k<draw_range_count;++k)
                                 glDrawElementsInstanced(GL_TRIANGLES,draw_counts[k],
                                     it->second->raw_index_type(),draw_offsets[k],
@@ -1115,6 +1127,8 @@
                             ++diag.model_batches;
                             diag.model_ranges+=draw_range_count;
                         }
+                        if(!candidate.is_shared || !indirect_draw.draw(2,*it->second,
+                            draw_counts,draw_offsets,draw_range_count,1U))
                         glMultiDrawElements(GL_TRIANGLES,draw_counts,
                             it->second->raw_index_type(),draw_offsets,
                             GLsizei(draw_range_count));

@@ -44,6 +44,7 @@
     "experimental_hiz_mode": 0,
     "experimental_gpu_visibility_audit": 0,
     "experimental_gpu_geometry_pool": false,
+    "experimental_gpu_indirect_draw": false,
     "experimental_compute_ssbo_probe": false,
     "fps_limit": 0,
     "render_multithreading_mode": 1,

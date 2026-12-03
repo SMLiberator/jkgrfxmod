@@ -37,6 +37,14 @@ int main() {
     assert(!geometry_pool_range_valid(3,9,9));
     assert(!geometry_pool_range_valid(0,4,9));
     assert(!geometry_pool_range_valid(0,0,9));
+    uint32_t first=0;
+    assert(indirect_mesh_range(206,2,100,9,6,first) && first==103);
+    assert(indirect_mesh_range(412,4,100,9,6,first) && first==103);
+    assert(!indirect_mesh_range(207,2,100,9,6,first));
+    assert(!indirect_mesh_range(198,2,100,9,3,first));
+    assert(!indirect_mesh_range(208,2,100,9,6,first));
+    assert(!indirect_mesh_range(200,3,100,9,3,first));
+    assert(!indirect_mesh_range(200,2,100,9,0,first));
     assert(hiz_level_count(1920,1080)==11);
     assert(hiz_level_count(5,3)==3);
     assert(hiz_level_count(1,1)==1);
