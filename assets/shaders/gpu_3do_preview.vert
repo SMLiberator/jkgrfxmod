@@ -176,7 +176,13 @@ void main() {
     vec4 model_up=view_up;
     vec4 model_origin=view_origin;
     if(buffered_instance_offset>=0) {
-        vec4 ids=model_instance_fetch(buffered_instance_offset+gl_InstanceID/4);
+        int membership_offset=buffered_instance_offset;
+#ifdef JKGM_OPAQUE_GROUP_MDI
+        // Base instance is expressed in vec4 texels, not instance IDs.
+        // Non-indirect and ordinary instanced draws have baseInstance zero.
+        membership_offset+=gl_BaseInstance;
+#endif
+        vec4 ids=model_instance_fetch(membership_offset+gl_InstanceID/4);
         int base=int(ids[gl_InstanceID%4])*3;
         vec4 r0=model_instance_fetch(base);
         vec4 r1=model_instance_fetch(base+1);

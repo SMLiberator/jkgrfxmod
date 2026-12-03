@@ -64,6 +64,7 @@ namespace jkgm {
         bool experimental_gpu_opaque_group_tiled_compaction = true; // stable 256-candidate tiles; false = original scan
         bool experimental_gpu_opaque_group_sparse_upload = false; // upload only CPU-owned instance texels
         bool experimental_gpu_opaque_group_plane_cache = false; // immutable geometry plane table with per-slot generations
+        bool experimental_gpu_opaque_group_mdi = false; // GL 4.6 exact-state consecutive indirect commands
         int experimental_gpu_visibility_audit = 0; // 1 mesh parity, 2 mesh + Hi-Z, 3 mesh GPU-only, 4 group parity, 5 group GPU-only, 6 group write-only
         int experimental_hiz_mode = 0; // bit 0 main, bit 1 realtime reflection captures
         bool experimental_ssbo_instance_buffer = false; // GL 4.3+, main and shared capture instancing

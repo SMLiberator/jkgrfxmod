@@ -24,7 +24,7 @@ public:
     struct job {
         std::array<uint32_t,4> input{}; // candidate first/count, plane first/count
         std::array<uint32_t,4> output{}; // scalar membership offset, seed count, index count, first index
-        std::array<uint32_t,4> merge{}; // seed record first, interleaved, unused, unused
+        std::array<uint32_t,4> merge{}; // seed record first, interleaved, baseInstance texel offset, unused
     };
     static_assert(sizeof(candidate)==32 && sizeof(plane)==32 && sizeof(job)==48,"opaque compute std430 ABI");
 private:
@@ -97,7 +97,7 @@ void main() {
             Candidate c=source_candidate(j,i,seed);
             data[j.output_data.x+initial+i]=float(c.meta.x);
         }
-        if(lane==0u)commands[id]=Command(j.output_data.z,initial+total,j.output_data.w,0,0u);
+        if(lane==0u)commands[id]=Command(j.output_data.z,initial+total,j.output_data.w,0,j.merge_data.z);
         return;
     }
     // Each lane owns four consecutive ranks, preserving source order.
@@ -151,7 +151,7 @@ void main() {
         // block_totals before the block leaders overwrite them. No third
         // barrier or shared running counter is required.
     }
-    if(lane==0u)commands[id]=Command(j.output_data.z,written_local,j.output_data.w,0,0u);
+    if(lane==0u)commands[id]=Command(j.output_data.z,written_local,j.output_data.w,0,j.merge_data.z);
 }
 #else
 void main() {
@@ -198,7 +198,7 @@ void main() {
         if(lane==0u)written+=prefix[63];
         barrier();
     }
-    if(lane==0u)commands[id]=Command(j.output_data.z,written,j.output_data.w,0,0u);
+    if(lane==0u)commands[id]=Command(j.output_data.z,written,j.output_data.w,0,j.merge_data.z);
 }
 #endif
 )glsl";
@@ -263,6 +263,7 @@ void main() {
 public:
     uint64_t dispatches=0,failures=0,busy=0,allocations=0,jobs_submitted=0,candidates_submitted=0,draws=0;
     uint64_t membership_upload_bytes=0,membership_reserved_bytes=0,membership_copy_spans=0;
+    uint64_t mdi_calls=0,mdi_commands=0;
     uint64_t plane_cache_hits=0,plane_cache_misses=0,plane_cache_resets=0,
         plane_cache_capacity_fallbacks=0,plane_uploads=0,plane_upload_bytes=0,plane_upload_skips=0;
     bool ready() const{return ready_;}

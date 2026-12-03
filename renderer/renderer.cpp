@@ -2955,6 +2955,11 @@ void main() {
             }
 
             modern_gl::configure_instance_ssbo(the_config->experimental_ssbo_instance_buffer);
+            modern_gl::opaque_group_mdi=the_config->experimental_gpu_opaque_groups &&
+                the_config->experimental_gpu_opaque_group_mdi && modern_gl::instance_ssbo_bytes!=0 &&
+                modern_gl::api.caps.draw_parameters && modern_gl::api.caps.multi_draw_indirect;
+            LOG_INFO("GL_GPU_OPAQUE_MDI requested=",the_config->experimental_gpu_opaque_group_mdi,
+                " enabled=",modern_gl::opaque_group_mdi);
             LOG_INFO("GL_INSTANCE_STORAGE requested=",the_config->experimental_ssbo_instance_buffer,
                 " main=",modern_gl::instance_ssbo_bytes?"ssbo":"texture_buffer",
                 " reflection=",modern_gl::instance_ssbo_bytes?"ssbo":"uniform_array",
@@ -6854,6 +6859,7 @@ void main() {
                         if(anchor.gpu_job) {
                             auto& job=gpu_jobs[anchor.gpu_job-1U];
                             job.output[0]=uint32_t(slot.buffer_offset*4U);
+                            job.merge[2]=modern_gl::opaque_group_mdi?uint32_t(slot.buffer_offset):0U;
                             extra=job.input[1];interleaved=job.merge[1]!=0U;
                         }
                         size_t const reserved=(slot.members.size()+extra+3U)/4U;
@@ -6895,6 +6901,9 @@ void main() {
                     " interleaved_jobs=",gpu_interleaved_jobs," fallback_slots=",gpu_fallback_slots," dispatches=",opaque_group_compute.dispatches,
                     " jobs=",opaque_group_compute.jobs_submitted," candidates=",opaque_group_compute.candidates_submitted,
                     " draws=",opaque_group_compute.draws," allocations=",opaque_group_compute.allocations,
+                    " mdi_enabled=",modern_gl::opaque_group_mdi,
+                    " mdi_calls=",opaque_group_compute.mdi_calls," mdi_commands=",opaque_group_compute.mdi_commands,
+                    " mdi_saved_calls=",opaque_group_compute.mdi_commands-opaque_group_compute.mdi_calls,
                     " busy=",opaque_group_compute.busy," failures=",opaque_group_compute.failures,
                     " sparse_upload=",the_config->experimental_gpu_opaque_group_sparse_upload,
                     " membership_upload_bytes=",opaque_group_compute.membership_upload_bytes,
@@ -7777,13 +7786,59 @@ void main() {
                 // a single glDrawElements can replace a multi-draw when
                 // the exact index sequence would remain unchanged.
                 size_t emitted_subranges=1U;
+                size_t mdi_source_count=0U,mdi_instanced_calls=0U,mdi_instanced_ranges=0U;
+                uint64_t mdi_triangles=0;
                 if(buffered_model_batches && compact_members) {
-                    prog.set_buffered_instances(static_cast<int>(
+                    bool const gpu_command=gpu_groups_active && draw.gpu_job!=0U;
+                    bool const command_offset=gpu_command && modern_gl::opaque_group_mdi;
+                    prog.set_buffered_instances(command_offset?0:static_cast<int>(
                         model_collector.range(draw.model_batch_group).buffer_offset));
-                    if(gpu_groups_active && draw.gpu_job) {
-                        modern_gl::api.draw_elements_indirect(GL_TRIANGLES,gpu_mesh.raw_index_type(),
-                            reinterpret_cast<void const *>((draw.gpu_job-1U)*sizeof(modern_gl::indexed_indirect_command)));
-                        ++opaque_group_compute.draws;
+                    if(gpu_command) {
+                        // Deliberately conservative first MDI consumer. Do not
+                        // change the VAO, source order, local-eye or any other
+                        // draw-wide state. Require consecutive command indices
+                        // and the exact first CPU member used by submission.
+                        size_t end=draw_start+1U;
+                        if(command_offset && !transparent && ordinary_pass &&
+                           compact_offset==0U && !inst.is_sprite_quad &&
+                           !inst.is_projected_decal && !inst.saber_trail_active) {
+                            while(end<draws.size() && end-draw_start<256U) {
+                                auto const& next=draws[end];
+                                if(!next.model_batch_group ||
+                                   next.gpu_job!=draw.gpu_job+(end-draw_start) ||
+                                   next.texture!=draw.texture || next.policy!=draw.policy ||
+                                   next.group->material!=group.material || next.group->cel!=group.cel ||
+                                   next.group->face_type!=group.face_type ||
+                                   next.group->nonplanar!=group.nonplanar ||
+                                   next.group->solid_color!=group.solid_color ||
+                                   next.group->saber_trail_join!=group.saber_trail_join ||
+                                   next.group->saber_trail_tip_bridge!=group.saber_trail_tip_bridge)break;
+                                auto const& members=model_collector.range(next.model_batch_group).members;
+                                if(members.empty() || members.front().context!=draw.context ||
+                                   &instances[members.front().instance_index]!=draw.instance)break;
+                                ++end;
+                            }
+                        }
+                        auto const offset=reinterpret_cast<void const *>(
+                            (draw.gpu_job-1U)*sizeof(modern_gl::indexed_indirect_command));
+                        if(end>draw_start+1U) {
+                            emitted_subranges=end-draw_start;
+                            modern_gl::api.multi_draw_elements_indirect(GL_TRIANGLES,gpu_mesh.raw_index_type(),
+                                offset,static_cast<GLsizei>(emitted_subranges),0);
+                            ++opaque_group_compute.mdi_calls;
+                            opaque_group_compute.mdi_commands+=emitted_subranges;
+                            // Keep ordinary diagnostic counts CPU-seed-only,
+                            // but account for every logical command in the run.
+                            if(gpu_profiling)for(size_t n=draw_start;n<end;++n) {
+                                auto const& item=draws[n];
+                                size_t const count=model_collector.range(item.model_batch_group).members.size();
+                                mdi_source_count+=count;
+                                mdi_triangles+=uint64_t(item.group->count/3U)*count;
+                                if(count>1U){++mdi_instanced_calls;mdi_instanced_ranges+=count;}
+                            }
+                            draw_end=end;
+                        } else modern_gl::api.draw_elements_indirect(GL_TRIANGLES,gpu_mesh.raw_index_type(),offset);
+                        opaque_group_compute.draws+=emitted_subranges;
                     } else glDrawElementsInstanced(GL_TRIANGLES,
                             static_cast<GLsizei>(group.count),
                             gpu_mesh.raw_index_type(),
@@ -7894,8 +7949,8 @@ void main() {
                 }
                 if(the_config->profile_renderer) {
                     ++profile_frame.gpu_draw_calls;
-                    size_t const source_count=compact_members
-                        ?model_batch_count:draw_end-draw_start;
+                    size_t const source_count=mdi_source_count?mdi_source_count:
+                        (compact_members?model_batch_count:draw_end-draw_start);
                     profile_frame.gpu_draw_ranges+=source_count;
                     profile_frame.gpu_index_subdraws+=emitted_subranges;
                     if(sprite_batch_count==0U && source_count>1U) {
@@ -7914,7 +7969,10 @@ void main() {
                     if(draw.sprite_batch_group!=0U || sprite_batch_eligible)
                         profile_frame.gpu_sprite_instancing_eligible+=
                             sprite_batch_count>1 ? sprite_batch_count : 1U;
-                    if(model_batch_count>1) {
+                    if(mdi_source_count) {
+                        profile_frame.gpu_3do_instanced_calls+=mdi_instanced_calls;
+                        profile_frame.gpu_3do_instanced_ranges+=mdi_instanced_ranges;
+                    } else if(model_batch_count>1) {
                         if(transparent) {
                             ++alpha_instance_calls;
                             alpha_instance_ranges+=model_batch_count;
@@ -7930,7 +7988,7 @@ void main() {
                     } else if(emitted_subranges>1U)
                         ++profile_frame.gpu_multidraw_calls;
                     if(compact_members) {
-                        uint64_t const triangles=uint64_t(group.count/3U)*source_count;
+                        uint64_t const triangles=mdi_source_count?mdi_triangles:uint64_t(group.count/3U)*source_count;
                         profile_frame.gpu_draw_triangles+=triangles;
                     } else for(size_t n=draw_start;n<draw_end;n++) {
                         auto const &item=draws[n];
