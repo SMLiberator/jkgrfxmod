@@ -138,7 +138,9 @@ int main() {
         }
         assert(reflection_capture_gpu_group_geometry(*g,false));
         auto copy=*g;copy.groups[1].material=2U;
-        assert(!reflection_capture_gpu_group_geometry(copy,false));
+        assert(reflection_capture_gpu_group_geometry(copy,false));
+        copy.groups[1].face_type|=0x2U;
+        assert(reflection_capture_gpu_group_geometry(copy,false));
         copy=*g;copy.groups[1].nonplanar=true;
         assert(!reflection_capture_gpu_group_geometry(copy,false));
         auto sample=inst;sample.geometry=g;

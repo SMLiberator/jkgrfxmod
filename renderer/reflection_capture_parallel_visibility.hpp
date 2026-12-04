@@ -142,14 +142,13 @@ inline bool reflection_capture_instancing_worthwhile(
 inline size_t reflection_capture_instance_chunk_limit(size_t uniform_limit,bool buffered,bool large_batches) {
     return buffered && large_batches?(std::max)(uniform_limit,size_t(1024)):uniform_limit;
 }
-// One exact capture key per mesh; keep nonplanar and complex meshes on CPU.
-inline bool reflection_capture_gpu_group_geometry(gpu_3do_geometry const& geo,bool solid) {
+// Material keys and native translucency are submission state: the
+// cube capture uses depth writes and alpha tests, not blending.
+inline bool reflection_capture_gpu_group_geometry(gpu_3do_geometry const& geo,bool /*solid*/) {
     auto const& meta=geo.cached_group_submissions();
-    if(meta.size()<2U || meta.size()>65536U || geo.procedural_sprite)return false;
-    auto const key=meta.front().capture_keys[solid?1U:0U];
+    if(meta.empty() || meta.size()>65536U || geo.procedural_sprite)return false;
     for(auto const& e:meta)
-        if(e.native_translucent || !e.index_count || e.capture_keys[solid?1U:0U]!=key ||
-           geo.groups[e.group_index].nonplanar)return false;
+        if(!e.index_count || geo.groups[e.group_index].nonplanar)return false;
     return true;
 }
 struct reflection_capture_parallel_visibility {

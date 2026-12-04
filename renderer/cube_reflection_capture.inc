@@ -470,6 +470,8 @@
                 size_t total_thing_range_culled=0,capture_scene_preps=0;
                 size_t large_instance_chunks=0,instance_chunks_saved=0,max_instance_chunk=0;
                 size_t gpu_reflection_meshes=0,gpu_reflection_jobs=0,gpu_reflection_calls=0,gpu_reflection_fallback_meshes=0,gpu_reflection_faces=0;
+                size_t gpu_geometry_candidates=0,gpu_geometry_rejected=0,gpu_material_rejected=0,gpu_residency_rejected=0;
+                size_t gpu_deferred_candidates=0,gpu_singleton_batches=0,gpu_skipped_material_groups=0,gpu_capacity_rejected=0;
                 uint32_t portal_views_used=0U,portal_sector_visits=0U,portal_duplicates=0U,portal_polygon_clips=0U;
                 bool const profile_shared=
                     candidate.is_shared && the_config->profile_renderer;
@@ -683,7 +685,8 @@
                     reflection_capture_material_key const mat_key{std::get<0>(key),std::get<1>(key),std::get<2>(key)};
                     auto const& mat=resolve_capture_material(mat_key);
                     bool const textured=!std::get<2>(key) && mat.albedo_source==1 && mat.has_image;
-                    return !mat.alpha && !mat.masked && !mat.dithered && !mat.special && !mat.emissive_only &&
+                    // Capture already treats these alpha modes as cutoff tests.
+                    return !mat.special && !mat.emissive_only &&
                         mat.blend!=material_blend_mode::fluid && mat.blend!=material_blend_mode::multiply &&
                         std::isfinite(mat.opacity) && mat.opacity>=0.999f &&
                         (textured || std::get<2>(key) || mat.albedo_source==2);
@@ -708,11 +711,22 @@
                         auto const key=std::make_pair(reinterpret_cast<uintptr_t>(inst.geometry.get()),solid);
                         auto it=geometry_memo.find(key);
                         if(it==geometry_memo.end()) {
-                            bool const eligible=reflection_capture_gpu_group_geometry(*inst.geometry,solid) &&
-                                gpu_capture_material_eligible(inst.geometry->cached_group_submissions().front().capture_keys[solid?1U:0U]);
-                            it=geometry_memo.emplace(key,eligible).first;
+                            bool const geometry_ok=reflection_capture_gpu_group_geometry(*inst.geometry,solid);
+                            bool material_ok=false;
+                            if(geometry_ok)for(auto const& group:inst.geometry->cached_group_submissions())
+                                if(gpu_capture_material_eligible(group.capture_keys[solid?1U:0U])) {
+                                    material_ok=true;break;
+                                }
+                            if(!geometry_ok)++gpu_geometry_rejected;
+                            else if(!material_ok)++gpu_material_rejected;
+                            it=geometry_memo.emplace(key,geometry_ok && material_ok).first;
                         }
-                        gpu_geometry_eligible[i]=it->second && gpu_3do_gl_cache.find(inst.id)!=gpu_3do_gl_cache.end()?1U:0U;
+                        if(!it->second)continue;
+                        if(gpu_3do_gl_cache.find(inst.id)==gpu_3do_gl_cache.end()) {
+                            ++gpu_residency_rejected;continue;
+                        }
+                        gpu_geometry_eligible[i]=1U;
+                        ++gpu_geometry_candidates;
                     }
                     reflection_group_compute.begin_plane_cache_frame();
                 }
@@ -1535,11 +1549,15 @@
             {
                 using compute=modern_gl::gpu_opaque_group_compute;
                 compute::lease gpu_lease(reflection_group_compute);
+                struct gpu_capture_run {
+                    gpu_3do_group_submission::capture_key key{};
+                    size_t first_job=0,job_count=0;
+                };
                 struct gpu_capture_batch {
                     std::vector<size_t> members;
+                    std::vector<gpu_capture_run> runs;
                     size_t first_job=0,job_count=0;
                     gpu_3do_gl_mesh const* mesh=nullptr;
-                    gpu_3do_group_submission::capture_key key{};
                 };
                 std::vector<gpu_capture_batch> gpu_batches;
                 std::vector<int> gpu_member_batch;
@@ -1555,8 +1573,8 @@
                         auto const& inst=*capture_models[i];
                         if(!capture_model_eligible(inst))continue;
                         bool const solid=inst.effective_geometry_mode==3U;
-                        auto const key=inst.geometry->cached_group_submissions().front().capture_keys[solid?1U:0U];
-                        // The material was resolved and validated before worker deferral.
+                        ++gpu_deferred_candidates;
+                        // Geometry and capture materials were checked before worker deferral.
                         auto const mesh=gpu_3do_gl_cache.find(inst.id);
                         if(mesh==gpu_3do_gl_cache.end()){class_lookup.clear();continue;}
                         auto const class_key=std::make_tuple(inst.id,reinterpret_cast<uintptr_t>(inst.geometry.get()),
@@ -1566,7 +1584,6 @@
                             size_t const index=gpu_batches.size();
                             gpu_batches.emplace_back();
                             gpu_batches.back().mesh=mesh->second.get();
-                            gpu_batches.back().key=key;
                             it=class_lookup.emplace(class_key,index).first;
                         }
                         gpu_batches[it->second].members.push_back(i);
@@ -1576,13 +1593,28 @@
                     std::vector<std::array<float,4>> texels;
                     std::vector<compute::plane> const no_planes;
                     for(auto &batch:gpu_batches) {
-                        if(batch.members.size()<2U || batch.members.size()>699050U-gpu_candidates.size())continue;
                         auto const& inst=*capture_models[batch.members.front()];
                         auto const& geo=*inst.geometry;
-                        if(geo.groups.size()>65536U-jobs.size())continue;
+                        if(batch.members.size()<2U) {
+                            ++gpu_singleton_batches;
+                            if(geo.groups.size()<32U)continue;
+                        }
+                        if(batch.members.size()>699050U-gpu_candidates.size() ||
+                           geo.groups.size()>65536U-jobs.size()) {
+                            ++gpu_capacity_rejected;continue;
+                        }
+                        bool const solid=inst.effective_geometry_mode==3U;
+                        auto const& meta=geo.cached_group_submissions();
                         size_t const first=jobs.size();
                         bool valid=true;
-                        for(auto const& group:geo.groups) {
+                        // Preserve authored material runs and cutout order.
+                        // Skip only materials omitted by ordinary capture.
+                        for(auto const& entry:meta) {
+                            auto const& key=entry.capture_keys[solid?1U:0U];
+                            if(!gpu_capture_material_eligible(key)) {
+                                ++gpu_skipped_material_groups;continue;
+                            }
+                            auto const& group=geo.groups[entry.group_index];
                             uint32_t first_index=0,plane_offset=0;
                             uint32_t const plane_count=(!(group.face_type&1U) &&
                                 group.plane_start<=geo.face_planes.size() &&
@@ -1596,9 +1628,14 @@
                             compute::job job{};
                             job.input={uint32_t(gpu_candidates.size()),uint32_t(batch.members.size()),plane_offset,plane_count};
                             job.output={0U,0U,group.count,first_index};
+                            if(batch.runs.empty() || batch.runs.back().key!=key)
+                                batch.runs.push_back({key,jobs.size(),0U});
+                            ++batch.runs.back().job_count;
                             jobs.push_back(job);
                         }
-                        if(!valid){jobs.resize(first);continue;}
+                        if(!valid || jobs.size()==first) {
+                            jobs.resize(first);batch.runs.clear();continue;
+                        }
                         batch.first_job=first;batch.job_count=jobs.size()-first;
                         for(auto index:batch.members) {
                             auto const& source=*capture_models[index];
@@ -1646,15 +1683,16 @@
                     flush_instance_buckets();
                     auto const& inst=*capture_models[i];
                     auto const& vis=capture_model_visibility[size_t(face)*capture_models.size()+i];
-                    auto const& key=batch.key;
-                    reflection_capture_material_key const mat_key{std::get<0>(key),std::get<1>(key),std::get<2>(key)};
-                    auto const& mat=resolve_capture_material(mat_key);
-                    // set_material uses model_uv_ from set_modelview.
-                    shader.set_modelview(vis.modelview,true,batch.mesh->vertex_format);
-                    if(!submit_material(mat,std::get<2>(key),mat_key,true)) {
+                    bool materials_ready=true;
+                    for(auto const& run:batch.runs)
+                        if(!gpu_capture_material_eligible(run.key)) {
+                            materials_ready=false;break;
+                        }
+                    if(!materials_ready) {
                         for(auto index:batch.members)gpu_member_batch[index]=-1;
                         draw_model(inst,i);continue;
                     }
+                    shader.set_modelview(vis.modelview,true,batch.mesh->vertex_format);
                     gpu_3do_last_drawn[inst.id]=gpu_3do_present_serial;
                     shader.set_model_lighting(inst.ambient,inst.effective_light_mode,
                         make_point(inst.colormap_tint[0],inst.colormap_tint[1],inst.colormap_tint[2]),
@@ -1662,7 +1700,6 @@
                     shader.set_thing_fade(1.0f,0);
                     gl::set_front_face_raw(GL_CCW);
                     gl::set_face_cull_mode(gpu_3do_reversed_winding(inst.transform)?gl::face_mode::front:gl::face_mode::back);
-                    gl::set_cull_face_enabled(!std::get<3>(key));
                     gl::bind_vertex_array(batch.mesh->vao);
                     GLint old_capture=0,old_generic=0;
                     glGetIntegeri_v(0x90D3,modern_gl::capture_instance_binding,&old_capture);
@@ -1670,14 +1707,21 @@
                     glBindBufferBase(modern_gl::shader_storage_buffer,modern_gl::capture_instance_binding,gpu_lease.membership_buffer());
                     shader.set_capture_buffered_instances(-2,1U);
                     gpu_lease.bind_commands();
-                    modern_gl::api.multi_draw_elements_indirect(GL_TRIANGLES,batch.mesh->raw_index_type(),
-                        reinterpret_cast<void const*>(batch.first_job*sizeof(modern_gl::indexed_indirect_command)),
-                        GLsizei(batch.job_count),0);
+                    for(auto const& run:batch.runs) {
+                        auto const& key=run.key;
+                        reflection_capture_material_key const mat_key{std::get<0>(key),std::get<1>(key),std::get<2>(key)};
+                        auto const& mat=resolve_capture_material(mat_key);
+                        submit_material(mat,std::get<2>(key),mat_key,true);
+                        gl::set_cull_face_enabled(!std::get<3>(key));
+                        modern_gl::api.multi_draw_elements_indirect(GL_TRIANGLES,batch.mesh->raw_index_type(),
+                            reinterpret_cast<void const*>(run.first_job*sizeof(modern_gl::indexed_indirect_command)),
+                            GLsizei(run.job_count),0);
+                        ++gpu_reflection_calls;
+                    }
                     gpu_lease.unbind_commands();
                     shader.set_capture_instances({},0U);
                     glBindBufferBase(modern_gl::shader_storage_buffer,modern_gl::capture_instance_binding,GLuint(old_capture));
                     glBindBuffer(modern_gl::shader_storage_buffer,GLuint(old_generic));
-                    ++gpu_reflection_calls;
                     // Legacy range counters remain CPU-only; no GPU readback.
                 }
                 flush_instance_buckets();
@@ -1887,6 +1931,14 @@
                          " gpu_group_busy_total=",reflection_group_compute.busy,
                          " gpu_group_failures_total=",reflection_group_compute.failures,
                          " gpu_group_allocations_total=",reflection_group_compute.allocations,
+                          " gpu_group_geometry_candidates=",gpu_geometry_candidates,
+                          " gpu_group_geometry_rejected_classes=",gpu_geometry_rejected,
+                          " gpu_group_material_rejected_classes=",gpu_material_rejected,
+                          " gpu_group_residency_rejected=",gpu_residency_rejected,
+                          " gpu_group_deferred_candidates=",gpu_deferred_candidates,
+                          " gpu_group_singleton_batches=",gpu_singleton_batches,
+                          " gpu_group_skipped_material_groups=",gpu_skipped_material_groups,
+                          " gpu_group_capacity_rejected=",gpu_capacity_rejected,
                          " groups_bounds_culled=",total_model_groups_culled,
                          " groups_backface_culled=",total_model_backface_culled,
                          " world_bounds_culled=",total_world_bounds_culled,
