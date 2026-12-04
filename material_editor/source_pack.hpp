@@ -15,10 +15,18 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace editor_source {
 using Document = json::json;
 enum class Kind { Source, Compiled };
+
+// File > New creates an unsaved source-format pack. An empty material list
+// is valid; a new material can be added once its MAT target is known.
+inline Document newSourcePack() {
+    return {{"name","New Material Pack"},{"description",""},
+            {"materials",Document::array()}};
+}
 
 // File and per-material revert share the same document semantics as Open.
  // Parse into a temporary document first: malformed or missing disk data
@@ -137,6 +145,39 @@ inline bool isInherited(const Document &root,const Document &material,
     return root.contains(key);
 }
 
+
+// Choosing a loose MAT populates the virtual resource name, not the absolute
+// host filename. The compiler and game resolve MAT replacements through their
+// asset filesystem; never copy the selected MAT into the material pack.
+inline std::string matResourcePath(
+    const std::filesystem::path &filename,
+    const std::vector<std::string> &assetRoots) {
+    namespace fs=std::filesystem;
+    if(lowerAscii(filename.extension().u8string())!=".mat")
+        throw std::runtime_error("Choose a Jedi Knight .mat file.");
+    const fs::path absolute=fs::absolute(filename).lexically_normal();
+    // MATs in a 'mat' directory use the canonical game resource prefix,
+    // even if the chosen assets root is the entire JK installation.
+    for(fs::path parent=absolute.parent_path();!parent.empty();) {
+        if(lowerAscii(parent.filename().u8string())=="mat")
+            return absolute.lexically_relative(parent.parent_path())
+                .generic_u8string();
+        fs::path next=parent.parent_path();
+        if(next==parent)break;
+        parent=std::move(next);
+    }
+    for(const auto &root:assetRoots) {
+        if(root.empty())continue;
+        const fs::path base=fs::absolute(fs::u8path(root)).lexically_normal();
+        const fs::path relative=absolute.lexically_relative(base);
+        if(!relative.empty()&&!relative.is_absolute()&&
+           *relative.begin()!="..")
+            return relative.generic_u8string();
+    }
+    // For a loose file without a matching assets root, use the basename.
+    // The field stays editable so authors can specify another VFS path.
+    return absolute.filename().u8string();
+}
 
 struct MatReplacement {
     std::string name;
