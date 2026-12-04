@@ -176,7 +176,7 @@ namespace jkgm {
     };
     struct gpu_3do_geometry {
         // Source contains warped polygons now rendered as ordinary triangles.
-        // Temporarily exclude from reflection compute pending hang isolation.
+        // Retained for source classification while expanded eligibility is tested.
         bool contains_warped_faces=false;
         // A procedural SPR carries only face/MAT metadata, not 3DO vertices.
         bool procedural_sprite=false;

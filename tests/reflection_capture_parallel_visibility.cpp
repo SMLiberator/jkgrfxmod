@@ -148,7 +148,7 @@ int main() {
         normalized.contains_warped_faces=true;
         normalized.groups[1].plane_count=0U;
         assert(!std::get<3>(normalized.cached_group_submissions()[1].capture_keys[0]));
-        assert(!reflection_capture_gpu_group_geometry(normalized,false));
+        assert(reflection_capture_gpu_group_geometry(normalized,false));
         assert(gpu_3do_append_face_plane_count(1U,1U)==2U);
         assert(gpu_3do_append_face_plane_count(2U,2U)==4U);
         assert(gpu_3do_append_face_plane_count(2U,0U)==0U);
@@ -178,7 +178,8 @@ int main() {
         warped.groups.push_back(group);
         assert(gpu_3do_group_has_facing_plane(warped,group,eye,{}));
         assert(!gpu_3do_group_has_facing_plane(warped,group,{{1,1,-1}},{}));
-        assert(!reflection_capture_gpu_group_geometry(warped,false));
+        assert(reflection_capture_gpu_group_geometry(warped,false));
+        assert(!std::get<3>(warped.cached_group_submissions()[0].capture_keys[0]));
         auto sample=inst;sample.geometry=g;
         reflection_capture_parallel_visibility deferred{};
         prepare_reflection_capture_parallel_visibility(sample,view,f,0.0f,deferred,true,true,true,true,true);
