@@ -46,13 +46,15 @@ void testSourceInheritance() {
         {"name","Cars"},{"description","Source pack"},
         {"keep_albedo",true},{"albedo_factor",{1,0.5,1,1}},
         {"roughness",0.7},{"reflection_strength",0.6},
+        {"matcap_lighting_influence",0.35},
         {"alpha_mode","mask"},{"alpha_cutoff",0.42},
         {"texture_filtering",false},
         {"depth_bias",-0.5},
         {"materials",Document::array({
             {{"name","simple"},{"replaces",Document::array({"mat/car.mat"})}},
             {{"name","mapped"},{"replaces",Document::array({Document::array({"mat/car.mat",1})})},
-             {"albedo_map","body.png"},{"alpha_mode","blend"}},
+             {"albedo_map","body.png"},{"alpha_mode","blend"},
+             {"matcap_lighting_influence",0.8}},
             {{"name","keep"},{"replaces",Document::array({"mat/body.mat"})},
              {"keep_albedo",true},{"alpha_mode","blend"}}
         })}
@@ -62,11 +64,15 @@ void testSourceInheritance() {
     const auto first=editor_source::effectiveMaterial(source,source["materials"][0],Kind::Source);
     check(first["keep_albedo"]==true,"pack keep_albedo default");
     check(first["roughness"]==0.7,"pack roughness default");
+    check(first["matcap_lighting_influence"]==0.35,
+          "MatCap lighting influence inherits from source pack");
     check(first["depth_bias"]==-0.5,"pack depth bias default");
     check(first["alpha_cutoff"]==0.42,"inherited mask cutoff");
     const auto mapped=editor_source::effectiveMaterial(source,source["materials"][1],Kind::Source);
     check(mapped["keep_albedo"]==false,"source albedo overrides inherited keep");
     check(mapped["albedo_map"]=="body.png","explicit image remains");
+    check(mapped["matcap_lighting_influence"]==0.8,
+          "Material MatCap influence overrides pack default");
     check(!mapped.contains("alpha_cutoff"),"non-mask drops inherited cutoff");
     check(!source["materials"][1].contains("keep_albedo"),"source untouched");
     const auto keep=editor_source::effectiveMaterial(source,source["materials"][2],Kind::Source);
