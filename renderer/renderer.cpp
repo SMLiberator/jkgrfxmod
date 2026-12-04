@@ -1799,6 +1799,8 @@ void main() {
             uint64_t world_batches=0,world_ranges=0;
             uint64_t whole_mesh_rejections=0,group_walks_avoided=0;
             uint64_t visibility_ns=0,visibility_dispatch_us=0;
+            uint64_t gpu_group_eligibility_ns=0,gpu_group_plan_ns=0,gpu_group_dispatch_ns=0;
+            uint64_t gpu_group_conventional_ns=0,gpu_group_submit_ns=0;
             uint64_t visibility_dispatches=0,visibility_failures=0;
             uint64_t accepted_meshes=0,frustum_tests_avoided=0;
             uint64_t range_accepted_meshes=0,range_tests_avoided=0;
@@ -2239,6 +2241,13 @@ void main() {
                          " dispatches=",s.visibility_dispatches,
                          " failures=",s.visibility_failures,
                          " NOTE=prepass_in_total_refresh;dispatch_in_prepass;not_in_models_per_refresh");
+                LOG_INFO("PERF shared_capture_gpu_groups_cpu_us",
+                         " eligibility_per_refresh=",acquisition_us(s.gpu_group_eligibility_ns),
+                         " plan_pack_per_refresh=",acquisition_us(s.gpu_group_plan_ns),
+                         " upload_dispatch_per_refresh=",acquisition_us(s.gpu_group_dispatch_ns),
+                         " conventional_per_refresh=",acquisition_us(s.gpu_group_conventional_ns),
+                         " indirect_submit_per_refresh=",acquisition_us(s.gpu_group_submit_ns),
+                         " NOTE=CPU_wall_clock;eligibility_in_visibility;other_stages_in_models;not_GPU_execution");
                 if(the_config->profile_renderer_verbose) LOG_INFO("PERF shared_capture_instancing buckets_per_refresh=",
                     s.attempts?s.instance_buckets/s.attempts:0U,
                     " candidates_per_refresh=",s.attempts?s.instance_candidates/s.attempts:0U,

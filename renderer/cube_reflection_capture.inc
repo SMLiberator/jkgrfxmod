@@ -701,6 +701,8 @@
                 bool const gpu_capture_groups=instance_capture && modern_gl::reflection_group_mdi && reflection_group_compute.ready();
                 std::vector<uint8_t> gpu_geometry_eligible;
                 if(gpu_capture_groups) {
+                    auto const eligibility_started=profile_shared
+                        ?profile_clock::now():profile_clock::time_point{};
                     std::map<std::pair<uintptr_t,bool>,bool> geometry_memo;
                     gpu_geometry_eligible.resize(capture_models.size(),0U);
                     for(size_t i=0;i<capture_models.size();++i) {
@@ -730,6 +732,8 @@
                         ++gpu_geometry_candidates;
                     }
                     reflection_group_compute.begin_plane_cache_frame();
+                    if(profile_shared)shared_capture_profile_window.gpu_group_eligibility_ns+=
+                        elapsed_profile_ns(eligibility_started,profile_clock::now());
                 }
                 bool capture_parallel=false;
                 size_t capture_parallel_work=0U;
@@ -1565,11 +1569,12 @@
                 bool gpu_active=false;
                 if(gpu_capture_groups && capture_parallel) {
                     // The capture pass writes depth with blending disabled.
-                    // Group compatible instances over the entire face, even
-                    // across ordinary CPU submissions. Each class anchors at
-                    // its first member; authored group order is retained.
-                    // Equal-depth ties between distinct Things can differ,
-                    // as with the existing cross-Thing capture instancing.
+                    // Group compatible instances over the entire face.
+                    // Draw the conventional sequence first, then GPU classes
+                    // in first-occurrence order. Authored group order remains
+                    // intact; equal-depth ties between Things can differ.
+                    auto const plan_started=profile_shared
+                        ?profile_clock::now():profile_clock::time_point{};
                     std::map<std::tuple<uint64_t,uintptr_t,bool,bool>,size_t> class_lookup;
                     for(size_t i=0;i<capture_models.size();++i) {
                         auto const& vis=capture_model_visibility[size_t(face)*capture_models.size()+i];
@@ -1684,38 +1689,59 @@
                         reserved+=n;
                     }
                     std::vector<compute::texel_span> spans{{0U,0U,texels.size()}};
-                    if(fits && !jobs.empty() && reflection_group_compute.run(gpu_lease,gpu_candidates,no_planes,
-                        jobs,texels,reserved,&spans,true,false)) {
+                    if(profile_shared)shared_capture_profile_window.gpu_group_plan_ns+=
+                        elapsed_profile_ns(plan_started,profile_clock::now());
+                    auto const dispatch_started=profile_shared
+                        ?profile_clock::now():profile_clock::time_point{};
+                    bool const dispatched=fits && !jobs.empty() &&
+                        reflection_group_compute.run(gpu_lease,gpu_candidates,no_planes,
+                            jobs,texels,reserved,&spans,true,false);
+                    if(profile_shared && !jobs.empty())
+                        shared_capture_profile_window.gpu_group_dispatch_ns+=
+                            elapsed_profile_ns(dispatch_started,profile_clock::now());
+                    if(dispatched) {
                         gpu_active=true;++gpu_reflection_faces;
                         gpu_member_batch.assign(capture_models.size(),-1);
                         for(size_t b=0;b<gpu_batches.size();++b)if(gpu_batches[b].job_count) {
-                            gpu_reflection_meshes+=gpu_batches[b].members.size();
-                            gpu_reflection_jobs+=gpu_batches[b].job_count;
-                            for(auto index:gpu_batches[b].members)gpu_member_batch[index]=int(b);
+                            auto const& batch=gpu_batches[b];
+                            // Verify every run before removing its members from
+                            // the conventional sequence. The capture material
+                            // cache is immutable for the rest of this face.
+                            bool materials_ready=true;
+                            for(auto const& run:batch.runs)
+                                if(!gpu_capture_material_eligible(run.key)) {
+                                    materials_ready=false;break;
+                                }
+                            if(!materials_ready) {
+                                ++gpu_invalid_batches;continue;
+                            }
+                            gpu_reflection_meshes+=batch.members.size();
+                            gpu_reflection_jobs+=batch.job_count;
+                            for(auto index:batch.members)gpu_member_batch[index]=int(b);
                         }
                     } else if(!jobs.empty()) {
                         ++gpu_dispatch_rejected_faces;
                     }
                 }
                 gpu_3do_indirect_cache::capture_scope indirect_scope(indirect_draw,candidate.is_shared);
-                for(size_t i=0;i<capture_models.size();++i) {
-                    if(!gpu_active || gpu_member_batch[i]<0) {
-                        draw_model(*capture_models[i],i);continue;
-                    }
-                    auto const& batch=gpu_batches[size_t(gpu_member_batch[i])];
-                    if(i!=batch.members.front())continue;
-                    flush_instance_buckets();
+                // Leave the conventional buckets uninterrupted by GPU
+                // anchors. Their own ordering/fallback barriers still apply.
+                auto const conventional_started=profile_shared
+                    ?profile_clock::now():profile_clock::time_point{};
+                for(size_t i=0;i<capture_models.size();++i)
+                    if(!gpu_active || gpu_member_batch[i]<0)
+                        draw_model(*capture_models[i],i);
+                flush_instance_buckets();
+                if(profile_shared)shared_capture_profile_window.gpu_group_conventional_ns+=
+                    elapsed_profile_ns(conventional_started,profile_clock::now());
+                auto const submit_started=profile_shared
+                    ?profile_clock::now():profile_clock::time_point{};
+                if(gpu_active)for(auto const& batch:gpu_batches) {
+                    if(!batch.job_count)continue;
+                    size_t const i=batch.members.front();
+                    if(gpu_member_batch[i]<0)continue;
                     auto const& inst=*capture_models[i];
                     auto const& vis=capture_model_visibility[size_t(face)*capture_models.size()+i];
-                    bool materials_ready=true;
-                    for(auto const& run:batch.runs)
-                        if(!gpu_capture_material_eligible(run.key)) {
-                            materials_ready=false;break;
-                        }
-                    if(!materials_ready) {
-                        for(auto index:batch.members)gpu_member_batch[index]=-1;
-                        draw_model(inst,i);continue;
-                    }
                     shader.set_modelview(vis.modelview,true,batch.mesh->vertex_format);
                     gpu_3do_last_drawn[inst.id]=gpu_3do_present_serial;
                     shader.set_model_lighting(inst.ambient,inst.effective_light_mode,
@@ -1748,7 +1774,9 @@
                     glBindBuffer(modern_gl::shader_storage_buffer,GLuint(old_generic));
                     // Legacy range counters remain CPU-only; no GPU readback.
                 }
-                flush_instance_buckets();
+                if(profile_shared && gpu_active)
+                    shared_capture_profile_window.gpu_group_submit_ns+=
+                        elapsed_profile_ns(submit_started,profile_clock::now());
             }
             if(profile_shared)shared_capture_profile_window.cpu_ns[4]+=
                 elapsed_profile_ns(models_started,profile_clock::now());
