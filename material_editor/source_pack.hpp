@@ -72,14 +72,13 @@ inline std::string lowerAscii(std::string name) {
 
 // Keep this list in step with the defaults list in compile/main.cpp.
 // Environment is handled as pack fallback, not material inheritance.
-inline constexpr std::array<const char *,36> inheritedProperties{{
+inline constexpr std::array<const char *,35> inheritedProperties{{
     "albedo_map", "keep_albedo", "albedo_factor", "emissive_map",
     "emissive_factor", "albedo_scroll", "emissive_scroll", "emissive_pulse",
     "normal_map", "normal_map2", "normal_strength", "normal_strength2",
     "normal_scroll", "normal_scroll2", "displacement_map",
     "displacement_factor", "surface_map", "matcap_map", "matcap_surface_map",
-    "matcap_roughness", "matcap_lighting_influence", "matcap_factor",
-    "clearcoat_surface_map",
+    "matcap_roughness", "matcap_factor", "clearcoat_surface_map",
     "clearcoat_normal_map", "clearcoat_strength", "clearcoat_roughness",
     "clearcoat_transmission", "reflection_strength", "roughness",
     "metalness", "reflection_mode", "texture_filtering", "alpha_mode",
