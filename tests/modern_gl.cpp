@@ -84,6 +84,19 @@ int main() {
         gpu_group_job j{};
         j.input={0,3,0,2};j.output={72,0,6,0};j.merge[2]=18;
         std::vector<gpu_group_job> jobs{j};
+        assert(gpu_reflection_group_layout(jobs,6U,true,false));
+        assert(!gpu_reflection_group_layout(jobs,3U,true,false));
+        assert(!gpu_reflection_group_layout(jobs,6U,false,false));
+        assert(!gpu_reflection_group_layout(jobs,6U,true,true));
+        jobs[0].output[1]=1U;
+        assert(!gpu_reflection_group_layout(jobs,6U,true,false));
+        jobs[0]=j;jobs[0].merge[1]=1U;
+        assert(!gpu_reflection_group_layout(jobs,6U,true,false));
+        jobs[0]=j;jobs[0].merge[0]=1U;
+        assert(!gpu_reflection_group_layout(jobs,6U,true,false));
+        jobs[0]=j;jobs[0].merge[3]=1U;
+        assert(!gpu_reflection_group_layout(jobs,6U,true,false));
+        jobs[0]=j;
         uint64_t work=0;
         auto check=[&] {return validate_gpu_group_dispatch(candidates,2,
             jobs,texels,20,3,6,true,&spans,work);};

@@ -800,6 +800,9 @@
     <ClInclude Include="gpu_group_validation.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="gpu_reflection_group_shader.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="opengl_state.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>

@@ -2996,7 +2996,7 @@ void main() {
             }
             modern_gl::reflection_group_mdi=the_config->experimental_gpu_reflection_groups &&
                 modern_gl::api.caps.draw_parameters && modern_gl::api.caps.multi_draw_indirect &&
-                reflection_group_compute.initialize(the_config->experimental_gpu_opaque_group_tiled_compaction,12U);
+                reflection_group_compute.initialize(the_config->experimental_gpu_opaque_group_tiled_compaction,12U,true);
             LOG_INFO("GL_GPU_REFLECTION_GROUPS requested=",the_config->experimental_gpu_reflection_groups,
                 " ready=",modern_gl::reflection_group_mdi);
             if(the_config->experimental_gpu_indirect_draw) {

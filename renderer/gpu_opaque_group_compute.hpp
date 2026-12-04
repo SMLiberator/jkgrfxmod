@@ -1,6 +1,7 @@
 #pragma once
 #include "modern_gl.hpp"
 #include "gpu_group_validation.hpp"
+#include "gpu_reflection_group_shader.hpp"
 #include "gpu_3do_preview.hpp"
 #include <memory>
 #include <unordered_map>
@@ -220,7 +221,7 @@ void main() {
     size_t next_=0,limit_=0;
     std::array<GLuint,3> limits_{};
     compute_program program_;
-    bool ready_=false,tiled_=false;
+    bool ready_=false,tiled_=false,reflection_=false;
     void destroy(storage& b) {
         if(b.mapping) {glBindBuffer(shader_storage_buffer,b.id);glUnmapBuffer(shader_storage_buffer);}
         if(b.id)glDeleteBuffers(1,&b.id);
@@ -300,8 +301,9 @@ public:
         offset=base+first;return true;
     }
     bool tiled() const{return tiled_;}
-    bool initialize(bool tiled,size_t slot_count=3U) {
+    bool initialize(bool tiled,size_t slot_count=3U,bool reflection=false) {
         slots_.resize(slot_count);
+        reflection_=reflection;
         if(!api.caps.compute||!api.caps.ssbo||!api.caps.indirect||!api.caps.buffer_storage||
            !api.buffer_storage||!glMapBufferRange||!glUnmapBuffer||!glGetIntegeri_v||
            !glBindBufferBase||!glFenceSync||!glClientWaitSync||!glDeleteSync||!instance_ssbo_bytes)return false;
@@ -312,16 +314,19 @@ public:
         limits_=compute_group_limits();
         std::string error;
         tiled_=tiled;
-        std::string shader=source;
-        if(tiled_)shader.insert(shader.find('\n')+1,"#define OPAQUE_TILED_COMPACTION 1\n");
+        auto const* label=reflection_?"GL_GPU_REFLECTION_COMPUTE":"GL_GPU_OPAQUE_GROUPS";
+        auto const* program_source=reflection_?gpu_reflection_group_source:source;
+        std::string shader=program_source;
+        if(tiled_)shader.insert(shader.find('\n')+1,reflection_
+            ?"#define REFLECTION_TILED_COMPACTION 1\n":"#define OPAQUE_TILED_COMPACTION 1\n");
         ready_=program_.build(shader.c_str(),error);
         if(!ready_&&tiled_) {
-            LOG_WARNING("GL_GPU_OPAQUE_GROUPS tiled shader failed; retrying original scan: ",error);
+            LOG_WARNING(label," tiled shader failed; retrying scan64: ",error);
             program_.release(true);error.clear();tiled_=false;
-            ready_=program_.build(source,error);
+            ready_=program_.build(program_source,error);
         }
-        if(!ready_)LOG_WARNING("GL_GPU_OPAQUE_GROUPS shader failed: ",error);
-        LOG_INFO("GL_GPU_OPAQUE_GROUPS ready=",ready_," compaction=",tiled_?"tiled256":"scan64");
+        if(!ready_)LOG_WARNING(label," shader failed: ",error);
+        LOG_INFO(label," ready=",ready_," compaction=",tiled_?"tiled256":"scan64");
         return ready_;
     }
     void release(bool current) {
@@ -382,9 +387,13 @@ public:
            plane_data.size()>limit_/sizeof(plane)||capacity_texels>limit_/16U||
            texels.size()>capacity_texels)return false;
         uint64_t work=0;
-        auto const validation=validate_gpu_group_dispatch(candidates,
-            plane_data.size(),jobs,texels,capacity_texels,instance_count,
-            instance_stride,mdi,spans,work);
+        auto const validation=(reflection_ &&
+            !gpu_reflection_group_layout(jobs,instance_stride,mdi,bind_output))
+            || (!reflection_ && instance_stride!=3U)
+            ?gpu_group_check::layout
+            :validate_gpu_group_dispatch(candidates,
+                plane_data.size(),jobs,texels,capacity_texels,instance_count,
+                instance_stride,mdi,spans,work);
         if(validation!=gpu_group_check::ok) {
             auto& rejects=validation==gpu_group_check::layout
                 ?validation_rejects:workload_rejects;

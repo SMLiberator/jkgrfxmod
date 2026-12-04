@@ -18,6 +18,16 @@ struct gpu_group_texel_span {size_t source,destination,count;};
 struct gpu_group_job {
     std::array<uint32_t,4> input{},output{},merge{};
 };
+// The reflection shader deliberately ignores seed fields. Reject rather
+// than silently accepting a main-camera job or binding its output there.
+inline bool gpu_reflection_group_layout(std::vector<gpu_group_job> const& jobs,
+    size_t stride,bool mdi,bool bind_model_output)
+{
+    if(stride!=6U || !mdi || bind_model_output)return false;
+    for(auto const& j:jobs)
+        if(j.output[1] || j.merge[0] || j.merge[1] || j.merge[3])return false;
+    return true;
+}
 enum class gpu_group_check {ok,layout,workload};
 inline constexpr size_t gpu_group_memory_budget=64U*1024U*1024U;
 inline constexpr uint64_t gpu_group_job_work_limit=1048576U;
