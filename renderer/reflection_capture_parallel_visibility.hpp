@@ -147,8 +147,10 @@ inline size_t reflection_capture_instance_chunk_limit(size_t uniform_limit,bool 
 inline bool reflection_capture_gpu_group_geometry(gpu_3do_geometry const& geo,bool /*solid*/) {
     auto const& meta=geo.cached_group_submissions();
     if(meta.empty() || meta.size()>65536U || geo.procedural_sprite)return false;
+    // Nonplanar native faces use the same any-plane-facing test as
+    // planar groups; their capture key already disables GL triangle culling.
     for(auto const& e:meta)
-        if(!e.index_count || geo.groups[e.group_index].nonplanar)return false;
+        if(!e.index_count || e.group_index>=geo.groups.size())return false;
     return true;
 }
 struct reflection_capture_parallel_visibility {
@@ -192,7 +194,8 @@ inline void prepare_reflection_capture_parallel_visibility(
     if(!gpu_3do_matrix_finite(out.modelview))return;
     auto const &geo=*inst.geometry;
     std::array<float,3> lo{},hi{};
-    if(geo.cached_group_bounds(lo,hi)) {
+    bool const mesh_bounds_valid=geo.cached_group_bounds(lo,hi);
+    if(mesh_bounds_valid) {
         out.mesh=reflection_capture_bounds_reason(
             out.modelview,frustum,thing_radius,lo,hi,
             accept_whole_mesh?&out.mesh_inside:nullptr,
@@ -203,8 +206,10 @@ inline void prepare_reflection_capture_parallel_visibility(
             return;
         }
     }
-    if(defer_gpu_groups && compact && prepare_batches && out.mesh_inside &&
-       (thing_radius<=0.0f || out.mesh_range_inside)) {
+    // The compute consumer handles group frustum intersections. Radial
+    // limits are independent and still require proven whole-mesh acceptance.
+    if(defer_gpu_groups && compact && prepare_batches && accept_whole_mesh &&
+       mesh_bounds_valid && (thing_radius<=0.0f || out.mesh_range_inside)) {
         out.gpu_deferred=true;out.ready=true;return;
     }
     std::array<float,3> local_eye{};

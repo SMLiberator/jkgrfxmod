@@ -473,6 +473,7 @@
                 size_t gpu_geometry_candidates=0,gpu_geometry_rejected=0,gpu_material_rejected=0,gpu_residency_rejected=0;
                 size_t gpu_deferred_candidates=0,gpu_singleton_batches=0,gpu_skipped_material_groups=0,gpu_capacity_rejected=0;
                 size_t gpu_planned_batches=0,gpu_max_batch_members=0,gpu_invalid_batches=0,gpu_dispatch_rejected_faces=0;
+                size_t gpu_partial_frustum_meshes=0;
                 uint32_t portal_views_used=0U,portal_sector_visits=0U,portal_duplicates=0U,portal_polygon_clips=0U;
                 bool const profile_shared=
                     candidate.is_shared && the_config->profile_renderer;
@@ -1562,6 +1563,7 @@
                     std::vector<size_t> members;
                     std::vector<gpu_capture_run> runs;
                     size_t first_job=0,job_count=0;
+                    size_t partial_members=0;
                     gpu_3do_gl_mesh const* mesh=nullptr;
                 };
                 std::vector<gpu_capture_batch> gpu_batches;
@@ -1596,7 +1598,9 @@
                             gpu_batches.back().mesh=mesh->second.get();
                             it=class_lookup.emplace(class_key,index).first;
                         }
-                        gpu_batches[it->second].members.push_back(i);
+                        auto& batch=gpu_batches[it->second];
+                        batch.members.push_back(i);
+                        if(!vis.mesh_inside)++batch.partial_members;
                     }
                     std::vector<compute::candidate> gpu_candidates;
                     std::vector<compute::job> jobs;
@@ -1648,6 +1652,16 @@
                             compute::job job{};
                             job.input={uint32_t(gpu_candidates.size()),uint32_t(batch.members.size()),plane_offset,plane_count};
                             job.output={0U,0U,group.count,first_index};
+                            if(batch.partial_members) {
+                                job.merge[3]=1U;
+                                for(size_t axis=0;axis<3U;++axis) {
+                                    job.bounds_min[axis]=group.bounds_min[axis];
+                                    job.bounds_max[axis]=group.bounds_max[axis];
+                                }
+                                job.capture_frustum={frustum.near_plane,
+                                    frustum.clip_far?frustum.far_plane:0.0f,
+                                    projection.half_horizontal,projection.half_horizontal/projection.aspect};
+                            }
                             if(batch.runs.empty() || batch.runs.back().key!=key)
                                 batch.runs.push_back({key,jobs.size(),0U});
                             ++batch.runs.back().job_count;
@@ -1671,7 +1685,7 @@
                             std::array<float,3> eye{};
                             bool const has_eye=gpu_3do_local_eye(vis.modelview,eye);
                             record.eye={eye[0],eye[1],eye[2],0.0f};
-                            record.meta={uint32_t(gpu_candidates.size()),has_eye?1U:0U,0U,0U};
+                            record.meta={uint32_t(gpu_candidates.size()),has_eye?1U:0U,0U,vis.mesh_inside?0U:1U};
                             gpu_candidates.push_back(record);
                             std::array<float,24> packed{};
                             pack_capture_member(packed.data(),{&source,&vis});
@@ -1716,6 +1730,7 @@
                                 ++gpu_invalid_batches;continue;
                             }
                             gpu_reflection_meshes+=batch.members.size();
+                            gpu_partial_frustum_meshes+=batch.partial_members;
                             gpu_reflection_jobs+=batch.job_count;
                             for(auto index:batch.members)gpu_member_batch[index]=int(b);
                         }
@@ -1995,6 +2010,7 @@
                           " gpu_group_max_batch_members=",gpu_max_batch_members,
                           " gpu_group_invalid_batches=",gpu_invalid_batches,
                           " gpu_group_dispatch_rejected_faces=",gpu_dispatch_rejected_faces,
+                          " gpu_group_partial_frustum_meshes=",gpu_partial_frustum_meshes,
                          " groups_bounds_culled=",total_model_groups_culled,
                          " groups_backface_culled=",total_model_backface_culled,
                          " world_bounds_culled=",total_world_bounds_culled,

@@ -137,18 +137,37 @@ int main() {
             group.bounds_max={{0.2f,0.2f,0.2f}};
         }
         assert(reflection_capture_gpu_group_geometry(*g,false));
-        auto copy=*g;copy.groups[1].material=2U;
-        assert(reflection_capture_gpu_group_geometry(copy,false));
-        copy.groups[1].face_type|=0x2U;
-        assert(reflection_capture_gpu_group_geometry(copy,false));
-        copy=*g;copy.groups[1].nonplanar=true;
-        assert(!reflection_capture_gpu_group_geometry(copy,false));
+        // Build independent geometry before caching immutable submissions.
+        gpu_3do_geometry mixed{};
+        mixed.groups=g->groups;
+        mixed.groups[1].material=2U;
+        mixed.groups[1].face_type|=0x2U;
+        mixed.groups[1].nonplanar=true;
+        assert(reflection_capture_gpu_group_geometry(mixed,false));
+        assert(std::get<3>(mixed.cached_group_submissions()[1].capture_keys[0]));
+        gpu_3do_geometry empty_group{};
+        empty_group.groups=g->groups;
+        empty_group.groups[1].count=0U;
+        assert(!reflection_capture_gpu_group_geometry(empty_group,false));
         auto sample=inst;sample.geometry=g;
         reflection_capture_parallel_visibility deferred{};
         prepare_reflection_capture_parallel_visibility(sample,view,f,0.0f,deferred,true,true,true,true,true);
         assert(deferred.ready && deferred.gpu_deferred && deferred.visible_groups.empty() && !deferred.batches.ready);
         prepare_reflection_capture_parallel_visibility(sample,view,f,0.0f,deferred,true,true,true,true,false);
         assert(deferred.ready && !deferred.gpu_deferred && deferred.batches.ready && deferred.visible_groups.size()==2U);
+        // Intersect the right frustum plane but remain within radial range.
+        sample.transform[9]=10.0f;
+        prepare_reflection_capture_parallel_visibility(sample,view,f,100.0f,deferred,true,true,true,true,true);
+        assert(deferred.ready && deferred.mesh==reflection_capture_cull::visible &&
+               !deferred.mesh_inside && deferred.mesh_range_inside && deferred.gpu_deferred);
+        // A radial boundary is NOT yet eligible for compute deferral.
+        prepare_reflection_capture_parallel_visibility(sample,view,f,14.142136f,deferred,true,true,true,true,true);
+        assert(deferred.ready && deferred.mesh==reflection_capture_cull::visible &&
+               !deferred.mesh_range_inside && !deferred.gpu_deferred && deferred.batches.ready);
+        // A completely outside mesh never becomes a GPU candidate.
+        sample.transform[9]=20.0f;
+        prepare_reflection_capture_parallel_visibility(sample,view,f,100.0f,deferred,true,true,true,true,true);
+        assert(deferred.ready && deferred.mesh==reflection_capture_cull::frustum && !deferred.gpu_deferred);
     }
     // Prepared runs must retain exactly the same ranges, index strides,
     // material/cel/solid keys and native-translucency barriers.
