@@ -41,6 +41,7 @@ struct PreviewMaterial {
     float normalStrength = 1, normalStrength2 = 1;
     float displacementFactor = 0; // signed, same as compiled metadata
     float matcapRoughness = 0;
+    float matcapLightingInfluence = 1.0f; // Runtime default: fully scene-lit
     float coat = 0, coatRoughness = .1f, coatTransmission = 1;
     int alphaMode = 0; // 0 smooth/blend, 1 mask, 2 dithered
     int blendMode = 0; // 0 normal, 1 additive, 2 multiply, 3 fluid
