@@ -150,12 +150,26 @@ std::string chooseFile(GLFWwindow *window,bool image,
     dlg.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST;
     return GetOpenFileNameW(&dlg)?toUtf8(path):std::string{};
 }
+std::string chooseMatFile(GLFWwindow *window,const std::string &initialDirectory={}) {
+    wchar_t path[32768]={};
+    OPENFILENAMEW dlg{};
+    dlg.lStructSize=sizeof(dlg);
+    dlg.hwndOwner=glfwGetWin32Window(window);
+    dlg.lpstrFilter=L"Jedi Knight MAT (*.mat)\0*.mat\0All files\0*.*\0\0";
+    dlg.lpstrFile=path;
+    dlg.nMaxFile=DWORD(sizeof(path)/sizeof(path[0]));
+    const std::wstring initial=initialDirectory.empty()?std::wstring{}:
+        fs::u8path(initialDirectory).wstring();
+    dlg.lpstrInitialDir=initial.empty()?nullptr:initial.c_str();
+    dlg.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+    return GetOpenFileNameW(&dlg)?toUtf8(path):std::string{};
+}
 std::string chooseSaveMetadataFile(GLFWwindow *window,const std::string &current,
                                    bool sourceMode) {
     // Default to a sibling copy so Save As is safe without typing a name.
     wchar_t path[32768]={};
     const fs::path currentPath=fs::u8path(current);
-    const std::wstring suggestion=
+    const std::wstring suggestion=current.empty()?L"script.json":
         (currentPath.parent_path()/
          fs::path(currentPath.stem().wstring()+L"-copy.json")).wstring();
     if(suggestion.size()+1<sizeof(path)/sizeof(path[0])) {
@@ -278,7 +292,7 @@ void setArray(Document &obj,const char *key,const float *values,int size) {
 }
 }
 
-enum class PendingAction { None, Exit, Open };
+enum class PendingAction { None, Exit, Open, New };
 
 // Turntable orbit keeps the scene fixed in world space.
 // The camera moves on a sphere around the origin, world +Y stays up,
@@ -303,6 +317,7 @@ public:
             if(ImGui::IsKeyPressed(ImGuiKey_Space,false) &&
                !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId))
                 resetView();
+            if(ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_N))requestNew();
             if(ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_O))open();
             if(ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_S))saveAs();
             else if(ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_S))save();
@@ -336,6 +351,8 @@ public:
         }
         if(ImGui::BeginMainMenuBar()) {
             if(ImGui::BeginMenu("File")) {
+                if(ImGui::MenuItem("New","Ctrl+N"))requestNew();
+                ImGui::Separator();
                 if(ImGui::MenuItem("Open material pack...","Ctrl+O"))open();
                 if(ImGui::BeginMenu("Open Recent",!settings_.recentPacks.empty())) {
                     renderRecentMenu();
@@ -345,7 +362,7 @@ public:
                                    "Ctrl+S",false,loaded_))save();
                 if(ImGui::MenuItem("Save As...","Ctrl+Shift+S",false,loaded_))
                     saveAs();
-                if(ImGui::MenuItem("Revert",nullptr,false,loaded_))
+                if(ImGui::MenuItem("Revert",nullptr,false,loaded_&&!file_.empty()))
                     requestRevertPack();
                 ImGui::Separator();
                 if(ImGui::BeginMenu("JK / MotS game assets")) {
@@ -595,6 +612,8 @@ private:
             const std::string path=std::move(pendingOpenPath_);
             pendingOpenPath_.clear();
             openFile(path);
+        } else if(action==PendingAction::New) {
+            createNewPack();
         }
     }
     void renderRevertDialog() {
@@ -631,7 +650,9 @@ private:
         ImGui::TextUnformatted("There are unsaved pack or material changes.");
         ImGui::TextUnformatted(exiting
             ?"Save a copy, close without saving, or cancel?"
-            :"Save a copy, open another pack without saving, or cancel?");
+            :pendingAction_==PendingAction::New
+                ?"Save a copy, create a new pack without saving, or cancel?"
+                :"Save a copy, open another pack without saving, or cancel?");
         ImGui::Separator();
         if(ImGui::Button("Save As...",ImVec2(124,0))) {
             // Cancelling the native Save dialog leaves this confirmation open.
@@ -643,8 +664,10 @@ private:
             }
         }
         ImGui::SameLine();
-        if(ImGui::Button(exiting?"Close without saving":"Open without saving",
-                         ImVec2(exiting?170.0f:170.0f,0))) {
+        if(ImGui::Button(exiting?"Close without saving":
+                         pendingAction_==PendingAction::New
+                            ?"New without saving":"Open without saving",
+                         ImVec2(170.0f,0))) {
             const PendingAction action=pendingAction_;
             pendingAction_=PendingAction::None;
             ImGui::CloseCurrentPopup();
@@ -832,7 +855,7 @@ private:
         syncPreview();
         status_="Redid "+undo_.back().key;
     }
-    void updateDirty() {dirty_=root_!=savedRoot_;}
+    void updateDirty() {dirty_=loaded_&&(file_.empty()||root_!=savedRoot_);}
     bool isSource() const {return mode_==editor_source::Kind::Source;}
     const Document &effectiveSelected() const {return effectiveEntry_;}
     Document &selected() {
@@ -1049,6 +1072,18 @@ private:
         nativeLoaded_={};nativeStatus_.clear();
         syncPreview();
     }
+    void createNewPack() {
+        activatePack(editor_source::newSourcePack(),{});
+        updateDirty(); // Untitled documents have no saved file yet.
+        status_="New source pack. Set its name in Pack Properties, then Save.";
+    }
+    void requestNew() {
+        if(dirty_) {
+            pendingAction_=PendingAction::New;
+            pendingOpenPath_.clear();
+            openUnsavedDialog_=true;
+        } else createNewPack();
+    }
     void open() {
         requestOpen({});
     }
@@ -1082,12 +1117,12 @@ private:
         }
     }
     void requestRevertPack() {
-        if(!loaded_)return;
+        if(!loaded_||file_.empty())return;
         if(dirty_)openRevertDialog_=true;
         else revertPack(); // Also useful to reload external disk edits.
     }
     bool revertPack() {
-        if(!loaded_)return false;
+        if(!loaded_||file_.empty())return false;
         try {
             // Read before touching the current document. A missing, locked,
             // or malformed disk file must leave all unsaved edits intact.
@@ -1105,7 +1140,11 @@ private:
             return false;
         }
     }
-    void save() {writeMetadata(file_,false);}
+    void save() {
+        if(!loaded_)return;
+        if(file_.empty())saveAs();
+        else writeMetadata(file_,false);
+    }
     bool saveAs() {
         if(!loaded_)return false;
         const std::string destination=chooseSaveMetadataFile(window_,file_,isSource());
@@ -1128,7 +1167,7 @@ private:
             // Source save must keep compiler-relative asset paths intact.
             // Copying only script.json to another directory silently breaks
             // map/environment/registry resolution: refuse such a Save As.
-            if(isSource()&&switchToCopy) {
+            if(isSource()&&switchToCopy&&!file_.empty()) {
                 const auto originalDir=editor_source::lowerAscii(
                     fs::weakly_canonical(fs::u8path(file_).parent_path())
                         .generic_u8string());
@@ -1253,7 +1292,8 @@ private:
                 isSource()?ImVec4(.55f,.88f,.72f,1):ImVec4(.68f,.75f,1,1),
                 "%s",isSource()?"SOURCE PACK":"COMPILED PACK");
             ImGui::SameLine();
-            ImGui::TextWrapped("%s",fs::u8path(file_).filename().u8string().c_str());
+            ImGui::TextWrapped("%s",file_.empty()?"(Untitled)":
+                fs::u8path(file_).filename().u8string().c_str());
             ImGui::Separator();
             if(ImGui::BeginTabBar("##MaterialsTabs")) {
                 if(ImGui::BeginTabItem("Materials")) {
@@ -1313,7 +1353,7 @@ private:
                 ImGui::EndTabBar();
             }
         } else {
-            ImGui::TextWrapped("Open script.json for source editing or metadata.json to edit an existing compiled material pack.");
+            ImGui::TextWrapped("Use File > New to create a source pack, or open script.json / metadata.json to edit an existing pack.");
         }
         ImGui::Separator();
         ImGui::TextWrapped("%s",status_.c_str());
@@ -2338,9 +2378,21 @@ private:
         sectionActive_[index]=active;
         return ImGui::CollapsingHeader(label);
     }
+    void assignMatReplacement(size_t index,
+                              const editor_source::MatReplacement &replacement) {
+        if(isSource())
+            selected()["replaces"][index]=
+                editor_source::writeSourceMatReplacement(replacement);
+        else {
+            Document &entry=selected()["replaces"][index];
+            if(!entry.is_object())entry=Document::object();
+            entry["name"]=replacement.name;
+            entry["cel"]=replacement.cel;
+        }
+    }
     void renderMatReplacements() {
         if(!ImGui::CollapsingHeader("MAT replacements",
-                                  ImGuiTreeNodeFlags_DefaultOpen))return;
+                                   ImGuiTreeNodeFlags_DefaultOpen))return;
         const Document entries=selected().value("replaces",Document::array());
         if(!entries.is_array()) {
             ImGui::TextDisabled("Invalid MAT replacement list.");
@@ -2355,18 +2407,32 @@ private:
             std::string path=replacement.name;
             ImGui::TextDisabled("MAT %zu",i+1);
             ImGui::SameLine();
+            if(ImGui::SmallButton("Load MAT...")) {
+                const std::string initial=!settings_.assetRoots.empty()
+                    ?settings_.assetRoots.front()
+                    :fs::u8path(file_).parent_path().u8string();
+                const std::string chosen=chooseMatFile(window_,initial);
+                if(!chosen.empty()) {
+                    try {
+                        replacement.name=editor_source::matResourcePath(
+                            fs::u8path(chosen),settings_.assetRoots);
+                        path=replacement.name;
+                        assignMatReplacement(i,replacement);
+                        changed("replaces");
+                        status_="MAT replacement: "+path+
+                                " (referenced without copying).";
+                    } catch(const std::exception &e) {
+                        status_=std::string("MAT selection failed: ")+e.what();
+                        MessageBoxA(glfwGetWin32Window(window_),status_.c_str(),
+                                    "MAT replacement",MB_ICONERROR);
+                    }
+                }
+            }
+            ImGui::SameLine();
             ImGui::SetNextItemWidth(-1.0f);
             if(ImGui::InputTextWithHint("##matPath","mat/example.mat",&path)) {
                 replacement.name=path;
-                if(isSource())
-                    selected()["replaces"][i]=
-                        editor_source::writeSourceMatReplacement(replacement);
-                else {
-                    Document &entry=selected()["replaces"][i];
-                    if(!entry.is_object())entry=Document::object();
-                    entry["name"]=path;
-                    entry["cel"]=replacement.cel;
-                }
+                assignMatReplacement(i,replacement);
                 changed("replaces",ImGui::IsItemActive());
             }
             int cel=replacement.cel;
@@ -2374,15 +2440,7 @@ private:
             if(ImGui::InputInt("Cel",&cel) && cel>=0) {
                 replacement.cel=cel;
                 replacement.specificCel|=cel!=0;
-                if(isSource())
-                    selected()["replaces"][i]=
-                        editor_source::writeSourceMatReplacement(replacement);
-                else {
-                    Document &entry=selected()["replaces"][i];
-                    if(!entry.is_object())entry=Document::object();
-                    entry["name"]=replacement.name;
-                    entry["cel"]=cel;
-                }
+                assignMatReplacement(i,replacement);
                 changed("replaces",ImGui::IsItemActive());
             }
             if(ImGui::IsItemHovered())
