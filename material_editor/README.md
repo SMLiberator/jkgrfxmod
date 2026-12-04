@@ -225,7 +225,8 @@ The editor creates and edits **compiled metadata only**. Its File menu is:
 - **Save** (Ctrl+S), **Save As** (Ctrl+Shift+S), **Revert** (Ctrl+R)
 - **Resources**, **Exit**
 
-New starts an untitled empty metadata pack. Its first Save suggests
+The editor starts with an untitled, empty metadata pack already open.
+**New** resets the workspace to another empty pack. The first Save suggests
 `metadata.json`; subsequent saves update the selected file. Open accepts
 compiled material packs, while Import reads legacy `script.json` source packs.
 Files are not overwritten when imported.
