@@ -15,7 +15,7 @@ class gpu_opaque_group_compute {
 public:
     struct candidate {
         std::array<float,4> eye{};
-        std::array<uint32_t,4> meta{}; // context ID, valid eye, seed merge rank, capture frustum test
+        std::array<uint32_t,4> meta{}; // context ID, valid eye, seed merge rank, unused
     };
     struct plane {std::array<float,4> anchor{},normal{};};
     // Offsets/counts are RGBA32F texels, not bytes. Source is a compact
@@ -24,17 +24,15 @@ public:
     struct job {
         std::array<uint32_t,4> input{}; // candidate first/count, plane first/count
         std::array<uint32_t,4> output{}; // scalar membership offset, seed count, index count, first index
-        std::array<uint32_t,4> merge{}; // seed record first, interleaved, baseInstance texel offset, capture bounds enabled
-        // Used only for partially contained cube capture classes.
-        std::array<float,4> bounds_min{},bounds_max{},capture_frustum{}; // near, far (0=off), horizontal, vertical
+        std::array<uint32_t,4> merge{}; // seed record first, interleaved, baseInstance texel offset, unused
     };
-    static_assert(sizeof(candidate)==32 && sizeof(plane)==32 && sizeof(job)==96,"opaque compute std430 ABI");
+    static_assert(sizeof(candidate)==32 && sizeof(plane)==32 && sizeof(job)==48,"opaque compute std430 ABI");
 private:
     static constexpr char source[]=R"glsl(#version 430 core
 layout(local_size_x=64) in;
 struct Candidate {vec4 eye;uvec4 meta;};
 struct Plane {vec4 anchor,normal;};
-struct Job {uvec4 input_data,output_data,merge_data;vec4 bounds_min,bounds_max,capture_frustum;};
+struct Job {uvec4 input_data,output_data,merge_data;};
 struct Command {uint count,instance_count,first_index;int base_vertex;uint base_instance;};
 layout(std430,binding=2) readonly buffer Candidates {Candidate candidates[];};
 layout(std430,binding=3) readonly buffer Planes {Plane planes[];};
@@ -51,35 +49,7 @@ shared uint prefix[64];
 shared uint written;
 #endif
 bool finite3(vec3 v){return !any(isnan(v))&&!any(isinf(v));}
-// Capture candidates address six-vec4 affine records in the immutable
-// prefix of Membership. Compute writes only disjoint membership suffixes.
-// Match the CPU camera-space AABB enclosure, rejecting conservatively.
-bool capture_outside(Candidate c,Job j) {
-    vec3 lo=j.bounds_min.xyz,hi=j.bounds_max.xyz;
-    vec4 f=j.capture_frustum;
-    if(!finite3(lo)||!finite3(hi)||any(greaterThan(lo,hi))||
-       any(isnan(f))||any(isinf(f))||f.z<=0.0||f.w<=0.0)return false;
-    uint b=c.meta.x*24u;
-    vec3 x=vec3(data[b],data[b+1u],data[b+2u]);
-    vec3 y=vec3(data[b+4u],data[b+5u],data[b+6u]);
-    vec3 z=vec3(data[b+8u],data[b+9u],data[b+10u]);
-    vec3 t=vec3(data[b+12u],data[b+13u],data[b+14u]);
-    vec3 center=0.5*lo+0.5*hi;
-    vec3 halfsize=0.5*hi-0.5*lo;
-    vec3 p=x*center.x+y*center.y+z*center.z+t;
-    vec3 e=abs(x)*halfsize.x+abs(y)*halfsize.y+abs(z)*halfsize.z;
-    vec3 magnitude=max(abs(lo),abs(hi));
-    vec3 bound=abs(x)*magnitude.x+abs(y)*magnitude.y+abs(z)*magnitude.z+abs(t);
-    float margin=1e-5*(1.0+(bound.x+bound.y+bound.z)*max(1.0,max(f.z,f.w))+abs(f.x)+abs(f.y));
-    if(!finite3(p)||!finite3(e)||!finite3(bound)||isnan(margin)||isinf(margin))return false;
-    if(p.y+e.y<f.x-margin)return true;
-    if(f.y>0.0&&p.y-e.y>f.y+margin)return true;
-    if(abs(p.x)-f.z*p.y>e.x+f.z*e.y+margin)return true;
-    if(abs(p.z)-f.w*p.y>e.z+f.w*e.y+margin)return true;
-    return false;
-}
 bool visible(Candidate c,Job j) {
-    if(j.merge_data.w!=0u&&c.meta.w!=0u&&capture_outside(c,j))return false;
     if(c.meta.y==0u||j.input_data.w==0u||!finite3(c.eye.xyz))return true;
     for(uint p=0u;p<j.input_data.w;++p) {
         Plane v=planes[j.input_data.z+p];
@@ -121,7 +91,7 @@ void main() {
     uint initial=interleaved?0u:j.output_data.y;
     // No planes means every candidate is visible, including double-sided
     // ranges. No workgroup scan or synchronization is needed.
-    if(j.input_data.w==0u&&j.merge_data.w==0u) {
+    if(j.input_data.w==0u) {
         for(uint i=lane;i<total;i+=64u) {
             bool seed;
             Candidate c=source_candidate(j,i,seed);
