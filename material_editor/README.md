@@ -108,6 +108,16 @@ feature opens its section without auto-collapsing other sections.
 
 ## MAT replacements and original albedo
 
+Each MAT replacement now includes **Load MAT...**, which opens the Windows file
+picker for a loose `.mat` file instead of requiring manual typing. The picker
+fills in the game resource reference (for example `mat/wall.mat` for a file
+under a `mat` folder, or a path relative to a configured game assets root).
+The selected MAT is **not copied or embedded** into the material pack. MATs
+inside GOB/GOO archives can still be specified by typing their resource paths.
+The Cel field stays independent, and picked paths support Undo/Redo like typed
+paths. For a loose file outside a known assets root or `mat` directory, the
+picker inserts its filename; adjust it if a different virtual path is needed.
+
 **MAT replacements** is open by default in Material Properties. In a
 source `script.json`, each entry exposes the in-game MAT resource path and
 cel index, with Add/Remove controls. Editing a bare filename keeps its
@@ -213,6 +223,14 @@ Material resets participate in Undo/Redo; preview-only lighting never
 changes material JSON.
 
 ## Source and compiled pack workflows
+
+**File > New** (Ctrl+N) starts an untitled, empty **source** pack with editable
+name, description, defaults and materials. Add materials from the Materials tab.
+New packs have no file on disk until the first Save (Ctrl+S), which opens the
+native Save As dialog with `script.json` as the suggested filename. Subsequent
+saves write that file normally. Revert is unavailable until the document has
+been saved. Creating a pack while editing another document uses the same
+unsaved-changes confirmation as Open; Cancel keeps the existing document.
 
 The editor now supports both pack document modes:
 
@@ -516,7 +534,8 @@ The File menu includes Save As (Ctrl+Shift+S). Exiting through the window
 close button or File > Exit with unsaved edits opens an ImGui confirmation
 with **Save As...**, **Close without saving**, and **Cancel**. The same
 confirmation is used before replacing a dirty pack (with **Open without
-saving** in place of the close action). Save As defaults to a `-copy.json`
+saving** in place of the close action). **New** also uses this confirmation,
+offering **New without saving**. Save As defaults to a `-copy.json`
 sibling file and uses a native Windows save picker with an overwrite prompt.
 If the picker is cancelled or the write fails, the confirmation stays open
 and no changes are discarded. Saving a copy preserves all existing JSON
