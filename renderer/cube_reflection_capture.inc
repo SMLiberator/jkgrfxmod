@@ -1636,8 +1636,54 @@
                         auto const& meta=geo.cached_group_submissions();
                         size_t const first=jobs.size();
                         bool valid=true;
-                        // Preserve authored material runs and cutout order.
-                        // Skip only materials omitted by ordinary capture.
+                        // Cache validated immutable ranges and authored material
+                        // runs; live eligibility is still checked for this face.
+                        auto const* plan=the_config->experimental_gpu_reflection_plan_cache
+                            ?reflection_gpu_templates.get(inst.geometry,solid,
+                                batch.mesh->index_stride,batch.mesh->pooled.first_index,
+                                batch.mesh->num_indices,[&](gpu_3do_group const& group,uint32_t& first_index) {
+                                    return modern_gl::indirect_mesh_range(batch.mesh->index_offset(group.offset),
+                                        batch.mesh->index_stride,batch.mesh->pooled.first_index,
+                                        batch.mesh->num_indices,group.count,first_index);
+                                }):nullptr;
+                        if(plan) {
+                            // Resolve generation-dependent cache bases once
+                            // per class, never store them in a persistent plan.
+                            uint32_t plane_base=0,bounds_base=0;
+                            bool have_planes=false,have_bounds=false;
+                            for(auto const& run:plan->runs) {
+                                if(!gpu_capture_material_eligible(run.key)) {
+                                    gpu_skipped_material_groups+=run.count;continue;
+                                }
+                                for(size_t i=run.first;i<run.first+run.count;++i) {
+                                    auto const& range=plan->ranges[i];
+                                    if(!range.valid) {valid=false;break;}
+                                    if(range.plane_count && !have_planes) {
+                                        if(!reflection_group_compute.cached_plane_range(
+                                            inst.geometry,0U,1U,plane_base)) {valid=false;break;}
+                                        have_planes=true;
+                                    }
+                                    if((batch.partial_frustum || batch.partial_radial) && !have_bounds) {
+                                        if(!reflection_group_compute.cached_reflection_bounds(
+                                            inst.geometry,0U,bounds_base)) {valid=false;break;}
+                                        have_bounds=true;
+                                    }
+                                    compute::job job{};
+                                    job.input={uint32_t(gpu_candidates.size()),uint32_t(batch.members.size()),
+                                        range.plane_count?plane_base+range.plane_start:0U,range.plane_count};
+                                    job.output={0U,0U,range.index_count,range.first_index};
+                                    if(have_bounds)job.merge[0]=bounds_base+range.group;
+                                    if(batch.partial_radial)job.merge[3]=batch.partial_frustum?1U:3U;
+                                    if(batch.runs.empty() || batch.runs.back().key!=run.key)
+                                        batch.runs.push_back({run.key,jobs.size(),0U});
+                                    ++batch.runs.back().job_count;
+                                    jobs.push_back(job);
+                                }
+                                if(!valid)break;
+                            }
+                        } else
+                        // Original path retained for A/B comparison and
+                        // oversized templates. Preserve authored order.
                         for(auto const& entry:meta) {
                             auto const& key=entry.capture_keys[solid?1U:0U];
                             if(!gpu_capture_material_eligible(key)) {
@@ -2010,6 +2056,12 @@
                          " gpu_group_partial_frustum_jobs=",gpu_partial_frustum_jobs,
                          " gpu_group_partial_radial_meshes=",gpu_partial_radial_meshes,
                          " gpu_group_partial_radial_jobs=",gpu_partial_radial_jobs,
+                         " gpu_group_template_hits=",reflection_gpu_templates.hits,
+                         " gpu_group_template_misses=",reflection_gpu_templates.misses,
+                         " gpu_group_template_resets=",reflection_gpu_templates.resets,
+                         " gpu_group_template_oversize=",reflection_gpu_templates.oversize,
+                         " gpu_group_template_entries=",reflection_gpu_templates.entries(),
+                         " gpu_group_template_ranges=",reflection_gpu_templates.retained_ranges(),
                          " gpu_group_jobs=",gpu_reflection_jobs,
                          " gpu_group_calls=",gpu_reflection_calls,
                          " gpu_group_fallback_meshes=",gpu_reflection_fallback_meshes,

@@ -1249,6 +1249,7 @@ void main() {
         modern_gl::gpu_visibility_audit visibility_audit;
         modern_gl::gpu_opaque_group_compute opaque_group_compute;
         modern_gl::gpu_opaque_group_compute reflection_group_compute;
+        reflection_gpu_template_cache reflection_gpu_templates;
         modern_gl::instance_stream persistent_instance_stream;
         modern_gl::instance_stream capture_instance_stream;
         GLuint capture_instance_buffer=0;
@@ -2581,6 +2582,7 @@ void main() {
             visibility_audit.release(hGLRC && wglGetCurrentContext()==hGLRC);
             opaque_group_compute.release(hGLRC && wglGetCurrentContext()==hGLRC);
             reflection_group_compute.release(hGLRC && wglGetCurrentContext()==hGLRC);
+            reflection_gpu_templates.clear();
             hiz_depth.release(hGLRC && wglGetCurrentContext()==hGLRC);
             if(hGLRC && wglGetCurrentContext()==hGLRC) {
                 if(model_instance_texture)glDeleteTextures(1,&model_instance_texture);

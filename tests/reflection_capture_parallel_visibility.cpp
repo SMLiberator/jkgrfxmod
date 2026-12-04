@@ -127,6 +127,49 @@ int main() {
             missing,view,f,0.0f,reused,true,true,true);
         assert(!reused.ready && !reused.compact_ready && reused.visible_groups.empty());
     }
+    // Immutable templates preserve authored material runs, including
+    // invalid ranges (only an eligible invalid range rejects a class).
+    {
+        reflection_gpu_template_cache cache;
+        auto g=std::make_shared<gpu_3do_geometry>();
+        g->groups.resize(4);
+        g->face_planes.resize(2);
+        for(uint32_t i=0;i<4U;++i) {
+            auto& group=g->groups[i];
+            group.offset=i*3U;group.count=3U;
+            group.material=i==2U?2U:1U;
+            group.plane_start=0U;group.plane_count=2U;
+        }
+        g->groups[1].face_type=1U;
+        g->groups[3].plane_count=3U;
+        unsigned validations=0;
+        auto validate=[&](gpu_3do_group const& group,uint32_t& first) {
+            ++validations;first=100U+group.offset;return group.offset!=6U;
+        };
+        auto const* a=cache.get(g,false,2U,100U,12U,validate);
+        assert(a && a->ranges.size()==4U && a->runs.size()==4U);
+        assert(a->ranges[0].plane_count==2U && a->ranges[1].plane_count==0U);
+        assert(!a->ranges[2].valid && a->ranges[3].plane_count==0U);
+        assert(a->ranges[3].first_index==109U);
+        assert(cache.get(g,false,2U,100U,12U,validate)==a);
+        assert(validations==4U && cache.hits==1U && cache.misses==1U);
+        assert(cache.get(g,true,2U,100U,12U,validate)!=a);
+        assert(cache.get(g,false,4U,100U,12U,validate)!=a);
+        assert(cache.get(g,false,2U,101U,12U,validate)!=a);
+        assert(validations==16U && cache.entries()==4U && cache.retained_ranges()==16U);
+        auto copied=std::make_shared<gpu_3do_geometry>(*g);
+        copied->groups[0].material=7U;
+        auto const* b=cache.get(copied,false,2U,100U,12U,validate);
+        assert(b && std::get<0>(b->runs[0].key)==7U);
+        cache.clear();
+        assert(cache.entries()==0U && cache.retained_ranges()==0U);
+        // Budget reset cannot keep the old template alive or its owner.
+        auto large=std::make_shared<gpu_3do_geometry>();
+        large->groups.resize(reflection_gpu_template_cache::max_ranges);
+        assert(cache.get(large,false,2U,0U,0U,validate));
+        assert(cache.get(g,false,2U,100U,12U,validate));
+        assert(cache.resets==1U && cache.entries()==1U && cache.retained_ranges()==4U);
+    }
     // Partial-frustum deferral must never relax radial containment.
     {
         reflection_capture_parallel_visibility p{};

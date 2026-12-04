@@ -11,6 +11,9 @@
 #include "reflection_capture_batch_order.hpp"
 #include <array>
 #include <cstdint>
+#include <map>
+#include <memory>
+#include <tuple>
 #include <vector>
 
 namespace jkgm {
@@ -154,6 +157,86 @@ inline bool reflection_capture_gpu_group_geometry(gpu_3do_geometry const& geo,bo
         if(!e.index_count || geo.groups[e.group_index].nonplanar)return false;
     return true;
 }
+// Persistent CPU-side dispatch templates contain only immutable mesh
+// metadata. Never retain live material decisions, GL object addresses,
+// instance indices, or compute plane/bounds offsets across frames.
+struct reflection_gpu_template_range {
+    uint32_t group=0,first_index=0,index_count=0,plane_start=0,plane_count=0;
+    bool valid=false;
+};
+struct reflection_gpu_template_run {
+    gpu_3do_group_submission::capture_key key{};
+    size_t first=0,count=0;
+};
+struct reflection_gpu_template {
+    std::vector<reflection_gpu_template_range> ranges;
+    std::vector<reflection_gpu_template_run> runs;
+};
+class reflection_gpu_template_cache {
+    using key_type=std::tuple<uintptr_t,bool,uint32_t,uint32_t,uint32_t>;
+    struct entry {
+        std::weak_ptr<gpu_3do_geometry const> owner;
+        reflection_gpu_template plan;
+    };
+    std::map<key_type,entry> entries_;
+    size_t ranges_=0;
+public:
+    // Bound retained memory in the 32-bit game. Large meshes still use
+    // the original collector. Clear as a unit only at a cache miss.
+    static constexpr size_t max_entries=1024U,max_ranges=32768U;
+    uint64_t hits=0,misses=0,resets=0,oversize=0;
+    size_t retained_ranges() const{return ranges_;}
+    size_t entries() const{return entries_.size();}
+    void clear() {entries_.clear();ranges_=0;}
+    template<class ValidateRange>
+    reflection_gpu_template const* get(
+        std::shared_ptr<gpu_3do_geometry const> const& geo,bool solid,
+        uint32_t stride,uint32_t mesh_first,uint32_t mesh_count,
+        ValidateRange validate_range) {
+        if(!geo || geo->groups.empty() || geo->groups.size()>max_ranges) {
+            ++oversize;return nullptr;
+        }
+        key_type const key{reinterpret_cast<uintptr_t>(geo.get()),solid,
+            stride,mesh_first,mesh_count};
+        auto it=entries_.find(key);
+        if(it!=entries_.end()) {
+            if(!it->second.owner.expired() &&
+               !it->second.owner.owner_before(geo) &&
+               !geo.owner_before(it->second.owner)) {
+                ++hits;return &it->second.plan;
+            }
+            ranges_-=it->second.plan.ranges.size();entries_.erase(it);
+        }
+        ++misses;
+        if(entries_.size()>=max_entries || geo->groups.size()>max_ranges-ranges_) {
+            clear();++resets;
+        }
+        entry fresh{};
+        fresh.owner=geo;
+        auto& plan=fresh.plan;
+        auto const& meta=geo->cached_group_submissions();
+        plan.ranges.reserve(meta.size());
+        for(auto const& e:meta) {
+            auto const& group=geo->groups[e.group_index];
+            auto const& material=e.capture_keys[solid?1U:0U];
+            reflection_gpu_template_range range{};
+            range.group=e.group_index;
+            range.index_count=group.count;
+            range.plane_start=group.plane_start;
+            range.plane_count=(!(group.face_type&1U) &&
+                group.plane_start<=geo->face_planes.size() &&
+                group.plane_count<=geo->face_planes.size()-group.plane_start)
+                ?group.plane_count:0U;
+            range.valid=validate_range(group,range.first_index);
+            if(plan.runs.empty() || plan.runs.back().key!=material)
+                plan.runs.push_back({material,plan.ranges.size(),0U});
+            ++plan.runs.back().count;
+            plan.ranges.push_back(range);
+        }
+        ranges_+=plan.ranges.size();
+        return &entries_.emplace(key,std::move(fresh)).first->second.plan;
+    }
+};
 struct reflection_capture_parallel_visibility {
     gpu_3do_matrix34 modelview{};
     std::vector<reflection_capture_cull> groups; // native group indices (noncompact path)

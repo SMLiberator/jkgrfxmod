@@ -75,6 +75,7 @@ namespace jkgm {
         bool experimental_gpu_reflection_groups = false; // GL 4.6 shared capture group compute
         bool experimental_gpu_reflection_frustum = true; // partial frustum; requires reflection groups
         bool experimental_gpu_reflection_radial = false; // opt-in partial radial containment
+        bool experimental_gpu_reflection_plan_cache = true; // immutable GPU group templates
         bool experimental_persistent_instance_buffer = false; // GL 4.4+, nonblocking fenced slots
         int experimental_gl_version = 0; // 0 auto, 33 legacy, 43..46 maximum requested core context
         double fps_limit = 0.0; // gameplay cap, 0 = disabled
