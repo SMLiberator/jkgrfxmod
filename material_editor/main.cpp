@@ -29,6 +29,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -99,6 +100,9 @@ std::string referencedImagePath(const std::string &script,const std::string &cho
     // A filename inside the script's tree becomes a portable relative path.
     // Other locations stay absolute and are referenced without copying.
     const fs::path absolute=fs::absolute(fs::u8path(chosen));
+    // A new, untitled source pack has no permanent directory yet.
+    // Avoid making references relative to the process working directory.
+    if(script.empty())return absolute.u8string();
     const fs::path base=fs::absolute(fs::u8path(script).parent_path());
     std::error_code ec;
     fs::path relative=fs::relative(absolute,base,ec);
@@ -1840,8 +1844,11 @@ private:
             // An existing PNG inside the current pack folder is already
             // available to the renderer. Use its filename directly so many
             // materials can share it without staging another converted copy.
-            const auto local=editor_images::packLocalPngReference(
-                fs::u8path(file_),fs::u8path(chosen));
+            // Until first Save As the pack location is unknown; never
+            // mistake a PNG beside the process CWD for a pack-local one.
+            const auto local=file_.empty()?std::optional<std::string>{}:
+                editor_images::packLocalPngReference(
+                    fs::u8path(file_),fs::u8path(chosen));
             if(local) {
                 validateSelectedImage(chosen);
                 Document &obj=packField?root_:selected();
