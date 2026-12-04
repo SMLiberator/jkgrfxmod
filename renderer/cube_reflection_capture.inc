@@ -472,6 +472,7 @@
                 size_t gpu_reflection_meshes=0,gpu_reflection_jobs=0,gpu_reflection_calls=0,gpu_reflection_fallback_meshes=0,gpu_reflection_faces=0;
                 size_t gpu_geometry_candidates=0,gpu_geometry_rejected=0,gpu_material_rejected=0,gpu_residency_rejected=0;
                 size_t gpu_deferred_candidates=0,gpu_singleton_batches=0,gpu_skipped_material_groups=0,gpu_capacity_rejected=0;
+                size_t gpu_planned_batches=0,gpu_max_batch_members=0,gpu_invalid_batches=0,gpu_dispatch_rejected_faces=0;
                 uint32_t portal_views_used=0U,portal_sector_visits=0U,portal_duplicates=0U,portal_polygon_clips=0U;
                 bool const profile_shared=
                     candidate.is_shared && the_config->profile_renderer;
@@ -1563,20 +1564,24 @@
                 std::vector<int> gpu_member_batch;
                 bool gpu_active=false;
                 if(gpu_capture_groups && capture_parallel) {
-                    // One dispatch per face; ordinary visible meshes are
-                    // ordering barriers. Each class anchors at its first member.
+                    // The capture pass writes depth with blending disabled.
+                    // Group compatible instances over the entire face, even
+                    // across ordinary CPU submissions. Each class anchors at
+                    // its first member; authored group order is retained.
+                    // Equal-depth ties between distinct Things can differ,
+                    // as with the existing cross-Thing capture instancing.
                     std::map<std::tuple<uint64_t,uintptr_t,bool,bool>,size_t> class_lookup;
                     for(size_t i=0;i<capture_models.size();++i) {
                         auto const& vis=capture_model_visibility[size_t(face)*capture_models.size()+i];
                         if(vis.ready && vis.mesh!=reflection_capture_cull::visible)continue;
-                        if(!vis.gpu_deferred) {class_lookup.clear();continue;}
+                        if(!vis.gpu_deferred)continue;
                         auto const& inst=*capture_models[i];
                         if(!capture_model_eligible(inst))continue;
                         bool const solid=inst.effective_geometry_mode==3U;
                         ++gpu_deferred_candidates;
                         // Geometry and capture materials were checked before worker deferral.
                         auto const mesh=gpu_3do_gl_cache.find(inst.id);
-                        if(mesh==gpu_3do_gl_cache.end()){class_lookup.clear();continue;}
+                        if(mesh==gpu_3do_gl_cache.end())continue;
                         auto const class_key=std::make_tuple(inst.id,reinterpret_cast<uintptr_t>(inst.geometry.get()),
                             solid,gpu_3do_reversed_winding(inst.transform));
                         auto it=class_lookup.find(class_key);
@@ -1592,17 +1597,27 @@
                     std::vector<compute::job> jobs;
                     std::vector<std::array<float,4>> texels;
                     std::vector<compute::plane> const no_planes;
+                    // Account for both instance records and compute-written
+                    // membership before accepting a class. A large class
+                    // should not force already accepted classes to fall back.
+                    constexpr size_t max_capture_texels=4194304U;
+                    size_t planned_texels=0U;
+                    gpu_planned_batches+=gpu_batches.size();
                     for(auto &batch:gpu_batches) {
                         auto const& inst=*capture_models[batch.members.front()];
                         auto const& geo=*inst.geometry;
-                        if(batch.members.size()<2U) {
-                            ++gpu_singleton_batches;
-                            if(geo.groups.size()<32U)continue;
-                        }
+                        gpu_max_batch_members=(std::max)(gpu_max_batch_members,batch.members.size());
+                        if(batch.members.size()==1U)++gpu_singleton_batches;
+                        // Singletons also share this face's compute dispatch.
+                        // Measure their cost before introducing a heuristic.
                         if(batch.members.size()>699050U-gpu_candidates.size() ||
-                           geo.groups.size()>65536U-jobs.size()) {
+                           geo.groups.size()>65536U-jobs.size() ||
+                           batch.members.size()>(max_capture_texels-planned_texels)/6U) {
                             ++gpu_capacity_rejected;continue;
                         }
+                        size_t const instance_texels=batch.members.size()*6U;
+                        size_t const membership_per_job=(batch.members.size()+3U)/4U;
+                        size_t const available_membership=max_capture_texels-planned_texels-instance_texels;
                         bool const solid=inst.effective_geometry_mode==3U;
                         auto const& meta=geo.cached_group_submissions();
                         size_t const first=jobs.size();
@@ -1634,9 +1649,16 @@
                             jobs.push_back(job);
                         }
                         if(!valid || jobs.size()==first) {
+                            ++gpu_invalid_batches;
                             jobs.resize(first);batch.runs.clear();continue;
                         }
-                        batch.first_job=first;batch.job_count=jobs.size()-first;
+                        size_t const batch_jobs=jobs.size()-first;
+                        if(batch_jobs>available_membership/membership_per_job) {
+                            ++gpu_capacity_rejected;
+                            jobs.resize(first);batch.runs.clear();continue;
+                        }
+                        planned_texels+=instance_texels+batch_jobs*membership_per_job;
+                        batch.first_job=first;batch.job_count=batch_jobs;
                         for(auto index:batch.members) {
                             auto const& source=*capture_models[index];
                             auto const& vis=capture_model_visibility[size_t(face)*capture_models.size()+index];
@@ -1653,10 +1675,10 @@
                         }
                     }
                     size_t reserved=texels.size();
-                    bool fits=reserved<=4194304U;
+                    bool fits=reserved<=max_capture_texels;
                     for(auto &job:jobs) {
                         size_t const n=(size_t(job.input[1])+3U)/4U;
-                        if(!fits || n>4194304U-reserved){fits=false;break;}
+                        if(!fits || n>max_capture_texels-reserved){fits=false;break;}
                         job.output[0]=uint32_t(reserved*4U);
                         job.merge[2]=uint32_t(reserved);
                         reserved+=n;
@@ -1671,6 +1693,8 @@
                             gpu_reflection_jobs+=gpu_batches[b].job_count;
                             for(auto index:gpu_batches[b].members)gpu_member_batch[index]=int(b);
                         }
+                    } else if(!jobs.empty()) {
+                        ++gpu_dispatch_rejected_faces;
                     }
                 }
                 gpu_3do_indirect_cache::capture_scope indirect_scope(indirect_draw,candidate.is_shared);
@@ -1939,6 +1963,10 @@
                           " gpu_group_singleton_batches=",gpu_singleton_batches,
                           " gpu_group_skipped_material_groups=",gpu_skipped_material_groups,
                           " gpu_group_capacity_rejected=",gpu_capacity_rejected,
+                          " gpu_group_planned_batches=",gpu_planned_batches,
+                          " gpu_group_max_batch_members=",gpu_max_batch_members,
+                          " gpu_group_invalid_batches=",gpu_invalid_batches,
+                          " gpu_group_dispatch_rejected_faces=",gpu_dispatch_rejected_faces,
                          " groups_bounds_culled=",total_model_groups_culled,
                          " groups_backface_culled=",total_model_backface_culled,
                          " world_bounds_culled=",total_world_bounds_culled,
