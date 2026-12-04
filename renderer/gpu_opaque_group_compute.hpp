@@ -222,7 +222,7 @@ void main() {
     size_t next_=0,limit_=0;
     std::array<GLuint,3> limits_{};
     compute_program program_;
-    bool ready_=false,tiled_=false,reflection_=false;
+    bool ready_=false,tiled_=false,reflection_=false,reflection_radial_=false;
     void destroy(storage& b) {
         if(b.mapping) {glBindBuffer(shader_storage_buffer,b.id);glUnmapBuffer(shader_storage_buffer);}
         if(b.id)glDeleteBuffers(1,&b.id);
@@ -332,9 +332,11 @@ public:
         return true;
     }
     bool tiled() const{return tiled_;}
-    bool initialize(bool tiled,size_t slot_count=3U,bool reflection=false) {
+    bool initialize(bool tiled,size_t slot_count=3U,bool reflection=false,
+                    bool reflection_radial=false) {
         slots_.resize(slot_count);
         reflection_=reflection;
+        reflection_radial_=reflection && reflection_radial;
         if(!api.caps.compute||!api.caps.ssbo||!api.caps.indirect||!api.caps.buffer_storage||
            !api.buffer_storage||!glMapBufferRange||!glUnmapBuffer||!glGetIntegeri_v||
            !glBindBufferBase||!glFenceSync||!glClientWaitSync||!glDeleteSync||!instance_ssbo_bytes)return false;
@@ -347,17 +349,21 @@ public:
         tiled_=tiled;
         auto const* label=reflection_?"GL_GPU_REFLECTION_COMPUTE":"GL_GPU_OPAQUE_GROUPS";
         auto const* program_source=reflection_?gpu_reflection_group_source:source;
-        std::string shader=program_source;
+        std::string base_shader=program_source;
+        if(reflection_radial_)base_shader.insert(base_shader.find('\n')+1,
+            "#define REFLECTION_RADIAL_CULL 1\n");
+        std::string shader=base_shader;
         if(tiled_)shader.insert(shader.find('\n')+1,reflection_
             ?"#define REFLECTION_TILED_COMPACTION 1\n":"#define OPAQUE_TILED_COMPACTION 1\n");
         ready_=program_.build(shader.c_str(),error);
         if(!ready_&&tiled_) {
             LOG_WARNING(label," tiled shader failed; retrying scan64: ",error);
             program_.release(true);error.clear();tiled_=false;
-            ready_=program_.build(program_source,error);
+            ready_=program_.build(base_shader.c_str(),error);
         }
         if(!ready_)LOG_WARNING(label," shader failed: ",error);
-        LOG_INFO(label," ready=",ready_," compaction=",tiled_?"tiled256":"scan64");
+        LOG_INFO(label," ready=",ready_," compaction=",tiled_?"tiled256":"scan64",
+            " radial=",reflection_radial_);
         return ready_;
     }
     void release(bool current) {
@@ -422,7 +428,7 @@ public:
         bool const bounds_enabled=reflection_ && reflection_frustum;
         auto const validation=(reflection_ &&
             !gpu_reflection_group_layout(jobs,instance_stride,mdi,bind_output,
-                plane_data.size(),bounds_enabled))
+                plane_data.size(),bounds_enabled,reflection_radial_))
             || (!reflection_ && instance_stride!=3U)
             ?gpu_group_check::layout
             :validate_gpu_group_dispatch(candidates,

@@ -107,6 +107,19 @@ int main() {
         assert(gpu_reflection_group_layout(jobs,6U,true,false,3U,true));
         assert(validate_gpu_group_dispatch(candidates,3,jobs,texels,
             20,3,6,true,&spans,work,true)==gpu_group_check::ok && work==24);
+        jobs[0].merge[3]=1U;
+        assert(!gpu_reflection_group_layout(jobs,6U,true,false,3U,true));
+        assert(gpu_reflection_group_layout(jobs,6U,true,false,3U,true,true));
+        assert(validate_gpu_group_dispatch(candidates,3,jobs,texels,
+            20,3,6,true,&spans,work,true)==gpu_group_check::ok && work==33);
+        jobs[0].merge[3]=3U;
+        assert(gpu_reflection_group_layout(jobs,6U,true,false,3U,true,true));
+        assert(validate_gpu_group_dispatch(candidates,3,jobs,texels,
+            20,3,6,true,&spans,work,true)==gpu_group_check::ok && work==15);
+        jobs[0].merge[3]=2U;
+        assert(!gpu_reflection_group_layout(jobs,6U,true,false,3U,true,true));
+        jobs[0].merge[3]=3U;jobs[0].merge[0]=0U;
+        assert(!gpu_reflection_group_layout(jobs,6U,true,false,3U,true,true));
         jobs[0]=j;
         jobs[0].input[1]=4;assert(check()==gpu_group_check::layout);
         jobs[0]=j;jobs[0].input[3]=3;assert(check()==gpu_group_check::layout);

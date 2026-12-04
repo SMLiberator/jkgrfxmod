@@ -53,6 +53,25 @@ bool outside_frustum(Candidate c,Job j) {
     float margin=1e-5*(max(1.0,max(mag.x,max(mag.y,mag.z)))*slope+
                        abs(frustum_depth.x)+abs(frustum_depth.y));
     if(!finite3(p)||!finite3(e)||!finite3(mag)||isnan(margin)||isinf(margin))return false;
+#ifdef REFLECTION_RADIAL_CULL
+    // The CPU uses nearest distance to the camera-space AABB, not its
+    // center or the entire mesh. Preserve the authored 0.02 JKU slack.
+    // eye.w carries the actual per-instance radius; keep boundary and
+    // invalid cases visible. Margins cover transform/extent roundoff.
+    if((j.merge_data.w&1u)!=0u) {
+        float radius=c.eye.w;
+        if(!isnan(radius)&&!isinf(radius)&&radius>0.0) {
+            vec3 slack=1e-5*(vec3(1.0)+mag+vec3(radius));
+            vec3 nearest=max(vec3(0.0),abs(p)-e-slack);
+            float d2=dot(nearest,nearest);
+            float limit=radius+0.02+1e-5*max(1.0,radius);
+            float limit2=limit*limit;
+            if(finite3(slack)&&!isnan(d2)&&!isinf(d2)&&
+               !isnan(limit2)&&!isinf(limit2)&&d2>limit2)return true;
+        }
+        if((j.merge_data.w&2u)!=0u)return false;
+    }
+#endif
     // Match CPU camera-space AABB support, with a conservative margin.
     return p.y+e.y<frustum_depth.x-margin ||
         (frustum_depth.z!=0.0 && p.y-e.y>frustum_depth.y+margin) ||

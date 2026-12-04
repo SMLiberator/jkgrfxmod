@@ -473,6 +473,7 @@
                 size_t gpu_geometry_candidates=0,gpu_geometry_rejected=0,gpu_material_rejected=0,gpu_residency_rejected=0;
                 size_t gpu_deferred_candidates=0,gpu_singleton_batches=0,gpu_skipped_material_groups=0,gpu_capacity_rejected=0;
                 size_t gpu_partial_frustum_meshes=0,gpu_partial_frustum_jobs=0;
+                size_t gpu_partial_radial_meshes=0,gpu_partial_radial_jobs=0;
                 size_t gpu_planned_batches=0,gpu_max_batch_members=0,gpu_invalid_batches=0,gpu_dispatch_rejected_faces=0;
                 uint32_t portal_views_used=0U,portal_sector_visits=0U,portal_duplicates=0U,portal_polygon_clips=0U;
                 bool const profile_shared=
@@ -794,7 +795,8 @@
                                             capture_model_distance_limits[job%count],
                                             capture_model_visibility[job],accept_whole_mesh,true,compact_visibility,prepare_batches,
                                             gpu_capture_groups && gpu_geometry_eligible[job%count]!=0U,
-                                            the_config->experimental_gpu_reflection_frustum);
+                                            the_config->experimental_gpu_reflection_frustum,
+                                            the_config->experimental_gpu_reflection_radial);
                                     });
                                     workers.for_each_lane_job(lane,size_t(face_count)*world_count,[&](size_t job) {
                                         size_t const f=job/world_count;
@@ -1565,7 +1567,7 @@
                     std::vector<gpu_capture_run> runs;
                     size_t first_job=0,job_count=0;
                     gpu_3do_gl_mesh const* mesh=nullptr;
-                    bool partial_frustum=false;
+                    bool partial_frustum=false,partial_radial=false;
                 };
                 std::vector<gpu_capture_batch> gpu_batches;
                 std::vector<int> gpu_member_batch;
@@ -1578,7 +1580,7 @@
                     // intact; equal-depth ties between Things can differ.
                     auto const plan_started=profile_shared
                         ?profile_clock::now():profile_clock::time_point{};
-                    std::map<std::tuple<uint64_t,uintptr_t,bool,bool,bool>,size_t> class_lookup;
+                    std::map<std::tuple<uint64_t,uintptr_t,bool,bool,bool,bool>,size_t> class_lookup;
                     for(size_t i=0;i<capture_models.size();++i) {
                         auto const& vis=capture_model_visibility[size_t(face)*capture_models.size()+i];
                         if(vis.ready && vis.mesh!=reflection_capture_cull::visible)continue;
@@ -1591,14 +1593,16 @@
                         auto const mesh=gpu_3do_gl_cache.find(inst.id);
                         if(mesh==gpu_3do_gl_cache.end())continue;
                         bool const partial=!vis.mesh_inside;
+                        bool const radial=capture_model_distance_limits[i]>0.0f && !vis.mesh_range_inside;
                         auto const class_key=std::make_tuple(inst.id,reinterpret_cast<uintptr_t>(inst.geometry.get()),
-                            solid,gpu_3do_reversed_winding(inst.transform),partial);
+                            solid,gpu_3do_reversed_winding(inst.transform),partial,radial);
                         auto it=class_lookup.find(class_key);
                         if(it==class_lookup.end()) {
                             size_t const index=gpu_batches.size();
                             gpu_batches.emplace_back();
                             gpu_batches.back().mesh=mesh->second.get();
                             gpu_batches.back().partial_frustum=partial;
+                            gpu_batches.back().partial_radial=radial;
                             it=class_lookup.emplace(class_key,index).first;
                         }
                         gpu_batches[it->second].members.push_back(i);
@@ -1653,11 +1657,12 @@
                             compute::job job{};
                             job.input={uint32_t(gpu_candidates.size()),uint32_t(batch.members.size()),plane_offset,plane_count};
                             job.output={0U,0U,group.count,first_index};
-                            if(batch.partial_frustum &&
+                            if((batch.partial_frustum || batch.partial_radial) &&
                                !reflection_group_compute.cached_reflection_bounds(inst.geometry,
                                    entry.group_index,job.merge[0])) {
                                 valid=false;break;
                             }
+                            if(batch.partial_radial)job.merge[3]=batch.partial_frustum?1U:3U;
                             if(batch.runs.empty() || batch.runs.back().key!=key)
                                 batch.runs.push_back({key,jobs.size(),0U});
                             ++batch.runs.back().job_count;
@@ -1680,7 +1685,8 @@
                             compute::candidate record{};
                             std::array<float,3> eye{};
                             bool const has_eye=gpu_3do_local_eye(vis.modelview,eye);
-                            record.eye={eye[0],eye[1],eye[2],0.0f};
+                            record.eye={eye[0],eye[1],eye[2],
+                                batch.partial_radial?capture_model_distance_limits[index]:0.0f};
                             record.meta={uint32_t(gpu_candidates.size()),has_eye?1U:0U,0U,0U};
                             gpu_candidates.push_back(record);
                             std::array<float,24> packed{};
@@ -1709,7 +1715,8 @@
                     bool const dispatched=fits && !jobs.empty() &&
                         reflection_group_compute.run(gpu_lease,gpu_candidates,no_planes,
                             jobs,texels,gpu_candidates.size(),6U,true,reserved,&spans,true,false,
-                            the_config->experimental_gpu_reflection_frustum?&gpu_frustum:nullptr);
+                            (the_config->experimental_gpu_reflection_frustum ||
+                             the_config->experimental_gpu_reflection_radial)?&gpu_frustum:nullptr);
                     if(profile_shared && !jobs.empty())
                         shared_capture_profile_window.gpu_group_dispatch_ns+=
                             elapsed_profile_ns(dispatch_started,profile_clock::now());
@@ -1734,6 +1741,10 @@
                             if(batch.partial_frustum) {
                                 gpu_partial_frustum_meshes+=batch.members.size();
                                 gpu_partial_frustum_jobs+=batch.job_count;
+                            }
+                            if(batch.partial_radial) {
+                                gpu_partial_radial_meshes+=batch.members.size();
+                                gpu_partial_radial_jobs+=batch.job_count;
                             }
                             for(auto index:batch.members)gpu_member_batch[index]=int(b);
                         }
@@ -1997,6 +2008,8 @@
                          " gpu_group_meshes=",gpu_reflection_meshes,
                          " gpu_group_partial_frustum_meshes=",gpu_partial_frustum_meshes,
                          " gpu_group_partial_frustum_jobs=",gpu_partial_frustum_jobs,
+                         " gpu_group_partial_radial_meshes=",gpu_partial_radial_meshes,
+                         " gpu_group_partial_radial_jobs=",gpu_partial_radial_jobs,
                          " gpu_group_jobs=",gpu_reflection_jobs,
                          " gpu_group_calls=",gpu_reflection_calls,
                          " gpu_group_fallback_meshes=",gpu_reflection_fallback_meshes,

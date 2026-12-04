@@ -174,7 +174,7 @@ inline void prepare_reflection_capture_parallel_visibility(
     reflection_capture_parallel_visibility &out,
     bool accept_whole_mesh=false,bool test_backfaces=true,
     bool compact=false,bool prepare_batches=false,bool defer_gpu_groups=false,
-    bool defer_partial_frustum=false)
+    bool defer_partial_frustum=false,bool defer_partial_radial=false)
 {
     out.ready=false;
     out.compact_ready=false;
@@ -210,7 +210,9 @@ inline void prepare_reflection_capture_parallel_visibility(
     }
     if(defer_gpu_groups && compact && prepare_batches &&
        (out.mesh_inside || (defer_partial_frustum && has_bounds && accept_whole_mesh)) &&
-       (thing_radius<=0.0f || out.mesh_range_inside)) {
+       (thing_radius<=0.0f || out.mesh_range_inside ||
+        (defer_partial_radial && has_bounds && accept_whole_mesh &&
+         std::isfinite(thing_radius) && thing_radius>0.0f))) {
         out.gpu_deferred=true;out.ready=true;return;
     }
     std::array<float,3> local_eye{};

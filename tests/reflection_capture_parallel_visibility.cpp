@@ -139,6 +139,15 @@ int main() {
         prepare_reflection_capture_parallel_visibility(inst,view,f,10.0f,p,
             true,true,true,true,true,true);
         assert(p.ready && !p.mesh_range_inside && !p.gpu_deferred);
+        prepare_reflection_capture_parallel_visibility(inst,view,f,10.0f,p,
+            true,true,true,true,true,true,true);
+        assert(p.ready && p.gpu_deferred && !p.mesh_inside && !p.mesh_range_inside);
+        prepare_reflection_capture_parallel_visibility(inst,view,f,10.0f,p,
+            true,true,true,true,true,false,true);
+        assert(p.ready && !p.gpu_deferred);
+        prepare_reflection_capture_parallel_visibility(inst,view,f,3.0f,p,
+            true,true,true,true,true,true,true);
+        assert(p.ready && p.mesh==reflection_capture_cull::range && !p.gpu_deferred);
         prepare_reflection_capture_parallel_visibility(inst,view,f,0.0f,p,
             true,true,true,true,true,true);
         assert(p.ready && p.gpu_deferred && !p.mesh_inside);
