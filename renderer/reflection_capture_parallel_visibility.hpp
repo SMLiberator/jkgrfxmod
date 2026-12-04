@@ -146,7 +146,8 @@ inline size_t reflection_capture_instance_chunk_limit(size_t uniform_limit,bool 
 // cube capture uses depth writes and alpha tests, not blending.
 inline bool reflection_capture_gpu_group_geometry(gpu_3do_geometry const& geo,bool /*solid*/) {
     auto const& meta=geo.cached_group_submissions();
-    if(meta.empty() || meta.size()>65536U || geo.procedural_sprite)return false;
+    if(meta.empty() || meta.size()>65536U || geo.procedural_sprite ||
+       geo.contains_warped_faces)return false;
     for(auto const& e:meta)
         if(!e.index_count || geo.groups[e.group_index].nonplanar)return false;
     return true;

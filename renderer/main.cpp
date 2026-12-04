@@ -1301,18 +1301,21 @@ namespace {
                     bounds_hi[axis]=std::max(bounds_hi[axis],value);
                 }
             }
-            // Warped faces use JK's one-plane visibility rule with GL culling
-            // disabled. Keep each warped face in a distinct range so the CPU
-            // can reject it individually rather than draw unrelated backsides.
-            if(!translucent && !nonplanar && !g->groups.empty() &&
+            // Render the emitted triangles normally, including warped source
+            // polygons. Keep authored normals for lighting, but do not let
+            // their single polygon plane reject a potentially facing triangle.
+            // Like modified LOD groups, a mixed group fails open to hardware
+            // triangle culling. Keep the source marker for reflection safety.
+            g->contains_warped_faces|=nonplanar;
+            if(!translucent && !g->groups.empty() &&
                g->groups.back().material==ptr &&
                g->groups.back().cel==cel &&
                g->groups.back().face_type==flags &&
-               g->groups.back().nonplanar==nonplanar &&
+               !g->groups.back().nonplanar &&
                g->groups.back().solid_color==solid_face) {
                 auto &group=g->groups.back();
                 group.count+=added;
-                ++group.plane_count;
+                group.plane_count=jkgm::gpu_3do_append_face_plane_count(group.plane_count,nonplanar);
                 for(int axis=0;axis<3;axis++) {
                     group.bounds_min[axis]=std::min(group.bounds_min[axis],
                                                     bounds_lo[axis]);
@@ -1321,8 +1324,8 @@ namespace {
                 }
             } else {
                 g->groups.push_back({first,added,ptr,cel,flags,center,
-                                     plane_start,1,bounds_lo,bounds_hi,
-                                     nonplanar,solid_face});
+                                     plane_start,nonplanar?0U:1U,bounds_lo,bounds_hi,
+                                     false,solid_face});
             }
         }
         // Avoid revalidating the same native MAT thousands of times in one

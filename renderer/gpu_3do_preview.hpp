@@ -128,11 +128,17 @@ namespace jkgm {
         // Conservative local-space bounds of all faces in this draw range.
         // Used to reject entirely offscreen material groups before GL calls.
         std::array<float,3> bounds_min{},bounds_max{};
-        bool nonplanar=false; // keep per-face JK culling, bypass GL triangle culling
+        bool nonplanar=false; // legacy/synthetic group: bypass GL triangle culling
         bool solid_color=false; // face GeoMode 3: palette-indexed MAT, no texture
         bool saber_trail_join=false; // last composite triangle of a procedural saber, after tip caps
         bool saber_trail_tip_bridge=false; // SideMat strip connecting past/live tip rims, just before the 3D fan
     };
+    // A group containing a warped polygon cannot use the original polygon
+    // plane as a conservative triangle-facing test. Once disabled, keep
+    // the group disabled even when more ordinary faces are appended.
+    inline uint32_t gpu_3do_append_face_plane_count(uint32_t count,bool warped) {
+        return count && !warped?count+1U:0U;
+    }
     // Immutable draw-range and key metadata shared by primary and offscreen
     // cameras. Live MAT state, Thing opacity and view visibility stay separate.
     struct gpu_3do_group_submission {
@@ -147,6 +153,9 @@ namespace jkgm {
         bool native_translucent=false;
     };
     struct gpu_3do_geometry {
+        // Source contains warped polygons now rendered as ordinary triangles.
+        // Temporarily exclude from reflection compute pending hang isolation.
+        bool contains_warped_faces=false;
         // A procedural SPR carries only face/MAT metadata, not 3DO vertices.
         bool procedural_sprite=false;
         std::array<float,4> procedural_sprite_uv{{0,1,0,1}}; // left,right,top,bottom (MAT pixels)

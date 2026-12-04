@@ -126,9 +126,9 @@ namespace jkgm {
 
     // Triangles contain indices into the ORIGINAL polygon's face corners,
     // keeping independent MAT UVs, vertex colors and smooth normals intact.
-    // Nonplanar but otherwise simple faces remain supported. The caller must
-    // disable per-triangle GL face culling for them while retaining JK's
-    // original per-face camera/normal rejection.
+    // Nonplanar but otherwise simple faces remain supported. The caller may
+    // use ordinary triangle culling, but must not reject those triangles
+    // using only the original polygon's single face plane.
     inline bool gpu_3do_triangulate_face(
         std::vector<std::array<float,3>> const &points,
         std::array<float,3> const &face_normal,

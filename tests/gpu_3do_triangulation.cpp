@@ -63,7 +63,7 @@ int main() {
     assert(triangles.size()==3);
     assert(std::abs(triangles_area(reversed,triangles)-10.0)<1e-6);
 
-    // Preserve warped faces with original per-face native backface tests.
+    // Preserve warped source polygons and emit ordinary oriented triangles.
     std::vector<point3> const warped{{
         {{0,0,0}},{{2,0,0}},{{2,2,0.25f}},{{0,2,0}}
     }};

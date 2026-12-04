@@ -143,6 +143,16 @@ int main() {
         assert(reflection_capture_gpu_group_geometry(copy,false));
         copy=*g;copy.groups[1].nonplanar=true;
         assert(!reflection_capture_gpu_group_geometry(copy,false));
+        gpu_3do_geometry normalized{};
+        normalized.groups=g->groups;
+        normalized.contains_warped_faces=true;
+        normalized.groups[1].plane_count=0U;
+        assert(!std::get<3>(normalized.cached_group_submissions()[1].capture_keys[0]));
+        assert(!reflection_capture_gpu_group_geometry(normalized,false));
+        assert(gpu_3do_append_face_plane_count(1U,false)==2U);
+        assert(gpu_3do_append_face_plane_count(2U,true)==0U);
+        assert(gpu_3do_append_face_plane_count(0U,false)==0U);
+        assert(gpu_3do_append_face_plane_count(0U,true)==0U);
         auto sample=inst;sample.geometry=g;
         reflection_capture_parallel_visibility deferred{};
         prepare_reflection_capture_parallel_visibility(sample,view,f,0.0f,deferred,true,true,true,true,true);
