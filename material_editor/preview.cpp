@@ -67,7 +67,8 @@ uniform vec4 uAlbedo;
 uniform vec3 uEmissive,uMatcapFactor;
 uniform float uReflection,uRough,uMetal,uNormalStrength,uNormalStrength2;
 uniform float uDisplacementFactor;
-uniform float uMatcapRough,uCoat,uCoatRough,uCoatTransmission;
+uniform float uMatcapRough,uMatcapLightingInfluence;
+uniform float uCoat,uCoatRough,uCoatTransmission;
 uniform vec3 uViewRight,uViewUp,uViewBack,uCameraPos;
 uniform int uUseEnvFresnel; // preview-only: disabled means full EnvMap contribution
 uniform int uOrthographic;
@@ -186,14 +187,15 @@ void main() {
     vec3 baseEnvironment=env(R,rough)*baseFresnel*strength;
     vec3 baseSpec=baseEnvironment+
                   directSpec(N,V,rough,f0,strength)*uPreviewSpecular;
-    // Preset-specific preview lighting. This stays independent from the
-    // material's emissive factor, EnvMap sampling, and MatCap contribution.
-    vec3 diffuse=base*(1.0-metal)*(uPreviewAmbient+
-                   uPreviewKey*max(dot(N,
-                   normalize(vec3(-0.45,0.80,0.70))),0.0));
+    // Use the same preview lighting for ordinary diffuse and the
+    // lighting-influenced MatCap layer. Neither contributes new GGX highlights.
+    vec3 previewLighting=uPreviewAmbient+
+        uPreviewKey*max(dot(N,normalize(vec3(-0.45,0.80,0.70))),0.0);
+    vec3 diffuse=base*(1.0-metal)*previewLighting;
 
-    // MatCap is artistic color in the emission-like composition path,
-    // not another metallic reflection or GGX lobe.
+    // MatCap is an artistic layer independent of metallic reflections.
+    // The runtime splits it into a scene-lit portion and an unlit portion;
+    // the latter bypasses shadows/AO rather than becoming emission.
     vec3 artistic=vec3(0.0);
     if(hasMatcap!=0) {
         vec2 m=hasMatcapSurface!=0?texture(tMatcapSurface,tc).rg:vec2(1.0);
@@ -232,8 +234,12 @@ void main() {
     // In the game, emissive RGB is separately additive in Normal/Fluid
     // and Additive blending, including with zero-alpha base pigment.
     // Keep only the non-emissive surface in the albedo coverage term.
-    vec3 surface=diffuse*diffuseTrans + baseSpec*specTrans+
-                 coatSpec+artistic*diffuseTrans;
+    float matcapLit=clamp(uMatcapLightingInfluence,0.0,1.0);
+    vec3 matcapLitColor=artistic*matcapLit*previewLighting;
+    vec3 matcapUnlitColor=artistic*(1.0-matcapLit);
+    vec3 surface=(diffuse+matcapLitColor)*diffuseTrans+
+                 baseSpec*specTrans+coatSpec+
+                 matcapUnlitColor*diffuseTrans;
 
     // Preview's opaque FBO cannot use the game's scene alpha composition.
     // Compose against a visible checkered backdrop instead of writing the
@@ -846,6 +852,7 @@ void MaterialPreview::draw(int w,int h,float orbitYaw,float orbitPitch,
     f1("uNormalStrength2",material_.normalStrength2);
     f1("uDisplacementFactor",material_.displacementFactor);
     f1("uMatcapRough",material_.matcapRoughness);
+    f1("uMatcapLightingInfluence",material_.matcapLightingInfluence);
     f1("uCoat",material_.coat);f1("uCoatRough",material_.coatRoughness);
     f1("uCoatTransmission",material_.coatTransmission);
     i1("uUseEnvFresnel",useEnvFresnel?1:0);
