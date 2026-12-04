@@ -1,4 +1,5 @@
 #version 330 core
+#include "material_sampling.glsl"
 #if defined(JKGM_SIMPLE_FLARE) || defined(JKGM_SIMPLE_DECAL) || defined(JKGM_SIMPLE_FLUID)
 #define JKGM_SIMPLE_ALPHA 1
 #endif
@@ -358,11 +359,11 @@ vec3 mapped_local_normal(vec2 uv)
         return n;
     vec2 slope=vec2(0.0);
     if(normal_specular_params.x>0.5) {
-        vec3 texn=texture(normal_map,uv+normal_specular_scroll).xyz*2.0-1.0;
+        vec3 texn=JKGM_NORMAL_SAMPLE(normal_map,uv+normal_specular_scroll).xyz*2.0-1.0;
         slope+=texn.xy/max(texn.z,0.05)*normal_specular_params.y;
     }
     if(normal_specular_params.z>0.5) {
-        vec3 texn2=texture(normal_map2,uv+normal_specular_scroll2).xyz*2.0-1.0;
+        vec3 texn2=JKGM_NORMAL_SAMPLE(normal_map2,uv+normal_specular_scroll2).xyz*2.0-1.0;
         slope+=texn2.xy/max(texn2.z,0.05)*normal_specular_params.w;
     }
     if(!surface_tangent_valid)return n;
@@ -374,7 +375,7 @@ vec3 gpu_matcap_effect(vec2 uv)
 {
     if(matcap_enabled==0)return vec3(0.0);
     vec2 mask=matcap_has_surface!=0
-        ?texture(matcap_surface_map,uv).rg:vec2(1.0);
+        ?JKGM_MATERIAL_SAMPLE(matcap_surface_map,uv).rg:vec2(1.0);
     if(mask.r<=0.0)return vec3(0.0);
     float roughness=clamp(matcap_params.w*mask.g,0.0,1.0);
     // Surface normals include the existing tangent-space normal layers,
@@ -395,7 +396,7 @@ vec3 gpu_clearcoat_local_normal(vec2 uv)
 {
     vec3 n=surface_geometric_normal;
     if(clearcoat_has_normal==0)return n;
-    vec3 texn=texture(clearcoat_normal_map,uv).xyz*2.0-1.0;
+    vec3 texn=JKGM_NORMAL_SAMPLE(clearcoat_normal_map,uv).xyz*2.0-1.0;
     vec2 slope=texn.xy/max(texn.z,0.05);
     if(!surface_tangent_valid)return n;
     return normalize(surface_tangent_frame*normalize(vec3(slope,1.0)));
@@ -404,7 +405,7 @@ vec3 gpu_clearcoat_values(vec2 uv)
 {
     if(clearcoat_enabled==0)return vec3(0.0,0.1,1.0);
     vec3 pixel=clearcoat_has_surface!=0
-        ?texture(clearcoat_surface_map,uv).rgb:vec3(1.0);
+        ?JKGM_MATERIAL_SAMPLE(clearcoat_surface_map,uv).rgb:vec3(1.0);
     return vec3(
         clamp(clearcoat_params.x*pixel.r,0.0,1.0),
         clamp(clearcoat_params.y*pixel.g,0.0,1.0),
@@ -731,15 +732,15 @@ vec2 gpu_parallax_uv(vec2 tc)
     vec2 uv_step=(view_dir.xy/view_dir.z)*displacement_factor/steps;
     vec2 current=tc;
     float layer=0.0;
-    float h=texture(displacement_map,current).r;
+    float h=JKGM_MATERIAL_SAMPLE(displacement_map,current).r;
     for(int i=0;i<128 && layer<h;i++) {
         current-=uv_step;
         layer+=step_depth;
-        h=texture(displacement_map,current).r;
+        h=JKGM_MATERIAL_SAMPLE(displacement_map,current).r;
     }
     vec2 previous=current+uv_step;
     float after=h-layer;
-    float before=texture(displacement_map,previous).r-layer+step_depth;
+    float before=JKGM_MATERIAL_SAMPLE(displacement_map,previous).r-layer+step_depth;
     float denom=after-before;
     if(abs(denom)<1e-6) return current;
     return mix(current,previous,clamp(after/denom,0.0,1.0));
@@ -946,7 +947,7 @@ void prepare_fragment_surface(vec2 uv)
         surface_map_value=vec3(1.0);
 #else
         surface_map_value=specular_params.w>0.5
-            ?texture(surface_map,uv).rgb:vec3(1.0);
+            ?JKGM_MATERIAL_SAMPLE(surface_map,uv).rgb:vec3(1.0);
 #endif
     }
     if(base_spec || coat_needed) {

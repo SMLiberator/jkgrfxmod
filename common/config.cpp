@@ -248,6 +248,21 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("enable_parallax").get_to(rv->enable_parallax);
         }
 
+        if(j.contains("enable_texture_mipmaps")) {
+            j.at("enable_texture_mipmaps").get_to(rv->enable_texture_mipmaps);
+        }
+        if(j.contains("texture_mip_bias")) {
+            j.at("texture_mip_bias").get_to(rv->texture_mip_bias);
+            auto &bias=rv->texture_mip_bias;
+            if(!std::isfinite(bias))bias=0.0f;
+            bias=bias<-4.0f?-4.0f:bias>4.0f?4.0f:bias;
+        }
+        if(j.contains("normal_map_mip_bias")) {
+            j.at("normal_map_mip_bias").get_to(rv->normal_map_mip_bias);
+            auto &bias=rv->normal_map_mip_bias;
+            if(!std::isfinite(bias))bias=0.0f;
+            bias=bias<-4.0f?-4.0f:bias>4.0f?4.0f:bias;
+        }
         if(j.contains("enable_texture_filtering")) {
             j.at("enable_texture_filtering").get_to(rv->enable_texture_filtering);
         }

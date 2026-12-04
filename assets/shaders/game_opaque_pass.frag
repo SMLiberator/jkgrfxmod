@@ -1,4 +1,5 @@
 #version 330 core
+#include "material_sampling.glsl"
 #include "gbuffer_normal_packed.glsl"
 
 uniform vec4 features;
@@ -221,7 +222,7 @@ vec3 compute_sun_specular(vec3 base_color, vec2 texcoords, vec3 mapped_normal)
     float roughness = reflection_params.y;
     float metalness = reflection_params.z;
     if(reflection_params.w > 0.5) {
-        vec3 surface = texture(surface_map, texcoords).rgb;
+        vec3 surface = JKGM_MATERIAL_SAMPLE(surface_map, texcoords).rgb;
         strength *= surface.r;
         roughness *= surface.g;
         metalness *= surface.b;
@@ -283,18 +284,18 @@ vec3 parallax_mapping(vec2 tc)
     vec2 d_tc = shift_per_layer / num_layers;
 
     vec2 current_tc = tc;
-    float current_sample = texture(displacement_map, current_tc).r;
+    float current_sample = JKGM_MATERIAL_SAMPLE(displacement_map, current_tc).r;
 
     while(current_layer_depth < current_sample) {
         current_tc -= d_tc;
-        current_sample = texture(displacement_map, current_tc).r;
+        current_sample = JKGM_MATERIAL_SAMPLE(displacement_map, current_tc).r;
         current_layer_depth += layer_depth;
     }
 
     vec2 prev_tc = current_tc + d_tc;
 
     float after_col_depth = current_sample - current_layer_depth;
-    float before_col_depth = texture(displacement_map, prev_tc).r - current_layer_depth + layer_depth;
+    float before_col_depth = JKGM_MATERIAL_SAMPLE(displacement_map, prev_tc).r - current_layer_depth + layer_depth;
 
     float a = after_col_depth / (after_col_depth - before_col_depth);
     vec2 adj_tc = mix(current_tc, prev_tc, a);
@@ -320,10 +321,10 @@ void main()
     }
 
     vec4 albedo_map_sample = features.x > 0.5
-        ? texture(albedo_map, adj_texcoords + albedo_uv_offset) : vec4(1.0);
+        ? JKGM_MATERIAL_SAMPLE(albedo_map, adj_texcoords + albedo_uv_offset) : vec4(1.0);
     if(albedo_transition.z > 0.5) {
         vec4 target = albedo_transition.x > 0.5
-            ? texture(albedo_map2, adj_texcoords + albedo_uv_offset) : vec4(1.0);
+            ? JKGM_MATERIAL_SAMPLE(albedo_map2, adj_texcoords + albedo_uv_offset) : vec4(1.0);
         albedo_map_sample = mix(albedo_map_sample, target, albedo_transition.y);
     }
 
@@ -347,7 +348,7 @@ void main()
         discard;
     }
 
-    vec3 emissive_map_sample = texture(emissive_map, adj_texcoords + emissive_uv_offset).rgb;
+    vec3 emissive_map_sample = JKGM_MATERIAL_SAMPLE(emissive_map, adj_texcoords + emissive_uv_offset).rgb;
     emissive_map_sample = mix(vec3(1.0), emissive_map_sample, features.y);
     vec3 emissive = emissive_map_sample * emissive_factor;
 

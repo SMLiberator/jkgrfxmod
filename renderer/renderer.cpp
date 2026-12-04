@@ -2956,6 +2956,10 @@ void main() {
                     LOG_WARNING("GL_COMPUTE_PROBE failed: ",probe.detail);
             }
 
+            configure_material_sampling(the_config->enable_texture_mipmaps,
+                the_config->texture_mip_bias,the_config->normal_map_mip_bias);
+            LOG_INFO("GL_MATERIAL_SAMPLING mipmaps=",the_config->enable_texture_mipmaps,
+                " bias=",the_config->texture_mip_bias," normal_bias_add=",the_config->normal_map_mip_bias);
             modern_gl::configure_instance_ssbo(the_config->experimental_ssbo_instance_buffer);
             modern_gl::opaque_group_mdi=the_config->experimental_gpu_opaque_groups &&
                 the_config->experimental_gpu_opaque_group_mdi && modern_gl::instance_ssbo_bytes!=0 &&

@@ -19,11 +19,11 @@ vec3 surface_view_normal(vec2 uv)
 
     vec2 slope = vec2(0.0);
     if(normal_params.z > 0.5 && normal_params.x > 0.0) {
-        vec3 layer = texture(normal_map, uv + normal_uv_offset).xyz * 2.0 - 1.0;
+        vec3 layer = JKGM_NORMAL_SAMPLE(normal_map, uv + normal_uv_offset).xyz * 2.0 - 1.0;
         slope += normal_params.x * layer.xy / max(layer.z, 0.05);
     }
     if(normal_params.w > 0.5 && normal_params.y > 0.0) {
-        vec3 layer = texture(normal_map2, uv + normal_uv_offset2).xyz * 2.0 - 1.0;
+        vec3 layer = JKGM_NORMAL_SAMPLE(normal_map2, uv + normal_uv_offset2).xyz * 2.0 - 1.0;
         slope += normal_params.y * layer.xy / max(layer.z, 0.05);
     }
     // Cotangent frame from geometric position and original UV derivatives.
@@ -62,7 +62,7 @@ vec3 compute_reflection(vec3 base_color, vec2 texcoords, vec3 view_normal,
     float roughness = reflection_params.y;
     metalness = reflection_params.z;
     if(reflection_params.w > 0.5) {
-        vec3 surface = texture(surface_map, texcoords).rgb;
+        vec3 surface = JKGM_MATERIAL_SAMPLE(surface_map, texcoords).rgb;
         strength *= surface.r;
         roughness *= surface.g;
         metalness *= surface.b;

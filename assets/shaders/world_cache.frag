@@ -1,4 +1,5 @@
 #version 330 core
+#include "material_sampling.glsl"
 #ifdef JKGM_WORLD_SIMPLE
 #undef JKGM_MATCAP_LAYER
 #undef JKGM_CLEARCOAT_LAYER
@@ -138,11 +139,11 @@ vec3 world_mapped_normal(vec2 uv)
         return n;
     vec2 slope=vec2(0.0);
     if(normal_specular_params.x>0.5) {
-        vec3 texn=texture(normal_map,uv+normal_specular_scroll).xyz*2.0-1.0;
+        vec3 texn=JKGM_NORMAL_SAMPLE(normal_map,uv+normal_specular_scroll).xyz*2.0-1.0;
         slope+=texn.xy/max(texn.z,0.05)*normal_specular_params.y;
     }
     if(normal_specular_params.z>0.5) {
-        vec3 texn2=texture(normal_map2,uv+normal_specular_scroll2).xyz*2.0-1.0;
+        vec3 texn2=JKGM_NORMAL_SAMPLE(normal_map2,uv+normal_specular_scroll2).xyz*2.0-1.0;
         slope+=texn2.xy/max(texn2.z,0.05)*normal_specular_params.w;
     }
     vec3 dp1=dFdx(cached_world_position),dp2=dFdy(cached_world_position);
@@ -161,7 +162,7 @@ vec3 world_matcap_effect(vec2 uv)
 {
     if(matcap_enabled==0)return vec3(0.0);
     vec2 mask=matcap_has_surface!=0
-        ?texture(matcap_surface_map,uv).rg:vec2(1.0);
+        ?JKGM_MATERIAL_SAMPLE(matcap_surface_map,uv).rg:vec2(1.0);
     if(mask.r<=0.0)return vec3(0.0);
     float roughness=clamp(matcap_params.w*mask.g,0.0,1.0);
     vec3 world_normal=world_mapped_normal(uv);
@@ -186,7 +187,7 @@ vec3 world_clearcoat_normal(vec2 uv)
 {
     vec3 n=normalize(cached_world_normal);
     if(clearcoat_has_normal==0)return n;
-    vec3 texn=texture(clearcoat_normal_map,uv).xyz*2.0-1.0;
+    vec3 texn=JKGM_NORMAL_SAMPLE(clearcoat_normal_map,uv).xyz*2.0-1.0;
     vec2 slope=texn.xy/max(texn.z,0.05);
     vec3 dp1=dFdx(cached_world_position),dp2=dFdy(cached_world_position);
     vec2 du1=dFdx(uv),du2=dFdy(uv);
@@ -202,7 +203,7 @@ vec3 world_clearcoat_values(vec2 uv)
 {
     if(clearcoat_enabled==0)return vec3(0.0,0.1,1.0);
     vec3 pixel=clearcoat_has_surface!=0
-        ?texture(clearcoat_surface_map,uv).rgb:vec3(1.0);
+        ?JKGM_MATERIAL_SAMPLE(clearcoat_surface_map,uv).rgb:vec3(1.0);
     return vec3(
         clamp(clearcoat_params.x*pixel.r,0.0,1.0),
         clamp(clearcoat_params.y*pixel.g,0.0,1.0),
@@ -275,7 +276,7 @@ vec3 world_environment_reflection(vec3 base_color,vec2 uv,out float metalness,
        (coating?coat_strength<=0.0:specular_params.x<=0.0))
         return vec3(0.0);
     vec3 surf=coating?vec3(1.0):
-        (specular_params.w>0.5?texture(surface_map,uv).rgb:vec3(1.0));
+        (specular_params.w>0.5?JKGM_MATERIAL_SAMPLE(surface_map,uv).rgb:vec3(1.0));
     float strength=coating?coat_strength:max(specular_params.x*surf.r,0.0);
     if(strength<=0.0)return vec3(0.0);
     float roughness=coating?coat_roughness:

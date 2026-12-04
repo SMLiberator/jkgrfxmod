@@ -11,6 +11,16 @@
 #include <sstream>
 
 namespace jkgm {
+namespace {
+    bool material_mipmaps=true;
+    float material_mip_bias=0.0f,material_normal_mip_bias=0.0f;
+}
+void configure_material_sampling(bool mipmaps,float bias,float normal_bias) {
+    material_mipmaps=mipmaps;
+    material_mip_bias=std::isfinite(bias)?std::clamp(bias,-4.0f,4.0f):0.0f;
+    material_normal_mip_bias=std::clamp(material_mip_bias+
+        (std::isfinite(normal_bias)?std::clamp(normal_bias,-4.0f,4.0f):0.0f),-4.0f,4.0f);
+}
 
 jkgm::shaders::translucent_sun_uniforms::translucent_sun_uniforms(
     gl::program_view program)
@@ -174,6 +184,15 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
             diagnostic_context dc(filename.generic_string());
             gl::shader rv(type);
             auto source=load_shader_source(filename);
+            if(type==gl::shader_type::fragment && source.find("JKGM_MATERIAL_SAMPLING_INCLUDED")!=std::string::npos) {
+                std::string defines;
+                if(!material_mipmaps)defines+="#define JKGM_MATERIAL_NO_MIPS 1\n";
+                else {
+                    if(material_mip_bias!=0.0f)defines+="#define JKGM_MATERIAL_MIP_BIAS "+std::to_string(material_mip_bias)+"\n";
+                    if(material_normal_mip_bias!=0.0f)defines+="#define JKGM_NORMAL_MIP_BIAS "+std::to_string(material_normal_mip_bias)+"\n";
+                }
+                source.insert(source.find('\n')+1U,defines);
+            }
             if(instance_ssbo) {
                 // Keep the linked vertex and fragment stages on the same GLSL version.
                 auto const newline=source.find('\n');

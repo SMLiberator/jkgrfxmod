@@ -6,10 +6,10 @@ vec4 gpu_material_sample_albedo(
     sampler2D base_image,sampler2D next_image,vec2 uv,vec2 scroll,
     int base_source,int next_source,float transition_weight)
 {
-    vec4 base=base_source==1 ? texture(base_image,uv+scroll) :
+    vec4 base=base_source==1 ? JKGM_MATERIAL_SAMPLE(base_image,uv+scroll) :
               (base_source==2 ? vec4(1.0) : vec4(1.0,0.05,0.65,1.0));
     if(transition_weight>0.0) {
-        vec4 next=next_source==1 ? texture(next_image,uv+scroll) : vec4(1.0);
+        vec4 next=next_source==1 ? JKGM_MATERIAL_SAMPLE(next_image,uv+scroll) : vec4(1.0);
         base=mix(base,next,clamp(transition_weight,0.0,1.0));
     }
     return base;
@@ -19,7 +19,7 @@ vec4 gpu_material_sample_albedo(
 float gpu_material_palette_fullbright(
     sampler2D mask_image,vec2 albedo_uv,int enabled)
 {
-    return enabled!=0 ? texture(mask_image,albedo_uv).r : 0.0;
+    return enabled!=0 ? JKGM_MATERIAL_SAMPLE(mask_image,albedo_uv).r : 0.0;
 }
 // Emission is independent of albedo opacity: essential for light sources
 // with albedo_factor 0 0 0 0, and for emissive-only glass/GUI materials.
@@ -27,7 +27,7 @@ vec3 gpu_material_emission(
     sampler2D image,vec2 uv,vec2 scroll,vec3 intensity,int has_image)
 {
     vec3 result=intensity;
-    if(has_image!=0)result*=texture(image,uv+scroll).rgb;
+    if(has_image!=0)result*=JKGM_MATERIAL_SAMPLE(image,uv+scroll).rgb;
     return result;
 }
 // Ordinary normal/Fluid emission is additive even through zero-alpha base

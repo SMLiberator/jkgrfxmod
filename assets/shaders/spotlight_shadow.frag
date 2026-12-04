@@ -1,4 +1,5 @@
 #version 330 core
+#include "material_sampling.glsl"
 in vec2 shadow_material_uv;
 uniform int shadow_use_alpha;
 uniform sampler2D shadow_alpha_texture;
@@ -23,9 +24,9 @@ void main()
     if(shadow_use_alpha!=0) {
         vec2 uv=shadow_material_uv*shadow_alpha_uv_scale+
                 shadow_alpha_uv_scroll;
-        alpha=texture(shadow_alpha_texture,uv).a;
+        alpha=JKGM_MATERIAL_SAMPLE(shadow_alpha_texture,uv).a;
         if(shadow_alpha_transition.x>0.5)
-            alpha=mix(alpha,texture(shadow_alpha_texture_next,uv).a,
+            alpha=mix(alpha,JKGM_MATERIAL_SAMPLE(shadow_alpha_texture_next,uv).a,
                       shadow_alpha_transition.y);
     }
     if(shadow_dither_enabled!=0) {

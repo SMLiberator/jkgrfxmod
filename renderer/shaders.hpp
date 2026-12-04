@@ -9,6 +9,10 @@
 #include <vector>
 
 namespace jkgm {
+    // Configure before constructing any GL material programs. Compile-time
+    // sampling choices add no per-draw uniforms or texture-state changes.
+    void configure_material_sampling(bool mipmaps,float bias,float normal_bias);
+
     enum class material_shader_variant {
         full, simple_opaque, simple_alpha, simple_flare, simple_decal, simple_fluid,
         diffuse_opaque, diffuse_alpha, world_simple_opaque, world_simple_alpha,

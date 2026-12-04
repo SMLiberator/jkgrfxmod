@@ -53,6 +53,9 @@ namespace jkgm {
         bool retain_hom_pixels = true; // vanilla JK HOM default; false = Clear Display
         bool enable_parallax = true;
         bool enable_texture_filtering = true;
+        bool enable_texture_mipmaps = true; // ordinary material sampling; explicit roughness/utility LODs unaffected
+        float texture_mip_bias = 0.0f; // ordinary material mip LOD offset
+        float normal_map_mip_bias = 0.0f; // additional bias for primary, secondary and clearcoat normals
         bool enable_texture_compression = false; // Eligible albedo: BC1 opaque, BC3 alpha; driver fallback.
         bool retro_mode = false; // CMP #0 RGB8 post-quantization, no dithering
         bool enable_posterized_lighting = false;

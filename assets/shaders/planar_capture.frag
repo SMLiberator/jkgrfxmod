@@ -1,4 +1,5 @@
 #version 330 core
+#include "material_sampling.glsl"
 in vec2 pixel_uv;
 in vec3 baked_light;
 in float clip_side;
@@ -62,7 +63,7 @@ void main() {
         }
         uv+=capture_sky_offset+capture_sky_face_offset;
         vec4 texel=use_albedo!=0 ?
-            texture(albedo_map,uv*uv_scale+uv_scroll):vec4(1.0);
+            JKGM_MATERIAL_SAMPLE(albedo_map,uv*uv_scale+uv_scroll):vec4(1.0);
         if(texel.a*material_tint.a<alpha_cutoff)discard;
         out_color=vec4(texel.rgb*material_tint.rgb,1.0);
         return;
@@ -71,13 +72,13 @@ void main() {
     if(clip_enabled!=0 && clip_side<0.0001)discard;
     vec2 tex_uv=pixel_uv*uv_scale;
     vec4 albedo=use_albedo!=0
-        ?texture(albedo_map,tex_uv+uv_scroll):vec4(1.0);
+        ?JKGM_MATERIAL_SAMPLE(albedo_map,tex_uv+uv_scroll):vec4(1.0);
     // Emission is independent of albedo pigment/opacity, as in JK's
     // primary world and 3DO shaders. Alpha-zero emissive-only surfaces
     // will be submitted in a separate additive, depth-tested pass.
     vec3 emitted=emissive_factor.rgb;
     if(has_emissive!=0)
-        emitted*=texture(emissive_map,tex_uv+emissive_scroll).rgb;
+        emitted*=JKGM_MATERIAL_SAMPLE(emissive_map,tex_uv+emissive_scroll).rgb;
     if(emissive_only==0 &&
        albedo.a*material_tint.a<alpha_cutoff)discard;
     if(emissive_only!=0 &&

@@ -178,7 +178,7 @@ vec3 world_direct_specular(vec3 base_color,vec2 uv,
     vec3 surf=vec3(1.0);
 #else
     vec3 surf=coating?vec3(1.0):
-        (specular_params.w>0.5 ?texture(surface_map,uv).rgb:vec3(1.0));
+        (specular_params.w>0.5 ?JKGM_MATERIAL_SAMPLE(surface_map,uv).rgb:vec3(1.0));
 #endif
     float strength=coating?coat_strength:max(specular_params.x*surf.r,0.0);
     if(strength<=0.0)return vec3(0.0);
