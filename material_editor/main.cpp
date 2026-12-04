@@ -1110,6 +1110,100 @@ private:
             openUnsavedDialog_=true;
         } else createNewPack();
     }
+    static void validateCompiledOpen(const Document &doc,const fs::path &path) {
+        if(editor_source::lowerAscii(path.filename().u8string())=="script.json")
+            throw std::runtime_error("Use File > Import to open script.json.");
+        if(!doc.contains("materials")||!doc["materials"].is_array())
+            throw std::runtime_error("Invalid metadata: missing materials.");
+        for(const auto &material:doc["materials"]) {
+            if(!material.is_object())continue;
+            if(!material.contains("replaces")||!material["replaces"].is_array())
+                continue;
+            for(const auto &entry:material["replaces"])
+                if(entry.is_string()||entry.is_array())
+                    throw std::runtime_error(
+                        "Source-format MAT replacements require File > Import.");
+        }
+    }
+    void requestImport() {
+        const std::string path=chooseImportFile(window_);
+        if(path.empty())return;
+        try {
+            const Document script=editor_source::readPack(fs::u8path(path));
+            if(editor_source::detect(fs::u8path(path),script)!=
+               editor_source::Kind::Source)
+                throw std::runtime_error("Selected file is not a source script.");
+        } catch(const std::exception &e) {
+            status_=std::string("Import failed: ")+e.what();
+            MessageBoxA(glfwGetWin32Window(window_),status_.c_str(),
+                        "Import",MB_ICONERROR);
+            return;
+        }
+        if(dirty_) {
+            pendingOpenPath_=path;
+            pendingAction_=PendingAction::Import;
+            openUnsavedDialog_=true;
+        } else importFile(path);
+    }
+    void importFile(const std::string &path) {
+        if(path.empty())return;
+        try {
+            const Document script=editor_source::readPack(fs::u8path(path));
+            auto result=editor_import::compile(script,fs::u8path(path),
+                                               nativeSource_);
+            const auto imported=result.metadata["materials"].size();
+            activatePack(std::move(result.metadata),{});
+            stagedImages_=std::move(result.images);
+            missingImportImages_=std::move(result.missingImages);
+            importIssues_=std::move(result.issues);
+            updateDirty();
+            syncPreview();
+            status_="Imported "+std::to_string(imported)+" materials ("+
+                std::to_string(importIssues_.size())+" issues). Save to write metadata.";
+            openImportResults_=true;
+        } catch(const std::exception &e) {
+            status_=std::string("Import failed: ")+e.what();
+            MessageBoxA(glfwGetWin32Window(window_),status_.c_str(),
+                        "Import",MB_ICONERROR);
+        }
+    }
+    void renderImportResults() {
+        if(openImportResults_) {
+            ImGui::OpenPopup("Import results");
+            openImportResults_=false;
+        }
+        ImGui::SetNextWindowSize(ImVec2(610,420),ImGuiCond_Appearing);
+        if(!ImGui::BeginPopupModal("Import results",nullptr,
+                                  ImGuiWindowFlags_NoSavedSettings))return;
+        ImGui::Text("Imported %zu materials",root_["materials"].size());
+        if(importIssues_.empty()) {
+            ImGui::TextUnformatted("No problems detected.");
+        } else {
+            ImGui::Text("%zu issues detected (select an entry to inspect it):",
+                        importIssues_.size());
+            ImGui::BeginChild("ImportIssues",ImVec2(0,-42),true);
+            for(size_t i=0;i<importIssues_.size();++i) {
+                const auto &issue=importIssues_[i];
+                ImGui::PushID(int(i));
+                const std::string label=issue.material+" / "+issue.field+
+                    ": "+issue.message;
+                if(ImGui::Selectable(label.c_str(),false,
+                                     ImGuiSelectableFlags_AllowDoubleClick)) {
+                    if(issue.materialIndex>=0&&
+                       size_t(issue.materialIndex)<root_["materials"].size()) {
+                        selection_=issue.materialIndex;
+                        filter_.Clear();
+                        syncPreview();
+                    }
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndChild();
+        }
+        if(ImGui::Button("Close",ImVec2(110,0)))
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
     void open() {
         requestOpen({});
     }
