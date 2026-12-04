@@ -149,10 +149,36 @@ int main() {
         normalized.groups[1].plane_count=0U;
         assert(!std::get<3>(normalized.cached_group_submissions()[1].capture_keys[0]));
         assert(!reflection_capture_gpu_group_geometry(normalized,false));
-        assert(gpu_3do_append_face_plane_count(1U,false)==2U);
-        assert(gpu_3do_append_face_plane_count(2U,true)==0U);
-        assert(gpu_3do_append_face_plane_count(0U,false)==0U);
-        assert(gpu_3do_append_face_plane_count(0U,true)==0U);
+        assert(gpu_3do_append_face_plane_count(1U,1U)==2U);
+        assert(gpu_3do_append_face_plane_count(2U,2U)==4U);
+        assert(gpu_3do_append_face_plane_count(2U,0U)==0U);
+        assert(gpu_3do_append_face_plane_count(0U,1U)==0U);
+        assert(gpu_3do_append_face_plane_count(0U,2U)==0U);
+        assert(gpu_3do_append_face_plane_count(
+            std::numeric_limits<uint32_t>::max(),1U)==0U);
+        // A warped quad's authored +Z plane faces away from this eye,
+        // but its first emitted triangle faces toward it. Reject only
+        // if all actual triangle planes face away.
+        std::array<float,3> const a{{0,0,0}},b{{2,0,0}},
+            c{{2,2,0.25f}},d{{0,2,0}},eye{{1,-1,-0.05f}};
+        gpu_3do_face_plane first{},second{},invalid{};
+        assert(gpu_3do_make_triangle_plane(a,b,c,first));
+        assert(gpu_3do_make_triangle_plane(a,c,d,second));
+        assert(!gpu_3do_make_triangle_plane(a,a,c,invalid));
+        assert(!gpu_3do_make_triangle_plane(a,b,
+            {{0,0,std::numeric_limits<float>::infinity()}},invalid));
+        assert(!gpu_3do_face_facing_camera(eye,a,{{0,0,1}}));
+        assert(gpu_3do_face_facing_camera(eye,first.anchor,first.normal));
+        assert(!gpu_3do_face_facing_camera(eye,second.anchor,second.normal));
+        gpu_3do_geometry warped{};
+        warped.contains_warped_faces=true;
+        warped.face_planes={first,second};
+        gpu_3do_group group{};
+        group.count=6U;group.plane_count=2U;
+        warped.groups.push_back(group);
+        assert(gpu_3do_group_has_facing_plane(warped,group,eye,{}));
+        assert(!gpu_3do_group_has_facing_plane(warped,group,{{1,1,-1}},{}));
+        assert(!reflection_capture_gpu_group_geometry(warped,false));
         auto sample=inst;sample.geometry=g;
         reflection_capture_parallel_visibility deferred{};
         prepare_reflection_capture_parallel_visibility(sample,view,f,0.0f,deferred,true,true,true,true,true);

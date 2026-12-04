@@ -1285,10 +1285,28 @@ namespace {
             bool const translucent=(face.type&0x2U)!=0 ||
                 (!solid_face && gpu_3do_face_may_have_alpha(face));
             uint32_t const plane_start=static_cast<uint32_t>(g->face_planes.size());
-            g->face_planes.push_back({{anchor[0],anchor[1],anchor[2]},
-                                      {effective_normal[0],
-                                       effective_normal[1],
-                                       effective_normal[2]}});
+            uint32_t face_plane_count=1U;
+            if(nonplanar) {
+                // Cull using the exact triangulation's orientations and
+                // anchors. Lighting attributes remain authored. If even
+                // one triangle is degenerate, leave this face (and any
+                // merged range containing it) to GL triangle culling.
+                for(auto const &tri:face_triangles) {
+                    jkgm::gpu_3do_face_plane plane{};
+                    if(!jkgm::gpu_3do_make_triangle_plane(outline[tri[0]],
+                           outline[tri[1]],outline[tri[2]],plane)) {
+                        g->face_planes.resize(plane_start);
+                        break;
+                    }
+                    g->face_planes.push_back(plane);
+                }
+                face_plane_count=static_cast<uint32_t>(g->face_planes.size()-plane_start);
+            } else {
+                g->face_planes.push_back({{anchor[0],anchor[1],anchor[2]},
+                                          {effective_normal[0],
+                                           effective_normal[1],
+                                           effective_normal[2]}});
+            }
             std::array<float,3> bounds_lo{{g->vertices[base].x,
                                             g->vertices[base].y,
                                             g->vertices[base].z}};
@@ -1301,11 +1319,10 @@ namespace {
                     bounds_hi[axis]=std::max(bounds_hi[axis],value);
                 }
             }
-            // Render the emitted triangles normally, including warped source
-            // polygons. Keep authored normals for lighting, but do not let
-            // their single polygon plane reject a potentially facing triangle.
-            // Like modified LOD groups, a mixed group fails open to hardware
-            // triangle culling. Keep the source marker for reflection safety.
+            // Ordinary material grouping and GL culling for all emitted
+            // triangles. Warped faces now supply individual geometric planes
+            // to the same early group test; only invalid plane sets fail open.
+            // Keep the source marker for reflection-compute safety.
             g->contains_warped_faces|=nonplanar;
             if(!translucent && !g->groups.empty() &&
                g->groups.back().material==ptr &&
@@ -1315,7 +1332,7 @@ namespace {
                g->groups.back().solid_color==solid_face) {
                 auto &group=g->groups.back();
                 group.count+=added;
-                group.plane_count=jkgm::gpu_3do_append_face_plane_count(group.plane_count,nonplanar);
+                group.plane_count=jkgm::gpu_3do_append_face_plane_count(group.plane_count,face_plane_count);
                 for(int axis=0;axis<3;axis++) {
                     group.bounds_min[axis]=std::min(group.bounds_min[axis],
                                                     bounds_lo[axis]);
@@ -1324,7 +1341,7 @@ namespace {
                 }
             } else {
                 g->groups.push_back({first,added,ptr,cel,flags,center,
-                                     plane_start,nonplanar?0U:1U,bounds_lo,bounds_hi,
+                                     plane_start,face_plane_count,bounds_lo,bounds_hi,
                                      false,solid_face});
             }
         }

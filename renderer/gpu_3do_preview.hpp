@@ -106,6 +106,28 @@ namespace jkgm {
         std::array<float,3> anchor{};
         std::array<float,3> normal{};
     };
+    // Use the final emitted index winding, not the authored lighting
+    // normal. Double precision avoids overflow/underflow while forming
+    // the cross product from finite float positions. Degenerate or invalid
+    // triangles must fail open rather than supply a rejecting plane.
+    inline bool gpu_3do_make_triangle_plane(
+        std::array<float,3> const &a,std::array<float,3> const &b,
+        std::array<float,3> const &c,gpu_3do_face_plane &out)
+    {
+        std::array<double,3> u{},v{};
+        for(size_t i=0;i<3;++i) {
+            if(!std::isfinite(a[i]) || !std::isfinite(b[i]) ||
+               !std::isfinite(c[i]))return false;
+            u[i]=double(b[i])-a[i];v[i]=double(c[i])-a[i];
+        }
+        std::array<double,3> n{{u[1]*v[2]-u[2]*v[1],
+            u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]}};
+        double const len=std::sqrt(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);
+        if(!(len>0.0) || !std::isfinite(len))return false;
+        out.anchor=a;
+        for(size_t i=0;i<3;++i)out.normal[i]=float(n[i]/len);
+        return true;
+    }
     // Separate hot culling data from the original anchors, which are
     // still needed by geometry transforms and exact edge-on fallback.
     struct gpu_3do_compact_face_plane {
@@ -133,11 +155,11 @@ namespace jkgm {
         bool saber_trail_join=false; // last composite triangle of a procedural saber, after tip caps
         bool saber_trail_tip_bridge=false; // SideMat strip connecting past/live tip rims, just before the 3D fan
     };
-    // A group containing a warped polygon cannot use the original polygon
-    // plane as a conservative triangle-facing test. Once disabled, keep
-    // the group disabled even when more ordinary faces are appended.
-    inline uint32_t gpu_3do_append_face_plane_count(uint32_t count,bool warped) {
-        return count && !warped?count+1U:0U;
+    // Plane ranges remain contiguous. If any face cannot supply valid
+    // planes, disable early rejection for the entire group permanently.
+    inline uint32_t gpu_3do_append_face_plane_count(uint32_t count,uint32_t added) {
+        return count && added && added<=std::numeric_limits<uint32_t>::max()-count
+            ?count+added:0U;
     }
     // Immutable draw-range and key metadata shared by primary and offscreen
     // cameras. Live MAT state, Thing opacity and view visibility stay separate.
