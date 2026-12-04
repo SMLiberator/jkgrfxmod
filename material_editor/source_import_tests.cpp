@@ -57,9 +57,9 @@ int main() {
         const auto &b=result.metadata["materials"][1];
         require(a["roughness"]==0.3&&b["emissive_factor"]==
                 Document::array({2,1,0}),"Source defaults not resolved");
-        require(a["matcap_lighting_influence"]==0.6&&
+        require(!a.contains("matcap_lighting_influence")&&
                 b["matcap_lighting_influence"]==0.2,
-                "MatCap lighting influence must survive import defaults");
+                "Import must preserve local MatCap lighting while matching legacy defaults");
         require(a["replaces"][0]["name"]=="mat/one.mat"&&
                 a["replaces"][0]["cel"]==0,"Source MAT not compiled");
         const auto one=a["albedo_map"].get<std::string>();
