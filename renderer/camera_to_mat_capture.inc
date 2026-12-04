@@ -206,6 +206,7 @@
 
                 // No live monitor textures may be sampled inside ANY camera
                 // feed pass, avoiding same-target feedback and capture chains.
+                size_t world_ranges=0U,model_ranges=0U;
                 camera_to_mat_drawing=true;
                 {
                     offscreen_capture_gl_scope restore;
@@ -232,6 +233,10 @@
                     glClearColor(fog_rgb[0],fog_rgb[1],fog_rgb[2],1.0f);
                     glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
                     shader.use_program();
+                    // SamplerBuffer uniforms must have distinct units from
+                    // sampler2D even when the descriptor branch is disabled.
+                    // Sky vertices do not contain world surface IDs.
+                    shader.set_world_surface_descriptors(0);
                     shader.set_projection(projection);
                     shader.set_capture_unlit(unlit);
                     shader.set_clip({{0.0f,0.0f,0.0f,0.0f}},false);
@@ -293,6 +298,12 @@
                             width,height,{{0.0f,0.0f,0.0f,0.0f}},
                             false,false,
                             visible_surfaces.empty()?nullptr:&visible_surfaces);
+                    // Match Cube/Shared/Planar: switch from the sky VAO
+                    // to the descriptor-backed world VAO and bind its
+                    // actual surface/sector texture buffers.
+                    shader.set_world_surface_descriptors(cache.descriptor_mode);
+                    cache.bind_surface_descriptors();
+                    gl::set_front_face_raw(GL_CCW);
                     shader.set_modelview(view,false);
                     shader.set_thing_fade(1.0f,0);
                     gl::bind_vertex_array(cache.vao);
@@ -326,6 +337,7 @@
                         if(!submit_mat(mat,solid))continue;
                         glMultiDrawElements(GL_TRIANGLES,counts.data(),
                             GL_UNSIGNED_INT,offsets.data(),GLsizei(counts.size()));
+                        world_ranges+=counts.size();
                     }
                     auto draw_model=[&](gpu_3do_instance const &inst) {
                         if(inst.shadow_only || inst.camera_hud ||
@@ -388,6 +400,7 @@
                                 it->second->gl_index_type(),
                                 static_cast<ptrdiff_t>(
                                     it->second->index_offset(group.offset)));
+                            ++model_ranges;
                         }
                     };
                     for(auto const &inst:offscreen.nodes)draw_model(inst);
@@ -409,6 +422,9 @@
                     LOG_INFO("CameraToMat photographed MAT=",request.mat,
                              " size=",width,"x",height,
                              " FOV=",request.fov," mode=",request.mode,
-                             " acquired_nodes=",offscreen.stats.ready_nodes);
+                             " acquired_nodes=",offscreen.stats.ready_nodes,
+                             " descriptor_mode=",cache.descriptor_mode,
+                             " world_ranges_submitted=",world_ranges,
+                             " model_ranges_submitted=",model_ranges);
             }
         }
