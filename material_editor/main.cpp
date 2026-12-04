@@ -2441,7 +2441,6 @@ private:
             packDefaultFloat("Clearcoat roughness","clearcoat_roughness",0.1f);
             packDefaultFloat("Clearcoat transmission","clearcoat_transmission",1);
             packDefaultFloat("MatCap roughness","matcap_roughness",0);
-            packDefaultFloat("MatCap lighting influence","matcap_lighting_influence",1);
             ImGui::TreePop();
         }
         if(ImGui::TreeNode("Rendering defaults")) {
