@@ -43,6 +43,7 @@ add_executable(jkgm-material-editor WIN32
   native_mat.hpp
   ../base/md5.cpp
   source_pack.hpp
+  source_import.hpp
   editor_ini_settings.hpp
   ../glad/glad.cpp)
 # Embed compact 512x256 PNG previews, NOT their 1024x512 HDR sources.
@@ -136,6 +137,16 @@ target_compile_definitions(jkgm-material-editor PRIVATE
 if(MSVC)
   target_compile_options(jkgm-material-editor PRIVATE /W3 /EHsc /utf-8)
   target_link_options(jkgm-material-editor PRIVATE /INCREMENTAL:NO)
+endif()
+
+# End-to-end legacy script import: assets and PNGs stay in memory.
+add_executable(editor-import-tests
+  source_import_tests.cpp source_import.hpp
+  editor_image.cpp native_mat.cpp ../base/md5.cpp)
+target_include_directories(editor-import-tests PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/..)
+if(MSVC)
+  target_compile_options(editor-import-tests PRIVATE /W3 /EHsc /utf-8)
 endif()
 
 # Pure JSON semantics; no GLFW/OpenGL or game DLL dependency.
