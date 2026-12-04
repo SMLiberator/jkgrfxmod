@@ -319,8 +319,11 @@ public:
         :window_(window),settings_(settings) {
         preview_=std::make_unique<MaterialPreview>();
         resetView();
-        status_="Create a new pack, open metadata.json, or import script.json.";
         loadUserSettings();
+        createNewPack();
+        // A pristine startup document has nothing to lose. Only warn about
+        // unsaved changes after the user edits it.
+        dirty_=false;
     }
     void frame() {
         if(animationPlaying_)
