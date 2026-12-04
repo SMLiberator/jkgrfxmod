@@ -70,7 +70,8 @@ inline gpu_group_check validate_gpu_group_dispatch(
         if(base<prefix || base>capacity || extent>capacity-base ||
            j.merge[2]!=(mdi?base:0U))return check::layout;
         if(total>16384U || np>4096U)return check::workload;
-        // Upper bound on plane evaluations plus compaction/rank work.
+        // Conservative proxy for plane evaluations and candidate count.
+        // Not a guarantee of execution time or a count of rank searches.
         uint64_t const cost=uint64_t(n)*(std::max)(size_t(1),np)+seeds;
         if(cost>gpu_group_job_work_limit ||
            cost>gpu_group_dispatch_work_limit-work)return check::workload;
@@ -103,7 +104,11 @@ inline gpu_group_check validate_gpu_group_dispatch(
             }
             // Do not overwrite other staged data. Padding in the last
             // seed texel is allowed; it is inside the reserved job range.
-            if(it!=spans->end() && it->destination<base+extent) {
+            // If the remaining GPU IDs fit entirely inside padding
+            // of the last uploaded seed texel, the staging span may
+            // legitimately continue into the next ordinary draw range.
+            if(staged<extent && it!=spans->end() &&
+               it->destination<base+extent) {
                 if(it->destination+it->count>base+staged ||
                    !staged)return check::layout;
                 ++it;

@@ -104,6 +104,13 @@ int main() {
         assert(check()==gpu_group_check::ok);
         texels.back()[0]=3;assert(check()==gpu_group_check::layout);
         texels.back()[0]=1;
+        // A coalesced CPU span may extend past the job when its GPU IDs
+        // fit in seed-texel padding, but never into an unstaged job tail.
+        texels.push_back({{0,0,0,0}});spans[0].count=20;
+        assert(check()==gpu_group_check::ok);
+        jobs[0].output[1]=2;assert(check()==gpu_group_check::layout);
+        jobs[0].output[1]=1;
+        texels.pop_back();spans[0].count=19;
         // Interleaved seed ranks must be strictly increasing and in range.
         texels.pop_back();spans[0].count=18;
         jobs[0]=j;jobs[0].input[1]=2;jobs[0].output[1]=1;

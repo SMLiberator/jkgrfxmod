@@ -422,7 +422,8 @@ public:
         for(size_t i=0;i<needed.size();++i) {
             auto const old=s.buffers[i].capacity;
             size_t const cap=stream_capacity(old,needed[i],limit_);
-            if(!cap || cap-old>gpu_group_memory_budget-projected) {
+            if(!cap || projected>gpu_group_memory_budget ||
+               cap<old || cap-old>gpu_group_memory_budget-projected) {
                 fits_budget=false;break;
             }
             projected+=cap-old;
