@@ -21,11 +21,15 @@ namespace editor_source {
 using Document = json::json;
 enum class Kind { Source, Compiled };
 
-// File > New creates an unsaved source-format pack. An empty material list
-// is valid; a new material can be added once its MAT target is known.
-inline Document newSourcePack() {
+// File > New starts with renderer-ready compiled metadata, not a source script.
+// Empty packs need no MAT signatures until the user adds material replacements.
+inline Document newCompiledPack() {
     return {{"name","New Material Pack"},{"description",""},
             {"materials",Document::array()}};
+}
+// Retained for isolated legacy-source importer tests.
+inline Document newSourcePack() {
+    return newCompiledPack();
 }
 
 // File and per-material revert share the same document semantics as Open.
