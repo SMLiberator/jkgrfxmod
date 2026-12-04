@@ -11,6 +11,36 @@ using editor_source::Kind;
 void check(bool ok,const char *msg) {
     if(!ok)throw std::runtime_error(msg);
 }
+void testNewPackAndMatFileReferences() {
+    namespace fs=std::filesystem;
+    auto doc=editor_source::newSourcePack();
+    check(editor_source::detect("script.json",doc)==Kind::Source,
+          "new document must be source format");
+    check(doc["materials"].is_array()&&doc["materials"].empty(),
+          "new document starts with no materials");
+    editor_source::validate(doc,Kind::Source);
+    check(Document::parse(doc.dump(4))==doc,
+          "new pack must be saveable and reloadable");
+    const auto index=editor_source::addMaterial(doc,Kind::Source);
+    check(index==0,"new material can be added to a fresh pack");
+    doc["materials"][0]["replaces"][0]="mat/car.mat";
+    editor_source::validate(doc,Kind::Source);
+    check(editor_source::matResourcePath(fs::path("example/mat/car.mat"),{})==
+          "mat/car.mat","MAT picker preserves virtual mat/ prefix");
+    check(editor_source::matResourcePath(fs::path("example/MAT/sub/metal.MAT"),{})==
+          "MAT/sub/metal.MAT","MAT directory match is case insensitive");
+    const auto assets=fs::absolute("game-assets").u8string();
+    check(editor_source::matResourcePath(
+              fs::path("game-assets/custom/body.mat"),{assets})==
+          "custom/body.mat","MAT picker uses configured assets root");
+    check(editor_source::matResourcePath(fs::path("elsewhere/other.mat"),{})==
+          "other.mat","standalone MATs use a filename reference");
+    bool rejected=false;
+    try {
+        editor_source::matResourcePath(fs::path("example/mat/not-a-mat.png"),{});
+    } catch(const std::runtime_error&) {rejected=true;}
+    check(rejected,"MAT picker rejects non-MAT extensions");
+}
 void testSourceInheritance() {
     Document source={
         {"name","Cars"},{"description","Source pack"},
@@ -425,6 +455,7 @@ void testRevertMaterialAndPack() {
 }
 int main(){
     try {
+        testNewPackAndMatFileReferences();
         testSourceInheritance();testPackAlbedoAndAlphaOverrides();
         testAnimationInheritance();
         testMaterialListEdits();testDuplicateMaterial();
