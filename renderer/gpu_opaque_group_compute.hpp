@@ -1,5 +1,6 @@
 #pragma once
 #include "modern_gl.hpp"
+#include "gpu_group_validation.hpp"
 #include "gpu_3do_preview.hpp"
 #include <memory>
 #include <unordered_map>
@@ -13,19 +14,10 @@ namespace jkgm::modern_gl {
 // and writes packed membership IDs plus one indirect command per anchor.
 class gpu_opaque_group_compute {
 public:
-    struct candidate {
-        std::array<float,4> eye{};
-        std::array<uint32_t,4> meta{}; // context ID, valid eye, seed merge rank, unused
-    };
-    struct plane {std::array<float,4> anchor{},normal{};};
-    // Offsets/counts are RGBA32F texels, not bytes. Source is a compact
-    // CPU staging array; destination retains the existing graphics ABI.
-    struct texel_span {size_t source,destination,count;};
-    struct job {
-        std::array<uint32_t,4> input{}; // candidate first/count, plane first/count
-        std::array<uint32_t,4> output{}; // scalar membership offset, seed count, index count, first index
-        std::array<uint32_t,4> merge{}; // seed record first, interleaved, baseInstance texel offset, unused
-    };
+    using candidate=gpu_group_candidate;
+    using plane=gpu_group_plane;
+    using texel_span=gpu_group_texel_span;
+    using job=gpu_group_job;
     static_assert(sizeof(candidate)==32 && sizeof(plane)==32 && sizeof(job)==48,"opaque compute std430 ABI");
 private:
     static constexpr char source[]=R"glsl(#version 430 core
@@ -266,6 +258,14 @@ public:
     uint64_t mdi_calls=0,mdi_commands=0;
     uint64_t plane_cache_hits=0,plane_cache_misses=0,plane_cache_resets=0,
         plane_cache_capacity_fallbacks=0,plane_uploads=0,plane_upload_bytes=0,plane_upload_skips=0;
+    uint64_t validation_rejects=0,workload_rejects=0,memory_rejects=0;
+    uint64_t last_dispatch_work=0,peak_dispatch_work=0;
+    size_t peak_retained_bytes=0;
+    size_t retained_bytes() const {
+        size_t bytes=0;
+        for(auto const& s:slots_)for(auto const& b:s.buffers)bytes+=b.capacity;
+        return bytes;
+    }
     bool ready() const{return ready_;}
     size_t cached_plane_count() const{return cached_planes_.size();}
     void begin_plane_cache_frame() {
@@ -369,6 +369,7 @@ public:
     bool run(lease& use,std::vector<candidate> const& candidates,
              std::vector<plane> const& planes,std::vector<job> const& jobs,
              std::vector<std::array<float,4>> const& texels,
+             size_t instance_count,size_t instance_stride,bool mdi,
              size_t reserved_texels=0,
              std::vector<texel_span> const* spans=nullptr,
              bool use_cached_planes=false,bool bind_output=true) {
@@ -380,19 +381,19 @@ public:
            jobs.size()>limit_/sizeof(job)||candidates.size()>limit_/sizeof(candidate)||
            plane_data.size()>limit_/sizeof(plane)||capacity_texels>limit_/16U||
            texels.size()>capacity_texels)return false;
-        if(sparse) {
-            // Validate an exact, ordered partition of the compact source.
-            // Destination gaps belong only to compute-written membership.
-            size_t source_end=0,destination_end=0;
-            for(auto const& span:*spans) {
-                if(!span.count || span.source!=source_end || span.destination<destination_end ||
-                   span.source>texels.size() || span.count>texels.size()-span.source ||
-                   span.destination>capacity_texels || span.count>capacity_texels-span.destination) {
-                    ++failures;return false;
-                }
-                source_end=span.source+span.count;destination_end=span.destination+span.count;
-            }
-            if(source_end!=texels.size()){++failures;return false;}
+        uint64_t work=0;
+        auto const validation=validate_gpu_group_dispatch(candidates,
+            plane_data.size(),jobs,texels,capacity_texels,instance_count,
+            instance_stride,mdi,spans,work);
+        if(validation!=gpu_group_check::ok) {
+            auto& rejects=validation==gpu_group_check::layout
+                ?validation_rejects:workload_rejects;
+            if(++rejects==1U)
+                LOG_WARNING("GL_GPU_GROUPS rejected ",validation==gpu_group_check::layout
+                    ?"invalid layout":"workload budget",
+                    " stride=",instance_stride," jobs=",jobs.size(),
+                    " candidates=",candidates.size()," reserved_texels=",capacity_texels);
+            return false;
         }
         for(GLuint i=2;i<=6;++i){GLint b=0;glGetIntegeri_v(0x90D3,i,&b);if(b){++failures;return false;}}
         int selected=-1;
@@ -409,6 +410,29 @@ public:
         }
         if(selected<0){++busy;return false;}
         auto& s=slots_[size_t(selected)];
+        // Account for actual rounded retained capacities of ALL slots,
+        // including fenced and retired slots. Never grow a slot beyond the
+        // per-pipeline budget; the other pipeline has its own equal budget.
+        std::array<size_t,5> const needed{{candidates.size()*sizeof(candidate),
+            (std::max)(plane_data.size(),size_t(1))*sizeof(plane),
+            jobs.size()*sizeof(job),capacity_texels*sizeof(texels[0]),
+            jobs.size()*sizeof(indexed_indirect_command)}};
+        size_t projected=retained_bytes();
+        bool fits_budget=true;
+        for(size_t i=0;i<needed.size();++i) {
+            auto const old=s.buffers[i].capacity;
+            size_t const cap=stream_capacity(old,needed[i],limit_);
+            if(!cap || cap-old>gpu_group_memory_budget-projected) {
+                fits_budget=false;break;
+            }
+            projected+=cap-old;
+        }
+        if(!fits_budget) {
+            if(++memory_rejects==1U)
+                LOG_WARNING("GL_GPU_GROUPS retained allocation budget exceeded: stride=",
+                    instance_stride," retained_bytes=",retained_bytes());
+            return false;
+        }
         GLint generic=0,previous_program=0,previous_model=0;
         glGetIntegerv(0x90D3,&generic);glGetIntegerv(GL_CURRENT_PROGRAM,&previous_program);
         glGetIntegeri_v(0x90D3,model_instance_binding,&previous_model);
@@ -425,6 +449,7 @@ public:
             upload(s.buffers[2],jobs.data(),jobs.size()*sizeof(job)) &&
             upload(s.buffers[3],texels.data(),capacity_texels*sizeof(texels[0]),!sparse) &&
             upload(s.buffers[4],nullptr,jobs.size()*sizeof(indexed_indirect_command));
+        peak_retained_bytes=(std::max)(peak_retained_bytes,retained_bytes());
         if(ok) {
             if(reuse_planes)++plane_upload_skips;
             else {
@@ -457,6 +482,8 @@ public:
         if(!ok)glBindBufferBase(shader_storage_buffer,model_instance_binding,GLuint(previous_model));
         glBindBuffer(shader_storage_buffer,GLuint(generic));
         if(!ok){++failures;return false;}
+        last_dispatch_work=work;
+        peak_dispatch_work=(std::max)(peak_dispatch_work,work);
         ++dispatches;jobs_submitted+=jobs.size();
         membership_upload_bytes+=uint64_t(texels.size())*sizeof(texels[0]);
         membership_reserved_bytes+=uint64_t(capacity_texels)*sizeof(texels[0]);

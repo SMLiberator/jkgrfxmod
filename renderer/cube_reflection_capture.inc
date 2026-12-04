@@ -1695,7 +1695,7 @@
                         ?profile_clock::now():profile_clock::time_point{};
                     bool const dispatched=fits && !jobs.empty() &&
                         reflection_group_compute.run(gpu_lease,gpu_candidates,no_planes,
-                            jobs,texels,reserved,&spans,true,false);
+                            jobs,texels,gpu_candidates.size(),6U,true,reserved,&spans,true,false);
                     if(profile_shared && !jobs.empty())
                         shared_capture_profile_window.gpu_group_dispatch_ns+=
                             elapsed_profile_ns(dispatch_started,profile_clock::now());
@@ -1983,6 +1983,13 @@
                          " gpu_group_busy_total=",reflection_group_compute.busy,
                          " gpu_group_failures_total=",reflection_group_compute.failures,
                          " gpu_group_allocations_total=",reflection_group_compute.allocations,
+                         " gpu_group_validation_rejects=",reflection_group_compute.validation_rejects,
+                         " gpu_group_workload_rejects=",reflection_group_compute.workload_rejects,
+                         " gpu_group_memory_rejects=",reflection_group_compute.memory_rejects,
+                         " gpu_group_retained_bytes=",reflection_group_compute.retained_bytes(),
+                         " gpu_group_peak_retained_bytes=",reflection_group_compute.peak_retained_bytes,
+                         " gpu_group_last_dispatch_work=",reflection_group_compute.last_dispatch_work,
+                         " gpu_group_peak_dispatch_work=",reflection_group_compute.peak_dispatch_work,
                           " gpu_group_geometry_candidates=",gpu_geometry_candidates,
                           " gpu_group_geometry_rejected_classes=",gpu_geometry_rejected,
                           " gpu_group_material_rejected_classes=",gpu_material_rejected,

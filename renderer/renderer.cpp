@@ -6898,6 +6898,7 @@ void main() {
                     // exactly as before, even though its bytes are not copied.
                     gpu_groups_active=destination==reserved_texels &&
                         opaque_group_compute.run(gpu_group_lease,gpu_candidates,gpu_planes,gpu_jobs,gpu_texels,
+                            contexts.size(),3U,modern_gl::opaque_group_mdi,
                             reserved_texels,sparse?&gpu_texel_spans:nullptr,cache_gpu_planes);
                     if(gpu_groups_active) {
                         buffered_model_batches=true;
@@ -6925,6 +6926,13 @@ void main() {
                     " mdi_calls=",opaque_group_compute.mdi_calls," mdi_commands=",opaque_group_compute.mdi_commands,
                     " mdi_saved_calls=",opaque_group_compute.mdi_commands-opaque_group_compute.mdi_calls,
                     " busy=",opaque_group_compute.busy," failures=",opaque_group_compute.failures,
+                    " validation_rejects=",opaque_group_compute.validation_rejects,
+                    " workload_rejects=",opaque_group_compute.workload_rejects,
+                    " memory_rejects=",opaque_group_compute.memory_rejects,
+                    " retained_bytes=",opaque_group_compute.retained_bytes(),
+                    " peak_retained_bytes=",opaque_group_compute.peak_retained_bytes,
+                    " last_dispatch_work=",opaque_group_compute.last_dispatch_work,
+                    " peak_dispatch_work=",opaque_group_compute.peak_dispatch_work,
                     " sparse_upload=",the_config->experimental_gpu_opaque_group_sparse_upload,
                     " membership_upload_bytes=",opaque_group_compute.membership_upload_bytes,
                     " membership_reserved_bytes=",opaque_group_compute.membership_reserved_bytes,

@@ -1,3 +1,4 @@
+#include "renderer/gpu_group_validation.hpp"
 #include "renderer/modern_gl.hpp"
 #include <cassert>
 #include <cstring>
@@ -74,6 +75,51 @@ int main() {
     assert(!valid_dispatch({2,3,1},{2,2,1}));
     assert(!valid_dispatch({1,1,2},{2,2,1}));
     assert(!valid_dispatch({1,1,1},{0,0,0}));
+    {
+        // Three instances, six texels each; two separate job lists.
+        std::vector<gpu_group_candidate> candidates(3);
+        for(uint32_t i=0;i<3;++i)candidates[i].meta[0]=i;
+        std::vector<std::array<float,4>> texels(18);
+        std::vector<gpu_group_texel_span> spans{{0,0,18}};
+        gpu_group_job j{};
+        j.input={0,3,0,2};j.output={72,0,6,0};j.merge[2]=18;
+        std::vector<gpu_group_job> jobs{j};
+        uint64_t work=0;
+        auto check=[&] {return validate_gpu_group_dispatch(candidates,2,
+            jobs,texels,20,3,6,true,&spans,work);};
+        assert(check()==gpu_group_check::ok && work==6);
+        jobs[0].input[1]=4;assert(check()==gpu_group_check::layout);
+        jobs[0]=j;jobs[0].input[3]=3;assert(check()==gpu_group_check::layout);
+        jobs[0]=j;jobs[0].output[0]=68;assert(check()==gpu_group_check::layout);
+        jobs[0]=j;jobs[0].merge[2]=19;assert(check()==gpu_group_check::layout);
+        jobs[0]=j;candidates[0].meta[0]=3;assert(check()==gpu_group_check::layout);
+        candidates[0].meta[0]=0;
+        jobs.push_back(j);assert(check()==gpu_group_check::layout);
+        jobs.back().output[0]=76;jobs.back().merge[2]=19;
+        assert(check()==gpu_group_check::ok);
+        jobs.resize(1);
+        // CPU seed prefix may occupy part of the first membership texel.
+        texels.push_back({{1,0,0,0}});spans[0].count=19;
+        jobs[0].output[1]=1;
+        assert(check()==gpu_group_check::ok);
+        texels.back()[0]=3;assert(check()==gpu_group_check::layout);
+        texels.back()[0]=1;
+        // Interleaved seed ranks must be strictly increasing and in range.
+        texels.pop_back();spans[0].count=18;
+        jobs[0]=j;jobs[0].input[1]=2;jobs[0].output[1]=1;
+        jobs[0].merge={2,1,18,0};candidates[2].meta[2]=1;
+        assert(check()==gpu_group_check::ok);
+        candidates[2].meta[2]=3;assert(check()==gpu_group_check::layout);
+        jobs[0]=j; jobs[0].input[3]=4097;
+        assert(validate_gpu_group_dispatch(candidates,4097,jobs,texels,
+            20,3,6,true,&spans,work)==gpu_group_check::workload);
+        // Non-MDI main camera keeps baseInstance zero.
+        jobs[0]=j;jobs[0].merge[2]=0;jobs[0].output[0]=36;
+        texels.resize(10);spans[0].count=9;
+        texels.resize(9);
+        assert(validate_gpu_group_dispatch(candidates,2,jobs,texels,
+            10,3,3,false,&spans,work)==gpu_group_check::ok);
+    }
     functions f;
     // Fake loader: no actual GL calls; check core version + pointer gating.
     auto all=[](char const*){return reinterpret_cast<void*>(uintptr_t(0x10000));};
