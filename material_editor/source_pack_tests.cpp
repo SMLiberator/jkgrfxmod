@@ -115,6 +115,14 @@ void testCompiledAndValidation() {
     check(editor_source::detect("custom.json",compiled)==Kind::Compiled,
           "compiled signatures detected");
     editor_source::validate(compiled,Kind::Compiled);
+    compiled["materials"][0]["matcap_lighting_influence"]=0.4;
+    editor_source::validate(compiled,Kind::Compiled);
+    compiled["materials"][0]["matcap_lighting_influence"]=1.5;
+    bool badInfluence=false;
+    try{editor_source::validate(compiled,Kind::Compiled);}
+    catch(const std::runtime_error&){badInfluence=true;}
+    check(badInfluence,"MatCap lighting influence must be within [0,1]");
+    compiled["materials"][0]["matcap_lighting_influence"]=0.4;
     check(editor_source::effectiveMaterial(compiled,compiled["materials"][0],
             Kind::Compiled)==compiled["materials"][0],"compiled is not resolved");
     auto source=compiled;
