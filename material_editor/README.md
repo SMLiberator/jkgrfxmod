@@ -6,7 +6,7 @@ or in-game hot-reload dependencies.
 
 ## Revert commands
 
-**File > Revert** reloads the open `script.json` or `metadata.json` from
+**File > Revert** (Ctrl+R) reloads the open `metadata.json` from
 its current disk path. If the document has unsaved edits, a confirmation
 explains that all unsaved pack/material changes will be lost and the
 document's Undo/Redo history cleared. Loading happens into a temporary
@@ -19,7 +19,7 @@ externally edited files when no unsaved changes exist.
 the editor's most recent saved/loaded document state, without changing
 other materials or pack-wide defaults. It is available only when the
 selected material differs from that saved state. This action is a
-single Undo/Redo step and resolves source-pack inheritance normally.
+single Undo/Redo step.
 Neither revert command deletes or rewrites image files on disk.
 
 ## Texture alpha conventions
@@ -45,8 +45,7 @@ Texture controls are deliberately compact: a thumbnail and **Load** /
 **Remove** buttons. **Load** automatically **reuses an existing PNG directly
 in the current pack's folder** by its filename: no duplicate file, no
 re-encoding, and no extra staged PNG. Multiple material slots can reference
-the exact same image. This also works for pack defaults, source
-`script.json`, and compiled `metadata.json`. A PNG in another folder
+the exact same image. This also works for `metadata.json` packs. A PNG in another folder
 or a non-PNG image is imported through the original conversion/staging
 workflow, writing a uniquely named pack-local PNG when the pack is saved.
 **Remove** clears the local assignment; it never deletes a shared image.
@@ -118,14 +117,10 @@ The Cel field stays independent, and picked paths support Undo/Redo like typed
 paths. For a loose file outside a known assets root or `mat` directory, the
 picker inserts its filename; adjust it if a different virtual path is needed.
 
-**MAT replacements** is open by default in Material Properties. In a
-source `script.json`, each entry exposes the in-game MAT resource path and
-cel index, with Add/Remove controls. Editing a bare filename keeps its
-short-string form (cel 0); changing the cel serializes a
-`["mat/filename.mat", cel]` tuple. Multiple replacement entries remain
-independent, and the path may refer to a MAT inside a GOB/GOO archive rather
-than to a loose file. Empty paths are rejected on Save. These edits participate
-in normal Undo/Redo, Save, Revert Material and File > Revert.
+**MAT replacements** is open by default in Material Properties. Each
+entry has an editable in-game MAT resource path, a cel index, and Add/Remove
+controls. GOB/GOO resource paths can still be entered manually. Empty paths
+cannot be saved. All replacement changes support Undo/Redo and Revert.
 
 In compiled `metadata.json`, MAT paths and cel indices are **editable**.
 When a replacement changes, Save regenerates that material's
@@ -145,7 +140,7 @@ or **Ctrl+D**) makes an independent copy
 of the selected material's settings, image references, and MAT targets
 (including existing compiled signatures), assigns a unique `(copy)` name,
 and selects the copy. Change its MAT replacements when making a new
-variant for another game texture. Both source and compiled materials can
+variant for another game texture. Materials can
 be renamed in Material Properties. New materials start with a unique name
 and an empty MAT replacement that must be completed before saving.
 Structural Add/Duplicate/Remove edits use a single Undo/Redo step and
@@ -222,57 +217,30 @@ to type values above its visual 0–1 range, without a second numeric field.
 Material resets participate in Undo/Redo; preview-only lighting never
 changes material JSON.
 
-## Source and compiled pack workflows
+## Pack workflow and legacy script import
 
-**File > New** (Ctrl+N) starts an untitled, empty **source** pack with editable
-name, description, defaults and materials. Add materials from the Materials tab.
-New packs have no file on disk until the first Save (Ctrl+S), which opens the
-native Save As dialog with `script.json` as the suggested filename. Subsequent
-saves write that file normally. Revert is unavailable until the document has
-been saved. Creating a pack while editing another document uses the same
-unsaved-changes confirmation as Open; Cancel keeps the existing document.
+The editor creates and edits **compiled metadata only**. Its File menu is:
 
-The editor now supports both pack document modes:
+- **New** (Ctrl+N), **Open** (Ctrl+O), **Open Recent**, **Import** (Ctrl+I)
+- **Save** (Ctrl+S), **Save As** (Ctrl+Shift+S), **Revert** (Ctrl+R)
+- **Resources**, **Exit**
 
-- **Source**: Open a `script.json` (or a JSON file containing source-format
-  MAT replacements). Change pack name, description, comment and environment
-  map; edit numeric/material properties, material names and relative source
-  texture filenames; manage **Source material defaults** in Pack Properties.
-  The preview resolves inherited defaults without writing them into each
-  material. Any material edit becomes an explicit per-material override;
-  removing an override returns it to the source pack's inherited value.
-  Source MAT replacements stay as strings or `[filename, cel]` tuples.
-- **Compiled**: Open `metadata.json` or a pack with compiled replacement
-  records. Edit material names and MAT replacements as well as properties;
-  changed mappings generate fresh signatures when saving. Existing
-  image paths and unrelated metadata are preserved.
+New starts an untitled empty metadata pack. Its first Save suggests
+`metadata.json`; subsequent saves update the selected file. Open accepts
+compiled material packs, while Import reads legacy `script.json` source packs.
+Files are not overwritten when imported.
 
-The Materials window shows the active **SOURCE PACK** or **COMPILED PACK**
-mode. **File > Save** writes the currently opened JSON type in place,
-without flattening inherited source defaults. **Save As** defaults to a
-sibling `-copy.json` file. To prevent breaking compiler-relative image
-paths, source Save As currently requires a destination in the same folder
-as the original script. The saved source remains usable as the input to
-the existing pack compiler; compilation from within the editor is a later
-milestone.
+Import resolves the old pack defaults into independent compiled materials,
+converts referenced textures into staged pack-local PNGs, shares identical
+source images where possible, and generates MAT signatures using configured
+game assets. **No output files are written until Save.** Problems are reported
+per material instead of aborting at the first missing texture or MAT. The
+result screen allows selecting affected materials for repair. Save still refuses
+unresolved MAT signatures or missing staged images, so it never silently
+writes an incomplete compiled pack.
 
-Source images are loaded directly from the script's folder. Referenced
-source albedo remains straight-alpha; compiled albedo is premultiplied.
-Image paths can be typed into source material slots or chosen through
-the file picker. **Import PNG (on Save)...** stages a converted image
-without writing to disk until Save. The previous eager Import Copy
-behavior has been replaced with this deferred workflow.
-Integrated source-pack compilation remains future work; compiled MAT
-signature regeneration is implemented. Staged imports are now converted
-and saved as PNGs next to JSON;
-existing source files referenced through Reference... are never converted
-in place.
-
-Pack defaults follow the compiler's existing inheritance logic,
-including `keep_albedo` versus `albedo_map` and the inherited alpha-cutoff
-rule. Undo/Redo tracks pack defaults and material overrides independently.
-The Windows CI now runs source inheritance/serialization tests, including
-the repository's real `assets/sample_matpack/script.json` fixture.
+The standalone command-line compiler remains separate; the editor does not
+keep source-format inheritance or replacement tuples after import.
 
 ## Preview-first milestone
 
@@ -512,7 +480,7 @@ This change remains editor-only, with no new material metadata keys.
 ## Open Recent
 
 **File > Open Recent** lists the ten most recently opened material packs
-(`script.json` or `metadata.json`), newest first. Each entry shows its
+(`metadata.json`), newest first. Each entry shows its
 filename and parent directory; hover to see its full path. Selecting an
 entry opens it directly without another file picker and preserves the normal
 unsaved-changes confirmation (**Save As / Open without saving / Cancel**).
@@ -534,8 +502,7 @@ The File menu includes Save As (Ctrl+Shift+S). Exiting through the window
 close button or File > Exit with unsaved edits opens an ImGui confirmation
 with **Save As...**, **Close without saving**, and **Cancel**. The same
 confirmation is used before replacing a dirty pack (with **Open without
-saving** in place of the close action). **New** also uses this confirmation,
-offering **New without saving**. Save As defaults to a `-copy.json`
+saving** in place of the close action). **New** and **Import** also use this confirmation. Save As defaults to a `-copy.json`
 sibling file and uses a native Windows save picker with an overwrite prompt.
 If the picker is cancelled or the write fails, the confirmation stays open
 and no changes are discarded. Saving a copy preserves all existing JSON
