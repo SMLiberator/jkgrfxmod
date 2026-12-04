@@ -287,6 +287,8 @@ PreviewMaterial fromMetadata(const Document &entry,const Document &root,
     p.normalStrength2=number(entry,"normal_strength2",1.0f);
     p.displacementFactor=number(entry,"displacement_factor",0.0f);
     p.matcapRoughness=number(entry,"matcap_roughness",0.0f);
+    p.matcapLightingInfluence=number(
+        entry,"matcap_lighting_influence",1.0f);
     const bool coatSurface=entry.find("clearcoat_surface_map")!=entry.end();
     p.coat=number(entry,"clearcoat_strength",coatSurface?1.0f:0.0f);
     p.coatRoughness=number(entry,"clearcoat_roughness",.1f);
@@ -2312,7 +2314,8 @@ private:
                 value=std::clamp(value,-16.0f,16.0f);
             else if(field=="roughness"||field=="metalness"||
                     field=="clearcoat_strength"||field=="clearcoat_roughness"||
-                    field=="clearcoat_transmission"||field=="matcap_roughness")
+                    field=="clearcoat_transmission"||field=="matcap_roughness"||
+                    field=="matcap_lighting_influence")
                 value=std::clamp(value,0.0f,1.0f);
             else if(field=="reflection_strength"||field=="fluid_thickness")
                 value=std::max(0.0f,value);
@@ -2438,6 +2441,7 @@ private:
             packDefaultFloat("Clearcoat roughness","clearcoat_roughness",0.1f);
             packDefaultFloat("Clearcoat transmission","clearcoat_transmission",1);
             packDefaultFloat("MatCap roughness","matcap_roughness",0);
+            packDefaultFloat("MatCap lighting influence","matcap_lighting_influence",1);
             ImGui::TreePop();
         }
         if(ImGui::TreeNode("Rendering defaults")) {
@@ -2745,6 +2749,7 @@ private:
             imageInfo("MatCap","matcap_map");
             imageInfo("MatCap mask","matcap_surface_map");
             floatField("MatCap roughness","matcap_roughness",0,0,1);
+            floatField("Lighting influence","matcap_lighting_influence",1,0,1);
             auto v=rgb(effectiveSelected(),"matcap_factor",{1,1,1});
             rgbDragField("MatCap RGB factor","matcap_factor",v,.02f,0,4);
         }
