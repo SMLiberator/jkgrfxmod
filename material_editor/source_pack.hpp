@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <cstdint>
+#include <cmath>
 #include <limits>
 #include <utility>
 #include <set>
@@ -356,6 +357,15 @@ inline void validate(const Document &doc,Kind kind) {
                !replacement.name.empty())continue;
             throw std::runtime_error("Invalid MAT replacement in "+name+
                                      ": expected a nonempty filename and valid cel.");
+        }
+        if(material.contains("matcap_lighting_influence")) {
+            const auto &influence=material["matcap_lighting_influence"];
+            if(!influence.is_number()||
+               !std::isfinite(influence.get<double>())||
+               influence.get<double>()<0.0||influence.get<double>()>1.0)
+                throw std::runtime_error(
+                    "Material "+name+
+                    ": MatCap lighting influence must be within 0..1.");
         }
         if(kind==Kind::Compiled) {
             auto it=material.find("replaces_signatures");
