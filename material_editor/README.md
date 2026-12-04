@@ -251,12 +251,12 @@ keep source-format inheritance or replacement tuples after import.
   generated studio, outdoor or night fallback. Optionally choose a separate
   preview-only environment image.
 - Edit albedo factor, base reflection strength/roughness/metalness, normal
-  strengths, MatCap factor/roughness, emissive factor and clearcoat properties.
+  strengths, MatCap factor/roughness/lighting influence, emissive factor and clearcoat properties.
 - Read compiled albedo, surface (R=strength, G=roughness, B=metalness),
   normal, emissive, MatCap and clearcoat maps. Live values update the viewport.
 - The preview approximates the renderer's important layering conventions:
   sRGB color maps vs linear data maps, Schlick Fresnel, GGX-like direct
-  highlights, MatCap as artistic color, clearcoat Fresnel/transmission,
+  highlights, scene-lit and unlit MatCap composition, clearcoat Fresnel/transmission,
   and roughness-based EnvMap mip selection.
 - Save material changes with Ctrl+S, preserving unknown fields and
   recalculating compiled MAT signatures only when mappings change.
@@ -303,7 +303,7 @@ numeric entry accepting any finite, nonnegative value above 1 when needed
 (the same permitted range as the existing compiler). Values above 1 remain
 visible inside that slider, with the handle at its maximum; dragging uses
 the normal 0..1 range. Roughness, metalness, clearcoat channels and MatCap
-roughness are always 0..1. Normal strengths are 0..4; per-channel MatCap
+roughness and MatCap lighting influence are always 0..1. Normal strengths are 0..4; per-channel MatCap
 factors are 0..4. All saved values use the existing renderer metadata.
 
 The preview renders the selected material using an environment image and
@@ -317,8 +317,9 @@ neutral fill and direct-specular levels; **Outdoor** adds brighter, warm
 sunlight and cool ambient fill; **Night** uses weak, cool-toned illumination
 so emissive signs and lamps are easier to inspect. The preview-only
 **Intensity** slider (0.0–2.0x, default 1.0) multiplies ambient/directional
-diffuse and direct-specular illumination, but **never changes the material's
-emissive factor, MatCap contribution, or environment reflections**. Its value
+diffuse and direct-specular illumination, including the **scene-lit portion
+of MatCaps**. It does not affect their unlit portion, material emissive factor,
+or environment reflections. Its value
 does not enter script.json or metadata.json.
 
 **EnvMap** chooses the image used for reflections, independently from
