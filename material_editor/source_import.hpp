@@ -58,22 +58,22 @@ inline Result compile(const Document &source,const fs::path &script,
     auto convert=[&](const std::string &sourceName,const std::string &key,
                      const std::string &targetName,int index,
                      const std::string &label)->std::string {
-        if(sourceName.empty())throw std::runtime_error("Image filename is empty.");
-        fs::path input=fs::u8path(sourceName);
-        if(input.is_relative())input=base/input;
-        input=fs::absolute(input).lexically_normal();
-        const auto cacheKey=std::make_pair(
-            editor_source::lowerAscii(input.generic_u8string()),
-            static_cast<int>(imageRole(key)));
-        const auto known=converted.find(cacheKey);
-        if(known!=converted.end())return known->second;
-        // Create a unique pack-local name before loading. A failed image
-        // keeps this reference visible, for repair in the editor.
+        // Reserve a stable pack-local reference even on errors so the
+        // document remains editable; no output files are created here.
         auto name=targetName;
         for(int suffix=2;usedNames.count(editor_source::lowerAscii(name));++suffix)
             name=fs::u8path(targetName).stem().u8string()+"-"+std::to_string(suffix)+".png";
         usedNames.insert(editor_source::lowerAscii(name));
         try {
+            if(sourceName.empty())throw std::runtime_error("Image filename is empty.");
+            fs::path input=fs::u8path(sourceName);
+            if(input.is_relative())input=base/input;
+            input=fs::absolute(input).lexically_normal();
+            const auto cacheKey=std::make_pair(
+                editor_source::lowerAscii(input.generic_u8string()),
+                static_cast<int>(imageRole(key)));
+            const auto known=converted.find(cacheKey);
+            if(known!=converted.end())return known->second;
             auto staged=std::make_shared<const editor_images::Image>(
                 editor_images::load(input,imageRole(key),false));
             out.images.emplace(name,std::move(staged));
@@ -134,6 +134,8 @@ inline Result compile(const Document &source,const fs::path &script,
         if(raw.is_object()) {
             if(raw.contains("name")&&raw["name"].is_string())
                 label=raw["name"].get<std::string>();
+            else out.issues.push_back({slot,label,"name",
+                "Material name is missing or not text."});
             try {mat=editor_source::effectiveMaterial(
                     source,raw,editor_source::Kind::Source);}
             catch(const std::exception &e) {
@@ -204,10 +206,15 @@ inline Result compile(const Document &source,const fs::path &script,
             mat[field]=convert(mat[field].get<std::string>(),field,
                                target,slot,label);
         }
-        if(mat.contains("keep_albedo")&&mat.contains("albedo_map")&&
-           mat.value("keep_albedo",false)==true)
-            out.issues.push_back({slot,label,"albedo_map",
-                "Albedo map conflicts with Keep original MAT albedo."});
+        if(mat.contains("keep_albedo")) {
+            if(!mat["keep_albedo"].is_boolean()) {
+                out.issues.push_back({slot,label,"keep_albedo",
+                    "Expected a true/false value."});
+                mat.erase("keep_albedo");
+            } else if(mat["keep_albedo"]==true&&mat.contains("albedo_map"))
+                out.issues.push_back({slot,label,"albedo_map",
+                    "Albedo map conflicts with Keep original MAT albedo."});
+        }
         out.metadata["materials"].push_back(std::move(mat));
         if(!replacementError)++out.successfulMaterials;
     }
