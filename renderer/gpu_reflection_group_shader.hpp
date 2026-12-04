@@ -14,6 +14,9 @@ struct Command {uint count,instance_count,first_index;int base_vertex;uint base_
 layout(std430,binding=2) readonly buffer Candidates {Candidate candidates[];};
 layout(std430,binding=3) readonly buffer Planes {Plane planes[];};
 layout(std430,binding=4) readonly buffer Jobs {Job jobs[];};
+// Per-face uniforms: left/right/top/bottom slopes; near/far/clip-far.
+layout(location=0) uniform vec4 frustum_slopes;
+layout(location=1) uniform vec4 frustum_depth;
 // Identical bytes to the graphics shader's vec4[] instance buffer.
 layout(std430,binding=5) buffer Membership {float data[];};
 layout(std430,binding=6) writeonly buffer Commands {Command commands[];};
@@ -26,7 +29,40 @@ shared uint prefix[64];
 shared uint written;
 #endif
 bool finite3(vec3 v){return !any(isnan(v))&&!any(isinf(v));}
+// Reflection-only job.merge_data.x is a one-based bounds record index.
+// Read only the validated immutable instance prefix, never membership IDs.
+bool outside_frustum(Candidate c,Job j) {
+    if(j.merge_data.x==0u)return false;
+    Plane bounds=planes[j.merge_data.x-1u];
+    vec3 lo=bounds.anchor.xyz,hi=bounds.normal.xyz;
+    if(!finite3(lo)||!finite3(hi)||any(greaterThan(lo,hi)))return false;
+    if(any(isnan(frustum_slopes))||any(isinf(frustum_slopes))||
+       any(isnan(frustum_depth))||any(isinf(frustum_depth)))return false;
+    uint k=c.meta.x*24u;
+    vec3 r=vec3(data[k],data[k+1u],data[k+2u]);
+    vec3 f=vec3(data[k+4u],data[k+5u],data[k+6u]);
+    vec3 u=vec3(data[k+8u],data[k+9u],data[k+10u]);
+    vec3 t=vec3(data[k+12u],data[k+13u],data[k+14u]);
+    vec3 center=0.5*(lo+hi),extent=0.5*(hi-lo);
+    precise vec3 p=r*center.x+f*center.y+u*center.z+t;
+    precise vec3 e=abs(r)*extent.x+abs(f)*extent.y+abs(u)*extent.z;
+    vec3 a=max(abs(lo),abs(hi));
+    vec3 mag=abs(t)+abs(r)*a.x+abs(f)*a.y+abs(u)*a.z;
+    float slope=max(1.0,max(max(abs(frustum_slopes.x),abs(frustum_slopes.y)),
+                            max(abs(frustum_slopes.z),abs(frustum_slopes.w))));
+    float margin=1e-5*(max(1.0,max(mag.x,max(mag.y,mag.z)))*slope+
+                       abs(frustum_depth.x)+abs(frustum_depth.y));
+    if(!finite3(p)||!finite3(e)||!finite3(mag)||isnan(margin)||isinf(margin))return false;
+    // Match CPU camera-space AABB support, with a conservative margin.
+    return p.y+e.y<frustum_depth.x-margin ||
+        (frustum_depth.z!=0.0 && p.y-e.y>frustum_depth.y+margin) ||
+        p.x-frustum_slopes.x*p.y+e.x+abs(frustum_slopes.x)*e.y<-margin ||
+        p.x-frustum_slopes.y*p.y-e.x-abs(frustum_slopes.y)*e.y>margin ||
+        p.z-frustum_slopes.z*p.y-e.z-abs(frustum_slopes.z)*e.y>margin ||
+        p.z-frustum_slopes.w*p.y+e.z+abs(frustum_slopes.w)*e.y<-margin;
+}
 bool visible(Candidate c,Job j) {
+    if(outside_frustum(c,j))return false;
     if(c.meta.y==0u||j.input_data.w==0u||!finite3(c.eye.xyz))return true;
     for(uint p=0u;p<j.input_data.w;++p) {
         Plane v=planes[j.input_data.z+p];
@@ -45,9 +81,9 @@ void main() {
     uint id=gl_WorkGroupID.x;
     Job j=jobs[id];
     uint total=j.input_data.y;
-    // No planes means every candidate is visible, including double-sided
-    // ranges. No workgroup scan or synchronization is needed.
-    if(j.input_data.w==0u) {
+    // No face planes or group bounds means every candidate is visible.
+    // Double-sided partial-frustum jobs must still compact visibility.
+    if(j.input_data.w==0u && j.merge_data.x==0u) {
         for(uint i=lane;i<total;i+=64u) {
             Candidate c=candidates[j.input_data.x+i];
             data[j.output_data.x+i]=float(c.meta.x);

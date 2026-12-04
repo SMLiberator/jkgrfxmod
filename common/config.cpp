@@ -322,6 +322,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_gpu_reflection_groups")) {
             j.at("experimental_gpu_reflection_groups").get_to(rv->experimental_gpu_reflection_groups);
         }
+        if(j.contains("experimental_gpu_reflection_frustum")) {
+            j.at("experimental_gpu_reflection_frustum").get_to(rv->experimental_gpu_reflection_frustum);
+        }
         if(j.contains("experimental_reflection_ssbo_large_batches")) {
             j.at("experimental_reflection_ssbo_large_batches").get_to(rv->experimental_reflection_ssbo_large_batches);
         }

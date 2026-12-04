@@ -101,6 +101,13 @@ int main() {
         auto check=[&] {return validate_gpu_group_dispatch(candidates,2,
             jobs,texels,20,3,6,true,&spans,work);};
         assert(check()==gpu_group_check::ok && work==6);
+        jobs[0].merge[0]=3U; // third plane record stores group bounds
+        assert(!gpu_reflection_group_layout(jobs,6U,true,false,3U,false));
+        assert(!gpu_reflection_group_layout(jobs,6U,true,false,2U,true));
+        assert(gpu_reflection_group_layout(jobs,6U,true,false,3U,true));
+        assert(validate_gpu_group_dispatch(candidates,3,jobs,texels,
+            20,3,6,true,&spans,work,true)==gpu_group_check::ok && work==24);
+        jobs[0]=j;
         jobs[0].input[1]=4;assert(check()==gpu_group_check::layout);
         jobs[0]=j;jobs[0].input[3]=3;assert(check()==gpu_group_check::layout);
         jobs[0]=j;jobs[0].output[0]=68;assert(check()==gpu_group_check::layout);

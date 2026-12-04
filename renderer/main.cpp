@@ -1322,8 +1322,6 @@ namespace {
             // Ordinary material grouping and GL culling for all emitted
             // triangles. Warped faces now supply individual geometric planes
             // to the same early group test; only invalid plane sets fail open.
-            // Retain the source marker temporarily for hang isolation.
-            g->contains_warped_faces|=nonplanar;
             if(!translucent && !g->groups.empty() &&
                g->groups.back().material==ptr &&
                g->groups.back().cel==cel &&

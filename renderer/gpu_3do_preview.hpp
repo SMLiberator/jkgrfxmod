@@ -175,9 +175,6 @@ namespace jkgm {
         bool native_translucent=false;
     };
     struct gpu_3do_geometry {
-        // Source contains warped polygons now rendered as ordinary triangles.
-        // Retained for source classification while expanded eligibility is tested.
-        bool contains_warped_faces=false;
         // A procedural SPR carries only face/MAT metadata, not 3DO vertices.
         bool procedural_sprite=false;
         std::array<float,4> procedural_sprite_uv{{0,1,0,1}}; // left,right,top,bottom (MAT pixels)

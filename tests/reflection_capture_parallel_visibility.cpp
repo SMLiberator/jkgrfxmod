@@ -127,6 +127,22 @@ int main() {
             missing,view,f,0.0f,reused,true,true,true);
         assert(!reused.ready && !reused.compact_ready && reused.visible_groups.empty());
     }
+    // Partial-frustum deferral must never relax radial containment.
+    {
+        reflection_capture_parallel_visibility p{};
+        prepare_reflection_capture_parallel_visibility(inst,view,f,100.0f,p,
+            true,true,true,true,true,false);
+        assert(p.ready && !p.mesh_inside && p.mesh_range_inside && !p.gpu_deferred);
+        prepare_reflection_capture_parallel_visibility(inst,view,f,100.0f,p,
+            true,true,true,true,true,true);
+        assert(p.ready && p.gpu_deferred && !p.mesh_inside && p.mesh_range_inside);
+        prepare_reflection_capture_parallel_visibility(inst,view,f,10.0f,p,
+            true,true,true,true,true,true);
+        assert(p.ready && !p.mesh_range_inside && !p.gpu_deferred);
+        prepare_reflection_capture_parallel_visibility(inst,view,f,0.0f,p,
+            true,true,true,true,true,true);
+        assert(p.ready && p.gpu_deferred && !p.mesh_inside);
+    }
     // Deferred meshes can replay the ordinary preparation without stale state.
     {
         auto g=std::make_shared<gpu_3do_geometry>();
@@ -145,7 +161,6 @@ int main() {
         assert(!reflection_capture_gpu_group_geometry(copy,false));
         gpu_3do_geometry normalized{};
         normalized.groups=g->groups;
-        normalized.contains_warped_faces=true;
         normalized.groups[1].plane_count=0U;
         assert(!std::get<3>(normalized.cached_group_submissions()[1].capture_keys[0]));
         assert(reflection_capture_gpu_group_geometry(normalized,false));
@@ -171,7 +186,6 @@ int main() {
         assert(gpu_3do_face_facing_camera(eye,first.anchor,first.normal));
         assert(!gpu_3do_face_facing_camera(eye,second.anchor,second.normal));
         gpu_3do_geometry warped{};
-        warped.contains_warped_faces=true;
         warped.face_planes={first,second};
         gpu_3do_group group{};
         group.count=6U;group.plane_count=2U;

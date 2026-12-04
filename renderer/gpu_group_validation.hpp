@@ -21,11 +21,13 @@ struct gpu_group_job {
 // The reflection shader deliberately ignores seed fields. Reject rather
 // than silently accepting a main-camera job or binding its output there.
 inline bool gpu_reflection_group_layout(std::vector<gpu_group_job> const& jobs,
-    size_t stride,bool mdi,bool bind_model_output)
+    size_t stride,bool mdi,bool bind_model_output,
+    size_t plane_count=0U,bool allow_bounds=false)
 {
     if(stride!=6U || !mdi || bind_model_output)return false;
     for(auto const& j:jobs)
-        if(j.output[1] || j.merge[0] || j.merge[1] || j.merge[3])return false;
+        if(j.output[1] || j.merge[1] || j.merge[3] ||
+           (j.merge[0] && (!allow_bounds || j.merge[0]>plane_count)))return false;
     return true;
 }
 enum class gpu_group_check {ok,layout,workload};
@@ -37,7 +39,8 @@ inline gpu_group_check validate_gpu_group_dispatch(
     std::vector<gpu_group_job> const& jobs,
     std::vector<std::array<float,4>> const& texels,
     size_t capacity,size_t instances,size_t stride,bool mdi,
-    std::vector<gpu_group_texel_span> const* spans,uint64_t& work)
+    std::vector<gpu_group_texel_span> const* spans,uint64_t& work,
+    bool reflection_bounds=false)
 {
     using check=gpu_group_check;
     work=0;
@@ -82,7 +85,9 @@ inline gpu_group_check validate_gpu_group_dispatch(
         if(total>16384U || np>4096U)return check::workload;
         // Conservative proxy for plane evaluations and candidate count.
         // Not a guarantee of execution time or a count of rank searches.
-        uint64_t const cost=uint64_t(n)*(std::max)(size_t(1),np)+seeds;
+        // Charge partial-frustum jobs for six extra plane support tests.
+        size_t const bounds_cost=reflection_bounds && j.merge[0]?6U:0U;
+        uint64_t const cost=uint64_t(n)*((std::max)(size_t(1),np)+bounds_cost)+seeds;
         if(cost>gpu_group_job_work_limit ||
            cost>gpu_group_dispatch_work_limit-work)return check::workload;
         work+=cost;

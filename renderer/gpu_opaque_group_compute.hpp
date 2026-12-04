@@ -207,6 +207,7 @@ void main() {
     struct cached_planes {
         std::weak_ptr<gpu_3do_geometry const> owner;
         uint32_t first=0;
+        uint32_t bounds_first=UINT32_MAX;
     };
     std::unordered_map<gpu_3do_geometry const*,cached_planes> plane_lookup_;
     std::vector<plane> cached_planes_;
@@ -275,9 +276,11 @@ public:
         if(plane_reset_pending_)reset_plane_cache();
     }
     bool cached_plane_range(std::shared_ptr<gpu_3do_geometry const> const& geo,
-                            uint32_t first,uint32_t count,uint32_t& offset) {
+                            uint32_t first,uint32_t count,uint32_t& offset,
+                            bool force_cache=false) {
         offset=0;
-        if(!count)return true;
+        if(!count && !force_cache)return true;
+        if(!count)first=0U;
         if(!geo || first>geo->face_planes.size() || count>geo->face_planes.size()-first)return false;
         auto it=plane_lookup_.find(geo.get());
         if(it!=plane_lookup_.end() && !it->second.owner.expired() &&
@@ -299,6 +302,34 @@ public:
         plane_lookup_.insert_or_assign(geo.get(),cached_planes{geo,base});
         ++plane_generation_;++plane_cache_misses;
         offset=base+first;return true;
+    }
+    // Reflection-only immutable group bounds share the plane store.
+    // One-based offsets preserve zero as the fully-contained fast path.
+    bool cached_reflection_bounds(std::shared_ptr<gpu_3do_geometry const> const& geo,
+                                  uint32_t group_index,uint32_t& offset) {
+        offset=0;
+        if(!reflection_ || !geo || group_index>=geo->groups.size())return false;
+        uint32_t ignored=0;
+        if(!cached_plane_range(geo,0U,0U,ignored,true))return false;
+        auto& entry=plane_lookup_.at(geo.get());
+        if(entry.bounds_first==UINT32_MAX) {
+            size_t const cap=(std::min)(size_t(1048576),limit_/sizeof(plane));
+            size_t const n=geo->groups.size();
+            if(n>cap || cached_planes_.size()>cap || n>cap-cached_planes_.size()) {
+                plane_reset_pending_=true;++plane_cache_capacity_fallbacks;return false;
+            }
+            entry.bounds_first=uint32_t(cached_planes_.size());
+            for(auto const& group:geo->groups) {
+                plane q{};
+                for(size_t k=0;k<3;++k) {
+                    q.anchor[k]=group.bounds_min[k];q.normal[k]=group.bounds_max[k];
+                }
+                cached_planes_.push_back(q);
+            }
+            ++plane_generation_;
+        }
+        offset=entry.bounds_first+group_index+1U;
+        return true;
     }
     bool tiled() const{return tiled_;}
     bool initialize(bool tiled,size_t slot_count=3U,bool reflection=false) {
@@ -377,7 +408,8 @@ public:
              size_t instance_count,size_t instance_stride,bool mdi,
              size_t reserved_texels=0,
              std::vector<texel_span> const* spans=nullptr,
-             bool use_cached_planes=false,bool bind_output=true) {
+             bool use_cached_planes=false,bool bind_output=true,
+             std::array<float,8> const* reflection_frustum=nullptr) {
         auto const& plane_data=use_cached_planes?cached_planes_:planes;
         bool const sparse=spans!=nullptr;
         size_t const capacity_texels=sparse?reserved_texels:texels.size();
@@ -387,13 +419,15 @@ public:
            plane_data.size()>limit_/sizeof(plane)||capacity_texels>limit_/16U||
            texels.size()>capacity_texels)return false;
         uint64_t work=0;
+        bool const bounds_enabled=reflection_ && reflection_frustum;
         auto const validation=(reflection_ &&
-            !gpu_reflection_group_layout(jobs,instance_stride,mdi,bind_output))
+            !gpu_reflection_group_layout(jobs,instance_stride,mdi,bind_output,
+                plane_data.size(),bounds_enabled))
             || (!reflection_ && instance_stride!=3U)
             ?gpu_group_check::layout
             :validate_gpu_group_dispatch(candidates,
                 plane_data.size(),jobs,texels,capacity_texels,instance_count,
-                instance_stride,mdi,spans,work);
+                instance_stride,mdi,spans,work,bounds_enabled);
         if(validation!=gpu_group_check::ok) {
             auto& rejects=validation==gpu_group_check::layout
                 ?validation_rejects:workload_rejects;
@@ -476,6 +510,10 @@ public:
         if(ok) {
             for(GLuint i=0;i<5;++i)glBindBufferBase(shader_storage_buffer,i+2,s.buffers[i].id);
             glUseProgram(program_.id());
+            if(bounds_enabled) {
+                glUniform4fv(0,1,reflection_frustum->data());
+                glUniform4fv(1,1,reflection_frustum->data()+4);
+            }
             if(glGetError()==GL_NO_ERROR) {
                 use.index=selected; // even an errored dispatch may be in flight
                 ok=dispatch_groups({GLuint(jobs.size()),1,1},limits_,

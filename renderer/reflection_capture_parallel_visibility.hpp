@@ -173,7 +173,8 @@ inline void prepare_reflection_capture_parallel_visibility(
     float thing_radius,
     reflection_capture_parallel_visibility &out,
     bool accept_whole_mesh=false,bool test_backfaces=true,
-    bool compact=false,bool prepare_batches=false,bool defer_gpu_groups=false)
+    bool compact=false,bool prepare_batches=false,bool defer_gpu_groups=false,
+    bool defer_partial_frustum=false)
 {
     out.ready=false;
     out.compact_ready=false;
@@ -195,7 +196,8 @@ inline void prepare_reflection_capture_parallel_visibility(
     if(!gpu_3do_matrix_finite(out.modelview))return;
     auto const &geo=*inst.geometry;
     std::array<float,3> lo{},hi{};
-    if(geo.cached_group_bounds(lo,hi)) {
+    bool const has_bounds=geo.cached_group_bounds(lo,hi);
+    if(has_bounds) {
         out.mesh=reflection_capture_bounds_reason(
             out.modelview,frustum,thing_radius,lo,hi,
             accept_whole_mesh?&out.mesh_inside:nullptr,
@@ -206,7 +208,8 @@ inline void prepare_reflection_capture_parallel_visibility(
             return;
         }
     }
-    if(defer_gpu_groups && compact && prepare_batches && out.mesh_inside &&
+    if(defer_gpu_groups && compact && prepare_batches &&
+       (out.mesh_inside || (defer_partial_frustum && has_bounds && accept_whole_mesh)) &&
        (thing_radius<=0.0f || out.mesh_range_inside)) {
         out.gpu_deferred=true;out.ready=true;return;
     }
