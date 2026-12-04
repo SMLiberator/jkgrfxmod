@@ -474,6 +474,9 @@
                 size_t gpu_deferred_candidates=0,gpu_singleton_batches=0,gpu_skipped_material_groups=0,gpu_capacity_rejected=0;
                 size_t gpu_partial_frustum_meshes=0,gpu_partial_frustum_jobs=0;
                 size_t gpu_partial_radial_meshes=0,gpu_partial_radial_jobs=0;
+                size_t gpu_cpu_list_candidates=0,gpu_cpu_list_rejected=0,gpu_cpu_list_ineligible=0;
+                size_t gpu_cpu_list_draws=0,gpu_cpu_list_owner_reads=0;
+                uint64_t gpu_cpu_list_prepare_ns=0;
                 size_t gpu_planned_batches=0,gpu_max_batch_members=0,gpu_invalid_batches=0,gpu_dispatch_rejected_faces=0;
                 uint32_t portal_views_used=0U,portal_sector_visits=0U,portal_duplicates=0U,portal_polygon_clips=0U;
                 bool const profile_shared=
@@ -824,6 +827,55 @@
                             }
                         }
                     }
+                }
+                // Snapshot immutable base eligibility and native owner sectors
+                // once for this shared refresh. Only portal-mask membership
+                // changes between cube faces. Never retain native data across
+                // refreshes or use this path for individual/global captures.
+                bool const compact_cpu_list=gpu_capture_groups && capture_parallel &&
+                    the_config->experimental_gpu_reflection_cpu_list;
+                struct capture_owner_sector {
+                    uint32_t sector=0;
+                    bool known=false;
+                };
+                struct capture_cpu_eligibility {
+                    capture_owner_sector owner{};
+                    bool eligible=false;
+                };
+                std::vector<capture_cpu_eligibility> cpu_eligibility;
+                std::vector<size_t> cpu_remaining;
+                if(compact_cpu_list) {
+                    auto const started=profile_clock::now();
+                    std::unordered_map<uint64_t,capture_owner_sector> owner_sectors;
+                    cpu_eligibility.reserve(capture_models.size());
+                    cpu_remaining.reserve(capture_models.size());
+                    for(auto const* source:capture_models) {
+                        auto const& inst=*source;
+                        capture_cpu_eligibility e{};
+                        e.eligible=reflection_excluded_owners.count(inst.shadow_owner)==0U &&
+                            !inst.shadow_only && !inst.camera_hud &&
+                            !inst.is_sprite_quad && !inst.is_projected_decal &&
+                            !(inst.thing_opacity<0.999f) &&
+                            !(inst.effective_geometry_mode<3U) &&
+                            inst.geometry && gpu_3do_matrix_finite(inst.transform);
+                        if(e.eligible && inst.shadow_owner) {
+                            auto it=owner_sectors.find(inst.shadow_owner);
+                            if(it==owner_sectors.end()) {
+                                capture_owner_sector s{};
+                                uintptr_t const source_thing=
+                                    uintptr_t(uint32_t(inst.shadow_owner>>32U));
+                                if(planar_reflection_valid_native_pointer(source_thing)) {
+                                    ++gpu_cpu_list_owner_reads;
+                                    s.known=read_portals(source_thing+0x5cU,&s.sector,4U);
+                                }
+                                it=owner_sectors.emplace(inst.shadow_owner,s).first;
+                            }
+                            e.owner=it->second;
+                        }
+                        cpu_eligibility.push_back(e);
+                    }
+                    if(profile_shared)gpu_cpu_list_prepare_ns+=
+                        elapsed_profile_ns(started,profile_clock::now());
                 }
                 if(profile_shared)shared_capture_profile_window.visibility_ns+=
                     elapsed_profile_ns(visibility_started,profile_clock::now());
@@ -1332,8 +1384,14 @@
                 }
                 return true;
             };
-            auto draw_model=[&](gpu_3do_instance const &inst,size_t model_index) {
-                if(!capture_model_eligible(inst))return;
+            auto cached_model_eligible=[&](size_t i) {
+                auto const& e=cpu_eligibility[i];
+                return e.eligible && (!thing_sector_mask || !e.owner.known ||
+                    portals.thing_sector_visible(e.owner.sector,*thing_sector_mask));
+            };
+            auto draw_model=[&](gpu_3do_instance const &inst,size_t model_index,
+                                bool eligibility_checked=false) {
+                if(!eligibility_checked && !capture_model_eligible(inst))return;
                 if(capture_parallel) {
                     auto &prepared_visibility=capture_model_visibility[size_t(face)*capture_models.size()+model_index];
                     if(prepared_visibility.gpu_deferred) {
@@ -1581,12 +1639,35 @@
                     auto const plan_started=profile_shared
                         ?profile_clock::now():profile_clock::time_point{};
                     std::map<std::tuple<uint64_t,uintptr_t,bool,bool,bool,bool>,size_t> class_lookup;
+                    cpu_remaining.clear();
                     for(size_t i=0;i<capture_models.size();++i) {
                         auto const& vis=capture_model_visibility[size_t(face)*capture_models.size()+i];
-                        if(vis.ready && vis.mesh!=reflection_capture_cull::visible)continue;
-                        if(!vis.gpu_deferred)continue;
                         auto const& inst=*capture_models[i];
-                        if(!capture_model_eligible(inst))continue;
+                        if(compact_cpu_list) {
+                            ++gpu_cpu_list_candidates;
+                            auto const route=reflection_capture_classify_cpu_route(
+                                cached_model_eligible(i),vis);
+                            if(route==reflection_capture_cpu_route::ineligible) {
+                                ++gpu_cpu_list_ineligible;continue;
+                            }
+                            if(route==reflection_capture_cpu_route::whole_mesh_rejected) {
+                                ++gpu_cpu_list_rejected;
+                                auto const groups=inst.geometry->groups.size();
+                                total_model_groups_culled+=groups;
+                                if(profile_shared) {
+                                    auto& diag=shared_capture_profile_window;
+                                    ++diag.whole_mesh_rejections;
+                                    diag.group_walks_avoided+=groups;
+                                }
+                                continue;
+                            }
+                            // Preserve original order until successful dispatch.
+                            cpu_remaining.push_back(i);
+                        } else {
+                            if(vis.ready && vis.mesh!=reflection_capture_cull::visible)continue;
+                        }
+                        if(!vis.gpu_deferred)continue;
+                        if(!compact_cpu_list && !capture_model_eligible(inst))continue;
                         bool const solid=inst.effective_geometry_mode==3U;
                         ++gpu_deferred_candidates;
                         // Geometry and capture materials were checked before worker deferral.
@@ -1775,7 +1856,9 @@
                             // the conventional sequence. The capture material
                             // cache is immutable for the rest of this face.
                             bool materials_ready=true;
-                            for(auto const& run:batch.runs)
+                            // Every emitted run was validated against the
+                            // immutable refresh-local material cache.
+                            if(!compact_cpu_list)for(auto const& run:batch.runs)
                                 if(!gpu_capture_material_eligible(run.key)) {
                                     materials_ready=false;break;
                                 }
@@ -1803,9 +1886,17 @@
                 // anchors. Their own ordering/fallback barriers still apply.
                 auto const conventional_started=profile_shared
                     ?profile_clock::now():profile_clock::time_point{};
-                for(size_t i=0;i<capture_models.size();++i)
-                    if(!gpu_active || gpu_member_batch[i]<0)
-                        draw_model(*capture_models[i],i);
+                if(compact_cpu_list) {
+                    for(auto i:cpu_remaining)
+                        if(reflection_capture_needs_cpu(i,gpu_active,gpu_member_batch)) {
+                            ++gpu_cpu_list_draws;
+                            draw_model(*capture_models[i],i,true);
+                        }
+                } else {
+                    for(size_t i=0;i<capture_models.size();++i)
+                        if(!gpu_active || gpu_member_batch[i]<0)
+                            draw_model(*capture_models[i],i);
+                }
                 flush_instance_buckets();
                 if(profile_shared)shared_capture_profile_window.gpu_group_conventional_ns+=
                     elapsed_profile_ns(conventional_started,profile_clock::now());
@@ -2056,6 +2147,12 @@
                          " gpu_group_partial_frustum_jobs=",gpu_partial_frustum_jobs,
                          " gpu_group_partial_radial_meshes=",gpu_partial_radial_meshes,
                          " gpu_group_partial_radial_jobs=",gpu_partial_radial_jobs,
+                         " gpu_group_cpu_list_candidates=",gpu_cpu_list_candidates,
+                         " gpu_group_cpu_list_rejected=",gpu_cpu_list_rejected,
+                         " gpu_group_cpu_list_ineligible=",gpu_cpu_list_ineligible,
+                         " gpu_group_cpu_list_draws=",gpu_cpu_list_draws,
+                         " gpu_group_cpu_list_owner_reads=",gpu_cpu_list_owner_reads,
+                         " gpu_group_cpu_list_prepare_us=",gpu_cpu_list_prepare_ns/1000U,
                          " gpu_group_template_hits=",reflection_gpu_templates.hits,
                          " gpu_group_template_misses=",reflection_gpu_templates.misses,
                          " gpu_group_template_resets=",reflection_gpu_templates.resets,

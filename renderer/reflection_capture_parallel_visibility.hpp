@@ -249,6 +249,24 @@ struct reflection_capture_parallel_visibility {
     size_t group_frustum_tests_avoided=0U,group_range_tests_avoided=0U;
 };
 
+enum class reflection_capture_cpu_route : uint8_t {
+    ineligible,whole_mesh_rejected,remaining
+};
+inline reflection_capture_cpu_route reflection_capture_classify_cpu_route(
+    bool eligible,reflection_capture_parallel_visibility const& vis)
+{
+    if(!eligible)return reflection_capture_cpu_route::ineligible;
+    if(vis.ready && vis.mesh!=reflection_capture_cull::visible)
+        return reflection_capture_cpu_route::whole_mesh_rejected;
+    // Unready and deferred records may still need serial replay.
+    return reflection_capture_cpu_route::remaining;
+}
+inline bool reflection_capture_needs_cpu(size_t index,bool dispatched,
+    std::vector<int> const& membership)
+{
+    return !dispatched || index>=membership.size() || membership[index]<0;
+}
+
 inline void prepare_reflection_capture_parallel_visibility(
     gpu_3do_instance const &inst,
     gpu_3do_matrix34 const &view,

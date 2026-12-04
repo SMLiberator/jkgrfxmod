@@ -170,6 +170,35 @@ int main() {
         assert(cache.get(g,false,2U,100U,12U,validate));
         assert(cache.resets==1U && cache.entries()==1U && cache.retained_ranges()==4U);
     }
+    // Compact replay preserves order and failed-dispatch fallback.
+    {
+        using route=reflection_capture_cpu_route;
+        std::vector<reflection_capture_parallel_visibility> vis(7);
+        vis[0].ready=true;vis[0].mesh=reflection_capture_cull::frustum;
+        vis[1].ready=true;vis[1].gpu_deferred=true;
+        vis[2].ready=true;vis[2].mesh=reflection_capture_cull::range;
+        vis[3].ready=false;vis[3].mesh=reflection_capture_cull::range;
+        vis[4].ready=true;
+        vis[5].ready=true;vis[5].gpu_deferred=true;
+        vis[6].ready=true;vis[6].gpu_deferred=true;
+        std::vector<size_t> remaining;
+        size_t rejected=0,ineligible=0;
+        for(size_t i=0;i<vis.size();++i) {
+            auto const result=reflection_capture_classify_cpu_route(i!=5U,vis[i]);
+            if(result==route::remaining)remaining.push_back(i);
+            else if(result==route::whole_mesh_rejected)++rejected;
+            else ++ineligible;
+        }
+        assert(rejected==2U && ineligible==1U);
+        assert((remaining==std::vector<size_t>{1U,3U,4U,6U}));
+        std::vector<int> membership{-1,0,-1,-1,-1,-1,-1};
+        std::vector<size_t> replay;
+        for(auto i:remaining)if(reflection_capture_needs_cpu(i,true,membership))
+            replay.push_back(i);
+        assert((replay==std::vector<size_t>{3U,4U,6U}));
+        for(auto i:remaining)assert(reflection_capture_needs_cpu(i,false,membership));
+        assert(reflection_capture_needs_cpu(6U,true,{}));
+    }
     // Partial-frustum deferral must never relax radial containment.
     {
         reflection_capture_parallel_visibility p{};
