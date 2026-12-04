@@ -17,6 +17,7 @@
 #include "editor_wheel.hpp"
 #include "editor_slider.hpp"
 #include "source_pack.hpp"
+#include "source_import.hpp"
 #include "editor_ini_settings.hpp"
 #include <windows.h>
 #include <commdlg.h>
@@ -141,7 +142,7 @@ std::string chooseFile(GLFWwindow *window,bool image,
     wchar_t path[32768] = {};
     const wchar_t *filter=image
         ? L"Image files\0*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.hdr\0All files\0*.*\0\0"
-        : L"Material packs (script.json, metadata.json)\0*.json\0All files\0*.*\0\0";
+        : L"Material metadata (*.json)\0*.json\0All files\0*.*\0\0";
     OPENFILENAMEW dlg{};
     dlg.lStructSize=sizeof(dlg);
     dlg.hwndOwner=glfwGetWin32Window(window);
@@ -152,6 +153,17 @@ std::string chooseFile(GLFWwindow *window,bool image,
         fs::u8path(initialDirectory).wstring();
     dlg.lpstrInitialDir=initial.empty()?nullptr:initial.c_str();
     dlg.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST;
+    return GetOpenFileNameW(&dlg)?toUtf8(path):std::string{};
+}
+std::string chooseImportFile(GLFWwindow *window) {
+    wchar_t path[32768]={};
+    OPENFILENAMEW dlg{};
+    dlg.lStructSize=sizeof(dlg);
+    dlg.hwndOwner=glfwGetWin32Window(window);
+    dlg.lpstrFilter=L"Source material script (*.json)\0*.json\0All files\0*.*\0\0";
+    dlg.lpstrFile=path;
+    dlg.nMaxFile=DWORD(sizeof(path)/sizeof(path[0]));
+    dlg.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
     return GetOpenFileNameW(&dlg)?toUtf8(path):std::string{};
 }
 std::string chooseMatFile(GLFWwindow *window,const std::string &initialDirectory={}) {
@@ -168,12 +180,11 @@ std::string chooseMatFile(GLFWwindow *window,const std::string &initialDirectory
     dlg.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
     return GetOpenFileNameW(&dlg)?toUtf8(path):std::string{};
 }
-std::string chooseSaveMetadataFile(GLFWwindow *window,const std::string &current,
-                                   bool sourceMode) {
+std::string chooseSaveMetadataFile(GLFWwindow *window,const std::string &current) {
     // Default to a sibling copy so Save As is safe without typing a name.
     wchar_t path[32768]={};
     const fs::path currentPath=fs::u8path(current);
-    const std::wstring suggestion=current.empty()?L"script.json":
+    const std::wstring suggestion=current.empty()?L"metadata.json":
         (currentPath.parent_path()/
          fs::path(currentPath.stem().wstring()+L"-copy.json")).wstring();
     if(suggestion.size()+1<sizeof(path)/sizeof(path[0])) {
@@ -183,9 +194,7 @@ std::string chooseSaveMetadataFile(GLFWwindow *window,const std::string &current
     OPENFILENAMEW dlg{};
     dlg.lStructSize=sizeof(dlg);
     dlg.hwndOwner=glfwGetWin32Window(window);
-    dlg.lpstrFilter=sourceMode
-        ?L"Source material pack (*.json)\0*.json\0All files\0*.*\0\0"
-        :L"Compiled material metadata (*.json)\0*.json\0All files\0*.*\0\0";
+    dlg.lpstrFilter=L"Material metadata (*.json)\0*.json\0All files\0*.*\0\0";
     dlg.lpstrFile=path;
     dlg.nMaxFile=DWORD(sizeof(path)/sizeof(path[0]));
     dlg.lpstrDefExt=L"json";
@@ -296,7 +305,7 @@ void setArray(Document &obj,const char *key,const float *values,int size) {
 }
 }
 
-enum class PendingAction { None, Exit, Open, New };
+enum class PendingAction { None, Exit, Open, New, Import };
 
 // Turntable orbit keeps the scene fixed in world space.
 // The camera moves on a sphere around the origin, world +Y stays up,
@@ -310,7 +319,7 @@ public:
         :window_(window),settings_(settings) {
         preview_=std::make_unique<MaterialPreview>();
         resetView();
-        status_="Open script.json or metadata.json to begin.";
+        status_="Create a new pack, open metadata.json, or import script.json.";
         loadUserSettings();
     }
     void frame() {
@@ -323,6 +332,8 @@ public:
                 resetView();
             if(ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_N))requestNew();
             if(ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_O))open();
+            if(ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_I))requestImport();
+            if(ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_R))requestRevertPack();
             if(ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiMod_Shift|ImGuiKey_S))saveAs();
             else if(ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_S))save();
             if(ImGui::Shortcut(ImGuiMod_Ctrl|ImGuiKey_Z))undo();
@@ -356,24 +367,24 @@ public:
         if(ImGui::BeginMainMenuBar()) {
             if(ImGui::BeginMenu("File")) {
                 if(ImGui::MenuItem("New","Ctrl+N"))requestNew();
-                ImGui::Separator();
-                if(ImGui::MenuItem("Open material pack...","Ctrl+O"))open();
+                if(ImGui::MenuItem("Open","Ctrl+O"))open();
                 if(ImGui::BeginMenu("Open Recent",!settings_.recentPacks.empty())) {
                     renderRecentMenu();
                     ImGui::EndMenu();
                 }
-                if(ImGui::MenuItem(isSource()?"Save source pack":"Save metadata",
-                                   "Ctrl+S",false,loaded_))save();
-                if(ImGui::MenuItem("Save As...","Ctrl+Shift+S",false,loaded_))
+                if(ImGui::MenuItem("Import","Ctrl+I"))requestImport();
+                ImGui::Separator();
+                if(ImGui::MenuItem("Save","Ctrl+S",false,loaded_))save();
+                if(ImGui::MenuItem("Save As","Ctrl+Shift+S",false,loaded_))
                     saveAs();
-                if(ImGui::MenuItem("Revert",nullptr,false,loaded_&&!file_.empty()))
+                if(ImGui::MenuItem("Revert","Ctrl+R",false,
+                                   loaded_&&!file_.empty()))
                     requestRevertPack();
                 ImGui::Separator();
-                if(ImGui::BeginMenu("JK / MotS game assets")) {
+                if(ImGui::BeginMenu("Resources")) {
                     renderGameAssetMenu();
                     ImGui::EndMenu();
                 }
-                ImGui::Separator();
                 if(ImGui::MenuItem("Exit"))requestExit();
                 ImGui::EndMenu();
             }
@@ -410,6 +421,7 @@ public:
         renderProperties();
         renderUnsavedDialog();
         renderRevertDialog();
+        renderImportResults();
         // These in-app tools show live widget/layout geometry, hover IDs,
         // docking internals and an editable palette for UI experimentation.
         if(showDemo_)ImGui::ShowDemoWindow(&showDemo_);
@@ -618,6 +630,10 @@ private:
             openFile(path);
         } else if(action==PendingAction::New) {
             createNewPack();
+        } else if(action==PendingAction::Import) {
+            const std::string path=std::move(pendingOpenPath_);
+            pendingOpenPath_.clear();
+            importFile(path);
         }
     }
     void renderRevertDialog() {
@@ -656,7 +672,9 @@ private:
             ?"Save a copy, close without saving, or cancel?"
             :pendingAction_==PendingAction::New
                 ?"Save a copy, create a new pack without saving, or cancel?"
-                :"Save a copy, open another pack without saving, or cancel?");
+                :pendingAction_==PendingAction::Import
+                    ?"Save a copy, import without saving, or cancel?"
+                    :"Save a copy, open another pack without saving, or cancel?");
         ImGui::Separator();
         if(ImGui::Button("Save As...",ImVec2(124,0))) {
             // Cancelling the native Save dialog leaves this confirmation open.
@@ -670,7 +688,9 @@ private:
         ImGui::SameLine();
         if(ImGui::Button(exiting?"Close without saving":
                          pendingAction_==PendingAction::New
-                            ?"New without saving":"Open without saving",
+                            ?"New without saving":
+                         pendingAction_==PendingAction::Import
+                            ?"Import without saving":"Open without saving",
                          ImVec2(170.0f,0))) {
             const PendingAction action=pendingAction_;
             pendingAction_=PendingAction::None;
@@ -1046,7 +1066,7 @@ private:
     }
     void activatePack(Document doc,const std::string &path,
                       int preferredIndex=-1,const std::string &preferredName={}) {
-        const auto kind=editor_source::detect(fs::u8path(path),doc);
+        const auto kind=editor_source::Kind::Compiled;
         int target=doc["materials"].empty()?-1:0;
         if(target>=0&&preferredIndex>=0) {
             target=std::min(preferredIndex,int(doc["materials"].size())-1);
@@ -1077,9 +1097,11 @@ private:
         syncPreview();
     }
     void createNewPack() {
-        activatePack(editor_source::newSourcePack(),{});
+        importIssues_.clear();
+        missingImportImages_.clear();
+        activatePack(editor_source::newCompiledPack(),{});
         updateDirty(); // Untitled documents have no saved file yet.
-        status_="New source pack. Set its name in Pack Properties, then Save.";
+        status_="New metadata pack. Set its name in Pack Properties, then Save.";
     }
     void requestNew() {
         if(dirty_) {
@@ -1109,10 +1131,12 @@ private:
         if(path.empty())return;
         try {
             Document doc=editor_source::readPack(fs::u8path(path));
+            validateCompiledOpen(doc,fs::u8path(path));
+            importIssues_.clear();
+            missingImportImages_.clear();
             activatePack(std::move(doc),path);
             rememberOpenedPack(path);
-            status_=std::string(isSource()?"Opened source script.json: ":
-                                 "Opened compiled metadata.json: ")+
+            status_="Opened metadata: "+
                     std::to_string(root_["materials"].size())+" materials.";
         } catch(const std::exception &e) {
             status_=std::string("Open failed: ")+e.what();
@@ -1131,6 +1155,7 @@ private:
             // Read before touching the current document. A missing, locked,
             // or malformed disk file must leave all unsaved edits intact.
             Document disk=editor_source::readPack(fs::u8path(file_));
+            validateCompiledOpen(disk,fs::u8path(file_));
             const int index=selection_;
             const std::string name=validSelection()?
                 stringValue(selected(),"name"):std::string{};
@@ -1151,7 +1176,7 @@ private:
     }
     bool saveAs() {
         if(!loaded_)return false;
-        const std::string destination=chooseSaveMetadataFile(window_,file_,isSource());
+        const std::string destination=chooseSaveMetadataFile(window_,file_);
         return !destination.empty()&&writeMetadata(destination,true);
     }
     static bool documentReferences(const Document &node,
@@ -1168,32 +1193,23 @@ private:
         std::vector<fs::path> newlyWrittenFiles;
         std::vector<std::string> writtenNames;
         try {
-            // Source save must keep compiler-relative asset paths intact.
-            // Copying only script.json to another directory silently breaks
-            // map/environment/registry resolution: refuse such a Save As.
-            if(isSource()&&switchToCopy&&!file_.empty()) {
-                const auto originalDir=editor_source::lowerAscii(
-                    fs::weakly_canonical(fs::u8path(file_).parent_path())
-                        .generic_u8string());
-                const auto copiedDir=editor_source::lowerAscii(
-                    fs::weakly_canonical(fs::u8path(path).parent_path())
-                        .generic_u8string());
-                if(originalDir!=copiedDir)
-                    throw std::runtime_error(
-                        "Source Save As must stay in the same folder as the "
-                        "original script and textures. Choose another filename "
-                        "in that folder to preserve relative asset paths.");
-            }
             Document documentToSave=root_;
             // Source script.json has no signatures; its compiler generates
             // them. Compiled metadata needs signature regeneration only when
             // the replacement mapping has actually changed.
-            const size_t regenerated=isSource()?0:
-                editor_signatures::refreshChanged(
-                    documentToSave,savedRoot_,nativeSource_);
-            editor_source::validate(documentToSave,mode_);
+            const size_t regenerated=editor_signatures::refreshChanged(
+                documentToSave,savedRoot_,nativeSource_);
+            editor_source::validate(documentToSave,editor_source::Kind::Compiled);
             const fs::path destination=fs::u8path(path);
             const fs::path directory=destination.parent_path();
+            for(const auto &name:missingImportImages_) {
+                if(documentReferences(documentToSave,name)&&
+                   !stagedImages_.count(name)&&
+                   !fs::is_regular_file(directory/fs::u8path(name)))
+                    throw std::runtime_error(
+                        "Imported image '"+name+"' is missing. Repair or "
+                        "remove its reference before saving.");
+            }
             fs::path temp=destination;
             temp+=L".tmp";
             // Only referenced drafts are materialized. Prepare PNGs and JSON
@@ -1267,10 +1283,9 @@ private:
             // only after its JSON and staged images were committed.
             if(switchToCopy)rememberOpenedPack(path);
             status_=switchToCopy
-                ?"Saved copy: "+fs::u8path(path).filename().u8string()
-                :isSource()?"Saved script.json (source; compile to generate signatures)."
-                           :"Saved metadata.json; "+std::to_string(regenerated)+
-                             " material signature set(s) regenerated.";
+                ?"Saved metadata: "+fs::u8path(path).filename().u8string()
+                :"Saved metadata.json; "+std::to_string(regenerated)+
+                 " material signature set(s) regenerated.";
             return true;
         } catch(const std::exception &e) {
             std::error_code ec;
@@ -1292,9 +1307,7 @@ private:
         ImGui::SameLine();
         if(ImGui::Button("Redo") && !redo_.empty())redo();
         if(loaded_) {
-            ImGui::TextColored(
-                isSource()?ImVec4(.55f,.88f,.72f,1):ImVec4(.68f,.75f,1,1),
-                "%s",isSource()?"SOURCE PACK":"COMPILED PACK");
+            ImGui::TextColored(ImVec4(.68f,.75f,1,1),"METADATA");
             ImGui::SameLine();
             ImGui::TextWrapped("%s",file_.empty()?"(Untitled)":
                 fs::u8path(file_).filename().u8string().c_str());
@@ -1357,7 +1370,7 @@ private:
                 ImGui::EndTabBar();
             }
         } else {
-            ImGui::TextWrapped("Use File > New to create a source pack, or open script.json / metadata.json to edit an existing pack.");
+            ImGui::TextWrapped("Create a new pack, open metadata.json, or import script.json.");
         }
         ImGui::Separator();
         ImGui::TextWrapped("%s",status_.c_str());
@@ -2705,6 +2718,9 @@ private:
     editor_source::Kind mode_=editor_source::Kind::Compiled;
     std::vector<Edit> undo_,redo_;
     std::string file_,status_,override_,pendingOpenPath_;
+    std::vector<editor_import::Issue> importIssues_;
+    std::set<std::string> missingImportImages_;
+    bool openImportResults_=false;
     // Drafts survive Undo/Redo until a pack is closed or reverted. An
     // unreferenced draft is never written to disk during Save.
     std::map<std::string,std::shared_ptr<const editor_images::Image>>
