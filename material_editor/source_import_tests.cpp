@@ -36,10 +36,12 @@ int main() {
         Document source={
             {"name","Imported pack"},{"description","Sample"},
             {"roughness",0.3},{"emissive_factor",{2,1,0}},
+            {"matcap_lighting_influence",0.6},
             {"materials",Document::array({
                 {{"name","one"},{"replaces",Document::array({"mat/one.mat"})},
                  {"albedo_map","shared.png"}},
                 {{"name","two"},{"replaces",Document::array({"mat/two.mat"})},
+                 {"matcap_lighting_influence",0.2},
                  {"albedo_map","shared.png"}},
                 {{"name","broken"},{"replaces",Document::array({"mat/missing.mat"})},
                  {"albedo_map","missing.png"}}
@@ -55,6 +57,9 @@ int main() {
         const auto &b=result.metadata["materials"][1];
         require(a["roughness"]==0.3&&b["emissive_factor"]==
                 Document::array({2,1,0}),"Source defaults not resolved");
+        require(a["matcap_lighting_influence"]==0.6&&
+                b["matcap_lighting_influence"]==0.2,
+                "MatCap lighting influence must survive import defaults");
         require(a["replaces"][0]["name"]=="mat/one.mat"&&
                 a["replaces"][0]["cel"]==0,"Source MAT not compiled");
         const auto one=a["albedo_map"].get<std::string>();
