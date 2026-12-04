@@ -1,30 +1,26 @@
 # JkGRfxMod Material Editor
 
-This `material-editor` branch contains the **standalone Windows material editor** for JkGRfxMod/JkGfxMod material packs. It is intentionally separate from the full game renderer and loader.
+A portable Windows application for creating, editing, and previewing JkGRfxMod `metadata.json` material packs. Built with Dear ImGui and OpenGL 3.3.
 
-For setup, features, pack formats, and usage instructions, see the **[Material Editor guide](material_editor/README.md)**.
+See the **[Material Editor guide](material_editor/README.md)** for controls, material properties, game resources, importing, and texture handling.
+
+## Quick start
+
+Launch the editor to open a new, empty material pack. Add materials, assign MAT replacements, and save the pack as `metadata.json`. Use **File → Open** for existing metadata or **File → Import** to convert a `script.json` into an editable pack.
 
 ## Build
 
-Requirements: Windows, Visual Studio 2022 (MSVC), CMake 3.21+, internet access for first-time GLFW/ImGui FetchContent setup, and an OpenGL 3.3-capable driver.
+Requires Windows, Visual Studio 2022, CMake 3.21+, and an OpenGL 3.3-capable driver.
 
 ```powershell
 cmake -S material_editor -B build/material-editor -G "Visual Studio 17 2022" -A x64
 cmake --build build/material-editor --config Release --target jkgm-material-editor
 ```
 
-The executable is `build/material-editor/Release/jkgm-material-editor.exe`. The build produces a standalone portable Windows EXE; Windows and OpenGL system libraries are still required.
+The executable is `build/material-editor/Release/jkgm-material-editor.exe`. The [Material Editor CI workflow](.github/workflows/material-editor.yml) also publishes a portable executable and runs regression tests.
 
-For the three bundled 512×256 photographic environment previews, install ImageMagick (`magick`) and configure with `-DJKGM_REQUIRE_PRESET_HDRI=ON`. An offline build may use the generated environment fallback instead.
+To bundle the three photographic environment presets, install ImageMagick (`magick`) and configure with `-DJKGM_REQUIRE_PRESET_HDRI=ON`.
 
-Run regression tests with the `editor-*-tests` targets, or use the **Material Editor** GitHub Actions workflow.
+## Licenses
 
-## Scope
-
-The editor can open and save source `script.json` and compiled `metadata.json` material packs, edit textures and material properties, preview animations, and regenerate changed compiled MAT replacement signatures using configured Jedi Knight/MotS game assets. It **does not bundle the game**, the renderer, or the separate source-pack compiler.
-
-The full JkGRfxMod engine, command-line compiler, and renderer development live on the **[main project branch](https://github.com/SMLiberator/jkgrfxmod/tree/master)**. This branch is a self-contained editor distribution; merging it back into the full engine branch without reconciling the tree would also remove unrelated engine files.
-
-## Licensing
-
-See [LICENSE.md](LICENSE.md) and [THIRDPARTY.md](THIRDPARTY.md). Dependencies downloaded at build time retain their upstream licenses. The photographic environment presets are from Poly Haven under CC0.
+See [LICENSE.md](LICENSE.md) and [THIRDPARTY.md](THIRDPARTY.md). Photographic environment presets are from [Poly Haven](https://polyhaven.com/) under [CC0](https://polyhaven.com/license).
