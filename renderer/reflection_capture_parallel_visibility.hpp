@@ -147,11 +147,8 @@ inline size_t reflection_capture_instance_chunk_limit(size_t uniform_limit,bool 
 inline bool reflection_capture_gpu_group_geometry(gpu_3do_geometry const& geo,bool /*solid*/) {
     auto const& meta=geo.cached_group_submissions();
     if(meta.empty() || meta.size()>65536U || geo.procedural_sprite)return false;
-    // Nonplanar groups use the same any-facing-plane test on CPU and GPU.
-    // Their capture key disables GL triangle culling, just as the CPU path
-    // does. Keep whole-mesh frustum and radial containment requirements.
     for(auto const& e:meta)
-        if(!e.index_count || e.group_index>=geo.groups.size())return false;
+        if(!e.index_count || geo.groups[e.group_index].nonplanar)return false;
     return true;
 }
 struct reflection_capture_parallel_visibility {
