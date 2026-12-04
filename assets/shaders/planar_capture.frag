@@ -120,12 +120,14 @@ void main() {
     }
 
     if(emissive_only!=0) {
-        // Add only emitted energy over captured opaque geometry; do not add
-        // fog-colored translucent quads in the emission-only overlay.
-        out_color=vec4(emitted*(1.0-fog_far)*capture_thing_opacity,1.0);
+        // Match primary-camera emission: add it after distance fog.
+        // Do not add fog-colored quads in the emission-only overlay.
+        out_color=vec4(emitted*capture_thing_opacity,1.0);
     } else {
-        vec3 lit=albedo.rgb*material_tint.rgb*baked_light+emitted;
-        out_color=vec4(mix(lit,fog_color,fog_far),1.0);
+        // Fog attenuates ordinary pigment, not authored emission. Preserve
+        // receiver-side fog, depth/coverage and premultiplied alpha.
+        vec3 lit=albedo.rgb*material_tint.rgb*baked_light;
+        out_color=vec4(mix(lit,fog_color,fog_far)+emitted,1.0);
         // Capture RGBA is premultiplied; receiver unpremultiplies before
         // mixing against its environment fallback using capture alpha.
         if(capture_thing_mode==1)
