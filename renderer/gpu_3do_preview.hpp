@@ -489,6 +489,7 @@ namespace jkgm {
         bool world_lighting_exempt=false; // receives no sunlight/shadows/SSAO; independent of casting
         uint64_t shadow_owner=0; // pointer + signature, not shared rdMesh id
         uint32_t impostor_model_slot=0; // 1-based frame-local whole-model proxy
+        bool impostor_early_proxy=false; // representative instance replaces native node acquisition
         bool impostor_owner_eligible=false; // verified native model ownership and flags at acquisition
         uint64_t decal_source_owner=0; // source SPR Thing; range policy only
         // Attachment-root owner for spotlight self-shadow suppression only.

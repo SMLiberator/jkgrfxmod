@@ -17,8 +17,10 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   atlas and an unchanged active hierarchy. Single-drawable-mesh models
   reuse their mesh-local atlas with a cached representative node-to-root
   transform; no additional full-model atlas is generated. This initial main-view-only path
-  is disabled with reflections, shadows, decals, Thing occlusion, render
-  distance or CameraToMat requests. If final presentation
+  is disabled with reflections, shadows, decals, render distance or
+  CameraToMat requests. Thing occlusion can coexist with early replacement:
+  native confirmed-hidden lookup runs first, and early proxies retain the
+  original Thing's identity and authored sphere for GPU queries. If final presentation
   validation changes, representative geometry remains as a fallback.
   `IMPOSTOR early window` reports attempts, hits, skipped native mesh nodes
   and single-mesh hits. Source creation logs include the 3DO filename and atlas ID.
@@ -126,3 +128,15 @@ prioritized over new per-mesh candidates. Original nodes still undergo native
 acquisition and remain available to shadows, reflections and decals. This is
 the normal collector path; the optional early path bypasses native posing and
 mesh acquisition only when its additional restrictions are met.
+
+When Thing occlusion is enabled, queries run after real opaque geometry but
+before any queued impostors. Approximate billboard depth is deliberately
+excluded as an occluder, including when fragment depth is enabled. This
+can miss some valid occlusion opportunities, but avoids false negatives
+caused by billboard depth. CPU-skipped Things remain in the existing query
+refresh rotation. Use proxy mode 0 (box) or 1 (nearest sphere depth);
+mode 2 remains the existing nonconservative center-depth experiment.
+The `3DO OCCLUSION candidates` log includes early_impostor_owners,
+early_impostor_queried and before_impostors. The opaque cached-3DO GPU
+timing includes the query pass when it runs before queued impostors;
+the separate occlusion and impostor GPU timers remain available.

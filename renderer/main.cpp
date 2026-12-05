@@ -431,7 +431,7 @@ namespace {
     uint64_t early_impostor_attempts=0,early_impostor_hits=0,early_impostor_nodes=0;
     uint64_t early_impostor_single_hits=0;
     enum class early_impostor_block : size_t {
-        renderer,revision,source,sun,spotlight,reflection,decal,occlusion,
+        renderer,revision,source,sun,spotlight,reflection,decal,
         distance,camera_mat,owner,capacity,count
     };
     std::array<uint64_t,size_t(early_impostor_block::count)> early_impostor_blocked{};
@@ -1742,7 +1742,9 @@ namespace {
             return blocked(block::spotlight);
         if(the_config->enable_reflections)return blocked(block::reflection);
         if(the_config->enable_decals)return blocked(block::decal);
-        if(the_config->experimental_3do_occlusion_culling)return blocked(block::occlusion);
+        // The native occlusion lookup already ran before this hook's
+        // direct model path. Visible early proxies retain the Thing identity
+        // and authored bound inputs for asynchronous query collection.
         if(get_render_distance()>0.0f)return blocked(block::distance);
         if(get_camera_to_mat_controls().has_requests())return blocked(block::camera_mat);
         if(!thing_casts_sun_shadows(active_native_model_thing_flags))return blocked(block::owner);
@@ -1800,6 +1802,7 @@ namespace {
         proxy.shadow_owner=active_native_shadow_owner;
         proxy.spotlight_shadow_family=active_native_spotlight_family;
         proxy.impostor_owner_eligible=true;
+        proxy.impostor_early_proxy=true;
         if(the_config->impostor_shading) {
             proxy.ambient=ambient;
             proxy.effective_light_mode=float((std::max)(0,(std::min)(light_mode,3)));
@@ -3854,7 +3857,7 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
                      " revision=",count(block::revision)," source=",count(block::source),
                      " sun=",count(block::sun)," spotlight=",count(block::spotlight),
                      " reflection=",count(block::reflection)," decal=",count(block::decal),
-                     " occlusion=",count(block::occlusion)," distance=",count(block::distance),
+                     " distance=",count(block::distance),
                      " camera_mat=",count(block::camera_mat)," owner=",count(block::owner),
                      " capacity=",count(block::capacity));
         }

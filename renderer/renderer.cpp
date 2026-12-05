@@ -8532,14 +8532,23 @@ void main() {
             }
             impostor_draw_jobs.clear();
             draw_gpu_3do_preview(false);
+            // Query only real opaque geometry when any impostors are queued.
+            // Approximate billboard depth can extend beyond the actual
+            // surface and create false negatives for other Things. Keep
+            // the original owner/sphere candidates, but exclude billboard
+            // depth as an occluder. The query scope restores all GL state.
+            bool const query_before_impostors=
+                the_config->experimental_3do_occlusion_culling &&
+                !impostor_draw_jobs.empty();
+            if(query_before_impostors)query_gpu_thing_occlusion();
             draw_impostor_debug_jobs();
             if(geometry_timing) {
                 opaque_geometry_gpu_queries.timestamp(3U,false);
                 opaque_geometry_gpu_queries.timestamp(4U,true);
             }
-            // Check main-camera 3DO spheres against the completed opaque
-            // depth without binding any secondary-camera visibility state.
-            query_gpu_thing_occlusion();
+            // Without impostors preserve the ordinary completed-opaque
+            // depth query order. Exactly one collection per main view.
+            if(!query_before_impostors)query_gpu_thing_occlusion();
             // The opaque G-buffer now includes ALL 3DO depth. Ask whether
             // any pixel of the selected reflective world plane would pass
             // that depth test. The result is consumed asynchronously by a
@@ -8711,6 +8720,7 @@ void main() {
                 std::array<float,3> position{};
                 size_t triangles=0;
                 bool sprite=false;
+                bool early_impostor=false;
                 uintptr_t sprite_resource=0;
                 gpu_thing_occlusion_bound sprite_bound{};
                 gpu_3do_matrix34 sprite_pose{};
@@ -8769,6 +8779,7 @@ void main() {
                 auto &c=candidate_for(inst.shadow_owner);
                 c.owner=inst.shadow_owner;
                 c.position=inst.owning_thing_world_position;
+                c.early_impostor=c.early_impostor || inst.impostor_early_proxy;
                 c.triangles+=inst.geometry->cached_group_triangle_count();
             }
             {
@@ -8804,11 +8815,13 @@ void main() {
             // whose previous query has completed; no fixed cost gate.
             size_t owners_32=0,owners_96=0,owners_256=0,owners_500=0;
             size_t sprite_owners=0,sprite_issued=0;
+            size_t early_impostor_owners=0,early_impostor_issued=0;
             std::vector<candidate> expensive;
             expensive.reserve(grouped.size());
             for(auto const &p:grouped) {
                 size_t const triangles=p.second.triangles;
                 if(p.second.sprite)++sprite_owners;
+                if(p.second.early_impostor)++early_impostor_owners;
                 if(triangles>=32U)++owners_32;
                 if(triangles>=96U)++owners_96;
                 if(triangles>=256U)++owners_256;
@@ -8829,6 +8842,7 @@ void main() {
                         the_config->gpu_3do_occlusion_min_triangles,
                         " owners_total=",grouped.size(),
                         " sprite_owners=",sprite_owners,
+                        " early_impostor_owners=",early_impostor_owners,
                         " owners_ge32=",owners_32," owners_ge96=",owners_96,
                         " owners_ge256=",owners_256," owners_ge500=",owners_500,
                         " NOTE=no_eligible_Things");
@@ -9019,6 +9033,7 @@ void main() {
                     thing_occlusion_debug_proxies.push_back(proxy);
                 }
                 if(item.sprite)++sprite_issued;
+                if(item.early_impostor)++early_impostor_issued;
                 ++issued;
             };
             // Refresh hidden Things first, to recover promptly when an
@@ -9152,6 +9167,9 @@ void main() {
                     " native_history=",thing_occlusion_cost_history.size(),
                     " sprite_owners=",sprite_owners,
                     " sprite_queried=",sprite_issued,
+                    " early_impostor_owners=",early_impostor_owners,
+                    " early_impostor_queried=",early_impostor_issued,
+                    " before_impostors=",!impostor_draw_jobs.empty(),
                     " mode=",proxy_mode,
                     " min_triangles=",
                     the_config->gpu_3do_occlusion_min_triangles,
