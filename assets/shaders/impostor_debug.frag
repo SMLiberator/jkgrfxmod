@@ -1,13 +1,15 @@
 #version 330 core
 #include "gbuffer_normal_packed.glsl"
-uniform sampler2DArray atlas_texture,atlas_depth;
-uniform int use_depth;
+uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface;
+uniform int use_depth,use_surface;
+uniform vec4 projection;
+flat in vec4 v_normal0,v_normal1;
+flat in vec3 v_normal2,v_light_cmp;
 flat in vec3 v_atlas_layers,v_view_weights;
 flat in vec4 v_uv_map0,v_uv_map1,v_uv_map2,v_depth_shift01,v_depth_shift2;
 flat in vec3 v_depth_ray0,v_depth_ray1,v_depth_ray2;
 #ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
 flat in float v_depth_eye_ratio;
-uniform vec4 projection;
 #endif
 in vec2 atlas_uv;
 layout(location=0) out vec4 out_color;
@@ -18,12 +20,14 @@ layout(location=4) out vec4 out_pigment;
 // Sample each source in its own projected coordinate frame, preserving
 // premultiplied pigment and binary/fractional alpha classification.
 vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
-                 out float fractional,out float ray_depth,out bool valid_depth) {
+                 out float fractional,out float ray_depth,out bool valid_depth,
+                 out vec4 surface) {
     vec2 q=atlas_uv-vec2(0.5);
     vec2 uv=vec2(dot(mapping.xy,q),dot(mapping.zw,q))+vec2(0.5);
     fractional=0.0;
     ray_depth=0.0;
     valid_depth=false;
+    surface=vec4(0.0,0.0,0.0,-1.0);
     if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0))))
         return vec4(0.0);
     if(use_depth!=0 && v_depth_shift2.z>0.0) {
@@ -55,6 +59,8 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
     ivec2 at=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
     float alpha_code=texelFetch(atlas_texture,ivec3(at,layer),0).a;
     fractional=alpha_code>0.0 && alpha_code<254.5/255.0?texel.a:0.0;
+    if(use_surface!=0 && alpha_code>0.0)
+        surface=texelFetch(atlas_surface,ivec3(at,layer),0);
     return texel;
 }
 // Soft pairwise occlusion: a nearer, well-supported surface suppresses
@@ -69,15 +75,16 @@ float surface_weight(float z,bool valid,float other_z,bool other_valid,
 void main() {
     vec3 cls=vec3(0.0),z=vec3(0.0);
     bvec3 valid=bvec3(false);
+    vec4 sa=vec4(0,0,0,-1),sb=sa,sc=sa;
     vec4 a=view_sample(v_uv_map0,v_depth_shift01.xy,v_depth_ray0,
-                       int(v_atlas_layers.x),cls.x,z.x,valid.x);
+                       int(v_atlas_layers.x),cls.x,z.x,valid.x,sa);
     vec4 b=vec4(0.0),c=vec4(0.0);
     if(v_view_weights.y>0.0)
         b=view_sample(v_uv_map1,v_depth_shift01.zw,v_depth_ray1,
-                      int(v_atlas_layers.y),cls.y,z.y,valid.y);
+                      int(v_atlas_layers.y),cls.y,z.y,valid.y,sb);
     if(v_view_weights.z>0.0)
         c=view_sample(v_uv_map2,v_depth_shift2.xy,v_depth_ray2,
-                      int(v_atlas_layers.z),cls.z,z.z,valid.z);
+                      int(v_atlas_layers.z),cls.z,z.z,valid.z,sc);
     vec4 texel=a*v_view_weights.x+b*v_view_weights.y+c*v_view_weights.z;
     float fractional_coverage=dot(cls,v_view_weights);
     const float bayer[16]=float[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
@@ -100,10 +107,48 @@ void main() {
         // Normalize by surviving premultiplied alpha. Preserve the original
         // barycentric coverage/mask, so this test changes pigment only.
         if(weighted.a>0.00001)pigment=weighted.rgb/weighted.a;
+        else w=v_view_weights;
     }
-    out_color=vec4(pigment,1.0);
-    out_emissive=vec4(0.0,0.0,0.0,1.0);
-    out_normal=gbuffer_pack_normal(vec3(0.0),1.0);
+    vec3 shaded=pigment;
+    vec3 normal=vec3(0.0);
+    float receiver_light=1.0;
+    if(use_surface!=0) {
+        vec4 surfaces[3]=vec4[3](sa,sb,sc);
+        vec4 colors[3]=vec4[3](a,b,c);
+        vec3 lit_sum=vec3(0.0),local_normal=vec3(0.0);
+        float light_sum=0.0,total=0.0;
+        // The live ambient/CMP is independent of the shared capture.
+        // Surface values retain authored mode and static + extra light.
+        for(int k=0;k<3;++k) {
+            if(surfaces[k].a<0.0 || w[k]<=0.0)continue;
+            float authored=round(surfaces[k].a*3.0);
+            float mode=min(authored,v_normal1.w);
+            float raw=surfaces[k].b*2.0;
+            float bright=mode<0.5?1.0:max(raw,v_normal0.w);
+            // The ambient may be overbright; preserve authored 0..2
+            // data. Color cap follows the configured baked-light policy.
+            float limit=use_surface==2?2.0:1.0;
+            vec3 light=max(vec3(pow(clamp(bright,0.0,limit),1.8))*v_light_cmp,vec3(0.0));
+            if(use_surface==1)light=min(light,vec3(1.0));
+            float coverage=colors[k].a*w[k];
+            lit_sum+=colors[k].rgb*w[k]*light;
+            light_sum+=dot(light,vec3(0.2126,0.7152,0.0722))*coverage;
+            local_normal+=gbuffer_oct_decode(surfaces[k].rg)*coverage;
+            total+=coverage;
+        }
+        if(total>0.00001) {
+            shaded=lit_sum/total;
+            receiver_light=light_sum/total;
+            vec3 vn=mat3(v_normal0.xyz,v_normal1.xyz,v_normal2)*local_normal;
+            float h=max(projection.x,0.0001);
+            float v=h/max(projection.y,0.0001);
+            vec3 projected=vec3(vn.x*h,vn.z*v,vn.y);
+            if(dot(projected,projected)>1e-16)normal=normalize(projected);
+        }
+    }
+    out_color=vec4(shaded,1.0);
+    out_emissive=vec4(0.0,0.0,0.0,receiver_light);
+    out_normal=gbuffer_pack_normal(normal,1.0,receiver_light);
     float forward_depth=1.0/max(gl_FragCoord.w,0.00000001);
 #ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
     // Match the perspective convention in impostor_debug.vert:

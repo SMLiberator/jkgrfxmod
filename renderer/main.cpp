@@ -556,6 +556,8 @@ namespace {
         gpu_3do_instance proxy{};
         proxy.id=found->second.id;proxy.geometry=found->second.geometry;
         proxy.transform=root;proxy.shadow_owner=seed.shadow_owner;
+        proxy.ambient=seed.ambient;proxy.effective_light_mode=seed.effective_light_mode;
+        proxy.colormap_tint=seed.colormap_tint;
         proxy.impostor_owner_eligible=true;
         proxy.owning_thing_world_position=seed.owning_thing_world_position;
         proxy.owning_thing_world_position_valid=seed.owning_thing_world_position_valid;
@@ -1642,6 +1644,7 @@ namespace {
     struct direct_model_draw_state {
         uint32_t rd=0;
         jkgm::direct_model_modes modes;
+        float ambient=1.0f;
         bool rejected=false;
     };
     bool direct_model_read(uintptr_t at,void *dst,size_t bytes) {
@@ -1704,6 +1707,7 @@ namespace {
            !direct_model_read_value(cam+0x54,ambient) || !std::isfinite(ambient))
             return false;
         a.modes=jkgm::predict_direct_model_modes(local,global,options,ambient);
+        a.ambient=jkgm::clamp_authored_light(ambient,the_config->enable_baked_overbright);
         return true;
     }
     jkgm::direct_model_topology_cache direct_model_topologies;
@@ -1722,7 +1726,7 @@ namespace {
     bool try_early_whole_impostor(jkgm::direct_model_plan const &plan,
                                   uint32_t const *cuts,uint32_t model,
                                   void const *placement,uint32_t &last_mesh,
-                                  uint64_t &mesh_count) {
+                                  uint64_t &mesh_count,float ambient,int light_mode) {
         using namespace jkgm;
         if(!the_config->impostor_early_model)return false;
         auto blocked=[](early_impostor_block reason) {
@@ -1796,6 +1800,11 @@ namespace {
         proxy.shadow_owner=active_native_shadow_owner;
         proxy.spotlight_shadow_family=active_native_spotlight_family;
         proxy.impostor_owner_eligible=true;
+        if(the_config->impostor_shading) {
+            proxy.ambient=ambient;
+            proxy.effective_light_mode=float((std::max)(0,(std::min)(light_mode,3)));
+            proxy.colormap_tint=read_gpu_3do_colormap_tint();
+        }
         proxy.owning_thing_world_position=active_native_model_world_position;
         proxy.owning_thing_world_position_valid=active_native_model_world_position_valid;
         proxy.owning_thing_lod_radius=active_native_model_lod_radius;
@@ -1860,7 +1869,7 @@ namespace {
         uint32_t early_last_mesh=0;
         uint64_t early_mesh_count=0;
         if(whole && try_early_whole_impostor(plan,cuts.data(),model,placement,
-                                              early_last_mesh,early_mesh_count)) {
+                                              early_last_mesh,early_mesh_count,state.ambient,state.modes.light)) {
             set_direct_model_global(0x73c320U,state.rd);
             set_direct_model_global(0x73c210U,model);
             set_direct_model_global(0x73c1ecU,1U);

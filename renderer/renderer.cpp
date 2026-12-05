@@ -1477,7 +1477,8 @@ void main() {
         class impostor_debug_shader : public opengl_shader {
             gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_,instanced_,
                 depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_,
-                depth_ray0_,depth_ray1_,depth_ray2_;
+                depth_ray0_,depth_ray1_,depth_ray2_,surface_sampler_,surface_enabled_,
+                normal0_,normal1_,normal2_,light_cmp_;
         public:
             gl::vertex_array vao;
             bool const writes_fragment_depth;
@@ -1505,6 +1506,12 @@ void main() {
                  depth_ray0_(gl::get_uniform_location(the_program,"depth_ray0")),
                  depth_ray1_(gl::get_uniform_location(the_program,"depth_ray1")),
                  depth_ray2_(gl::get_uniform_location(the_program,"depth_ray2")),
+                 surface_sampler_(gl::get_uniform_location(the_program,"atlas_surface")),
+                 surface_enabled_(gl::get_uniform_location(the_program,"use_surface")),
+                 normal0_(gl::get_uniform_location(the_program,"normal_basis0")),
+                 normal1_(gl::get_uniform_location(the_program,"normal_basis1")),
+                 normal2_(gl::get_uniform_location(the_program,"normal_basis2")),
+                 light_cmp_(gl::get_uniform_location(the_program,"light_cmp")),
                  writes_fragment_depth(fragment_depth) {}
             void set_instanced(bool enabled) {
                 gl::set_uniform_integer(instanced_,enabled?1:0);
@@ -1512,7 +1519,11 @@ void main() {
             void setup(float tangent,float aspect,float far_plane) {
                 gl::set_uniform_integer(sampler_,0);
                 gl::set_uniform_integer(depth_sampler_,1);
+                gl::set_uniform_integer(surface_sampler_,2);
                 gl::set_uniform_vector(projection_,make_point(tangent,aspect,1.0f/far_plane,0.0f));
+            }
+            void set_surface(bool enabled,bool overbright) {
+                gl::set_uniform_integer(surface_enabled_,enabled?(overbright?2:1):0);
             }
             void set_depth(bool enabled) {
                 gl::set_uniform_integer(depth_enabled_,enabled?1:0);
@@ -1529,6 +1540,10 @@ void main() {
                 auto upload=[](gl::uniform_location_id id,std::array<float,4> const &a) {
                     gl::set_uniform_vector(id,make_point(a[0],a[1],a[2],a[3]));
                 };
+                gl::set_uniform_vector(normal0_,make_point(b.normal_basis[0][0],b.normal_basis[0][1],b.normal_basis[0][2],b.light_ambient));
+                gl::set_uniform_vector(normal1_,make_point(b.normal_basis[1][0],b.normal_basis[1][1],b.normal_basis[1][2],b.light_mode));
+                gl::set_uniform_vector(normal2_,make_point(b.normal_basis[2][0],b.normal_basis[2][1],b.normal_basis[2][2]));
+                gl::set_uniform_vector(light_cmp_,make_point(b.light_cmp[0],b.light_cmp[1],b.light_cmp[2]));
                 upload(depth_shift01_,b.depth_shift01);
                 upload(depth_shift2_,b.depth_shift2);
                 upload(depth_ray0_,b.depth_ray[0]);
@@ -1540,7 +1555,7 @@ void main() {
             }
         };
         std::unique_ptr<impostor_debug_shader> impostor_debug_program;
-        struct impostor_draw_job {impostor_billboard billboard;GLuint texture=0,depth=0;};
+        struct impostor_draw_job {impostor_billboard billboard;GLuint texture=0,depth=0,surface=0;};
         std::vector<impostor_draw_job> impostor_draw_jobs;
         GLuint impostor_instance_buffer=0;
         std::vector<size_t> impostor_instance_order;

@@ -49,6 +49,9 @@ out vec2 pixel_uv;
 out vec3 baked_light;
 out float clip_side;
 out vec3 capture_view_position;
+out vec3 capture_local_normal;
+out float capture_static_light;
+flat out float capture_authored_mode;
 vec3 jk_capture_color(vec3 raw,vec3 cmp,vec3 sector_tint) {
     vec3 initial=raw*cmp;
     vec3 capped=jk_light_limit<=1.0
@@ -102,6 +105,20 @@ void main() {
         capture_sky_mode!=0 && is_model==0
             ?p.y*(1.0-0.000002):-projection.z,p.y);
     capture_view_position=p;
+    capture_local_normal=vec3(0,0,1);
+    capture_static_light=0.0;
+    capture_authored_mode=0.0;
+    if(is_model!=0 && capture_unlit!=0) {
+        vec3 n=native_light_state;
+        if(packed_vertex_format!=0) {
+            vec3 c=round(n*1023.0)-512.0;
+            n=max(c,vec3(0.0))/511.0+min(c,vec3(0.0))/512.0;
+        }
+        capture_local_normal=n;
+        capture_authored_mode=packed_vertex_format!=0?round(model_face_normal_mode.w*3.0):native_cmp_or_mode.x;
+        if(capture_authored_mode>3.5)capture_authored_mode=1.0;
+        capture_static_light=clamp((capture_authored_mode>=2.5?native_light.x:0.0)+native_uv_offset.x,0.0,2.0);
+    }
     vec4 world_d0=vec4(0.0),world_d1=vec4(0.0),world_d2=vec4(0.0);
     if(is_model==0 && world_surface_descriptor_mode!=0) {
         // World cache attribute 8 is the face ID; model attribute 8 is RGB.

@@ -1,9 +1,13 @@
 #version 330 core
 #include "material_sampling.glsl"
+#include "gbuffer_normal_packed.glsl"
 in vec2 pixel_uv;
 in vec3 baked_light;
 in float clip_side;
 in vec3 capture_view_position;
+in vec3 capture_local_normal;
+in float capture_static_light;
+flat in float capture_authored_mode;
 uniform sampler2D albedo_map;
 uniform sampler2D emissive_map;
 uniform vec2 uv_scale,uv_scroll,emissive_scroll;
@@ -25,6 +29,7 @@ uniform float capture_sky_ceiling_height;
 uniform vec2 capture_sky_offset,capture_sky_face_offset,capture_sky_viewport;
 layout(location=0) out vec4 out_color;
 layout(location=1) out float out_impostor_depth;
+layout(location=2) out vec4 out_impostor_surface;
 uniform vec2 impostor_depth_encoding;
 
 float capture_fog_fraction(float depth) {
@@ -32,6 +37,7 @@ float capture_fog_fraction(float depth) {
 }
 
 void main() {
+    out_impostor_surface=vec4(0.0);
     // R8 code 255 is reserved for uncovered texels. The normal capture
     // depth attachment still resolves the visible surface at full precision.
     out_impostor_depth=clamp(gl_FragCoord.z*impostor_depth_encoding.x+
@@ -90,6 +96,10 @@ void main() {
             min(source_alpha*capture_thing_opacity,254.0/255.0);
         if(coverage<0.5/255.0)discard;
         out_color=vec4(albedo.rgb*material_tint.rgb*coverage,coverage);
+        vec3 n=dot(capture_local_normal,capture_local_normal)>1e-8?
+            normalize(capture_local_normal):vec3(0,0,1);
+        out_impostor_surface=vec4(gbuffer_oct_encode(n),capture_static_light*0.5,
+                                  clamp(capture_authored_mode,0.0,3.0)/3.0);
         return;
     }
     // Emission is independent of albedo pigment/opacity, as in JK's

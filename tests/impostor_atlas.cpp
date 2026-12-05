@@ -12,6 +12,8 @@ int main() {
     assert(impostor_rgba8_bytes(256,8)==16777216ULL);
     assert(impostor_atlas_bytes(64,8,true)==1310720ULL);
     assert(impostor_atlas_bytes(64,8,false)==1048576ULL);
+    assert(impostor_atlas_bytes(64,8,true,true)==2359296ULL);
+    assert(impostor_atlas_bytes(64,8,false,true)==2097152ULL);
     // Upper octahedral grid includes the entire horizon, never the lower
     // hemisphere. Its square edges are not folded or wrapped.
     for(unsigned axis=2;axis<=16;++axis) {
@@ -176,7 +178,7 @@ int main() {
         float const reconstructed=(0.5f-code*255.0f/254.0f)*ray[2]
                                   -ray[0]*qx-ray[1]*qy;
         assert(std::fabs(reconstructed-t)<0.005f);
-        assert(weighted_record[11+k]==ray);
+        for(unsigned j=0;j<3;++j)assert(weighted_record[11+k][j]==ray[j]);
     }
     auto fragment_depth=make_impostor_billboard(oblique_view,{{-1,-1,-1}},
         {{1,1,1}},8,64,true,cached.data(),true,false,true,true);
@@ -217,6 +219,15 @@ int main() {
     below[11]=10.0f; // local camera well below the model center
     assert(!make_impostor_billboard(below,{{-1,-1,-1}},{{1,1,1}},
                                    8,64,true,nullptr,false,true).valid);
+    auto lit=interpolated;
+    lit.normal_basis={{{{1,2,3}},{{4,5,6}},{{7,8,9}}}};
+    lit.light_cmp={{0.2f,0.4f,0.6f}};
+    lit.light_ambient=0.25f;lit.light_mode=2.0f;
+    auto lit_record=impostor_instance_data(lit);
+    assert(lit_record[0][3]==7 && lit_record[1][3]==8 && lit_record[2][3]==9);
+    assert(lit_record[4][3]==0.2f && lit_record[5][3]==0.4f && lit_record[12][3]==0.6f);
+    assert(lit_record[14][0]==1 && lit_record[14][3]==0.25f);
+    assert(lit_record[15][0]==4 && lit_record[15][3]==2.0f);
     auto record=impostor_instance_data(interpolated);
     assert(record[0][1]==interpolated.center[1]);
     assert(record[3]==interpolated.uv_bounds);

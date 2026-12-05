@@ -236,6 +236,9 @@ inline bool impostor_affine_inverse(gpu_3do_matrix34 const &m,gpu_3do_matrix34 &
 // rather than forcing a perpendicular screen-facing plane.
 struct impostor_billboard {
     impostor_vec3 center{},right{},up{};
+    std::array<impostor_vec3,3> normal_basis{};
+    impostor_vec3 light_cmp{{1,1,1}};
+    float light_ambient=1.0f,light_mode=3.0f;
     unsigned layer=0;
     impostor_view_blend blend{};
     std::array<std::array<float,4>,3> uv_transforms{{
@@ -371,19 +374,21 @@ inline impostor_billboard make_impostor_billboard(
 }
 // One tightly packed record shared by the CPU upload and instanced vertex
 // attributes. Use vec4 slots to keep the eventual SSBO layout compatible.
-using impostor_instance_record=std::array<std::array<float,4>,14>;
-static_assert(sizeof(impostor_instance_record)==14U*16U,"impostor instance ABI");
+using impostor_instance_record=std::array<std::array<float,4>,16>;
+static_assert(sizeof(impostor_instance_record)==16U*16U,"impostor instance ABI");
 inline impostor_instance_record impostor_instance_data(impostor_billboard const &b) {
     return {{
-        {{b.center[0],b.center[1],b.center[2],0.0f}},
-        {{b.right[0],b.right[1],b.right[2],0.0f}},
-        {{b.up[0],b.up[1],b.up[2],0.0f}},
+        {{b.center[0],b.center[1],b.center[2],b.normal_basis[2][0]}},
+        {{b.right[0],b.right[1],b.right[2],b.normal_basis[2][1]}},
+        {{b.up[0],b.up[1],b.up[2],b.normal_basis[2][2]}},
         b.uv_bounds,
-        {{float(b.blend.layers[0]),float(b.blend.layers[1]),float(b.blend.layers[2]),0.0f}},
-        {{b.blend.weights[0],b.blend.weights[1],b.blend.weights[2],0.0f}},
+        {{float(b.blend.layers[0]),float(b.blend.layers[1]),float(b.blend.layers[2]),b.light_cmp[0]}},
+        {{b.blend.weights[0],b.blend.weights[1],b.blend.weights[2],b.light_cmp[1]}},
         b.uv_transforms[0],b.uv_transforms[1],b.uv_transforms[2],
         b.depth_shift01,b.depth_shift2,
-        b.depth_ray[0],b.depth_ray[1],b.depth_ray[2]
+        b.depth_ray[0],{{b.depth_ray[1][0],b.depth_ray[1][1],b.depth_ray[1][2],b.light_cmp[2]}},b.depth_ray[2],
+        {{b.normal_basis[0][0],b.normal_basis[0][1],b.normal_basis[0][2],b.light_ambient}},
+        {{b.normal_basis[1][0],b.normal_basis[1][1],b.normal_basis[1][2],b.light_mode}}
     }};
 }
 // Conservative screen diameter from all eight transformed AABB corners.
@@ -406,7 +411,7 @@ inline float impostor_projected_diameter(gpu_3do_matrix34 const &mv,
 inline uint64_t impostor_rgba8_bytes(unsigned side,unsigned axis) {
     return uint64_t(side)*side*axis*axis*4U;
 }
-inline uint64_t impostor_atlas_bytes(unsigned side,unsigned axis,bool depth) {
-    return uint64_t(side)*side*axis*axis*(depth?5U:4U);
+inline uint64_t impostor_atlas_bytes(unsigned side,unsigned axis,bool depth,bool surface=false) {
+    return uint64_t(side)*side*axis*axis*(4U+(depth?1U:0U)+(surface?4U:0U));
 }
 } // namespace jkgm

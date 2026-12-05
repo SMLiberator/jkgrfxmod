@@ -55,7 +55,17 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   select horizon captures (actual billboard direction is retained); views
   more than about 11.5 degrees below local horizontal keep original geometry.
   Applies globally, so leave disabled for models that need underside views.
-- `impostor_cache_budget_mib`: total color and optional depth atlas budget (default 64 MiB).
+- `impostor_shading`: optional RGBA8 surface atlas containing octahedral
+  model-local normals, static + extra light and authored lighting mode.
+  Apply live Thing ambient and CMP tint to the sampled pigment, transform
+  normals by the inverse-transpose node basis into the main G-buffer's
+  projected normal convention. Uses the same corrected UVs and surviving
+  view weights as the pigment. Does not yet reproduce vertex RGB, live
+  native point lights, sector tint/crossing, material normal maps,
+  palette fullbright masks, emissive maps or specular/reflective layers.
+  The stored combined static/extra light is approximate when the runtime
+  lighting cap changes. Independent of interpolation and depth switches.
+- `impostor_cache_budget_mib`: total color, optional depth and surface atlas budget (default 64 MiB).
 - `impostor_min_mesh_triangles`: minimum source triangles per mesh (default 12).
 - `impostor_atlas_views`: directions per octahedral axis (2–16).
 - `impostor_standard_resolution`: texels per JKU of mesh bounding diameter.
@@ -71,14 +81,14 @@ Source material filtering is respected while baking; atlas filtering follows
 `enable_texture_filtering`. Binary silhouettes are hard masked and fractional
 source coverage is dithered, using the nearest original alpha code for mode
 selection even with bilinear atlas filtering. The selected local capture plane
-is transformed by the full affine node matrix. The debug view remains unlit
-with planar depth. Original meshes remain in shadows and secondary captures.
+is transformed by the full affine node matrix. Without the shading/depth
+options the view remains unlit with planar depth. Original meshes remain in shadows and secondary captures.
 Interpolation uses barycentric weights in the folded octahedral grid and
 orthographic plane reprojection. Depth parallax can reduce misalignment, but a single inverse-warp step
 cannot reconstruct hidden surfaces. Ghosting and silhouette changes remain possible. No mipmaps or transition fade
 yet. Animated material cels and inter-mesh depth ordering still need testing.
 
-Instancing uses one streaming upload of 224 bytes per billboard and one
+Instancing uses one streaming upload of 256 bytes per billboard and one
 instanced draw per atlas, with core GL 3.3 vertex attributes. It falls back to
 individual draws if the upload fails. Capture directions and completed capture bases are reused. Oversized
 instances are rejected before billboard setup. Native owner validation is
