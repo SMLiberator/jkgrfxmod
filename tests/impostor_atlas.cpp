@@ -65,14 +65,30 @@ int main() {
     assert(std::fabs(impostor_dot(b.right,b.up))<0.0001f);
     assert(std::fabs(b.right[1])<0.0001f && std::fabs(b.up[1])<0.0001f);
     assert(b.layer==impostor_nearest_view({{0,-1,0}},8));
-    auto interpolated=make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64,true);
-    assert(interpolated.valid && interpolated.blend.weights[1]>0.0f);
+    // This axis-aligned camera is exactly on a folded grid seam. The
+    // triangle's two nonzero contributions wrap to the same layer.
+    auto seam=make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64,true);
+    assert(seam.valid);
+    assert(seam.blend.layers[0]==4U);
+    assert(seam.blend.weights[0]==1.0f && seam.blend.weights[1]==0.0f &&
+           seam.blend.weights[2]==0.0f);
+    // Exercise real three-view interpolation away from the seam and cell
+    // diagonals; keep the original view for the subsequent affine tests.
+    auto oblique_view=view;
+    oblique_view[9]=3.0f;
+    auto interpolated=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},8,64,true);
+    assert(interpolated.valid && interpolated.blend.weights[2]>0.1f);
+    assert(interpolated.blend.layers[0]!=interpolated.blend.layers[1] &&
+           interpolated.blend.layers[0]!=interpolated.blend.layers[2] &&
+           interpolated.blend.layers[1]!=interpolated.blend.layers[2]);
+    assert(std::fabs(interpolated.blend.weights[0]+interpolated.blend.weights[1]+
+                     interpolated.blend.weights[2]-1.0f)<0.00001f);
     std::array<impostor_capture_view,64> cached{};
     for(unsigned k=0;k<64;++k) {
         cached[k]=make_impostor_capture_view({{-1,-1,-1}},{{1,1,1}},k,8,64);
         assert(impostor_direction_grid(8)[k]==impostor_view_direction(k,8));
     }
-    auto fast=make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64,true,cached.data());
+    auto fast=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},8,64,true,cached.data());
     assert(fast.valid && fast.blend.layers==interpolated.blend.layers);
     assert(fast.blend.weights==interpolated.blend.weights);
     assert(fast.uv_bounds==interpolated.uv_bounds);
