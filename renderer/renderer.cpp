@@ -2994,12 +2994,14 @@ void main() {
                 visibility_audit.initialize(the_config->experimental_gpu_visibility_audit);
             }
             if(the_config->experimental_gpu_opaque_groups) {
-                if(!opaque_group_compute.initialize(the_config->experimental_gpu_opaque_group_tiled_compaction))LOG_WARNING("GL_GPU_OPAQUE_GROUPS unavailable; using CPU collector");
+                if(!opaque_group_compute.initialize(the_config->experimental_gpu_opaque_group_tiled_compaction,
+                    3U,false,false,the_config->experimental_gpu_group_verify_output))LOG_WARNING("GL_GPU_OPAQUE_GROUPS unavailable; using CPU collector");
             }
             modern_gl::reflection_group_mdi=the_config->experimental_gpu_reflection_groups &&
                 modern_gl::api.caps.draw_parameters && modern_gl::api.caps.multi_draw_indirect &&
                 reflection_group_compute.initialize(the_config->experimental_gpu_opaque_group_tiled_compaction,12U,true,
-                    the_config->experimental_gpu_reflection_radial);
+                    the_config->experimental_gpu_reflection_radial,
+                    the_config->experimental_gpu_group_verify_output);
             LOG_INFO("GL_GPU_REFLECTION_GROUPS requested=",the_config->experimental_gpu_reflection_groups,
                 " ready=",modern_gl::reflection_group_mdi);
             if(the_config->experimental_gpu_indirect_draw) {

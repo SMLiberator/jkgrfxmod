@@ -4,6 +4,7 @@
 #include "gpu_reflection_group_shader.hpp"
 #include "gpu_3do_preview.hpp"
 #include <memory>
+#include <new>
 #include <unordered_map>
 #include "base/log.hpp"
 #include <vector>
@@ -200,7 +201,7 @@ void main() {
         std::array<storage,5> buffers{};
         GLsync fence=nullptr;
         uint64_t plane_generation=0;
-        bool retired=false;
+        bool retired=false,in_use=false;
     };
     // Immutable geometry only. Never retain a native material, draw anchor,
     // GL mesh address, or frame-specific instance index in this cache.
@@ -223,6 +224,53 @@ void main() {
     std::array<GLuint,3> limits_{};
     compute_program program_;
     bool ready_=false,tiled_=false,reflection_=false,reflection_radial_=false;
+    bool verify_output_=false;
+    // Debug only: synchronize compute output before any indirect draw.
+    // Reading a persistently mapped buffer with GetBufferSubData is legal;
+    // the buffer-update barrier makes earlier shader writes visible to it.
+    bool verify_dispatch(slot const& s,std::vector<job> const& jobs,
+                         size_t capacity,size_t instances) {
+        try {
+            std::vector<indexed_indirect_command> commands(jobs.size());
+            glBindBuffer(shader_storage_buffer,s.buffers[4].id);
+            glGetBufferSubData(shader_storage_buffer,0,
+                GLsizeiptr(commands.size()*sizeof(commands[0])),commands.data());
+            if(glGetError()!=GL_NO_ERROR)return false;
+            for(size_t i=0;i<jobs.size();++i) {
+                auto const& cmd=commands[i];
+                if(!gpu_group_command_valid(jobs[i],cmd.count,cmd.instance_count,
+                        cmd.first_index,cmd.base_vertex,cmd.base_instance)) {
+                    LOG_WARNING("GL_GPU_GROUP_VERIFY invalid command job=",i,
+                        " count=",cmd.count," instances=",cmd.instance_count,
+                        " first=",cmd.first_index," base_vertex=",cmd.base_vertex,
+                        " base_instance=",cmd.base_instance,
+                        " expected_count=",jobs[i].output[2],
+                        " expected_first=",jobs[i].output[3],
+                        " maximum_instances=",uint64_t(jobs[i].input[1])+jobs[i].output[1],
+                        " expected_base_instance=",jobs[i].merge[2]);
+                    return false;
+                }
+            }
+            std::vector<float> ids(capacity*4U);
+            glBindBuffer(shader_storage_buffer,s.buffers[3].id);
+            glGetBufferSubData(shader_storage_buffer,0,
+                GLsizeiptr(ids.size()*sizeof(float)),ids.data());
+            if(glGetError()!=GL_NO_ERROR)return false;
+            for(size_t i=0;i<jobs.size();++i)
+                if(!gpu_group_membership_valid(jobs[i],commands[i].instance_count,
+                    ids.data(),ids.size(),instances)) {
+                    LOG_WARNING("GL_GPU_GROUP_VERIFY invalid membership job=",i,
+                        " offset=",jobs[i].output[0],
+                        " count=",commands[i].instance_count,
+                        " instances=",instances);
+                    return false;
+                }
+            return true;
+        } catch(std::bad_alloc const&) {
+            LOG_WARNING("GL_GPU_GROUP_VERIFY readback allocation failed");
+            return false;
+        }
+    }
     void destroy(storage& b) {
         if(b.mapping) {glBindBuffer(shader_storage_buffer,b.id);glUnmapBuffer(shader_storage_buffer);}
         if(b.id)glDeleteBuffers(1,&b.id);
@@ -333,10 +381,15 @@ public:
     }
     bool tiled() const{return tiled_;}
     bool initialize(bool tiled,size_t slot_count=3U,bool reflection=false,
-                    bool reflection_radial=false) {
+                    bool reflection_radial=false,bool verify_output=false) {
         slots_.resize(slot_count);
         reflection_=reflection;
         reflection_radial_=reflection && reflection_radial;
+        verify_output_=verify_output;
+        if(verify_output_ && !glGetBufferSubData) {
+            LOG_WARNING("GL_GPU_GROUP_VERIFY readback unavailable; using CPU collector");
+            return false;
+        }
         if(!api.caps.compute||!api.caps.ssbo||!api.caps.indirect||!api.caps.buffer_storage||
            !api.buffer_storage||!glMapBufferRange||!glUnmapBuffer||!glGetIntegeri_v||
            !glBindBufferBase||!glFenceSync||!glClientWaitSync||!glDeleteSync||!instance_ssbo_bytes)return false;
@@ -363,7 +416,7 @@ public:
         }
         if(!ready_)LOG_WARNING(label," shader failed: ",error);
         LOG_INFO(label," ready=",ready_," compaction=",tiled_?"tiled256":"scan64",
-            " radial=",reflection_radial_);
+            " radial=",reflection_radial_," verify_output=",verify_output_);
         return ready_;
     }
     void release(bool current) {
@@ -388,7 +441,7 @@ public:
         lease(lease const&)=delete;
         lease& operator=(lease const&)=delete;
         void bind_commands() {
-            if(index<0)return;
+            if(index<0 || indirect_bound)return;
             glGetIntegerv(0x8F43,&previous_indirect);
             glBindBuffer(draw_indirect_buffer,owner.slots_[size_t(index)].buffers[4].id);
             indirect_bound=true;
@@ -406,6 +459,7 @@ public:
             auto& s=owner.slots_[size_t(index)];
             s.fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
             if(!s.fence){s.retired=true;++owner.failures;}
+            s.in_use=false;
         }
     };
     bool run(lease& use,std::vector<candidate> const& candidates,
@@ -419,7 +473,7 @@ public:
         auto const& plane_data=use_cached_planes?cached_planes_:planes;
         bool const sparse=spans!=nullptr;
         size_t const capacity_texels=sparse?reserved_texels:texels.size();
-        if(!ready_||jobs.empty()||candidates.empty()||texels.empty()||
+        if(&use.owner!=this || use.index>=0 || !ready_||jobs.empty()||candidates.empty()||texels.empty()||
            jobs.size()>limits_[0]||jobs.size()>limit_/sizeof(indexed_indirect_command)||
            jobs.size()>limit_/sizeof(job)||candidates.size()>limit_/sizeof(candidate)||
            plane_data.size()>limit_/sizeof(plane)||capacity_texels>limit_/16U||
@@ -448,7 +502,7 @@ public:
         int selected=-1;
         for(size_t n=0;n<slots_.size();++n) {
             size_t const i=(next_+n)%slots_.size();auto& s=slots_[i];
-            if(s.retired)continue;
+            if(s.retired || s.in_use)continue;
             if(s.fence) {
                 GLenum const status=glClientWaitSync(s.fence,0,0);
                 if(status==GL_TIMEOUT_EXPIRED)continue;
@@ -522,12 +576,22 @@ public:
             }
             if(glGetError()==GL_NO_ERROR) {
                 use.index=selected; // even an errored dispatch may be in flight
+                s.in_use=true;
+                if(verify_output_)
+                    LOG_INFO("GL_GPU_GROUP_VERIFY dispatch reflection=",reflection_,
+                        " slot=",selected," jobs=",jobs.size()," candidates=",candidates.size(),
+                        " planes=",plane_data.size()," texels=",capacity_texels," work=",work);
                 ok=dispatch_groups({GLuint(jobs.size()),1,1},limits_,
-                    shader_storage_barrier_bit|command_barrier_bit);
+                    shader_storage_barrier_bit|command_barrier_bit|
+                    (verify_output_?buffer_update_barrier_bit:0U));
                 ok=ok&&glGetError()==GL_NO_ERROR;
             } else ok=false;
             for(GLuint i=2;i<=6;++i)glBindBufferBase(shader_storage_buffer,i,0);
             glUseProgram(GLuint(previous_program));
+            if(ok && verify_output_ && !verify_dispatch(s,jobs,capacity_texels,instance_count)) {
+                LOG_WARNING("GL_GPU_GROUP_VERIFY failed; disabling group compute for this context: reflection=",reflection_);
+                ready_=false;ok=false;
+            }
         }
         if(ok && bind_output) {
             glBindBufferBase(shader_storage_buffer,model_instance_binding,s.buffers[3].id);

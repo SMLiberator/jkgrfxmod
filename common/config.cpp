@@ -292,6 +292,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_gpu_opaque_group_tiled_compaction")) {
             j.at("experimental_gpu_opaque_group_tiled_compaction").get_to(rv->experimental_gpu_opaque_group_tiled_compaction);
         }
+        if(j.contains("experimental_gpu_group_verify_output")) {
+            j.at("experimental_gpu_group_verify_output").get_to(rv->experimental_gpu_group_verify_output);
+        }
         if(j.contains("experimental_gpu_opaque_groups")) {
             j.at("experimental_gpu_opaque_groups").get_to(rv->experimental_gpu_opaque_groups);
         }

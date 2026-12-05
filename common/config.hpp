@@ -65,6 +65,7 @@ namespace jkgm {
         bool experimental_gpu_indirect_draw = false;
         bool experimental_gpu_opaque_groups = false; // actual main opaque GPU group compaction and indirect draws
         bool experimental_gpu_opaque_group_tiled_compaction = true; // stable 256-candidate tiles; false = original scan
+        bool experimental_gpu_group_verify_output = false; // synchronous diagnostic readback
         bool experimental_gpu_opaque_group_sparse_upload = false; // upload only CPU-owned instance texels
         bool experimental_gpu_opaque_group_plane_cache = false; // immutable geometry plane table with per-slot generations
         bool experimental_gpu_opaque_group_mdi = false; // GL 4.6 exact-state consecutive indirect commands

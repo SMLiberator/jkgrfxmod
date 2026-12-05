@@ -35,6 +35,28 @@ inline bool gpu_reflection_group_layout(std::vector<gpu_group_job> const& jobs,
     }
     return true;
 }
+// Readback checks are independent of GL and of the compute shader.
+// Validate command fields before interpreting any generated membership.
+inline bool gpu_group_command_valid(gpu_group_job const& j,
+    uint32_t count,uint32_t instances,uint32_t first,int32_t base_vertex,
+    uint32_t base_instance)
+{
+    return count==j.output[2] && first==j.output[3] && base_vertex==0 &&
+        base_instance==j.merge[2] && instances>=j.output[1] &&
+        uint64_t(instances)<=uint64_t(j.input[1])+j.output[1];
+}
+inline bool gpu_group_membership_valid(gpu_group_job const& j,
+    uint32_t count,float const* ids,size_t floats,size_t instances)
+{
+    size_t const first=j.output[0];
+    if(!ids || !instances || first>floats || count>floats-first)return false;
+    for(size_t k=0;k<count;++k) {
+        float const id=ids[first+k];
+        if(!std::isfinite(id) || id<0.0f || id>=float(instances) ||
+           std::floor(id)!=id)return false;
+    }
+    return true;
+}
 enum class gpu_group_check {ok,layout,workload};
 inline constexpr size_t gpu_group_memory_budget=64U*1024U*1024U;
 inline constexpr uint64_t gpu_group_job_work_limit=1048576U;

@@ -70,6 +70,29 @@ int main() {
         }
         assert(end==source);
     }
+    {
+        gpu_group_job j{};
+        j.input={0U,3U,0U,0U};j.output={12U,2U,6U,9U};j.merge[2]=3U;
+        assert(gpu_group_command_valid(j,6U,2U,9U,0,3U));
+        assert(gpu_group_command_valid(j,6U,5U,9U,0,3U));
+        assert(!gpu_group_command_valid(j,6U,1U,9U,0,3U));
+        assert(!gpu_group_command_valid(j,6U,6U,9U,0,3U));
+        assert(!gpu_group_command_valid(j,9U,5U,9U,0,3U));
+        assert(!gpu_group_command_valid(j,6U,5U,10U,0,3U));
+        assert(!gpu_group_command_valid(j,6U,5U,9U,1,3U));
+        assert(!gpu_group_command_valid(j,6U,5U,9U,0,4U));
+        std::vector<float> ids(20U,0.0f);
+        ids[12]=1.0f;ids[13]=2.0f;
+        assert(gpu_group_membership_valid(j,5U,ids.data(),ids.size(),3U));
+        ids[14]=3.0f;
+        assert(!gpu_group_membership_valid(j,5U,ids.data(),ids.size(),3U));
+        ids[14]=0.5f;
+        assert(!gpu_group_membership_valid(j,5U,ids.data(),ids.size(),3U));
+        ids[14]=std::numeric_limits<float>::quiet_NaN();
+        assert(!gpu_group_membership_valid(j,5U,ids.data(),ids.size(),3U));
+        assert(!gpu_group_membership_valid(j,5U,ids.data(),16U,3U));
+        assert(gpu_group_membership_valid(j,2U,ids.data(),ids.size(),3U));
+    }
     assert(valid_dispatch({2,1,1},{2,1,1}));
     assert(!valid_dispatch({0,1,1},{2,1,1}));
     assert(!valid_dispatch({2,3,1},{2,2,1}));
