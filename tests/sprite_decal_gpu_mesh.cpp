@@ -1,4 +1,6 @@
 #include "renderer/sprite_decal_resource.hpp"
+#include "renderer/sprite_decal_follow.hpp"
+#include "renderer/reflection_probe_range.hpp"
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -42,6 +44,28 @@ int main() {
     assert((group.face_type&0x1U)==0U); // one-sided; no bleed through slabs
     assert(gpu.geometry->material_refs[0].first==0x123456U);
     assert(eq(gpu.opacity,0.6f));
+    // Range checks enclose the actual projected triangles, rather than
+    // testing only the originating sprite's center.
+    std::array<float,3> lo{},hi{};
+    gpu_3do_matrix34 const identity{{1,0,0, 0,1,0, 0,0,1, 0,0,0}};
+    assert(gpu.geometry->cached_group_bounds(lo,hi));
+    assert(!reflection_probe_bounds_outside_range(identity,lo,hi,0.2f));
+    auto distant=identity;
+    distant[9]=10.0f;
+    assert(reflection_probe_bounds_outside_range(distant,lo,hi,2.0f));
+    assert(!reflection_probe_bounds_outside_range(distant,lo,hi,10.0f));
+    // Receiver-local geometry must follow the receiver's current pose.
+    sprite_decal_mesh following{};
+    assert(make_sprite_decal_gpu_mesh(scan,projector,0x123456U,t,0.6f,following));
+    auto original_receiver=identity;
+    original_receiver[9]=3.0f;
+    assert(sprite_decal_geometry_to_receiver_local(*following.geometry,original_receiver));
+    assert(following.geometry->cached_group_bounds(lo,hi));
+    assert(!reflection_probe_bounds_outside_range(original_receiver,lo,hi,2.0f));
+    auto moved_receiver=original_receiver;
+    moved_receiver[9]+=10.0f;
+    assert(reflection_probe_bounds_outside_range(moved_receiver,lo,hi,2.0f));
+    assert(!reflection_probe_bounds_outside_range(moved_receiver,lo,hi,0.0f));
     // Pixel-center conversion maps projected (0,0) to (0.5,0.5).
     assert(eq(gpu.geometry->vertices[0].u,0.5f));
     assert(eq(gpu.geometry->vertices[0].v,31.5f));

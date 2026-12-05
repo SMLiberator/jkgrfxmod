@@ -5765,6 +5765,7 @@ namespace {
                 inst.geometry=fragment.geometry;
                 inst.transform=transform;
                 inst.is_projected_decal=true;
+                inst.decal_source_owner=decal.sprite_thing;
                 inst.decal_opacity=decal.opacity;
                 inst.effective_light_mode=0.0f;
                 // A moving decal receives the tint of the mesh it sticks
@@ -6835,6 +6836,8 @@ namespace {
         inst.geometry=it->second.geometry;
         inst.transform={{1,0,0, 0,1,0, 0,0,1, 0,0,0}};
         inst.is_projected_decal=true;
+        if(owner>=0x10000U && thing_signature!=0U)
+            inst.decal_source_owner=(uint64_t(owner)<<32U)|thing_signature;
         inst.decal_opacity=info.opacity;
         inst.effective_light_mode=0.0f;
         // World decals are authored Things, too. Their sector supplies

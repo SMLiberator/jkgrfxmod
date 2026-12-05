@@ -5963,9 +5963,9 @@ void main() {
                 prepared_visibility;
             static thread_local std::vector<size_t> prepared_indices;
             // Keep the original instances for shadows/reflections/HUD.
-            // Only reject from the ordinary camera's draw collector and
-            // its worker prepass. Verify owner flags once per owner.
-            float const render_distance=ordinary_pass?get_render_distance():0.0f;
+            // Only reject from the main camera's ordinary/decal collectors
+            // and ordinary worker prepass. Verify owner flags once per owner.
+            float const render_distance=!post_exempt?get_render_distance():0.0f;
             std::vector<uint8_t> distance_hidden;
             size_t distance_rejected=0U;
             if(!reuse_alpha && render_distance>0.0f) {
@@ -5977,23 +5977,28 @@ void main() {
                 for(size_t i=0;i<instances.size();++i) {
                     auto const& inst=instances[i];
                     if(!inst.geometry || inst.shadow_only || inst.camera_hud ||
-                       inst.skybox_vertex_lighting || inst.is_projected_decal ||
-                       !inst.shadow_owner)continue;
-                    auto it=owner_eligible.find(inst.shadow_owner);
+                       inst.skybox_vertex_lighting || inst.is_projected_decal!=decals_only)
+                        continue;
+                    // Projected decals use the original SPR's flags, but
+                    // their actual geometry and current receiver transform.
+                    uint64_t const owner_key=inst.is_projected_decal
+                        ?inst.decal_source_owner:inst.shadow_owner;
+                    if(!owner_key)continue;
+                    auto it=owner_eligible.find(owner_key);
                     if(it==owner_eligible.end()) {
-                        uintptr_t const owner=uintptr_t(uint32_t(inst.shadow_owner>>32U));
+                        uintptr_t const owner=uintptr_t(uint32_t(owner_key>>32U));
                         uint32_t flags=0,signature=0;
                         bool const known=engine_material_debug::matches_tested_executable() &&
                             planar_reflection_valid_native_pointer(owner) &&
                             read(owner,&flags,4U) && read(owner+0x74U,&signature,4U) &&
-                            signature==uint32_t(inst.shadow_owner);
-                        it=owner_eligible.emplace(inst.shadow_owner,
+                            signature==uint32_t(owner_key);
+                        it=owner_eligible.emplace(owner_key,
                             render_distance_for_thing(render_distance,known,flags)>0.0f).first;
                     }
                     if(!it->second)continue;
                     bool hidden=false;
-                    if(!inst.is_sprite_quad && !inst.transient_procedural &&
-                       inst.owning_thing_world_position_valid &&
+                    if(!inst.is_projected_decal && !inst.is_sprite_quad &&
+                       !inst.transient_procedural && inst.owning_thing_world_position_valid &&
                        inst.owning_thing_lod_radius_valid)
                         hidden=reflection_probe_sphere_outside_range(
                             inst.owning_thing_world_position,inst.owning_thing_lod_radius,
@@ -6009,7 +6014,7 @@ void main() {
                 }
                 if(gpu_profiling && gpu_3do_present_serial%120U==0U)
                     LOG_INFO("PERF render_distance limit=",render_distance,
-                        " rejected_nodes=",distance_rejected);
+                        decals_only?" rejected_decals=":" rejected_nodes=",distance_rejected);
             }
             bool prepared_parallel=false;
             if(prepare_both && (the_config->render_multithreading_mode==2)) {
