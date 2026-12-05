@@ -1,6 +1,7 @@
 #pragma once
 // Fixed-axis perspective cameras for cubemap captures.
 #include "planar_reflection_camera.hpp"
+#include "fog.hpp"
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -25,6 +26,19 @@ inline float reflection_probe_thing_distance_limit(
 {
     return shared_capture &&
         (!flags_known || (flags&0x8U)!=0U) ?0.0f:configured_limit;
+}
+// The independent Shared probe range stays intact. The COG limit
+// adds a cap, including to LEVELGEO models (not actual world surfaces).
+// With the COG cap active, 0x20 Things and unknown owners fail open.
+inline float shared_render_distance_limit(float probe_limit,float cog_limit,
+    bool flags_known,uint32_t flags)
+{
+    float const local=reflection_probe_thing_distance_limit(
+        probe_limit,true,flags_known,flags);
+    if(!(std::isfinite(cog_limit)&&cog_limit>0.0f))return local;
+    float const range=render_distance_for_thing(cog_limit,flags_known,flags);
+    if(range<=0.0f)return 0.0f;
+    return local>0.0f?(std::min)(local,range):range;
 }
 // Fixed world-axis cubemap orientation. Each square 90-degree perspective
 // view captures one layer of a single GL_TEXTURE_2D_ARRAY. Orientation is

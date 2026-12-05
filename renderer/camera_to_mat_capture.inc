@@ -230,7 +230,10 @@
                     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
                     auto const fog=get_fog_settings();
                     auto const fog_rgb=fog.color.value();
-                    glClearColor(fog_rgb[0],fog_rgb[1],fog_rgb[2],1.0f);
+                    auto const info=fog.info.value();
+                    auto const background=fog_void_color(fog_rgb,info,
+                        the_config->enable_fog && !unlit);
+                    glClearColor(background[0],background[1],background[2],1.0f);
                     glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
                     shader.use_program();
                     // SamplerBuffer uniforms must have distinct units from
@@ -240,7 +243,6 @@
                     shader.set_projection(projection);
                     shader.set_capture_unlit(unlit);
                     shader.set_clip({{0.0f,0.0f,0.0f,0.0f}},false);
-                    auto const info=fog.info.value();
                     shader.set_fog(make_point(info[0],info[1],
                         (the_config->enable_fog && !unlit)?info[2]:0.0f,
                         fog_density(info)),

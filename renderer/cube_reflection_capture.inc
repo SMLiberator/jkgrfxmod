@@ -412,6 +412,7 @@
                     reflection_probe_capture_distance_limit(
                         selected_mode,candidate.is_global,candidate.is_shared,
                         the_config->reflection_probe_max_distance);
+                float const cog_render_distance=candidate.is_shared?get_render_distance():0.0f;
                 float const far_plane=reflection_capture_scene_far(focus);
                 if(!(std::isfinite(far_plane)&&far_plane>0.1f))continue;
                 int const side=candidate.is_global
@@ -428,7 +429,8 @@
                     entry.target->layers()!=output_layers;
                 float const interval=candidate.is_global?0.0f:
                     the_config->reflection_capture_update_interval;
-                if(entry.ready && !needs_reconfigure && interval>0.0f &&
+                if(entry.ready && !needs_reconfigure &&
+                   entry.render_distance==cog_render_distance && interval>0.0f &&
                    std::chrono::duration<float>(
                        now-entry.last_refresh).count()<interval) {
                     // A held probe is normal: display that same completed
@@ -563,10 +565,10 @@
                                 !capture_static_owner(owner)))return true;
                             // Apply the same policy before native poses.
                             // Shared exempts LEVELGEO from the range limit.
-                            float const thing_limit=
-                                reflection_probe_thing_distance_limit(
-                                    probe_distance_limit,candidate.is_shared,
-                                    true,thing.thing_flags);
+                            float const thing_limit=candidate.is_shared
+                                ?shared_render_distance_limit(probe_distance_limit,
+                                    cog_render_distance,true,thing.thing_flags)
+                                :probe_distance_limit;
                             if(thing_limit>0.0f &&
                                planar_reflection_thing_outside_probe_range(
                                    read,thing,focus,thing_limit)) {
@@ -647,7 +649,7 @@
                 size_t shared_range_exempt_nodes=0U;
                 for(auto const *inst:capture_models) {
                     float limit=probe_distance_limit;
-                    if(candidate.is_shared && limit>0.0f) {
+                    if(candidate.is_shared && (limit>0.0f || cog_render_distance>0.0f)) {
                         auto found=owner_distance_limits.find(inst->shadow_owner);
                         if(found==owner_distance_limits.end()) {
                             uintptr_t const thing=uintptr_t(uint32_t(
@@ -659,8 +661,8 @@
                                 read_portals(thing+0x74U,&signature,
                                              sizeof(signature)) &&
                                 signature==uint32_t(inst->shadow_owner);
-                            limit=reflection_probe_thing_distance_limit(
-                                probe_distance_limit,true,known,flags);
+                            limit=shared_render_distance_limit(
+                                probe_distance_limit,cog_render_distance,known,flags);
                             found=owner_distance_limits.emplace(
                                 inst->shadow_owner,limit).first;
                         }
@@ -1995,6 +1997,7 @@
             }
             if(!all_faces_ready)continue;
             entry.camera=first_camera;
+            entry.render_distance=cog_render_distance;
             entry.mode=selected_mode;
             entry.ready=true;
             entry.last_refresh=now;

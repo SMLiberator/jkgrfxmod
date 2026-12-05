@@ -1,3 +1,4 @@
+#include <limits>
 #include "renderer/cube_reflection_camera.hpp"
 #include "renderer/reflection_probe_range.hpp"
 #include <cassert>
@@ -11,6 +12,27 @@ int main() {
         {{110.0f,0.0f,0.0f}},2.0f,origin,100.0f));
     assert(!jkgm::reflection_probe_sphere_outside_range(
         {{100.0f,0.0f,0.0f}},2.0f,origin,100.0f));
+    // COG range is an independent cap; skybox and unknown owners
+    // fail open while actual world surfaces never enter this Thing policy.
+    assert(jkgm::get_render_distance()==0.0f);
+    assert(jkgm::set_render_distance(12.0f));
+    assert(jkgm::get_render_distance()==12.0f);
+    assert(jkgm::render_distance_for_thing(12.0f,true,0x20U)==0.0f);
+    assert(jkgm::render_distance_for_thing(12.0f,false,0U)==0.0f);
+    assert(jkgm::shared_render_distance_limit(8.0f,12.0f,true,0U)==8.0f);
+    assert(jkgm::shared_render_distance_limit(8.0f,4.0f,true,0U)==4.0f);
+    assert(jkgm::shared_render_distance_limit(0.0f,4.0f,true,0U)==4.0f);
+    assert(jkgm::shared_render_distance_limit(8.0f,4.0f,true,0x8U)==4.0f);
+    assert(jkgm::shared_render_distance_limit(8.0f,4.0f,true,0x20U)==0.0f);
+    assert(jkgm::shared_render_distance_limit(8.0f,4.0f,false,0U)==0.0f);
+    assert(jkgm::shared_render_distance_limit(8.0f,0.0f,true,0x8U)==0.0f);
+    assert(jkgm::set_render_distance(-1.0f) && jkgm::get_render_distance()==0.0f);
+    assert(!jkgm::set_render_distance(std::numeric_limits<float>::infinity()));
+    assert(jkgm::get_render_distance()==0.0f);
+    assert((jkgm::fog_void_color({{1.0f,0.5f,0.25f}},{{0,100,0.5f}},true)
+        ==std::array<float,3>{{0.5f,0.25f,0.125f}}));
+    assert((jkgm::fog_void_color({{1.0f,0.5f,0.25f}},{{0,100,0.5f}},false)
+        ==std::array<float,3>{{0,0,0}}));
     // Shared ranges only non-LEVELGEO Things. Dedicated Cube
     // still range all Things; Planar and one-shot EnvMap remain unlimited.
     assert(jkgm::reflection_probe_capture_distance_limit(

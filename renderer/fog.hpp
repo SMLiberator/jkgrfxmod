@@ -3,6 +3,8 @@
 #include "animated.hpp"
 #include <array>
 #include <algorithm>
+#include <cmath>
+#include <atomic>
 
 namespace jkgm {
     // Distance fog state.
@@ -29,6 +31,37 @@ namespace jkgm {
     {
         float const reach=std::max(info[1]+0.5f*std::max(info[0],0.0f),1.0f);
         return 3.321928094887362f/reach;
+    }
+
+    // COG-controlled radial Thing range, in JKU. Zero is unlimited.
+    inline std::atomic<float>& render_distance_state()
+    {
+        static std::atomic<float> distance{0.0f};
+        return distance;
+    }
+    inline float get_render_distance()
+    {
+        return render_distance_state().load(std::memory_order_relaxed);
+    }
+    inline bool set_render_distance(float distance)
+    {
+        if(!std::isfinite(distance))return false;
+        render_distance_state().store(distance>0.0f?distance:0.0f,
+            std::memory_order_relaxed);
+        return true;
+    }
+    inline float render_distance_for_thing(float distance,bool flags_known,
+                                           unsigned flags)
+    {
+        return flags_known && !(flags&0x20U) &&
+            std::isfinite(distance) && distance>0.0f ?distance:0.0f;
+    }
+    inline std::array<float,3> fog_void_color(std::array<float,3> const& rgb,
+        std::array<float,3> const& info,bool enabled)
+    {
+        float const opacity=enabled && std::isfinite(info[2])
+            ?std::clamp(info[2],0.0f,1.0f):0.0f;
+        return {{rgb[0]*opacity,rgb[1]*opacity,rgb[2]*opacity}};
     }
 
     inline fog_settings &get_fog_settings()

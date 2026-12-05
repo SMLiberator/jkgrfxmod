@@ -604,8 +604,14 @@ void main()
     // half-float scene depth while its color and coverage are still valid.
     // Depth overflow may limit distant lighting/fog precision, but never
     // turn a real opaque fragment into a HOM pixel.
-    if(retain_hom_pixels!=0 && !covered)
-        discard;
+    if(!covered) {
+        if(retain_hom_pixels!=0)
+            discard;
+        // Empty pixels have no material or depth. Infinite-distance fog
+        // reaches its authored opacity ceiling; never fog real sky twice.
+        out_color=vec4(fog_color*clamp(fog_params.z,0.0,1.0),0.0);
+        return;
+    }
 
     vec4 albedo = texelFetch(color_image, tc, 0);
     vec4 emissive = texelFetch(emissive_image, tc, 0);

@@ -1308,6 +1308,7 @@ void main() {
             engine_camera camera{};
             int mode=0;
             bool ready=false;
+            float render_distance=0.0f;
             uint64_t seen_frame=0U;
             std::chrono::steady_clock::time_point last_refresh{};
         };
@@ -5961,13 +5962,63 @@ void main() {
             static thread_local std::vector<gpu_3do_parallel_visibility>
                 prepared_visibility;
             static thread_local std::vector<size_t> prepared_indices;
+            // Keep the original instances for shadows/reflections/HUD.
+            // Only reject from the ordinary camera's draw collector and
+            // its worker prepass. Verify owner flags once per owner.
+            float const render_distance=ordinary_pass?get_render_distance():0.0f;
+            std::vector<uint8_t> distance_hidden;
+            size_t distance_rejected=0U;
+            if(!reuse_alpha && render_distance>0.0f) {
+                distance_hidden.resize(instances.size(),0U);
+                std::unordered_map<uint64_t,bool> owner_eligible;
+                auto const read=[](uintptr_t at,void* dst,size_t bytes) {
+                    return engine_material_debug::read_bytes(at,dst,bytes);
+                };
+                for(size_t i=0;i<instances.size();++i) {
+                    auto const& inst=instances[i];
+                    if(!inst.geometry || inst.shadow_only || inst.camera_hud ||
+                       inst.skybox_vertex_lighting || inst.is_projected_decal ||
+                       !inst.shadow_owner)continue;
+                    auto it=owner_eligible.find(inst.shadow_owner);
+                    if(it==owner_eligible.end()) {
+                        uintptr_t const owner=uintptr_t(uint32_t(inst.shadow_owner>>32U));
+                        uint32_t flags=0,signature=0;
+                        bool const known=engine_material_debug::matches_tested_executable() &&
+                            planar_reflection_valid_native_pointer(owner) &&
+                            read(owner,&flags,4U) && read(owner+0x74U,&signature,4U) &&
+                            signature==uint32_t(inst.shadow_owner);
+                        it=owner_eligible.emplace(inst.shadow_owner,
+                            render_distance_for_thing(render_distance,known,flags)>0.0f).first;
+                    }
+                    if(!it->second)continue;
+                    bool hidden=false;
+                    if(!inst.is_sprite_quad && !inst.transient_procedural &&
+                       inst.owning_thing_world_position_valid &&
+                       inst.owning_thing_lod_radius_valid)
+                        hidden=reflection_probe_sphere_outside_range(
+                            inst.owning_thing_world_position,inst.owning_thing_lod_radius,
+                            cam.position,render_distance);
+                    else {
+                        std::array<float,3> lo{},hi{};
+                        if(inst.geometry->cached_group_bounds(lo,hi))
+                            hidden=reflection_probe_bounds_outside_range(
+                                gpu_3do_native_modelview(native_view,inst.transform),
+                                lo,hi,render_distance);
+                    }
+                    if(hidden){distance_hidden[i]=1U;++distance_rejected;}
+                }
+                if(gpu_profiling && gpu_3do_present_serial%120U==0U)
+                    LOG_INFO("PERF render_distance limit=",render_distance,
+                        " rejected_nodes=",distance_rejected);
+            }
             bool prepared_parallel=false;
             if(prepare_both && (the_config->render_multithreading_mode==2)) {
                 prepared_indices.clear();
                 size_t group_work=0U;
                 for(size_t i=0;i<instances.size();++i) {
                     auto const &candidate=instances[i];
-                    if(!candidate.geometry || candidate.shadow_only ||
+                    if((!distance_hidden.empty() && distance_hidden[i]) ||
+                       !candidate.geometry || candidate.shadow_only ||
                        candidate.camera_hud || candidate.is_sprite_quad ||
                        candidate.is_projected_decal ||
                        candidate.transient_procedural ||
@@ -6042,7 +6093,8 @@ void main() {
             uint64_t previous_visibility_owner=0;
             owner_visibility const *previous_visibility=nullptr;
             if(!reuse_alpha) for(auto const &inst:instances) {
-                if(!inst.geometry || inst.shadow_only ||
+                if((!distance_hidden.empty() && distance_hidden[size_t(&inst-instances.data())]) ||
+                   !inst.geometry || inst.shadow_only ||
                    (!inst.is_sprite_quad && !inst.is_projected_decal &&
                     inst.thing_opacity<=0.0f) ||
                    (!post_exempt && inst.is_projected_decal!=decals_only))
@@ -12410,7 +12462,11 @@ void main() {
             prog.set_spotlight_count(0);
             prog.set_sun_caustics(false,0.0f);
             prog.set_sun_dynamic_count(0);
-            prog.set_retain_hom_pixels(the_config->retain_hom_pixels);
+            // Preserve vanilla HOM only when no range cutoff or active fog
+            // needs a defined background. Covered sky remains untouched.
+            prog.set_retain_hom_pixels(the_config->retain_hom_pixels &&
+                get_render_distance()<=0.0f &&
+                (!the_config->enable_fog || get_fog_settings().info.value()[2]<=0.0f));
             prog.set_sun_shadow_receiver_bias_scale(
                 the_config->sun_shadow_receiver_bias_scale);
             auto const sun_pcf=effective_sun_pcf_radii();

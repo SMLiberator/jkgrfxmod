@@ -4,6 +4,7 @@
 #include "common/config.hpp"
 #include "common/error_reporter.hpp"
 #include "fog.hpp"
+#include "reflection_probe_range.hpp"
 #include "postfx.hpp"
 #include "renderer.hpp"
 #include "runtime_material.hpp"
@@ -1764,6 +1765,7 @@ namespace {
         bool own_sector_id_valid=false;
         std::array<float,3> own_world_position{};
         bool own_world_position_valid=false;
+        float const render_distance=jkgm::get_render_distance();
         if(!camera_hud && the_config && the_config->use_gpu_cache &&
            hud_owner>=0x10000U) {
             auto const read=[](uintptr_t addr,void *out,size_t len) {
@@ -1779,7 +1781,8 @@ namespace {
             // SithThing position is WORLD-space and common to every node.
             // World position is shared by ALL animated hierarchy meshes.
             // Capture once for Thing occlusion or automatic LOD.
-            if(the_config->experimental_3do_occlusion_culling ||
+            if(render_distance>0.0f ||
+               the_config->experimental_3do_occlusion_culling ||
                the_config->experimental_auto_3do_lod ||
                (the_config->enable_reflections &&
                 the_config->enable_reflection_capture &&
@@ -1823,7 +1826,7 @@ namespace {
         float own_lod_radius=0.0f;
         bool own_lod_radius_valid=false;
         if(the_config && the_config->use_gpu_cache &&
-           (the_config->experimental_auto_3do_lod ||
+           (render_distance>0.0f || the_config->experimental_auto_3do_lod ||
             the_config->experimental_3do_occlusion_culling) &&
            !camera_hud && own_world_position_valid &&
            have_thing_flags && hud_owner>=0x10000U &&
@@ -1849,7 +1852,19 @@ namespace {
                 }
             }
         }
-        if(shadow_enabled || (the_config && the_config->enable_decals) ||
+        // When auxiliary passes need the main snapshot, defer rejection
+        // to its visible collector. Otherwise skip verified whole models
+        // before native hierarchy posing. Unknown bounds fail open.
+        if(!shadow_enabled && the_config && !the_config->enable_decals &&
+           !the_config->enable_reflection_capture && !camera_hud &&
+           own_lod_radius_valid && own_world_position_valid &&
+           jkgm::render_distance_for_thing(render_distance,have_thing_flags,flags)>0.0f) {
+            auto const camera=jkgm::read_active_render_camera();
+            if(camera.valid && jkgm::reflection_probe_sphere_outside_range(
+                   own_world_position,own_lod_radius,camera.position,render_distance))
+                return 0;
+        }
+        if(render_distance>0.0f || shadow_enabled || (the_config && the_config->enable_decals) ||
            (the_config && the_config->experimental_planar_thing_discovery) ||
            (the_config && the_config->experimental_3do_occlusion_culling) ||
            (the_config && the_config->experimental_auto_3do_lod) ||
@@ -10106,6 +10121,17 @@ namespace {
         cog_push_float(ctx,sample_3do_opacity(thing).opacity);
     }
 
+    // SetRenderDistance(flex distance), in JKU; zero disables the cap.
+    void __cdecl cog_set_render_distance(void *ctx)
+    {
+        if(!jkgm::set_render_distance(cog_pop_float(ctx)))
+            LOG_WARNING("SetRenderDistance: nonfinite distance");
+    }
+    void __cdecl cog_get_render_distance(void *ctx)
+    {
+        cog_push_float(ctx,jkgm::get_render_distance());
+    }
+
     // SetFogColor(vector rgb, float fadeTime)
     //   rgb components 0.0 - 1.0, e.g. '0.45 0.50 0.58'
     //   fadeTime in seconds; 0.0 changes the color immediately
@@ -11432,6 +11458,8 @@ namespace {
         cog_verb_entry{"getrayhitdistance", cog_get_ray_hit_distance},
         cog_verb_entry{"setammobin", cog_set_ammo_bin},
         cog_verb_entry{"getammobin", cog_get_ammo_bin},
+        cog_verb_entry{"setrenderdistance", cog_set_render_distance},
+        cog_verb_entry{"getrenderdistance", cog_get_render_distance},
         cog_verb_entry{"setfogcolor", cog_set_fog_color},
         cog_verb_entry{"getfogcolor", cog_get_fog_color},
         cog_verb_entry{"setfoginfo", cog_set_fog_info},
