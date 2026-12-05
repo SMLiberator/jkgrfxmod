@@ -105,6 +105,7 @@ namespace jkgm {
         bool impostor_view_interpolation = false; // three reprojected octahedral views
         bool impostor_depth_parallax = false; // R8 depth atlas and corrected view sampling
         bool impostor_depth_weighting = false; // suppress inconsistent deeper view samples
+        bool impostor_fragment_depth = false; // reconstructed hardware and G-buffer depth
         bool impostor_upper_hemisphere = false; // upper octahedral grid with exact horizon
         int impostor_cache_budget_mib = 64;
         int impostor_min_mesh_triangles = 12;

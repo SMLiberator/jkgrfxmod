@@ -513,6 +513,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("impostor_depth_parallax").get_to(rv->impostor_depth_parallax);
         if(j.contains("impostor_depth_weighting"))
             j.at("impostor_depth_weighting").get_to(rv->impostor_depth_weighting);
+        if(j.contains("impostor_fragment_depth"))
+            j.at("impostor_fragment_depth").get_to(rv->impostor_fragment_depth);
         if(j.contains("impostor_upper_hemisphere"))
             j.at("impostor_upper_hemisphere").get_to(rv->impostor_upper_hemisphere);
         impostor_integer("impostor_cache_budget_mib",rv->impostor_cache_budget_mib,1,2048);

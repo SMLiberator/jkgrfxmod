@@ -178,6 +178,36 @@ int main() {
         assert(std::fabs(reconstructed-t)<0.005f);
         assert(weighted_record[11+k]==ray);
     }
+    auto fragment_depth=make_impostor_billboard(oblique_view,{{-1,-1,-1}},
+        {{1,1,1}},8,64,true,cached.data(),true,false,true,true);
+    assert(fragment_depth.valid);
+    float const eye_distance=std::sqrt(109.0f);
+    float const ratio=fragment_depth.depth_ray[0][3];
+    assert(std::fabs(ratio-span/eye_distance)<0.00001f);
+    // Perspective ray through a noncentral billboard point: P(t)=
+    // Q+t*(span*direction-ratio*Q). Recover t from quantized capture depth.
+    for(unsigned k=0;k<3;++k) {
+        auto const &capture=cached[fragment_depth.blend.layers[k]];
+        auto const &ray=fragment_depth.depth_ray[k];
+        impostor_vec3 surface{};
+        for(unsigned a=0;a<3;++a) {
+            float const q=qx*fragment_depth.right[a]+qy*fragment_depth.up[a];
+            surface[a]=q*(1.0f-t*ratio)+t*span*direction[a];
+        }
+        auto projected=gpu_3do_native_transform_point(capture.matrix,surface);
+        float const z=0.5f+(projected[1]-capture.center_distance)/capture.span;
+        float const code=std::round(z*254.0f)/255.0f;
+        float const plane=ray[0]*qx+ray[1]*qy;
+        float const reconstructed=((0.5f-code*255.0f/254.0f)*ray[2]-plane)/
+                                  (1.0f-ratio*plane);
+        assert(std::fabs(reconstructed-t)<0.005f);
+        float const plane_y=fragment_depth.center[1]+
+            qx*fragment_depth.right[1]+qy*fragment_depth.up[1];
+        auto const actual=gpu_3do_native_transform_point(oblique_view,surface);
+        assert(std::fabs(plane_y*(1.0f-t*ratio)-actual[1])<0.0001f);
+    }
+    assert(impostor_instance_data(fragment_depth)[11][3]==ratio);
+    assert(weighted.depth_ray[0][3]==0.0f);
     auto depth_record=impostor_instance_data(depth);
     assert(depth_record[9]==depth.depth_shift01 && depth_record[10]==depth.depth_shift2);
     auto upper_billboard=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},

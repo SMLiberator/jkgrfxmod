@@ -23,6 +23,7 @@ out vec2 atlas_uv;
 flat out vec3 v_atlas_layers,v_view_weights;
 flat out vec4 v_uv_map0,v_uv_map1,v_uv_map2,v_depth_shift01,v_depth_shift2;
 flat out vec3 v_depth_ray0,v_depth_ray1,v_depth_ray2;
+flat out float v_depth_eye_ratio;
 void main() {
     const vec2 corners[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),
                                  vec2(0,0),vec2(1,1),vec2(0,1));
@@ -38,7 +39,9 @@ void main() {
     v_uv_map2=instanced?instance_map2:uv_map2;
     v_depth_shift01=instanced?instance_depth_shift01:depth_shift01;
     v_depth_shift2=instanced?instance_depth_shift2:depth_shift2;
-    v_depth_ray0=(instanced?instance_depth_ray0:depth_ray0).xyz;
+    vec4 ray0=instanced?instance_depth_ray0:depth_ray0;
+    v_depth_ray0=ray0.xyz;
+    v_depth_eye_ratio=ray0.w;
     v_depth_ray1=(instanced?instance_depth_ray1:depth_ray1).xyz;
     v_depth_ray2=(instanced?instance_depth_ray2:depth_ray2).xyz;
     atlas_uv=mix(bounds.xy,bounds.zw,corners[gl_VertexID]);

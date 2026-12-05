@@ -5,6 +5,10 @@ uniform int use_depth;
 flat in vec3 v_atlas_layers,v_view_weights;
 flat in vec4 v_uv_map0,v_uv_map1,v_uv_map2,v_depth_shift01,v_depth_shift2;
 flat in vec3 v_depth_ray0,v_depth_ray1,v_depth_ray2;
+#ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
+flat in float v_depth_eye_ratio;
+uniform vec4 projection;
+#endif
 in vec2 atlas_uv;
 layout(location=0) out vec4 out_color;
 layout(location=1) out vec4 out_emissive;
@@ -33,7 +37,11 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         }
     }
     vec4 texel=texture(atlas_texture,vec3(uv,float(layer)));
-    if(use_depth!=0 && v_depth_shift2.w>0.0 && texel.a>0.0) {
+    bool need_ray_depth=v_depth_shift2.w>0.0;
+#ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
+    need_ray_depth=need_ray_depth || v_depth_eye_ratio>0.0;
+#endif
+    if(use_depth!=0 && need_ray_depth && texel.a>0.0) {
         // Read depth at the final (possibly parallax-corrected) UV, not
         // at the initial guess. Convert to distance along the common
         // current-view ray, in units of the capture span. Positive is near.
@@ -79,9 +87,9 @@ void main() {
     if(texel.a<threshold)discard;
     // Premultiplied atlas coverage avoids dark filtering fringes.
     vec3 pigment=texel.rgb/max(texel.a,0.00001);
+    vec3 w=v_view_weights;
     if(use_depth!=0 && v_depth_shift2.w>0.0 && v_view_weights.y>0.0) {
         vec3 coverage=vec3(a.a,b.a,c.a)*v_view_weights;
-        vec3 w=v_view_weights;
         w.x*=surface_weight(z.x,valid.x,z.y,valid.y,coverage.y)
             *surface_weight(z.x,valid.x,z.z,valid.z,coverage.z);
         w.y*=surface_weight(z.y,valid.y,z.x,valid.x,coverage.x)
@@ -96,6 +104,35 @@ void main() {
     out_color=vec4(pigment,1.0);
     out_emissive=vec4(0.0,0.0,0.0,1.0);
     out_normal=gbuffer_pack_normal(vec3(0.0),1.0);
-    out_depth=vec4(32.0/max(gl_FragCoord.w,0.00000001),pigment);
+    float forward_depth=1.0/max(gl_FragCoord.w,0.00000001);
+#ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
+    // Match the perspective convention in impostor_debug.vert:
+    // clip.z=-reciprocal_far, clip.w=view_forward. Use the very same
+    // reconstructed forward distance for hardware and G-buffer depth.
+    gl_FragDepth=gl_FragCoord.z;
+    if(use_depth!=0 && v_depth_eye_ratio>0.0) {
+        vec2 q=atlas_uv-vec2(0.5);
+        // Convert parallel-ray estimates to the actual perspective ray
+        // through this billboard pixel. Sampling UVs is still approximate.
+        vec3 denom=vec3(1.0)-v_depth_eye_ratio*vec3(
+            dot(v_depth_ray0.xy,q),dot(v_depth_ray1.xy,q),dot(v_depth_ray2.xy,q));
+        vec3 dw=w*vec3(a.a,b.a,c.a);
+        for(int k=0;k<3;++k) {
+            if(!valid[k] || denom[k]<=0.1)dw[k]=0.0;
+        }
+        float total=dw.x+dw.y+dw.z;
+        if(total>0.00001) {
+            // Bound the inferred surface to the padded local capture span.
+            vec3 t=clamp(z/max(denom,vec3(0.1)),vec3(-0.5),vec3(0.5));
+            float offset=dot(dw,t)/total;
+            forward_depth*=1.0-v_depth_eye_ratio*offset;
+            if(forward_depth<=max(projection.z,0.00001))discard;
+            float ndc_z=-projection.z/forward_depth;
+            gl_FragDepth=clamp(gl_DepthRange.near+
+                (0.5+0.5*ndc_z)*gl_DepthRange.diff,0.0,1.0);
+        }
+    }
+#endif
+    out_depth=vec4(32.0*forward_depth,pigment);
     out_pigment=vec4(pigment,1.0);
 }

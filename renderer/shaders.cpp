@@ -305,6 +305,8 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
                     define="#define JKGM_HDR_OPTIMIZED 1\n"; break;
                 case material_shader_variant::postfx_vertex_constants_hdr_optimized:
                     define="#define JKGM_POSTFX_VERTEX_CONSTANTS 1\n#define JKGM_HDR_OPTIMIZED 1\n"; break;
+                case material_shader_variant::impostor_fragment_depth:
+                    define="#define JKGM_IMPOSTOR_FRAGMENT_DEPTH 1\n"; break;
                 case material_shader_variant::bloom_bilinear:
                     define="#define JKGM_BLOOM_BILINEAR 1\n"; break;
                 case material_shader_variant::bloom_hierarchy:

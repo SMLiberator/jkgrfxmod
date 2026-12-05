@@ -41,6 +41,14 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   sample confidence depends on barycentric weight and coverage. Renormalizes
   surviving pigment; original silhouette coverage, alpha mask and main-view
   depth remain unchanged. Approximate ray reconstruction is not a visibility proof.
+- `impostor_fragment_depth`: optional per-pixel main-view depth using the
+  existing R8 atlas and interpolated views. Uses the surviving pigment
+  weights and valid depth samples, converts the local surface estimate to
+  perspective forward distance, and writes matching hardware and G-buffer
+  depth. Falls back to planar depth if reconstruction is unavailable.
+  No extra atlas or instance storage. A separate shader variant avoids
+  fragment-depth writes when disabled. Approximate UV sampling and hidden
+  surfaces can still cause intersection errors.
 - `impostor_upper_hemisphere`: opt-in square upper-octahedral layout, with
   exact horizon samples around the four edges. Retains the same layer count
   and memory budget as the full-sphere layout. Slightly below-center views

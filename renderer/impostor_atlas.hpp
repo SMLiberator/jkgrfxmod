@@ -252,7 +252,7 @@ inline impostor_billboard make_impostor_billboard(
     gpu_3do_matrix34 const &modelview,impostor_vec3 const &lo,
     impostor_vec3 const &hi,unsigned axis,unsigned side,bool interpolate=false,
     impostor_capture_view const *cached_views=nullptr,bool depth_parallax=false,
-    bool upper=false,bool depth_weighting=false) {
+    bool upper=false,bool depth_weighting=false,bool fragment_depth=false) {
     impostor_billboard b{};
     impostor_vec3 center{},eye{};
     if(!impostor_local_eye(modelview,eye))return b;
@@ -311,7 +311,7 @@ inline impostor_billboard make_impostor_billboard(
                             impostor_dot(cr,up)-rdot*du,
                             impostor_dot(cu,right)-udot*dr,
                             impostor_dot(cu,up)-udot*du}};
-            if(depth_weighting)
+            if(depth_weighting || fragment_depth)
                 depth_ray[k]={{dr,du,1.0f/denom,0.0f}};
             if(depth_parallax) {
                 auto &shift=k<2U?shift01:shift2;
@@ -336,9 +336,13 @@ inline impostor_billboard make_impostor_billboard(
         }
         if(usable) {
             b.blend=blend;b.uv_transforms=transforms;b.uv_bounds=bounds;
-            if(depth_weighting) {
+            if(depth_weighting || fragment_depth) {
                 b.depth_ray=depth_ray;
-                b.depth_shift2[3]=1.0f;
+                b.depth_shift2[3]=depth_weighting?1.0f:0.0f;
+                // Spare slot: capture span / local eye distance. Converts
+                // local ray offsets into perspective view-depth ratios.
+                if(fragment_depth)
+                    b.depth_ray[0][3]=v.span/std::sqrt(impostor_dot(eye,eye));
             }
             if(depth_parallax) {
                 b.depth_shift01=shift01;b.depth_shift2=shift2;

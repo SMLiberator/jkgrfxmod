@@ -1480,9 +1480,12 @@ void main() {
                 depth_ray0_,depth_ray1_,depth_ray2_;
         public:
             gl::vertex_array vao;
-            explicit impostor_debug_shader(fs::path const &root)
+            bool const writes_fragment_depth;
+            explicit impostor_debug_shader(fs::path const &root,bool fragment_depth)
                 :opengl_shader("impostor_debug",root/"shaders/impostor_debug.vert",
-                              root/"shaders/impostor_debug.frag"),
+                              root/"shaders/impostor_debug.frag",fs::path(),
+                              fragment_depth?material_shader_variant::impostor_fragment_depth:
+                                             material_shader_variant::full),
                  center_(gl::get_uniform_location(the_program,"billboard_center")),
                  right_(gl::get_uniform_location(the_program,"billboard_right")),
                  up_(gl::get_uniform_location(the_program,"billboard_up")),
@@ -1501,7 +1504,8 @@ void main() {
                  depth_shift2_(gl::get_uniform_location(the_program,"depth_shift2")),
                  depth_ray0_(gl::get_uniform_location(the_program,"depth_ray0")),
                  depth_ray1_(gl::get_uniform_location(the_program,"depth_ray1")),
-                 depth_ray2_(gl::get_uniform_location(the_program,"depth_ray2")) {}
+                 depth_ray2_(gl::get_uniform_location(the_program,"depth_ray2")),
+                 writes_fragment_depth(fragment_depth) {}
             void set_instanced(bool enabled) {
                 gl::set_uniform_integer(instanced_,enabled?1:0);
             }
@@ -5953,8 +5957,12 @@ void main() {
                 frame_impostor_model_decisions.assign(frame_impostor_models.size(),0U);
                 if(the_config->experimental_impostors &&
                    !the_config->experimental_auto_3do_lod && !impostor_atlases.empty() &&
-                   !impostor_debug_program)
-                    impostor_debug_program=std::make_unique<impostor_debug_shader>(the_config->data_path);
+                   (!impostor_debug_program ||
+                    impostor_debug_program->writes_fragment_depth!=
+                        (the_config->impostor_fragment_depth && the_config->impostor_view_interpolation)))
+                    impostor_debug_program=std::make_unique<impostor_debug_shader>(
+                        the_config->data_path,the_config->impostor_fragment_depth &&
+                                               the_config->impostor_view_interpolation);
                 ordinary_alpha_serial=0;
                 ordinary_alpha_draws.clear();
             }

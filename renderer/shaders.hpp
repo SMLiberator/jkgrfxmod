@@ -21,7 +21,7 @@ namespace jkgm {
         composite_shared_sun, composite_no_spotlight_shared_sun,
         postfx_vertex_constants, bloom_bilinear, bloom_hierarchy,
         bloom_bilinear_hierarchy, bloom_scale, bloom_downsample,
-        hdr_optimized, postfx_vertex_constants_hdr_optimized
+        hdr_optimized, postfx_vertex_constants_hdr_optimized, impostor_fragment_depth
     };
 
     class opengl_shader {
