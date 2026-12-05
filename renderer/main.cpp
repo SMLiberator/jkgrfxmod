@@ -421,20 +421,28 @@ namespace {
     struct whole_impostor_source {
         uint64_t id=0,last_used=0;
         std::shared_ptr<jkgm::gpu_3do_geometry const> geometry;
+        // A single drawable mesh can reuse its existing mesh-local atlas.
+        // Preserve the representative node-to-root transform, not its world pose.
+        jkgm::gpu_3do_matrix34 single_mesh_local{};
+        bool single_mesh=false;
     };
     std::map<std::vector<uint64_t>,whole_impostor_source> whole_impostor_sources;
     std::vector<jkgm::gpu_3do_instance> pending_impostor_models;
     uint64_t early_impostor_attempts=0,early_impostor_hits=0,early_impostor_nodes=0;
+    uint64_t early_impostor_single_hits=0;
     enum class early_impostor_block : size_t {
         renderer,revision,source,sun,spotlight,reflection,decal,occlusion,
         distance,camera_mat,owner,capacity,count
     };
     std::array<uint64_t,size_t(early_impostor_block::count)> early_impostor_blocked{};
+    char const *active_native_debug_model_filename();
     void prepare_whole_impostor(size_t first,std::vector<uint64_t> const &key,
                                void const *placement) {
         using namespace jkgm;
         size_t const end=pending_gpu_instances.size();
-        if(end-first<2U || pending_impostor_models.size()>=16384U)return;
+        if(end<=first || pending_impostor_models.size()>=16384U)return;
+        bool const single=end-first==1U;
+        if(single && (!the_config->impostor_early_model || key.size()!=4U))return;
         auto const &seed=pending_gpu_instances[first];
         if(!seed.impostor_owner_eligible || !seed.shadow_owner ||
            seed.thing_opacity<0.999f)return;
@@ -450,6 +458,29 @@ namespace {
         std::memcpy(root.data(),placement,sizeof(root));
         if(!impostor_affine_inverse(root,inverse))return;
         auto found=whole_impostor_sources.find(key);
+        if(single) {
+            // Keep ordinary per-mesh submission/capture until the atlas is
+            // ready. Do not create a second atlas or freeze the late path.
+            if(found==whole_impostor_sources.end()) {
+                if(whole_impostor_sources.size()>=128U ||
+                   seed.geometry->indices.size()/3U<
+                       unsigned(the_config->impostor_min_mesh_triangles))return;
+                whole_impostor_source source{};
+                source.id=seed.id;
+                source.geometry=seed.geometry;
+                source.single_mesh_local=gpu_3do_native_modelview(inverse,seed.transform);
+                gpu_3do_matrix34 inverse_local{};
+                if(!impostor_affine_inverse(source.single_mesh_local,inverse_local))return;
+                source.single_mesh=true;
+                found=whole_impostor_sources.emplace(key,std::move(source)).first;
+                if(the_config->profile_renderer)
+                    LOG_INFO("IMPOSTOR single source 3do=",active_native_debug_model_filename(),
+                             " id=",found->second.id,
+                             " triangles=",found->second.geometry->indices.size()/3U);
+            }
+            found->second.last_used=gpu_frame_serial;
+            return;
+        }
         if(found==whole_impostor_sources.end()) {
             if(whole_impostor_sources.size()>=128U)return;
             auto merged=std::make_shared<gpu_3do_geometry>();
@@ -518,6 +549,7 @@ namespace {
             found=whole_impostor_sources.emplace(key,std::move(source)).first;
             if(the_config->profile_renderer)
                 LOG_INFO("IMPOSTOR whole source id=",found->second.id,
+                         " 3do=",active_native_debug_model_filename(),
                          " nodes=",end-first," triangles=",found->second.geometry->indices.size()/3U);
         }
         found->second.last_used=gpu_frame_serial;
@@ -1751,13 +1783,16 @@ namespace {
                 key.push_back(node.node);key.push_back(entry.id);
                 return true;
             });
-        if(!complete || key.size()<6U)return false;
+        if(!complete || key.size()<4U)return false;
         auto const source=whole_impostor_sources.find(key);
         if(source==whole_impostor_sources.end())return false;
         gpu_3do_instance proxy{};
         proxy.id=source->second.id;
         proxy.geometry=source->second.geometry;
         std::memcpy(proxy.transform.data(),placement,sizeof(proxy.transform));
+        if(source->second.single_mesh)
+            proxy.transform=gpu_3do_native_modelview(proxy.transform,
+                                                    source->second.single_mesh_local);
         proxy.shadow_owner=active_native_shadow_owner;
         proxy.spotlight_shadow_family=active_native_spotlight_family;
         proxy.impostor_owner_eligible=true;
@@ -1780,6 +1815,7 @@ namespace {
         last_mesh=final_mesh;mesh_count=nodes;
         if(the_config->profile_renderer) {
             ++early_impostor_hits;early_impostor_nodes+=nodes;
+            if(source->second.single_mesh)++early_impostor_single_hits;
         }
         return true;
     }
@@ -3799,7 +3835,8 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
     if(gpu_frame_serial%120U==0U) {
         if(the_config && the_config->profile_renderer && the_config->impostor_early_model) {
             LOG_INFO("IMPOSTOR early window attempts=",early_impostor_attempts,
-                     " hits=",early_impostor_hits," native_nodes_skipped=",early_impostor_nodes);
+                     " hits=",early_impostor_hits," native_nodes_skipped=",early_impostor_nodes,
+                     " single_mesh_hits=",early_impostor_single_hits);
             auto count=[](early_impostor_block reason) {
                 return early_impostor_blocked[size_t(reason)];
             };
@@ -3812,7 +3849,7 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
                      " camera_mat=",count(block::camera_mat)," owner=",count(block::owner),
                      " capacity=",count(block::capacity));
         }
-        early_impostor_attempts=early_impostor_hits=early_impostor_nodes=0;
+        early_impostor_attempts=early_impostor_hits=early_impostor_nodes=early_impostor_single_hits=0;
         early_impostor_blocked.fill(0);
         for(auto it=whole_impostor_sources.begin();it!=whole_impostor_sources.end();) {
             if(gpu_frame_serial-it->second.last_used>600U)it=whole_impostor_sources.erase(it);
@@ -3824,7 +3861,7 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
 void jkgm::reset_gpu_3do_instances()
 {
     pending_impostor_models.clear();
-    early_impostor_attempts=early_impostor_hits=early_impostor_nodes=0;
+    early_impostor_attempts=early_impostor_hits=early_impostor_nodes=early_impostor_single_hits=0;
     early_impostor_blocked.fill(0);
     whole_impostor_sources.clear();
     pending_gpu_instances.clear();

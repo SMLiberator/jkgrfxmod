@@ -14,11 +14,14 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   native mesh submissions, unsupported materials, or unready atlases.
 - `impostor_early_model`: opt-in native hierarchy bypass (default false).
   Requires whole-model impostors, reliable mesh-revision tracking, a completed
-  atlas and an unchanged active hierarchy. This initial main-view-only path
+  atlas and an unchanged active hierarchy. Single-drawable-mesh models
+  reuse their mesh-local atlas with a cached representative node-to-root
+  transform; no additional full-model atlas is generated. This initial main-view-only path
   is disabled with reflections, shadows, decals, Thing occlusion, render
   distance or CameraToMat requests. If final presentation
-  validation changes, merged representative geometry remains as a fallback.
-  `IMPOSTOR early window` reports attempts, hits and skipped native mesh nodes.
+  validation changes, representative geometry remains as a fallback.
+  `IMPOSTOR early window` reports attempts, hits, skipped native mesh nodes
+  and single-mesh hits. Source creation logs include the 3DO filename and atlas ID.
   `IMPOSTOR early blocked` counts the first failed eligibility guard per
   candidate, before attempts are counted.
 - `impostor_instancing`: group billboards by atlas (default true; also requires
