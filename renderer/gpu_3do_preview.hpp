@@ -488,6 +488,7 @@ namespace jkgm {
         bool casts_sun_shadows=true; // writes depth into sun/spotlight shadow maps
         bool world_lighting_exempt=false; // receives no sunlight/shadows/SSAO; independent of casting
         uint64_t shadow_owner=0; // pointer + signature, not shared rdMesh id
+        uint32_t impostor_model_slot=0; // 1-based frame-local whole-model proxy
         bool impostor_owner_eligible=false; // verified native model ownership and flags at acquisition
         uint64_t decal_source_owner=0; // source SPR Thing; range policy only
         // Attachment-root owner for spotlight self-shadow suppression only.
@@ -563,6 +564,7 @@ namespace jkgm {
     bool queue_gpu_3do_mesh(void const *mesh,void const *matrix,
                             bool force_shadow_only=false);
     std::vector<gpu_3do_instance> consume_gpu_3do_instances();
+    std::vector<gpu_3do_instance> consume_gpu_impostor_models();
     void reset_gpu_3do_instances();
     // Called after any D3D texture upload, including native MAT cel warm-up.
     void notify_native_mat_texture_uploaded();

@@ -7,6 +7,11 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
 
 - `impostor_debug_mode`: false = screen-size selection; true = force ready
   eligible meshes at safe distances. Old integer 1 maps to true; 0/2 to false.
+- `impostor_whole_model`: experimental full-model atlas (default false).
+  Captures the first complete active hierarchy pose for each source/node
+  combination, including animated models. Frozen pose at impostor distances;
+  original geometry or per-mesh impostors remain the fallback for incomplete
+  native mesh submissions, unsupported materials, or unready atlases.
 - `impostor_instancing`: group billboards by atlas (default true; also requires
   `enable_gpu_instancing`). False selects individual draws for comparison.
 - `impostor_view_interpolation`: blend three neighboring reprojected octahedral
@@ -47,3 +52,9 @@ count, upload bytes and sampled CPU submission time. Inspect `IMPOSTOR begin`, `
 
 The `IMPOSTOR timing window` line reports total queue and capture CPU time
 for the profiling window, plus mean asynchronous GPU draw time per sample.
+
+Whole-model capture merges the source meshes in model-root coordinates once,
+retaining material ranges and mirrored winding. Whole-model candidates are
+prioritized over new per-mesh candidates. Original nodes still undergo native
+acquisition and remain available to shadows, reflections and decals. This is
+an initial visual/collector experiment, not yet a native hierarchy bypass.

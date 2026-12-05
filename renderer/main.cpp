@@ -40,6 +40,8 @@
 #include "camera_hud_thing.hpp"
 #include "gpu_mat_ready_cache.hpp"
 #include "gpu_3do_modelview.hpp"
+#include "impostor_atlas.hpp"
+#include <map>
 #include "thing_node_native.hpp"
 #include "thing_node_attachment.hpp"
 #include "spotlight.hpp"
@@ -221,6 +223,7 @@ namespace {
         jkgm::native_draw_memo<std::optional<int32_t>> geo_mode,light_mode;
         jkgm::native_draw_memo<uint32_t> decal_geoset;
         jkgm::native_draw_memo<native_static_receiver_state> static_receiver;
+        bool impostor_incomplete=false;
     };
     thread_local native_model_mesh_state *active_model_mesh_state=nullptr;
 
@@ -413,6 +416,115 @@ namespace {
     void clear_moving_sprite_decals();
     uint64_t next_gpu_id=1;
     uint64_t gpu_frame_serial=1;
+    // Capture-only representative poses. Keys include source geometry IDs
+    // and active node indices, not current animation transforms.
+    struct whole_impostor_source {
+        uint64_t id=0,last_used=0;
+        std::shared_ptr<jkgm::gpu_3do_geometry const> geometry;
+    };
+    std::map<std::vector<uint64_t>,whole_impostor_source> whole_impostor_sources;
+    std::vector<jkgm::gpu_3do_instance> pending_impostor_models;
+    void prepare_whole_impostor(size_t first,std::vector<uint64_t> const &key,
+                               void const *placement) {
+        using namespace jkgm;
+        size_t const end=pending_gpu_instances.size();
+        if(end-first<2U || pending_impostor_models.size()>=16384U)return;
+        auto const &seed=pending_gpu_instances[first];
+        if(!seed.impostor_owner_eligible || !seed.shadow_owner ||
+           seed.thing_opacity<0.999f)return;
+        for(size_t k=first;k<end;++k) {
+            auto const &v=pending_gpu_instances[k];
+            if(!v.geometry || !v.id || v.shadow_owner!=seed.shadow_owner ||
+               !v.impostor_owner_eligible || v.shadow_only || v.camera_hud ||
+               v.is_sprite_quad || v.is_projected_decal || v.transient_procedural ||
+               v.saber_trail_active || v.world_lighting_exempt ||
+               v.effective_geometry_mode!=4U || v.thing_opacity<0.999f)return;
+        }
+        gpu_3do_matrix34 root{},inverse{};
+        std::memcpy(root.data(),placement,sizeof(root));
+        if(!impostor_affine_inverse(root,inverse))return;
+        auto found=whole_impostor_sources.find(key);
+        if(found==whole_impostor_sources.end()) {
+            if(whole_impostor_sources.size()>=128U)return;
+            auto merged=std::make_shared<gpu_3do_geometry>();
+            for(size_t k=first;k<end;++k) {
+                auto const &part=pending_gpu_instances[k];
+                auto const &src=*part.geometry;
+                if(src.vertices.size()>65536U-merged->vertices.size() ||
+                   src.indices.size()>262144U-merged->indices.size())return;
+                auto const local=gpu_3do_native_modelview(inverse,part.transform);
+                gpu_3do_matrix34 inv_local{};
+                if(!impostor_affine_inverse(local,inv_local))return;
+                impostor_vec3 a{{local[0],local[1],local[2]}},
+                    b{{local[3],local[4],local[5]}},c{{local[6],local[7],local[8]}};
+                bool const mirror=impostor_dot(a,impostor_cross(b,c))<0.0f;
+                uint32_t const vb=uint32_t(merged->vertices.size());
+                uint32_t const ib=uint32_t(merged->indices.size());
+                auto normal=[&](float x,float y,float z) {
+                    return impostor_normalize({{inv_local[0]*x+inv_local[1]*y+inv_local[2]*z,
+                        inv_local[3]*x+inv_local[4]*y+inv_local[5]*z,
+                        inv_local[6]*x+inv_local[7]*y+inv_local[8]*z}});
+                };
+                for(auto v:src.vertices) {
+                    auto pos=gpu_3do_native_transform_point(local,{{v.x,v.y,v.z}});
+                    auto anchor=gpu_3do_native_transform_point(local,{{v.fax,v.fay,v.faz}});
+                    auto nn=normal(v.nx,v.ny,v.nz),ln=normal(v.lnx,v.lny,v.lnz);
+                    for(float x:pos)if(!std::isfinite(x))return;
+                    v.x=pos[0];v.y=pos[1];v.z=pos[2];
+                    v.fax=anchor[0];v.fay=anchor[1];v.faz=anchor[2];
+                    v.nx=nn[0];v.ny=nn[1];v.nz=nn[2];
+                    v.lnx=ln[0];v.lny=ln[1];v.lnz=ln[2];
+                    merged->vertices.push_back(v);
+                }
+                if(src.indices.size()%3U)return;
+                for(size_t q=0;q<src.indices.size();q+=3U) {
+                    uint32_t x=src.indices[q],y=src.indices[q+1],z=src.indices[q+2];
+                    if(x>=src.vertices.size() || y>=src.vertices.size() ||
+                       z>=src.vertices.size())return;
+                    merged->indices.push_back(vb+x);
+                    merged->indices.push_back(vb+(mirror?z:y));
+                    merged->indices.push_back(vb+(mirror?y:z));
+                }
+                for(auto group:src.groups) {
+                    if(group.offset>src.indices.size() ||
+                       group.count>src.indices.size()-group.offset)return;
+                    group.offset+=ib;group.plane_start=group.plane_count=0;
+                    group.centroid=gpu_3do_native_transform_point(local,group.centroid);
+                    auto lo=group.bounds_min,hi=group.bounds_max;
+                    for(unsigned q=0;q<8U;++q) {
+                        auto p=gpu_3do_native_transform_point(local,{{
+                            q&1U?hi[0]:lo[0],q&2U?hi[1]:lo[1],q&4U?hi[2]:lo[2]}});
+                        for(unsigned axis=0;axis<3;++axis) {
+                            if(!std::isfinite(p[axis]))return;
+                            if(q==0)group.bounds_min[axis]=group.bounds_max[axis]=p[axis];
+                            else {
+                                group.bounds_min[axis]=(std::min)(group.bounds_min[axis],p[axis]);
+                                group.bounds_max[axis]=(std::max)(group.bounds_max[axis],p[axis]);
+                            }
+                        }
+                    }
+                    merged->groups.push_back(group);
+                }
+            }
+            if(merged->indices.size()/3U<unsigned(the_config->impostor_min_mesh_triangles))return;
+            whole_impostor_source source{};
+            source.id=next_gpu_id++;source.geometry=std::move(merged);
+            found=whole_impostor_sources.emplace(key,std::move(source)).first;
+            if(the_config->profile_renderer)
+                LOG_INFO("IMPOSTOR whole source id=",found->second.id,
+                         " nodes=",end-first," triangles=",found->second.geometry->indices.size()/3U);
+        }
+        found->second.last_used=gpu_frame_serial;
+        gpu_3do_instance proxy{};
+        proxy.id=found->second.id;proxy.geometry=found->second.geometry;
+        proxy.transform=root;proxy.shadow_owner=seed.shadow_owner;
+        proxy.impostor_owner_eligible=true;
+        proxy.owning_thing_world_position=seed.owning_thing_world_position;
+        proxy.owning_thing_world_position_valid=seed.owning_thing_world_position_valid;
+        pending_impostor_models.push_back(std::move(proxy));
+        uint32_t const slot=uint32_t(pending_impostor_models.size());
+        for(size_t k=first;k<end;++k)pending_gpu_instances[k].impostor_model_slot=slot;
+    }
     jkgm::gpu_3do_native_stats gpu_native_stats;
     // Soft-cap sweep is at most once per frame, never per Thing instance.
     // The shared_ptr on pending instances preserves current-frame geometry.
@@ -1645,14 +1757,26 @@ namespace {
         size_t const first=pending_gpu_instances.size();
         uint64_t meshes=0;
         uint32_t last_mesh=0;
+        bool const whole=the_config->experimental_impostors &&
+            the_config->impostor_whole_model && !force_lod0 &&
+            active_native_impostor_owner && active_native_thing_opacity.opacity>=0.999f &&
+            !active_native_model_camera_hud && state.modes.geo==4;
+        std::vector<uint64_t> whole_key;
+        if(whole){whole_key.reserve(2U+size_t(plan.node_count)*2U);
+                  whole_key.push_back(model);whole_key.push_back(plan.geoset);}
         auto const queue_start=profiling?std::chrono::steady_clock::now():
                                         std::chrono::steady_clock::time_point{};
         bool const queued=jkgm::visit_direct_model_meshes(plan,cuts.data(),
             [&](jkgm::direct_model_node const &node) {
                 auto *mesh=reinterpret_cast<void *>(uintptr_t(node.mesh));
                 auto *matrix=reinterpret_cast<void *>(uintptr_t(matrices)+node.node*48U);
+                size_t const before=pending_gpu_instances.size();
                 bool const ok=jkgm::queue_gpu_3do_mesh(mesh,matrix);
                 if(!ok)return false;
+                if(whole && pending_gpu_instances.size()>before) {
+                    whole_key.push_back(node.node);
+                    whole_key.push_back(pending_gpu_instances.back().id);
+                }
                 last_mesh=node.mesh;
                 ++meshes;
                 return true;
@@ -1671,6 +1795,10 @@ namespace {
             if(profiling)++native_totals.direct_rollbacks;
             return false;
         }
+        // A representative pose must contain every active drawable node.
+        // A native mesh-frustum rejection is not an empty hierarchy node.
+        if(whole && !direct_scope.state.impostor_incomplete)
+            prepare_whole_impostor(first,whole_key,placement);
         // Commit static captures only after the whole model succeeded.
         // Static receiver eligibility belongs to the Thing, not the node.
         // For other Things (or disabled decals), avoid the second DFS and
@@ -2824,6 +2952,9 @@ bool jkgm::queue_gpu_3do_mesh(void const *mesh,void const *matrix,
     if(shadow_only && !near_shadow)return false;
     if(gpu_mesh_outside_native_frustum(m,matrix,camera) &&
        !near_shadow) {
+        if(active_model_mesh_state && the_config->experimental_impostors &&
+           the_config->impostor_whole_model)
+            active_model_mesh_state->impostor_incomplete=true;
         if(the_config->profile_renderer) ++gpu_native_stats.culled;
         return !shadow_only;
     }
@@ -3538,8 +3669,22 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_3do_instances()
     ++gpu_frame_serial;
     return out;
 }
+std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
+{
+    std::vector<gpu_3do_instance> out;
+    out.swap(pending_impostor_models);
+    if(gpu_frame_serial%120U==0U) {
+        for(auto it=whole_impostor_sources.begin();it!=whole_impostor_sources.end();) {
+            if(gpu_frame_serial-it->second.last_used>600U)it=whole_impostor_sources.erase(it);
+            else ++it;
+        }
+    }
+    return out;
+}
 void jkgm::reset_gpu_3do_instances()
 {
+    pending_impostor_models.clear();
+    whole_impostor_sources.clear();
     pending_gpu_instances.clear();
     moving_mesh_occurrences.clear();
     native_moving_decal_receivers.clear();

@@ -48,21 +48,32 @@
             struct candidate_record {
                 gpu_3do_instance const *inst=nullptr;
                 size_t count=0;
+                bool whole=false;
             };
             std::unordered_map<uint64_t,candidate_record> candidates;
             std::map<std::string,size_t> rejected;
             bool const report=the_config->profile_renderer && gpu_3do_present_serial%120U==0U;
-            for(auto const &inst:frame_gpu_3do_instances) {
-                if(!inst.geometry || !inst.id)continue;
+            auto consider=[&](gpu_3do_instance const &inst,bool whole) {
+                if(!inst.geometry || !inst.id)return;
+                if(!whole && inst.impostor_model_slot &&
+                   inst.impostor_model_slot<=frame_impostor_models.size()) {
+                    auto const &proxy=frame_impostor_models[inst.impostor_model_slot-1U];
+                    auto const atlas=impostor_atlases.find(proxy.id);
+                    if(atlas!=impostor_atlases.end() &&
+                       atlas->second.next_layer==atlas->second.axis*atlas->second.axis)return;
+                }
                 auto const found=impostor_atlases.find(inst.id);
                 if(found!=impostor_atlases.end() &&
-                   found->second.next_layer>=found->second.axis*found->second.axis)continue;
+                   found->second.next_layer>=found->second.axis*found->second.axis)return;
                 auto const retry=impostor_retry_after.find(inst.id);
-                if(retry!=impostor_retry_after.end() && retry->second>gpu_3do_present_serial)continue;
+                if(retry!=impostor_retry_after.end() && retry->second>gpu_3do_present_serial)return;
                 auto const reason=impostor_mesh_rejection(inst);
-                if(reason){if(report)++rejected[reason];continue;}
-                auto &c=candidates[inst.id];c.inst=&inst;++c.count;
-            }
+                if(reason){if(report)++rejected[reason];return;}
+                auto &c=candidates[inst.id];c.inst=&inst;++c.count;c.whole=whole;
+            };
+            if(the_config->impostor_whole_model)
+                for(auto const &inst:frame_impostor_models)consider(inst,true);
+            for(auto const &inst:frame_gpu_3do_instances)consider(inst,false);
             if(report) {
                 LOG_INFO("IMPOSTOR cache entries=",impostor_atlases.size(),
                     " bytes=",used," budget=",budget," candidates=",candidates.size());
@@ -74,7 +85,7 @@
             float diameter=0.0f;
             unsigned side=0;
             double best=-1.0;
-            bool best_partial=false;
+            bool best_partial=false,best_whole=false;
             size_t chosen_count=0;
             for(auto const &pair:candidates) {
                 auto const &c=pair.second;
@@ -98,10 +109,11 @@
                 }
                 double const score=double(c.count)*double(inst.geometry->indices.size()/3U-1U)/double(bytes);
                 if(!candidate || (partial && !best_partial) ||
-                   (partial==best_partial && (score>best ||
-                     (score==best && inst.id<candidate->id)))) {
+                   (partial==best_partial && ((c.whole && !best_whole) ||
+                    (c.whole==best_whole && (score>best ||
+                     (score==best && inst.id<candidate->id)))))) {
                     candidate=&inst;lo=low;hi=high;diameter=d;side=s;
-                    best=score;best_partial=partial;chosen_count=c.count;
+                    best=score;best_partial=partial;best_whole=c.whole;chosen_count=c.count;
                 }
             }
             if(report && rejected.count("memory_budget"))
@@ -158,7 +170,8 @@
                 if(the_config->profile_renderer)
                     LOG_INFO("IMPOSTOR begin id=",inst.id," diameter=",diameter,
                              " side=",side," views=",axis*axis," rgba8_bytes=",bytes,
-                             " instances=",chosen_count," source_triangles=",inst.geometry->indices.size()/3U);
+                             " instances=",chosen_count," source_triangles=",inst.geometry->indices.size()/3U,
+                             " whole_model=",best_whole);
             }
             auto &entry=found->second;
             if(entry.side!=side || entry.axis!=axis ||
@@ -415,6 +428,8 @@
                          " triangles=",impostor_draw_jobs.size()*2U,
                          " mode=",the_config->impostor_debug_mode,
                          " interpolation=",the_config->impostor_view_interpolation,
+                         " whole_models=",std::count(frame_impostor_model_decisions.begin(),
+                             frame_impostor_model_decisions.end(),uint8_t(1)),
                          " draw_calls=",draws," instanced=",instanced?1:0,
                          " instanced_meshes=",instances," upload_bytes=",uploaded_bytes,
                          " submit_cpu_us=",std::chrono::duration_cast<std::chrono::microseconds>(

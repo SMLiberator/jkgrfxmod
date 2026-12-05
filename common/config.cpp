@@ -501,6 +501,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                 rv->impostor_debug_mode=v.get<int>()==1; // old experimental configs
             else throw std::runtime_error("impostor_debug_mode must be a boolean");
         }
+        if(j.contains("impostor_whole_model"))
+            j.at("impostor_whole_model").get_to(rv->impostor_whole_model);
         if(j.contains("impostor_instancing"))
             j.at("impostor_instancing").get_to(rv->impostor_instancing);
         if(j.contains("impostor_view_interpolation"))

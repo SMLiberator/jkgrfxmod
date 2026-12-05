@@ -1239,6 +1239,8 @@ void main() {
         // cels, freed/reused objects or mid-animation upload transitions.
         std::unordered_map<uint64_t,gpu_3do_texture> deferred_gpu_hud_material_cache;
         std::vector<gpu_3do_instance> frame_gpu_3do_instances;
+        std::vector<gpu_3do_instance> frame_impostor_models;
+        std::vector<uint8_t> frame_impostor_model_decisions;
         saber_light_rgb::snapshot frame_saber_light_colors{};
         // Level-static sector planes; opt-in only.
         sector_crossing_snapshot sector_crossing_world{};
@@ -2786,6 +2788,7 @@ void main() {
             world_frame_material_hits=world_frame_material_misses=0;
             world_frame_lights={};
                     frame_gpu_3do_instances.clear();
+            frame_impostor_models.clear();
                 }
                 if(the_config->profile_renderer) {
                     hud_bytes_uploaded_window=hud_upload_calls_window=0;
@@ -5928,6 +5931,7 @@ void main() {
                 ordinary_alpha_serial==gpu_3do_present_serial;
             if(prepare_both) {
                 impostor_draw_jobs.clear();
+                frame_impostor_model_decisions.assign(frame_impostor_models.size(),0U);
                 if(the_config->experimental_impostors &&
                    !the_config->experimental_auto_3do_lod && !impostor_atlases.empty() &&
                    !impostor_debug_program)
@@ -6252,6 +6256,31 @@ void main() {
                             ++sprite_occlusion_visibility_skips_window;
                     }
                     if(occluded)continue;
+                }
+                // Whole-model decisions are shared by all nodes of the
+                // native model draw. Keep originals available to other passes.
+                if(prepare_both && the_config->impostor_whole_model &&
+                   inst.impostor_model_slot &&
+                   inst.impostor_model_slot<=frame_impostor_models.size()) {
+                    size_t const slot=inst.impostor_model_slot-1U;
+                    auto &decision=frame_impostor_model_decisions[slot];
+                    if(!decision) {
+                        auto const &proxy=frame_impostor_models[slot];
+                        auto const mv=gpu_3do_native_modelview(native_view,proxy.transform);
+                        std::array<float,3> lo{},hi{};
+                        auto const started=gpu_profiling?profile_clock::now():profile_clock::time_point{};
+                        bool const visible=proxy.geometry->cached_group_bounds(lo,hi) &&
+                            (!have_perspective_frustum ||
+                             !gpu_3do_batch_outside_frustum(native_frustum,mv,lo,hi));
+                        bool const accepted=visible && queue_impostor_debug_draw(proxy,mv,
+                            have_perspective_frustum,tan_half_fov);
+                        if(gpu_profiling) {
+                            ++impostor_queue_calls;
+                            impostor_queue_ns+=elapsed_profile_ns(started,profile_clock::now());
+                        }
+                        decision=accepted?1U:2U;
+                    }
+                    if(decision==1U)continue;
                 }
                 // Most Things still follow the original serial path. Only
                 // a successfully completed, stamped worker result may
@@ -16458,6 +16487,7 @@ void main() {
             world_frame_material_hits=world_frame_material_misses=0;
             world_frame_lights={};
             frame_gpu_3do_instances=consume_gpu_3do_instances();
+            frame_impostor_models=consume_gpu_impostor_models();
             apply_experimental_auto_3do_lods();
             // Discovery-only probe: walk ALL sectors rather than the primary
             // camera's portal-visible subset. No pose updates, GL draws, or
@@ -16863,6 +16893,7 @@ void main() {
 
             // Reset state:
             frame_gpu_3do_instances.clear();
+            frame_impostor_models.clear();
             is_gun = false;
             is_transparent = false;
             current_triangle_batch = &world_batch;

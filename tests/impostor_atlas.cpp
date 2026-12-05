@@ -96,6 +96,11 @@ int main() {
     view[3]=0.4f;view[8]=0.5f;
     impostor_vec3 eye{};
     assert(impostor_local_eye(view,eye));
+    gpu_3do_matrix34 inverse{};
+    assert(impostor_affine_inverse(view,inverse));
+    auto identity=gpu_3do_native_modelview(inverse,view);
+    for(unsigned k=0;k<12;++k)
+        assert(std::fabs(identity[k]-(k==0||k==4||k==8?1.0f:0.0f))<0.0001f);
     auto origin=gpu_3do_native_transform_point(view,eye);
     assert(impostor_dot(origin,origin)<0.00001f);
     assert(make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64).valid);

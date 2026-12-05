@@ -188,6 +188,24 @@ inline bool impostor_local_eye(gpu_3do_matrix34 const &m,impostor_vec3 &eye) {
     }
     return std::isfinite(eye[0]) && std::isfinite(eye[1]) && std::isfinite(eye[2]);
 }
+// General affine inverse for transforming a captured hierarchy into its
+// model root's local coordinates. Negative determinant is valid.
+inline bool impostor_affine_inverse(gpu_3do_matrix34 const &m,gpu_3do_matrix34 &out) {
+    if(!gpu_3do_matrix_finite(m))return false;
+    impostor_vec3 r{{m[0],m[1],m[2]}},f{{m[3],m[4],m[5]}},u{{m[6],m[7],m[8]}};
+    auto a=impostor_cross(f,u),b=impostor_cross(u,r),c=impostor_cross(r,f);
+    float const det=impostor_dot(r,a);
+    double const scale=std::sqrt(double(impostor_dot(r,r))*impostor_dot(f,f)*impostor_dot(u,u));
+    if(!std::isfinite(det) || !std::isfinite(scale) || !(scale>0.0) ||
+       std::fabs(double(det))<=scale*1e-6)return false;
+    for(unsigned k=0;k<3;++k) {
+        out[k*3]=a[k]/det;out[k*3+1]=b[k]/det;out[k*3+2]=c[k]/det;
+    }
+    impostor_vec3 tr{{-m[9],-m[10],-m[11]}};
+    out[9]=impostor_dot(a,tr)/det;out[10]=impostor_dot(b,tr)/det;
+    out[11]=impostor_dot(c,tr)/det;
+    return gpu_3do_matrix_finite(out);
+}
 // Local eye-facing plane transformed by the full affine node matrix.
 // Nonuniform scale/shear intentionally preserve the transformed silhouette
 // rather than forcing a perpendicular screen-facing plane.
