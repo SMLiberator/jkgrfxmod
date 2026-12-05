@@ -223,6 +223,7 @@
                 GLint previous_array=0;
                 glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY,&previous_array);
                 glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
+                glDisable(GL_CLIP_DISTANCE0);glDisable(GL_CLIP_DISTANCE1);glDisable(GL_CLIP_DISTANCE2);
                 glDisable(GL_POLYGON_OFFSET_FILL);
                 glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);
                 glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);

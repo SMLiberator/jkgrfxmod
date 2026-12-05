@@ -78,7 +78,7 @@ void main() {
     if(capture_thing_mode==3) {
         float coverage=clamp(albedo.a*material_tint.a*capture_thing_opacity,0.0,1.0);
         if(coverage<=0.0 || albedo.a*material_tint.a<alpha_cutoff)discard;
-        out_color=vec4(albedo.rgb*material_tint.rgb,coverage);
+        out_color=vec4(albedo.rgb*material_tint.rgb*coverage,coverage);
         return;
     }
     // Emission is independent of albedo pigment/opacity, as in JK's

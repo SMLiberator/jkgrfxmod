@@ -13,9 +13,11 @@ void main() {
     const float bayer[16]=float[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
     ivec2 p=ivec2(gl_FragCoord.xy);
     if(texel.a<=(bayer[(p.y&3)*4+(p.x&3)]+0.5)/16.0)discard;
-    out_color=vec4(texel.rgb,1.0);
+    // Premultiplied atlas coverage avoids dark filtering fringes.
+    vec3 pigment=texel.rgb/max(texel.a,0.00001);
+    out_color=vec4(pigment,1.0);
     out_emissive=vec4(0.0,0.0,0.0,1.0);
     out_normal=gbuffer_pack_normal(vec3(0.0),1.0);
-    out_depth=vec4(32.0/max(gl_FragCoord.w,0.00000001),texel.rgb);
-    out_pigment=vec4(texel.rgb,1.0);
+    out_depth=vec4(32.0/max(gl_FragCoord.w,0.00000001),pigment);
+    out_pigment=vec4(pigment,1.0);
 }
