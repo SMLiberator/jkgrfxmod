@@ -265,14 +265,27 @@
                          " rgba8_bytes=",impostor_rgba8_bytes(side,axis));
         }
 
+        bool can_use_early_impostor(gpu_3do_instance const &inst) override
+        {
+            if(mode!=renderer_mode::ingame || !the_config->impostor_early_model ||
+               !impostor_debug_program || !ogs)return false;
+            auto const camera=capture_gpu_preview_camera();
+            if(!camera.valid || !camera.perspective)return false;
+            auto const mv=gpu_3do_native_modelview(camera.native_view,inst.transform);
+            std::array<float,3> lo{},hi{};
+            if(!inst.geometry || !inst.geometry->cached_group_bounds(lo,hi) ||
+               gpu_3do_batch_outside_frustum(camera.frustum,mv,lo,hi))return false;
+            return queue_impostor_debug_draw(inst,mv,true,
+                std::tan(camera.camera.fov*0.008726646259971648f),false);
+        }
         bool queue_impostor_debug_draw(gpu_3do_instance const &inst,
-            gpu_3do_matrix34 const &modelview,bool perspective,float tangent)
+            gpu_3do_matrix34 const &modelview,bool perspective,float tangent,bool enqueue=true)
         {
             if(!the_config->experimental_impostors ||
                the_config->experimental_auto_3do_lod || !perspective ||
                !impostor_debug_program || !(tangent>0.0f))return false;
             auto reject=[&](size_t reason) {
-                if(the_config->profile_renderer)++impostor_draw_rejects[reason];
+                if(enqueue && the_config->profile_renderer)++impostor_draw_rejects[reason];
                 return false;
             };
             auto const found=impostor_atlases.find(inst.id);
@@ -296,7 +309,7 @@
                 entry.bounds_max,entry.axis,entry.side,
                 the_config->impostor_view_interpolation,entry.views.data());
             if(!b.valid)return reject(3);
-            impostor_draw_jobs.push_back({b,entry.target->color_texture()});
+            if(enqueue)impostor_draw_jobs.push_back({b,entry.target->color_texture()});
             return true;
         }
         void draw_impostor_debug_jobs()

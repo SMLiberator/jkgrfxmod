@@ -12,6 +12,13 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   combination, including animated models. Frozen pose at impostor distances;
   original geometry or per-mesh impostors remain the fallback for incomplete
   native mesh submissions, unsupported materials, or unready atlases.
+- `impostor_early_model`: opt-in native hierarchy bypass (default false).
+  Requires whole-model impostors, reliable mesh-revision tracking, a completed
+  atlas and an unchanged active hierarchy. This initial main-view-only path
+  is disabled with reflections, shadows, decals, Thing occlusion, render
+  distance, planar discovery or CameraToMat requests. If final presentation
+  validation changes, merged representative geometry remains as a fallback.
+  `IMPOSTOR early window` reports attempts, hits and skipped native mesh nodes.
 - `impostor_instancing`: group billboards by atlas (default true; also requires
   `enable_gpu_instancing`). False selects individual draws for comparison.
 - `impostor_view_interpolation`: blend three neighboring reprojected octahedral
@@ -57,4 +64,5 @@ Whole-model capture merges the source meshes in model-root coordinates once,
 retaining material ranges and mirrored winding. Whole-model candidates are
 prioritized over new per-mesh candidates. Original nodes still undergo native
 acquisition and remain available to shadows, reflections and decals. This is
-an initial visual/collector experiment, not yet a native hierarchy bypass.
+the normal collector path; the optional early path bypasses native posing and
+mesh acquisition only when its additional restrictions are met.

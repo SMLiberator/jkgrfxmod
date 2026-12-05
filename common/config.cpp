@@ -503,6 +503,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         }
         if(j.contains("impostor_whole_model"))
             j.at("impostor_whole_model").get_to(rv->impostor_whole_model);
+        if(j.contains("impostor_early_model"))
+            j.at("impostor_early_model").get_to(rv->impostor_early_model);
         if(j.contains("impostor_instancing"))
             j.at("impostor_instancing").get_to(rv->impostor_instancing);
         if(j.contains("impostor_view_interpolation"))

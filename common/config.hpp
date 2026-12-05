@@ -100,6 +100,7 @@ namespace jkgm {
         bool experimental_impostors = false;
         bool impostor_debug_mode = false; // force ready meshes regardless of projected size
         bool impostor_whole_model = false; // representative full hierarchy pose
+        bool impostor_early_model = false; // opt-in native hierarchy bypass
         bool impostor_instancing = true; // batch billboards sharing an atlas
         bool impostor_view_interpolation = false; // three reprojected octahedral views
         int impostor_cache_budget_mib = 64;

@@ -16,6 +16,7 @@
 
 namespace jkgm {
     class texture_cache;
+    struct gpu_3do_instance;
 
     enum class renderer_mode { menu, ingame };
 
@@ -31,6 +32,8 @@ namespace jkgm {
 
         virtual bool is_parallax_enabled() = 0;
         virtual bool is_reflections_enabled() = 0;
+        // Read-only preflight on the game/render thread; no GL calls or jobs.
+        virtual bool can_use_early_impostor(gpu_3do_instance const &) {return false;}
         // Does the opt-in unconfigured-MAT default require GPU normal maps?
         virtual bool is_default_specular_enabled() = 0;
         // A D3D texture upload can invalidate native MAT-to-handle associations
