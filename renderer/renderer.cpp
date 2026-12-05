@@ -1240,6 +1240,8 @@ void main() {
         std::unordered_map<uint64_t,gpu_3do_texture> deferred_gpu_hud_material_cache;
         std::vector<gpu_3do_instance> frame_gpu_3do_instances;
         std::vector<gpu_3do_instance> frame_impostor_models;
+        // Exact pointer + signature identities of native-skipped Things in this snapshot.
+        std::unordered_set<uint64_t> frame_early_impostor_owners;
         std::vector<uint8_t> frame_impostor_model_decisions;
         saber_light_rgb::snapshot frame_saber_light_colors{};
         // Level-static sector planes; opt-in only.
@@ -15892,6 +15894,13 @@ void main() {
                         hidden_by_geo=scan.excluded_geo_mode;
                         auto &things=scan.models;
                         model_candidates=things.size();
+                        // Do not independently pose a main-view early replacement.
+                        if(!frame_early_impostor_owners.empty())
+                            things.erase(std::remove_if(things.begin(),things.end(),
+                                [&](auto const &thing) {
+                                    return frame_early_impostor_owners.count(
+                                        planar_reflection_thing_owner_key(thing))!=0U;
+                                }),things.end());
                         // JK rdModel3_Draw tests the model radius BEFORE
                         // refreshing its animated hierarchy. Use the same
                         // model's authored radius (+0x5c) in the reflected
@@ -15984,8 +15993,9 @@ void main() {
             for(auto const &inst:offscreen.nodes)
                 planar_models.push_back(&inst);
             for(auto const &inst:frame_gpu_3do_instances)
-                if(!inst.shadow_owner ||
-                   !acquired_owners.count(inst.shadow_owner))
+                if(!inst.impostor_early_proxy &&
+                   !frame_early_impostor_owners.count(inst.shadow_owner) &&
+                   (!inst.shadow_owner || !acquired_owners.count(inst.shadow_owner)))
                     planar_models.push_back(&inst);
             auto &planar_model_visibility=planar_visibility_scratch;
             auto &planar_world_rejected=planar_world_visibility_scratch;
@@ -16558,6 +16568,10 @@ void main() {
             world_frame_lights={};
             frame_gpu_3do_instances=consume_gpu_3do_instances();
             frame_impostor_models=consume_gpu_impostor_models();
+            frame_early_impostor_owners.clear();
+            for(auto const &proxy:frame_impostor_models)
+                if(proxy.impostor_early_proxy && proxy.shadow_owner)
+                    frame_early_impostor_owners.insert(proxy.shadow_owner);
             apply_experimental_auto_3do_lods();
             // One native camera frame, shared between cached world and 3DOs.
             frame_saber_light_colors=saber_light_rgb::get_registry().consume();

@@ -431,7 +431,7 @@ namespace {
     uint64_t early_impostor_attempts=0,early_impostor_hits=0,early_impostor_nodes=0;
     uint64_t early_impostor_single_hits=0;
     enum class early_impostor_block : size_t {
-        renderer,revision,source,sun,spotlight,reflection,decal,
+        renderer,revision,source,decal,
         distance,camera_mat,owner,capacity,count
     };
     std::array<uint64_t,size_t(early_impostor_block::count)> early_impostor_blocked{};
@@ -1720,8 +1720,9 @@ namespace {
     void set_direct_model_global(uintptr_t at,uint32_t value) {
         std::memcpy(reinterpret_cast<void *>(at),&value,4);
     }
-    // This opt-in first stage avoids pose refresh and mesh submission only
-    // when no configured secondary consumer needs the original node snapshot.
+    // This opt-in first stage avoids pose refresh and mesh submission.
+    // Early replacements deliberately omit shadow casters and reflection captures;
+    // other secondary consumers still require the original node snapshot.
     // Reuse the same source key as the late whole-model collector.
     bool try_early_whole_impostor(jkgm::direct_model_plan const &plan,
                                   uint32_t const *cuts,uint32_t model,
@@ -1737,10 +1738,6 @@ namespace {
         if(!the_renderer)return blocked(block::renderer);
         if(!mesh_revision::active())return blocked(block::revision);
         if(whole_impostor_sources.empty())return blocked(block::source);
-        if(the_config->enable_sun_shadows)return blocked(block::sun);
-        if(the_config->enable_spotlights && the_config->enable_spotlight_shadows)
-            return blocked(block::spotlight);
-        if(the_config->enable_reflections)return blocked(block::reflection);
         if(the_config->enable_decals)return blocked(block::decal);
         // The native occlusion lookup already ran before this hook's
         // direct model path. Visible early proxies retain the Thing identity
@@ -1803,6 +1800,7 @@ namespace {
         proxy.spotlight_shadow_family=active_native_spotlight_family;
         proxy.impostor_owner_eligible=true;
         proxy.impostor_early_proxy=true;
+        proxy.casts_sun_shadows=false; // main-view proxy, not a shadow caster
         if(the_config->impostor_shading) {
             proxy.ambient=ambient;
             proxy.effective_light_mode=float((std::max)(0,(std::min)(light_mode,3)));
@@ -3855,8 +3853,7 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
             using block=early_impostor_block;
             LOG_INFO("IMPOSTOR early blocked renderer=",count(block::renderer),
                      " revision=",count(block::revision)," source=",count(block::source),
-                     " sun=",count(block::sun)," spotlight=",count(block::spotlight),
-                     " reflection=",count(block::reflection)," decal=",count(block::decal),
+                     " decal=",count(block::decal),
                      " distance=",count(block::distance),
                      " camera_mat=",count(block::camera_mat)," owner=",count(block::owner),
                      " capacity=",count(block::capacity));

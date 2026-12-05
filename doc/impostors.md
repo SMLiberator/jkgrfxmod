@@ -16,9 +16,12 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   Requires whole-model impostors, reliable mesh-revision tracking, a completed
   atlas and an unchanged active hierarchy. Single-drawable-mesh models
   reuse their mesh-local atlas with a cached representative node-to-root
-  transform; no additional full-model atlas is generated. This initial main-view-only path
-  is disabled with reflections, shadows, decals, render distance or
-  CameraToMat requests. Thing occlusion can coexist with early replacement:
+  transform; no additional full-model atlas is generated. This main-view-only path
+  can coexist with reflections and shadow maps: early replacements do not cast
+  sun or spotlight shadows or appear in reflection captures, and do not request
+  realtime reflection probes. Existing deferred billboard lighting is unchanged.
+  The path remains disabled with decals, render distance or CameraToMat requests.
+  Thing occlusion can coexist with early replacement:
   native confirmed-hidden lookup runs first, and early proxies retain the
   original Thing's identity and authored sphere for GPU queries. If final presentation
   validation changes, representative geometry remains as a fallback.
@@ -127,7 +130,9 @@ retaining material ranges and mirrored winding. Whole-model candidates are
 prioritized over new per-mesh candidates. Original nodes still undergo native
 acquisition and remain available to shadows, reflections and decals. This is
 the normal collector path; the optional early path bypasses native posing and
-mesh acquisition only when its additional restrictions are met.
+mesh acquisition only when its additional restrictions are met. Reflections
+omit those early-replaced owners even during independent offscreen discovery;
+Things not early-replaced retain their normal secondary-pass behavior.
 
 When Thing occlusion is enabled, queries run after real opaque geometry but
 before any queued impostors. Approximate billboard depth is deliberately

@@ -84,7 +84,7 @@
             std::unordered_map<void const *,int> probe_modes;
             std::unordered_map<void const *,std::vector<gpu_3do_group const *>> shared_groups;
             for(auto const &instance:frame_gpu_3do_instances) {
-                if(!instance.shadow_owner ||
+                if(instance.impostor_early_proxy || !instance.shadow_owner ||
                    visited.count(instance.shadow_owner)!=0U ||
                    !instance.owning_thing_world_position_valid ||
                    !instance.geometry || instance.shadow_only ||
@@ -152,7 +152,7 @@
             bool shared_requested=false;
             if(realtime_supported) {
                 for(auto const &inst:frame_gpu_3do_instances) {
-                    if(!inst.geometry || inst.shadow_only || inst.camera_hud ||
+                    if(inst.impostor_early_proxy || !inst.geometry || inst.shadow_only || inst.camera_hud ||
                        inst.is_sprite_quad || inst.is_projected_decal ||
                        inst.thing_opacity<=0.0f)continue;
                     gpu_3do_matrix34 main_modelview{};
@@ -560,7 +560,8 @@
                         [&](auto const &thing) {
                             uint64_t const owner=
                                 planar_reflection_thing_owner_key(thing);
-                            if(reflection_excluded_owners.count(owner)!=0U ||
+                            if(frame_early_impostor_owners.count(owner)!=0U ||
+                               reflection_excluded_owners.count(owner)!=0U ||
                                (candidate.is_global &&
                                 !capture_static_owner(owner)))return true;
                             // Apply the same policy before native poses.
@@ -636,7 +637,9 @@
                 for(auto const &inst:capture_offscreen.nodes)
                     capture_models.push_back(&inst);
                 for(auto const &inst:frame_gpu_3do_instances)
-                    if(!inst.shadow_owner||!acquired.count(inst.shadow_owner))
+                    if(!inst.impostor_early_proxy &&
+                       !frame_early_impostor_owners.count(inst.shadow_owner) &&
+                       (!inst.shadow_owner || !acquired.count(inst.shadow_owner)))
                         capture_models.push_back(&inst);
                 // Fallback main-view nodes must obey the same policy.
                 // Resolve owner flags once on the render thread, before
