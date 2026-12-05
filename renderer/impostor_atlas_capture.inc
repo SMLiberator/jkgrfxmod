@@ -30,12 +30,15 @@
                !engine_material_debug::matches_tested_executable())return;
             unsigned const axis=unsigned(the_config->impostor_atlas_views);
             uint64_t const budget=uint64_t(the_config->impostor_cache_budget_mib)*1024ULL*1024ULL;
+            bool const depth=the_config->impostor_depth_parallax &&
+                             the_config->impostor_view_interpolation;
             uint64_t used=0;
             for(auto it=impostor_atlases.begin();it!=impostor_atlases.end();) {
                 if(it->second.source.expired() ||
-                   it->second.runtime_revision!=last_runtime_revision)
+                   it->second.runtime_revision!=last_runtime_revision ||
+                   (it->second.target->depth_texture()!=0)!=depth)
                     it=impostor_atlases.erase(it);
-                else {used+=impostor_rgba8_bytes(it->second.side,it->second.axis);++it;}
+                else {used+=impostor_atlas_bytes(it->second.side,it->second.axis,depth);++it;}
             }
             // No useful candidate last scan: avoid continuously searching
             // an unchanged fully baked or over-budget scene. Active capture
@@ -101,7 +104,7 @@
                 unsigned const s=impostor_view_resolution(d,
                     the_config->impostor_standard_resolution,the_config->impostor_max_resolution);
                 if(!s){impostor_capture_reject(inst.id,"resolution");continue;}
-                uint64_t const bytes=impostor_rgba8_bytes(s,axis);
+                uint64_t const bytes=impostor_atlas_bytes(s,axis,depth);
                 bool const partial=impostor_atlases.find(inst.id)!=impostor_atlases.end();
                 if(!partial && (bytes>budget || used>budget-bytes)) {
                     if(report)++rejected["memory_budget"];
@@ -154,7 +157,7 @@
             }
             auto found=impostor_atlases.find(inst.id);
             if(found==impostor_atlases.end()) {
-                uint64_t const bytes=impostor_rgba8_bytes(side,axis);
+                uint64_t const bytes=impostor_atlas_bytes(side,axis,depth);
                 if(bytes>budget || used>budget-bytes)return;
                 impostor_atlas_entry entry{};
                 entry.source=inst.geometry;entry.side=side;entry.axis=axis;
@@ -162,14 +165,15 @@
                 entry.runtime_revision=last_runtime_revision;
                 entry.target=std::make_unique<reflection_probe_capture_target>();
                 if(!entry.target->ensure(int(side),int(axis*axis),true,
-                                         the_config->enable_texture_filtering)) {
+                                         the_config->enable_texture_filtering,depth)) {
                     impostor_capture_reject(inst.id,"allocation");return;
                 }
                 entry.views.reserve(axis*axis);
                 found=impostor_atlases.emplace(inst.id,std::move(entry)).first;
                 if(the_config->profile_renderer)
                     LOG_INFO("IMPOSTOR begin id=",inst.id," diameter=",diameter,
-                             " side=",side," views=",axis*axis," rgba8_bytes=",bytes,
+                             " side=",side," views=",axis*axis," rgba8_bytes=",impostor_rgba8_bytes(side,axis),
+                             " depth_bytes=",bytes-impostor_rgba8_bytes(side,axis)," atlas_bytes=",bytes,
                              " instances=",chosen_count," source_triangles=",inst.geometry->indices.size()/3U,
                              " whole_model=",best_whole);
             }
@@ -197,11 +201,17 @@
                 glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);
                 glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
                 glClearColor(0,0,0,0);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+                if(depth) {
+                    GLfloat const background[4]={1.0f,1.0f,1.0f,1.0f};
+                    glClearBufferfv(GL_COLOR,1,background);
+                }
                 shader.use_program();
                 shader.set_capture_sky(0,world_cache_sky_info{},{{0,0,0}},engine_camera{},
                                        0.0f,int(side),int(side),{{0,0}});
                 shader.set_world_surface_descriptors(0);
                 shader.set_projection(projection);shader.set_capture_unlit(true);
+                if(depth)shader.set_impostor_depth_encoding(capture.far_plane/capture.span,
+                    0.5f-capture.center_distance/capture.span);
                 shader.set_clip({{0,0,0,0}},false);
                 shader.set_fog(make_point(0.0f,0.0f,0.0f,0.0f),make_point(0.0f,0.0f,0.0f));
                 shader.set_model_lighting(1.0f,0.0f,make_point(1.0f,1.0f,1.0f),
@@ -262,7 +272,8 @@
             if(entry.next_layer==axis*axis && the_config->profile_renderer)
                 LOG_INFO("IMPOSTOR ready id=",inst.id," side=",side,
                          " views=",entry.next_layer," cpu_us=",entry.cpu_us,
-                         " rgba8_bytes=",impostor_rgba8_bytes(side,axis));
+                         " rgba8_bytes=",impostor_rgba8_bytes(side,axis),
+                         " atlas_bytes=",impostor_atlas_bytes(side,axis,depth));
         }
 
         bool can_use_early_impostor(gpu_3do_instance const &inst) override
@@ -307,9 +318,11 @@
             }
             auto const b=make_impostor_billboard(modelview,entry.bounds_min,
                 entry.bounds_max,entry.axis,entry.side,
-                the_config->impostor_view_interpolation,entry.views.data());
+                the_config->impostor_view_interpolation,entry.views.data(),
+                entry.target->depth_texture()!=0);
             if(!b.valid)return reject(3);
-            if(enqueue)impostor_draw_jobs.push_back({b,entry.target->color_texture()});
+            if(enqueue)impostor_draw_jobs.push_back({b,entry.target->color_texture(),
+                                                     entry.target->depth_texture()});
             return true;
         }
         void draw_impostor_debug_jobs()
@@ -350,6 +363,17 @@
                 gl::set_active_texture_unit(0);
                 GLint previous_array=0;
                 glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY,&previous_array);
+                gl::set_active_texture_unit(1);
+                GLint previous_depth_array=0;
+                glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY,&previous_depth_array);
+                gl::set_active_texture_unit(0);
+                auto bind_atlas=[&](GLuint color,GLuint depth_texture) {
+                    gl::set_active_texture_unit(1);
+                    gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,depth_texture);
+                    shader.set_depth(depth_texture!=0);
+                    gl::set_active_texture_unit(0);
+                    gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,color);
+                };
                 glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
                 glDisable(GL_CLIP_DISTANCE0);glDisable(GL_CLIP_DISTANCE1);glDisable(GL_CLIP_DISTANCE2);
                 glDisable(GL_POLYGON_OFFSET_FILL);
@@ -391,7 +415,7 @@
                     }
                     if(instanced) {
                         shader.set_instanced(true);
-                        for(GLuint attr=0;attr<9U;++attr) {
+                        for(GLuint attr=0;attr<impostor_instance_record{}.size();++attr) {
                             glEnableVertexAttribArray(attr);
                             glVertexAttribDivisor(attr,1U);
                         }
@@ -399,8 +423,8 @@
                             GLuint const texture=impostor_draw_jobs[order[first]].texture;
                             size_t end=first+1U;
                             while(end<n && impostor_draw_jobs[order[end]].texture==texture)++end;
-                            gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,texture);
-                            for(GLuint attr=0;attr<9U;++attr) {
+                            bind_atlas(texture,impostor_draw_jobs[order[first]].depth);
+                            for(GLuint attr=0;attr<impostor_instance_record{}.size();++attr) {
                                 uintptr_t const offset=first*sizeof(impostor_instance_record)+attr*16U;
                                 glVertexAttribPointer(attr,4,GL_FLOAT,GL_FALSE,
                                     GLsizei(sizeof(impostor_instance_record)),
@@ -410,7 +434,7 @@
                             ++draws;instances+=end-first;
                             first=end;
                         }
-                        for(GLuint attr=0;attr<9U;++attr) {
+                        for(GLuint attr=0;attr<impostor_instance_record{}.size();++attr) {
                             glDisableVertexAttribArray(attr);
                             glVertexAttribDivisor(attr,0U);
                         }
@@ -421,7 +445,7 @@
                     GLuint previous=0;
                     for(auto const &job:impostor_draw_jobs) {
                         if(job.texture!=previous) {
-                            gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,job.texture);
+                            bind_atlas(job.texture,job.depth);
                             previous=job.texture;
                         }
                         shader.set_billboard(job.billboard);
@@ -430,6 +454,9 @@
                     }
                 }
                 glBindBuffer(GL_ARRAY_BUFFER,GLuint(previous_buffer));
+                gl::set_active_texture_unit(1);
+                gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,GLuint(previous_depth_array));
+                gl::set_active_texture_unit(0);
                 gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,GLuint(previous_array));
             }
             if(timing) {
@@ -441,6 +468,8 @@
                          " triangles=",impostor_draw_jobs.size()*2U,
                          " mode=",the_config->impostor_debug_mode,
                          " interpolation=",the_config->impostor_view_interpolation,
+                         " depth_parallax=",the_config->impostor_depth_parallax &&
+                                             the_config->impostor_view_interpolation,
                          " whole_models=",std::count(frame_impostor_model_decisions.begin(),
                              frame_impostor_model_decisions.end(),uint8_t(1)),
                          " draw_calls=",draws," instanced=",instanced?1:0,

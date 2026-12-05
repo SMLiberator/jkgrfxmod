@@ -13,7 +13,7 @@
 
 namespace jkgm {
 class planar_reflection_capture_shader : public opengl_shader {
-    gl::uniform_location_id vr_,vf_,vu_,origin_,projection_,clip_;
+    gl::uniform_location_id vr_,vf_,vu_,origin_,projection_,clip_,impostor_depth_encoding_;
     gl::uniform_location_id clip_enabled_,ortho_mode_,capture_unlit_;
     gl::uniform_location_id model_,sampler_,uv_scale_,uv_scroll_;
     gl::uniform_location_id tint_,has_albedo_,alpha_;
@@ -42,6 +42,7 @@ public:
          origin_(gl::get_uniform_location(the_program,"view_origin")),
          projection_(gl::get_uniform_location(the_program,"projection")),
          clip_(gl::get_uniform_location(the_program,"clip_plane_view")),
+         impostor_depth_encoding_(gl::get_uniform_location(the_program,"impostor_depth_encoding")),
          clip_enabled_(gl::get_uniform_location(the_program,"clip_enabled")),
          ortho_mode_(gl::get_uniform_location(the_program,"orthographic_mode")),
          capture_unlit_(gl::get_uniform_location(the_program,"capture_unlit")),
@@ -123,7 +124,11 @@ public:
         gl::set_uniform_float(thing_opacity_,opacity);
         gl::set_uniform_integer(thing_mode_,mode);
     }
+    void set_impostor_depth_encoding(float scale,float offset) {
+        gl::set_uniform_vector(impostor_depth_encoding_,make_point(scale,offset));
+    }
     void set_projection(offscreen_capture_projection const &p) {
+        set_impostor_depth_encoding(0.0f,0.0f);
         gl::set_uniform_vector(projection_,make_point(
             p.half_horizontal,p.aspect,p.reciprocal_far,
             p.orthographic?1.0f:0.0f));

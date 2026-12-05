@@ -10,6 +10,8 @@ int main() {
     assert(impostor_view_resolution(4.0f,256,200)==128U);
     assert(impostor_view_resolution(0.0f,256,256)==0U);
     assert(impostor_rgba8_bytes(256,8)==16777216ULL);
+    assert(impostor_atlas_bytes(64,8,true)==1310720ULL);
+    assert(impostor_atlas_bytes(64,8,false)==1048576ULL);
     bool upper=false,lower=false;
     for(unsigned i=0;i<64;++i) {
         auto d=impostor_view_direction(i,8);
@@ -93,6 +95,32 @@ int main() {
     assert(fast.blend.weights==interpolated.blend.weights);
     assert(fast.uv_bounds==interpolated.uv_bounds);
     assert(fast.uv_transforms==interpolated.uv_transforms);
+    auto depth=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
+                                      8,64,true,cached.data(),true);
+    assert(depth.valid && depth.blend.layers==interpolated.blend.layers);
+    assert(depth.depth_shift2[2]==1.0f);
+    // A point on a parallel plane toward the eye projects at the same
+    // billboard UV; the depth displacement must recover the source UV.
+    auto const direction=impostor_normalize(impostor_vec3{{-3,-10,0}});
+    for(unsigned k=0;k<3U;++k) {
+        auto const &capture=cached[depth.blend.layers[k]];
+        auto const normal=impostor_view_direction(depth.blend.layers[k],8);
+        auto const denom=impostor_dot(normal,direction);
+        float const front=0.1f;
+        float const ray=front*capture.span/denom;
+        impostor_vec3 point{{ray*direction[0],ray*direction[1],ray*direction[2]}};
+        auto projected=gpu_3do_native_transform_point(capture.matrix,point);
+        float const z=0.5f+(projected[1]-capture.center_distance)/capture.span;
+        float const encoded=std::round(z*254.0f)/255.0f;
+        auto const &shift=k<2U?depth.depth_shift01:depth.depth_shift2;
+        unsigned const offset=k<2U?2U*k:0U;
+        assert(std::fabs((0.5f-encoded*255.0f/254.0f)*shift[offset]
+                         -projected[0]/capture.span)<0.005f);
+        assert(std::fabs((0.5f-encoded*255.0f/254.0f)*shift[offset+1U]
+                         -projected[2]/capture.span)<0.005f);
+    }
+    auto depth_record=impostor_instance_data(depth);
+    assert(depth_record[9]==depth.depth_shift01 && depth_record[10]==depth.depth_shift2);
     auto record=impostor_instance_data(interpolated);
     assert(record[0][1]==interpolated.center[1]);
     assert(record[3]==interpolated.uv_bounds);

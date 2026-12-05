@@ -1474,7 +1474,8 @@ void main() {
         basic_presentation_gpu_profile<1> impostor_gpu_queries;
         uint64_t impostor_gpu_ns=0,impostor_gpu_samples=0;
         class impostor_debug_shader : public opengl_shader {
-            gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_,instanced_;
+            gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_,instanced_,
+                depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_;
         public:
             gl::vertex_array vao;
             explicit impostor_debug_shader(fs::path const &root)
@@ -1491,13 +1492,21 @@ void main() {
                  map0_(gl::get_uniform_location(the_program,"uv_map0")),
                  map1_(gl::get_uniform_location(the_program,"uv_map1")),
                  map2_(gl::get_uniform_location(the_program,"uv_map2")),
-                 instanced_(gl::get_uniform_location(the_program,"use_instances")) {}
+                 instanced_(gl::get_uniform_location(the_program,"use_instances")),
+                 depth_sampler_(gl::get_uniform_location(the_program,"atlas_depth")),
+                 depth_enabled_(gl::get_uniform_location(the_program,"use_depth")),
+                 depth_shift01_(gl::get_uniform_location(the_program,"depth_shift01")),
+                 depth_shift2_(gl::get_uniform_location(the_program,"depth_shift2")) {}
             void set_instanced(bool enabled) {
                 gl::set_uniform_integer(instanced_,enabled?1:0);
             }
             void setup(float tangent,float aspect,float far_plane) {
                 gl::set_uniform_integer(sampler_,0);
+                gl::set_uniform_integer(depth_sampler_,1);
                 gl::set_uniform_vector(projection_,make_point(tangent,aspect,1.0f/far_plane,0.0f));
+            }
+            void set_depth(bool enabled) {
+                gl::set_uniform_integer(depth_enabled_,enabled?1:0);
             }
             void set_billboard(impostor_billboard const &b) {
                 gl::set_uniform_vector(center_,make_point(b.center[0],b.center[1],b.center[2]));
@@ -1511,13 +1520,15 @@ void main() {
                 auto upload=[](gl::uniform_location_id id,std::array<float,4> const &a) {
                     gl::set_uniform_vector(id,make_point(a[0],a[1],a[2],a[3]));
                 };
+                upload(depth_shift01_,b.depth_shift01);
+                upload(depth_shift2_,b.depth_shift2);
                 upload(map0_,b.uv_transforms[0]);
                 if(b.blend.weights[1]>0.0f)upload(map1_,b.uv_transforms[1]);
                 if(b.blend.weights[2]>0.0f)upload(map2_,b.uv_transforms[2]);
             }
         };
         std::unique_ptr<impostor_debug_shader> impostor_debug_program;
-        struct impostor_draw_job {impostor_billboard billboard;GLuint texture=0;};
+        struct impostor_draw_job {impostor_billboard billboard;GLuint texture=0,depth=0;};
         std::vector<impostor_draw_job> impostor_draw_jobs;
         GLuint impostor_instance_buffer=0;
         std::vector<size_t> impostor_instance_order;

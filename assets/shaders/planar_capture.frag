@@ -23,13 +23,19 @@ uniform vec3 capture_sky_camera_origin,capture_sky_camera_right;
 uniform vec3 capture_sky_camera_forward,capture_sky_camera_up;
 uniform float capture_sky_ceiling_height;
 uniform vec2 capture_sky_offset,capture_sky_face_offset,capture_sky_viewport;
-out vec4 out_color;
+layout(location=0) out vec4 out_color;
+layout(location=1) out float out_impostor_depth;
+uniform vec2 impostor_depth_encoding;
 
 float capture_fog_fraction(float depth) {
     return (1.0-exp2(-max(depth,0.0)*fog_params.w))*fog_params.z;
 }
 
 void main() {
+    // R8 code 255 is reserved for uncovered texels. The normal capture
+    // depth attachment still resolves the visible surface at full precision.
+    out_impostor_depth=clamp(gl_FragCoord.z*impostor_depth_encoding.x+
+        impostor_depth_encoding.y,0.0,1.0)*(254.0/255.0);
     if(capture_sky_mode!=0) {
         // Mirror the normal GPU-world sky UV mapping. Sky polygons are
         // visible apertures, not ordinary world-textured geometry, and

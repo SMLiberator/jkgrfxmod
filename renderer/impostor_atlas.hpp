@@ -125,7 +125,7 @@ inline unsigned impostor_view_resolution(float diameter,int density,int maximum)
 }
 struct impostor_capture_view {
     gpu_3do_matrix34 matrix{};
-    float span=0.0f,far_plane=0.0f;
+    float span=0.0f,far_plane=0.0f,center_distance=0.0f;
     // Conservative occupied rectangle in normalized texture coordinates.
     std::array<float,4> uv_bounds{};
     bool valid=false;
@@ -150,6 +150,7 @@ inline impostor_capture_view make_impostor_capture_view(impostor_vec3 const &lo,
     auto up=impostor_cross(right,forward);
     float const distance=2.0f*radius+0.1f;
     v.far_plane=distance+radius+0.1f;
+    v.center_distance=distance;
     v.span=2.0f*radius*float(side)/float(side-4U); // two-pixel border
     for(unsigned k=0;k<3;++k) {
         v.matrix[3*k]=right[k];v.matrix[3*k+1]=forward[k];v.matrix[3*k+2]=up[k];
@@ -215,13 +216,15 @@ struct impostor_billboard {
     impostor_view_blend blend{};
     std::array<std::array<float,4>,3> uv_transforms{{
         {{1,0,0,1}},{{1,0,0,1}},{{1,0,0,1}}}};
+    // UV correction = signed front depth / capture span * shift.
+    std::array<float,4> depth_shift01{},depth_shift2{};
     std::array<float,4> uv_bounds{};
     bool valid=false;
 };
 inline impostor_billboard make_impostor_billboard(
     gpu_3do_matrix34 const &modelview,impostor_vec3 const &lo,
     impostor_vec3 const &hi,unsigned axis,unsigned side,bool interpolate=false,
-    impostor_capture_view const *cached_views=nullptr) {
+    impostor_capture_view const *cached_views=nullptr,bool depth_parallax=false) {
     impostor_billboard b{};
     impostor_vec3 center{},eye{};
     if(!impostor_local_eye(modelview,eye))return b;
@@ -254,6 +257,7 @@ inline impostor_billboard make_impostor_billboard(
         std::array<std::array<float,4>,3> transforms{};
         std::array<float,4> bounds{{1,1,0,0}};
         bool usable=true;
+        std::array<float,4> shift01{},shift2{};
         for(unsigned k=0;k<3;++k) {
             if(blend.weights[k]<=0.0f)continue;
             auto const capture=cached_views?cached_views[blend.layers[k]]:
@@ -274,6 +278,13 @@ inline impostor_billboard make_impostor_billboard(
                             impostor_dot(cr,up)-rdot*du,
                             impostor_dot(cu,right)-udot*dr,
                             impostor_dot(cu,up)-udot*du}};
+            if(depth_parallax) {
+                auto &shift=k<2U?shift01:shift2;
+                unsigned const offset=k<2U?2U*k:0U;
+                shift[offset]=rdot/denom;
+                shift[offset+1U]=udot/denom;
+                shift2[2]=1.0f;
+            }
             // Union of the three projected padded capture rectangles.
             // Each source lies on its own plane; project onto the current
             // view plane and form a conservative tight quad.
@@ -290,6 +301,19 @@ inline impostor_billboard make_impostor_billboard(
         }
         if(usable) {
             b.blend=blend;b.uv_transforms=transforms;b.uv_bounds=bounds;
+            if(depth_parallax) {
+                b.depth_shift01=shift01;b.depth_shift2=shift2;
+                // Project the full local AABB, not just the capture planes.
+                float x=0.0f,y=0.0f;
+                for(unsigned k=0;k<3U;++k) {
+                    float const half=0.5f*(hi[k]-lo[k]);
+                    x+=std::fabs(right[k])*half;
+                    y+=std::fabs(up[k])*half;
+                }
+                float const pad=1.0f/side;
+                b.uv_bounds={{0.5f-x/v.span-pad,0.5f-y/v.span-pad,
+                              0.5f+x/v.span+pad,0.5f+y/v.span+pad}};
+            }
         }
     }
     float const extent=(std::max)(std::fabs(b.uv_bounds[0]-0.5f),
@@ -303,8 +327,8 @@ inline impostor_billboard make_impostor_billboard(
 }
 // One tightly packed record shared by the CPU upload and instanced vertex
 // attributes. Use vec4 slots to keep the eventual SSBO layout compatible.
-using impostor_instance_record=std::array<std::array<float,4>,9>;
-static_assert(sizeof(impostor_instance_record)==9U*16U,"impostor instance ABI");
+using impostor_instance_record=std::array<std::array<float,4>,11>;
+static_assert(sizeof(impostor_instance_record)==11U*16U,"impostor instance ABI");
 inline impostor_instance_record impostor_instance_data(impostor_billboard const &b) {
     return {{
         {{b.center[0],b.center[1],b.center[2],0.0f}},
@@ -313,7 +337,8 @@ inline impostor_instance_record impostor_instance_data(impostor_billboard const 
         b.uv_bounds,
         {{float(b.blend.layers[0]),float(b.blend.layers[1]),float(b.blend.layers[2]),0.0f}},
         {{b.blend.weights[0],b.blend.weights[1],b.blend.weights[2],0.0f}},
-        b.uv_transforms[0],b.uv_transforms[1],b.uv_transforms[2]
+        b.uv_transforms[0],b.uv_transforms[1],b.uv_transforms[2],
+        b.depth_shift01,b.depth_shift2
     }};
 }
 // Conservative screen diameter from all eight transformed AABB corners.
@@ -335,5 +360,8 @@ inline float impostor_projected_diameter(gpu_3do_matrix34 const &mv,
 }
 inline uint64_t impostor_rgba8_bytes(unsigned side,unsigned axis) {
     return uint64_t(side)*side*axis*axis*4U;
+}
+inline uint64_t impostor_atlas_bytes(unsigned side,unsigned axis,bool depth) {
+    return uint64_t(side)*side*axis*axis*(depth?5U:4U);
 }
 } // namespace jkgm

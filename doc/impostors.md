@@ -28,7 +28,12 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   `enable_gpu_instancing`). False selects individual draws for comparison.
 - `impostor_view_interpolation`: blend three neighboring reprojected octahedral
   views (default false; nearest view). No extra atlas storage.
-- `impostor_cache_budget_mib`: RGBA8 atlas color budget (default 64 MiB).
+- `impostor_depth_parallax`: opt-in R8 depth capture and single-step inverse
+  UV reprojection; requires view interpolation. Keeps the normal capture
+  depth buffer, reserves code 255 for background, and stores 255 linear
+  depth levels over the padded object span (25% additional atlas payload).
+  Main-view depth, alpha masking and lighting remain unchanged.
+- `impostor_cache_budget_mib`: total color and optional depth atlas budget (default 64 MiB).
 - `impostor_min_mesh_triangles`: minimum source triangles per mesh (default 12).
 - `impostor_atlas_views`: directions per octahedral axis (2–16).
 - `impostor_standard_resolution`: texels per JKU of mesh bounding diameter.
@@ -47,11 +52,11 @@ selection even with bilinear atlas filtering. The selected local capture plane
 is transformed by the full affine node matrix. The debug view remains unlit
 with planar depth. Original meshes remain in shadows and secondary captures.
 Interpolation uses barycentric weights in the folded octahedral grid and
-orthographic plane reprojection. Without per-pixel depth, different visible
-surfaces can still ghost or change silhouette. No mipmaps or transition fade
+orthographic plane reprojection. Depth parallax can reduce misalignment, but a single inverse-warp step
+cannot reconstruct hidden surfaces. Ghosting and silhouette changes remain possible. No mipmaps or transition fade
 yet. Animated material cels and inter-mesh depth ordering still need testing.
 
-Instancing uses one streaming upload of 144 bytes per billboard and one
+Instancing uses one streaming upload of 176 bytes per billboard and one
 instanced draw per atlas, with core GL 3.3 vertex attributes. It falls back to
 individual draws if the upload fails. Capture directions and completed capture bases are reused. Oversized
 instances are rejected before billboard setup. Native owner validation is

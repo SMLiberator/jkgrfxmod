@@ -61,6 +61,7 @@
     "impostor_early_model": false,
     "impostor_instancing": true,
     "impostor_view_interpolation": false,
+    "impostor_depth_parallax": false,
     "impostor_cache_budget_mib": 64,
     "impostor_min_mesh_triangles": 12,
     "impostor_atlas_views": 8,

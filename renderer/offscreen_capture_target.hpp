@@ -106,7 +106,7 @@ public:
 // tiled 2D atlas. The same object can allocate one layer for hemi or six for
 // cube, without consuming more fragment texture units. OpenGL 3.3 compatible.
 class reflection_probe_capture_target {
-    GLuint fbo_=0,color_=0,depth_=0;
+    GLuint fbo_=0,color_=0,depth_=0,depth_array_=0;
     int side_=0,layers_=0;
     bool impostor_=false;
 public:
@@ -118,14 +118,18 @@ public:
     void release() {
         offscreen_capture_state_invalidator invalidate_on_return;
         if(depth_)glDeleteRenderbuffers(1,&depth_);
+        if(depth_array_)glDeleteTextures(1,&depth_array_);
         if(color_)glDeleteTextures(1,&color_);
         if(fbo_)glDeleteFramebuffers(1,&fbo_);
-        depth_=color_=fbo_=0;side_=layers_=0;
+        depth_=depth_array_=color_=fbo_=0;side_=layers_=0;
     }
-    bool ensure(int side,int layers,bool impostor=false,bool filtered=true) {
+    bool ensure(int side,int layers,bool impostor=false,bool filtered=true,
+                bool retain_depth=false) {
         offscreen_capture_state_invalidator invalidate_on_return;
         if(side<1 || layers<1 || layers>(impostor?256:6))return false;
-        if(ready() && side==side_ && layers==layers_ && impostor==impostor_)return true;
+        retain_depth=impostor && retain_depth;
+        if(ready() && side==side_ && layers==layers_ && impostor==impostor_ &&
+           (depth_array_!=0)==retain_depth)return true;
         GLint max_size=0,max_layers=0;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE,&max_size);
         glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&max_layers);
@@ -159,8 +163,19 @@ public:
         glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,side,side);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,
                                   GL_RENDERBUFFER,depth_);
-        GLenum const draw=GL_COLOR_ATTACHMENT0;
-        glDrawBuffers(1,&draw);
+        if(retain_depth) {
+            glGenTextures(1,&depth_array_);
+            glBindTexture(GL_TEXTURE_2D_ARRAY,depth_array_);
+            glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_R8,side,side,layers,0,
+                         GL_RED,GL_UNSIGNED_BYTE,nullptr);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+            glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT1,depth_array_,0,0);
+        }
+        GLenum const draws[2]={GL_COLOR_ATTACHMENT0,GL_COLOR_ATTACHMENT1};
+        glDrawBuffers(retain_depth?2:1,draws);
         glReadBuffer(GL_COLOR_ATTACHMENT0);
         GLenum const status=glCheckFramebufferStatus(GL_FRAMEBUFFER);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER,GLuint(old_draw));
@@ -177,10 +192,13 @@ public:
         if(!ready() || layer<0 || layer>=layers_)return false;
         glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,
                                   color_,0,layer);
+        if(depth_array_)
+            glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT1,depth_array_,0,layer);
         return glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
     }
     GLuint framebuffer()const{return fbo_;}
     GLuint color_texture()const{return color_;}
+    GLuint depth_texture()const{return depth_array_;}
     int width()const{return side_;}
     int height()const{return side_;}
     int layers()const{return layers_;}
