@@ -411,7 +411,7 @@ inline float impostor_projected_diameter(gpu_3do_matrix34 const &mv,
 inline uint64_t impostor_rgba8_bytes(unsigned side,unsigned axis) {
     return uint64_t(side)*side*axis*axis*4U;
 }
-inline uint64_t impostor_atlas_bytes(unsigned side,unsigned axis,bool depth,bool surface=false) {
-    return uint64_t(side)*side*axis*axis*(4U+(depth?1U:0U)+(surface?4U:0U));
+inline uint64_t impostor_atlas_bytes(unsigned side,unsigned axis,bool depth,bool surface=false,bool emission=false) {
+    return uint64_t(side)*side*axis*axis*(4U+(depth?1U:0U)+(surface?4U:0U)+(emission?4U:0U));
 }
 } // namespace jkgm

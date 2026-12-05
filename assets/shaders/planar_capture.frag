@@ -30,6 +30,7 @@ uniform vec2 capture_sky_offset,capture_sky_face_offset,capture_sky_viewport;
 layout(location=0) out vec4 out_color;
 layout(location=1) out float out_impostor_depth;
 layout(location=2) out vec4 out_impostor_surface;
+layout(location=3) out vec3 out_impostor_emission;
 uniform vec2 impostor_depth_encoding;
 
 float capture_fog_fraction(float depth) {
@@ -38,6 +39,7 @@ float capture_fog_fraction(float depth) {
 
 void main() {
     out_impostor_surface=vec4(0.0);
+    out_impostor_emission=vec3(0.0);
     // R8 code 255 is reserved for uncovered texels. The normal capture
     // depth attachment still resolves the visible surface at full precision.
     out_impostor_depth=clamp(gl_FragCoord.z*impostor_depth_encoding.x+
@@ -96,6 +98,10 @@ void main() {
             min(source_alpha*capture_thing_opacity,254.0/255.0);
         if(coverage<0.5/255.0)discard;
         out_color=vec4(albedo.rgb*material_tint.rgb*coverage,coverage);
+        vec3 emitted=emissive_factor.rgb;
+        if(has_emissive!=0)
+            emitted*=JKGM_MATERIAL_SAMPLE(emissive_map,tex_uv+emissive_scroll).rgb;
+        out_impostor_emission=max(emitted,vec3(0.0))*coverage;
         vec3 n=dot(capture_local_normal,capture_local_normal)>1e-8?
             normalize(capture_local_normal):vec3(0,0,1);
         out_impostor_surface=vec4(gbuffer_oct_encode(n),capture_static_light*0.5,

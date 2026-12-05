@@ -1,7 +1,7 @@
 #version 330 core
 #include "gbuffer_normal_packed.glsl"
-uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface;
-uniform int use_depth,use_surface;
+uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
+uniform int use_depth,use_surface,use_emission;
 uniform vec4 projection;
 flat in vec4 v_normal0,v_normal1;
 flat in vec3 v_normal2,v_light_cmp;
@@ -21,13 +21,14 @@ layout(location=4) out vec4 out_pigment;
 // premultiplied pigment and binary/fractional alpha classification.
 vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
                  out float fractional,out float ray_depth,out bool valid_depth,
-                 out vec4 surface) {
+                 out vec4 surface,out vec3 emission) {
     vec2 q=atlas_uv-vec2(0.5);
     vec2 uv=vec2(dot(mapping.xy,q),dot(mapping.zw,q))+vec2(0.5);
     fractional=0.0;
     ray_depth=0.0;
     valid_depth=false;
     surface=vec4(0.0,0.0,0.0,-1.0);
+    emission=vec3(0.0);
     if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0))))
         return vec4(0.0);
     if(use_depth!=0 && v_depth_shift2.z>0.0) {
@@ -61,6 +62,8 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
     fractional=alpha_code>0.0 && alpha_code<254.5/255.0?texel.a:0.0;
     if(use_surface!=0 && alpha_code>0.0)
         surface=texelFetch(atlas_surface,ivec3(at,layer),0);
+    if(use_emission!=0 && texel.a>0.0)
+        emission=texture(atlas_emission,vec3(uv,float(layer))).rgb;
     return texel;
 }
 // Soft pairwise occlusion: a nearer, well-supported surface suppresses
@@ -76,15 +79,16 @@ void main() {
     vec3 cls=vec3(0.0),z=vec3(0.0);
     bvec3 valid=bvec3(false);
     vec4 sa=vec4(0,0,0,-1),sb=sa,sc=sa;
+    vec3 ea=vec3(0.0),eb=ea,ec=ea;
     vec4 a=view_sample(v_uv_map0,v_depth_shift01.xy,v_depth_ray0,
-                       int(v_atlas_layers.x),cls.x,z.x,valid.x,sa);
+                       int(v_atlas_layers.x),cls.x,z.x,valid.x,sa,ea);
     vec4 b=vec4(0.0),c=vec4(0.0);
     if(v_view_weights.y>0.0)
         b=view_sample(v_uv_map1,v_depth_shift01.zw,v_depth_ray1,
-                      int(v_atlas_layers.y),cls.y,z.y,valid.y,sb);
+                      int(v_atlas_layers.y),cls.y,z.y,valid.y,sb,eb);
     if(v_view_weights.z>0.0)
         c=view_sample(v_uv_map2,v_depth_shift2.xy,v_depth_ray2,
-                      int(v_atlas_layers.z),cls.z,z.z,valid.z,sc);
+                      int(v_atlas_layers.z),cls.z,z.z,valid.z,sc,ec);
     vec4 texel=a*v_view_weights.x+b*v_view_weights.y+c*v_view_weights.z;
     float fractional_coverage=dot(cls,v_view_weights);
     const float bayer[16]=float[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
@@ -147,7 +151,9 @@ void main() {
         }
     }
     out_color=vec4(shaded,1.0);
-    out_emissive=vec4(0.0,0.0,0.0,receiver_light);
+    float emission_coverage=dot(w,vec3(a.a,b.a,c.a));
+    vec3 emission=(ea*w.x+eb*w.y+ec*w.z)/max(emission_coverage,0.00001);
+    out_emissive=vec4(emission,receiver_light);
     out_normal=gbuffer_pack_normal(normal,1.0,receiver_light);
     float forward_depth=1.0/max(gl_FragCoord.w,0.00000001);
 #ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH

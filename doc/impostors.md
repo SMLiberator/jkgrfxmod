@@ -60,12 +60,20 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   Apply live Thing ambient and CMP tint to the sampled pigment, transform
   normals by the inverse-transpose node basis into the main G-buffer's
   projected normal convention. Uses the same corrected UVs and surviving
-  view weights as the pigment. Does not yet reproduce vertex RGB, live
-  native point lights, sector tint/crossing, material normal maps,
-  palette fullbright masks, emissive maps or specular/reflective layers.
+  view weights as the pigment. The shared compositor receives geometric
+  normals and unlit pigment for sun diffuse, shadows and SSAO.
+  Emissive maps and factors on ordinary covered surfaces are baked into
+  an additional R11F_G11F_B10F atlas only when needed, preserving HDR.
+  Emission uses the same corrected UVs, coverage and surviving weights,
+  and is added separately after ambient, sun, SSAO and fog.
+  Emissive-only and scrolling emissive materials retain original geometry;
+  emission animation is not tracked after capture.
+  Does not yet reproduce vertex RGB, live native point lights, sector
+  tint/crossing, material normal maps, palette fullbright masks or
+  specular/reflective layers.
   The stored combined static/extra light is approximate when the runtime
   lighting cap changes. Independent of interpolation and depth switches.
-- `impostor_cache_budget_mib`: total color, optional depth and surface atlas budget (default 64 MiB).
+- `impostor_cache_budget_mib`: total color, optional depth, surface and emission atlas budget (default 64 MiB).
 - `impostor_min_mesh_triangles`: minimum source triangles per mesh (default 12).
 - `impostor_atlas_views`: directions per octahedral axis (2–16).
 - `impostor_standard_resolution`: texels per JKU of mesh bounding diameter.
@@ -74,7 +82,7 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   additionally limited by captured view resolution.
 - `impostor_transition_time`: reserved for future dithered crossfade (seconds).
 
-One RGBA8 array layer is captured per eligible frame. Existing partial atlases
+One view (all enabled atlas attachments) is captured per eligible frame. Existing partial atlases
 take priority, then estimated triangle savings per byte among visible instances.
 Missing, unfinished or over-budget atlases retain original geometry.
 Source material filtering is respected while baking; atlas filtering follows

@@ -1478,7 +1478,7 @@ void main() {
             gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_,instanced_,
                 depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_,
                 depth_ray0_,depth_ray1_,depth_ray2_,surface_sampler_,surface_enabled_,
-                normal0_,normal1_,normal2_,light_cmp_;
+                normal0_,normal1_,normal2_,light_cmp_,emission_sampler_,emission_enabled_;
         public:
             gl::vertex_array vao;
             bool const writes_fragment_depth;
@@ -1512,6 +1512,8 @@ void main() {
                  normal1_(gl::get_uniform_location(the_program,"normal_basis1")),
                  normal2_(gl::get_uniform_location(the_program,"normal_basis2")),
                  light_cmp_(gl::get_uniform_location(the_program,"light_cmp")),
+                 emission_sampler_(gl::get_uniform_location(the_program,"atlas_emission")),
+                 emission_enabled_(gl::get_uniform_location(the_program,"use_emission")),
                  writes_fragment_depth(fragment_depth) {}
             void set_instanced(bool enabled) {
                 gl::set_uniform_integer(instanced_,enabled?1:0);
@@ -1520,7 +1522,11 @@ void main() {
                 gl::set_uniform_integer(sampler_,0);
                 gl::set_uniform_integer(depth_sampler_,1);
                 gl::set_uniform_integer(surface_sampler_,2);
+                gl::set_uniform_integer(emission_sampler_,3);
                 gl::set_uniform_vector(projection_,make_point(tangent,aspect,1.0f/far_plane,0.0f));
+            }
+            void set_emission(bool enabled) {
+                gl::set_uniform_integer(emission_enabled_,enabled?1:0);
             }
             void set_surface(bool enabled,bool overbright) {
                 gl::set_uniform_integer(surface_enabled_,enabled?(overbright?2:1):0);
@@ -1555,7 +1561,7 @@ void main() {
             }
         };
         std::unique_ptr<impostor_debug_shader> impostor_debug_program;
-        struct impostor_draw_job {impostor_billboard billboard;GLuint texture=0,depth=0,surface=0;};
+        struct impostor_draw_job {impostor_billboard billboard;GLuint texture=0,depth=0,surface=0,emission=0;};
         std::vector<impostor_draw_job> impostor_draw_jobs;
         GLuint impostor_instance_buffer=0;
         std::vector<size_t> impostor_instance_order;

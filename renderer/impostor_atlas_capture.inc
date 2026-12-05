@@ -44,7 +44,8 @@
                    (it->second.target->depth_texture()!=0)!=depth ||
                    (it->second.target->surface_texture()!=0)!=surface)
                     it=impostor_atlases.erase(it);
-                else {used+=impostor_atlas_bytes(it->second.side,it->second.axis,depth,surface);++it;}
+                else {used+=impostor_atlas_bytes(it->second.side,it->second.axis,depth,surface,
+                           it->second.target->emission_texture()!=0);++it;}
             }
             // No useful candidate last scan: avoid continuously searching
             // an unchanged fully baked or over-budget scene. Active capture
@@ -138,6 +139,7 @@
             std::vector<range> ranges;
             camera_to_mat_drawing=true;
             char const *material_rejection=nullptr;
+            bool emission=false;
             for(auto const &group:inst.geometry->groups) {
                 if(!group.count)continue;
                 auto mat=group.solid_color?resolve_gpu_3do_solid_material(group,false):
@@ -153,6 +155,16 @@
                     material_rejection="albedo_unavailable";
                 if(material_rejection)break;
                 if(mat.opacity<=0.0f)continue; // invisible group, not a mesh rejection
+                // Allocate HDR emission only for sources that need it.
+                if(surface && (mat.has_emission ||
+                    get<0>(mat.emission_factor)>0.0f ||
+                    get<1>(mat.emission_factor)>0.0f ||
+                    get<2>(mat.emission_factor)>0.0f)) {
+                    if(get<0>(mat.emissive_scroll)!=0.0f || get<1>(mat.emissive_scroll)!=0.0f) {
+                        material_rejection="scrolling_emission";break;
+                    }
+                    emission=true;
+                }
                 ranges.push_back({&group,std::move(mat)});
             }
             camera_to_mat_drawing=false;
@@ -163,15 +175,17 @@
             }
             auto found=impostor_atlases.find(inst.id);
             if(found==impostor_atlases.end()) {
-                uint64_t const bytes=impostor_atlas_bytes(side,axis,depth,surface);
-                if(bytes>budget || used>budget-bytes)return;
+                uint64_t const bytes=impostor_atlas_bytes(side,axis,depth,surface,emission);
+                if(bytes>budget || used>budget-bytes) {
+                    impostor_capture_reject(inst.id,"emission_memory_budget");return;
+                }
                 impostor_atlas_entry entry{};
                 entry.source=inst.geometry;entry.side=side;entry.axis=axis;entry.upper=upper;
                 entry.bounds_min=lo;entry.bounds_max=hi;
                 entry.runtime_revision=last_runtime_revision;
                 entry.target=std::make_unique<reflection_probe_capture_target>();
                 if(!entry.target->ensure(int(side),int(axis*axis),true,
-                                         the_config->enable_texture_filtering,depth,surface)) {
+                                         the_config->enable_texture_filtering,depth,surface,emission)) {
                     impostor_capture_reject(inst.id,"allocation");return;
                 }
                 entry.views.reserve(axis*axis);
@@ -180,11 +194,17 @@
                     LOG_INFO("IMPOSTOR begin id=",inst.id," diameter=",diameter,
                              " side=",side," views=",axis*axis," rgba8_bytes=",impostor_rgba8_bytes(side,axis),
                              " depth_bytes=",depth?uint64_t(side)*side*axis*axis:0ULL,
-                             " surface_bytes=",surface?impostor_rgba8_bytes(side,axis):0ULL," atlas_bytes=",bytes,
+                             " surface_bytes=",surface?impostor_rgba8_bytes(side,axis):0ULL,
+                             " emission_bytes=",emission?impostor_rgba8_bytes(side,axis):0ULL," atlas_bytes=",bytes,
                              " instances=",chosen_count," source_triangles=",inst.geometry->indices.size()/3U,
                              " whole_model=",best_whole," upper_hemisphere=",upper);
             }
             auto &entry=found->second;
+            // An emissive factor may change while baking. Keep allocation
+            // stable, but restart if a formerly nonemissive source needs HDR.
+            if(emission && !entry.target->emission_texture()) {
+                impostor_atlases.erase(found);return;
+            }
             if(entry.side!=side || entry.axis!=axis ||
                entry.next_layer>=axis*axis)return;
             auto const capture=make_impostor_capture_view(lo,hi,entry.next_layer,axis,side,entry.upper);
@@ -257,6 +277,14 @@
                                 mat.filtered?(std::max)(1.0f,the_config->max_anisotropy):1.0f);
                         }
                     }
+                    if(entry.target->emission_texture()) {
+                        gl::set_active_texture_unit(1);
+                        gl::bind_texture(gl::texture_bind_target::texture_2d,
+                            mat.has_emission?mat.emission:gl::default_texture);
+                        shader.set_emission(mat.has_emission,mat.emission_factor,
+                                            mat.emissive_scroll,false);
+                        gl::set_active_texture_unit(0);
+                    }
                     // Preserve source material coverage; opaque/masked
                     // surfaces have binary coverage in the baked atlas.
                     bool const fractional=mat.dithered || (!mat.masked && mat.alpha) ||
@@ -280,7 +308,8 @@
                 LOG_INFO("IMPOSTOR ready id=",inst.id," side=",side,
                          " views=",entry.next_layer," cpu_us=",entry.cpu_us,
                          " rgba8_bytes=",impostor_rgba8_bytes(side,axis),
-                         " atlas_bytes=",impostor_atlas_bytes(side,axis,depth,surface));
+                         " atlas_bytes=",impostor_atlas_bytes(side,axis,depth,surface,
+                             entry.target->emission_texture()!=0));
         }
 
         bool can_use_early_impostor(gpu_3do_instance const &inst) override
@@ -347,7 +376,8 @@
                 b.light_cmp=inst.colormap_tint;
             }
             if(enqueue)impostor_draw_jobs.push_back({b,entry.target->color_texture(),
-                entry.target->depth_texture(),entry.target->surface_texture()});
+                entry.target->depth_texture(),entry.target->surface_texture(),
+                entry.target->emission_texture()});
             return true;
         }
         void draw_impostor_debug_jobs()
@@ -396,7 +426,14 @@
                 GLint previous_surface_array=0;
                 glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY,&previous_surface_array);
                 gl::set_active_texture_unit(0);
-                auto bind_atlas=[&](GLuint color,GLuint depth_texture,GLuint surface_texture) {
+                gl::set_active_texture_unit(3);
+                GLint previous_emission_array=0;
+                glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY,&previous_emission_array);
+                gl::set_active_texture_unit(0);
+                auto bind_atlas=[&](GLuint color,GLuint depth_texture,GLuint surface_texture,GLuint emission_texture) {
+                    gl::set_active_texture_unit(3);
+                    gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,emission_texture);
+                    shader.set_emission(emission_texture!=0);
                     gl::set_active_texture_unit(2);
                     gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,surface_texture);
                     shader.set_surface(surface_texture!=0,the_config->enable_baked_overbright);
@@ -456,7 +493,8 @@
                             size_t end=first+1U;
                             while(end<n && impostor_draw_jobs[order[end]].texture==texture)++end;
                             bind_atlas(texture,impostor_draw_jobs[order[first]].depth,
-                                       impostor_draw_jobs[order[first]].surface);
+                                       impostor_draw_jobs[order[first]].surface,
+                                       impostor_draw_jobs[order[first]].emission);
                             for(GLuint attr=0;attr<impostor_instance_record{}.size();++attr) {
                                 uintptr_t const offset=first*sizeof(impostor_instance_record)+attr*16U;
                                 glVertexAttribPointer(attr,4,GL_FLOAT,GL_FALSE,
@@ -478,7 +516,7 @@
                     GLuint previous=0;
                     for(auto const &job:impostor_draw_jobs) {
                         if(job.texture!=previous) {
-                            bind_atlas(job.texture,job.depth,job.surface);
+                            bind_atlas(job.texture,job.depth,job.surface,job.emission);
                             previous=job.texture;
                         }
                         shader.set_billboard(job.billboard);
@@ -487,6 +525,8 @@
                     }
                 }
                 glBindBuffer(GL_ARRAY_BUFFER,GLuint(previous_buffer));
+                gl::set_active_texture_unit(3);
+                gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,GLuint(previous_emission_array));
                 gl::set_active_texture_unit(2);
                 gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,GLuint(previous_surface_array));
                 gl::set_active_texture_unit(1);

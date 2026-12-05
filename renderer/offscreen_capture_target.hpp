@@ -106,7 +106,7 @@ public:
 // tiled 2D atlas. The same object can allocate one layer for hemi or six for
 // cube, without consuming more fragment texture units. OpenGL 3.3 compatible.
 class reflection_probe_capture_target {
-    GLuint fbo_=0,color_=0,depth_=0,depth_array_=0,surface_array_=0;
+    GLuint fbo_=0,color_=0,depth_=0,depth_array_=0,surface_array_=0,emission_array_=0;
     int side_=0,layers_=0;
     bool impostor_=false;
 public:
@@ -120,19 +120,22 @@ public:
         if(depth_)glDeleteRenderbuffers(1,&depth_);
         if(depth_array_)glDeleteTextures(1,&depth_array_);
         if(surface_array_)glDeleteTextures(1,&surface_array_);
+        if(emission_array_)glDeleteTextures(1,&emission_array_);
         if(color_)glDeleteTextures(1,&color_);
         if(fbo_)glDeleteFramebuffers(1,&fbo_);
-        depth_=depth_array_=surface_array_=color_=fbo_=0;side_=layers_=0;
+        depth_=depth_array_=surface_array_=emission_array_=color_=fbo_=0;side_=layers_=0;
     }
     bool ensure(int side,int layers,bool impostor=false,bool filtered=true,
-                bool retain_depth=false,bool retain_surface=false) {
+                bool retain_depth=false,bool retain_surface=false,bool retain_emission=false) {
         offscreen_capture_state_invalidator invalidate_on_return;
         if(side<1 || layers<1 || layers>(impostor?256:6))return false;
         retain_depth=impostor && retain_depth;
         retain_surface=impostor && retain_surface;
+        retain_emission=impostor && retain_emission;
         if(ready() && side==side_ && layers==layers_ && impostor==impostor_ &&
            (depth_array_!=0)==retain_depth &&
-           (surface_array_!=0)==retain_surface)return true;
+           (surface_array_!=0)==retain_surface &&
+           (emission_array_!=0)==retain_emission)return true;
         GLint max_size=0,max_layers=0;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE,&max_size);
         glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&max_layers);
@@ -188,10 +191,22 @@ public:
             glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
             glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT2,surface_array_,0,0);
         }
-        GLenum const draws[3]={GL_COLOR_ATTACHMENT0,
+        if(retain_emission) {
+            glGenTextures(1,&emission_array_);
+            glBindTexture(GL_TEXTURE_2D_ARRAY,emission_array_);
+            glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_R11F_G11F_B10F,side,side,layers,0,
+                         GL_RGB,GL_FLOAT,nullptr);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,filtered?GL_LINEAR:GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,filtered?GL_LINEAR:GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+            glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT3,emission_array_,0,0);
+        }
+        GLenum const draws[4]={GL_COLOR_ATTACHMENT0,
             retain_depth?GL_COLOR_ATTACHMENT1:GL_NONE,
-            retain_surface?GL_COLOR_ATTACHMENT2:GL_NONE};
-        glDrawBuffers(retain_surface?3:(retain_depth?2:1),draws);
+            retain_surface?GL_COLOR_ATTACHMENT2:GL_NONE,
+            retain_emission?GL_COLOR_ATTACHMENT3:GL_NONE};
+        glDrawBuffers(retain_emission?4:(retain_surface?3:(retain_depth?2:1)),draws);
         glReadBuffer(GL_COLOR_ATTACHMENT0);
         GLenum const status=glCheckFramebufferStatus(GL_FRAMEBUFFER);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER,GLuint(old_draw));
@@ -212,12 +227,15 @@ public:
             glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT1,depth_array_,0,layer);
         if(surface_array_)
             glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT2,surface_array_,0,layer);
+        if(emission_array_)
+            glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT3,emission_array_,0,layer);
         return glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
     }
     GLuint framebuffer()const{return fbo_;}
     GLuint color_texture()const{return color_;}
     GLuint depth_texture()const{return depth_array_;}
     GLuint surface_texture()const{return surface_array_;}
+    GLuint emission_texture()const{return emission_array_;}
     int width()const{return side_;}
     int height()const{return side_;}
     int layers()const{return layers_;}

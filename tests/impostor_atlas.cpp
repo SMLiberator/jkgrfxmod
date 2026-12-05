@@ -14,6 +14,8 @@ int main() {
     assert(impostor_atlas_bytes(64,8,false)==1048576ULL);
     assert(impostor_atlas_bytes(64,8,true,true)==2359296ULL);
     assert(impostor_atlas_bytes(64,8,false,true)==2097152ULL);
+    assert(impostor_atlas_bytes(64,8,true,true,true)==3407872ULL);
+    assert(impostor_atlas_bytes(64,8,false,true,true)==3145728ULL);
     // Upper octahedral grid includes the entire horizon, never the lower
     // hemisphere. Its square edges are not folded or wrapped.
     for(unsigned axis=2;axis<=16;++axis) {
