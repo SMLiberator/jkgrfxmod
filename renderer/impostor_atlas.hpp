@@ -29,26 +29,38 @@ inline impostor_vec3 impostor_oct_decode(float x,float y) {
     }
     return impostor_normalize(v);
 }
-inline impostor_vec3 impostor_view_direction(unsigned layer,unsigned axis) {
+inline impostor_vec3 impostor_view_direction(unsigned layer,unsigned axis,bool upper=false) {
     if(axis<2U || axis>16U || layer>=axis*axis)return {};
+    if(upper) {
+        // Unfold only the upper octahedron. Rotating the diamond into a
+        // square lets every edge represent the horizon, including corners.
+        // Grid endpoints deliberately sample the horizon exactly.
+        float const u=2.0f*float(layer%axis)/float(axis-1U)-1.0f;
+        float const v=2.0f*float(layer/axis)/float(axis-1U)-1.0f;
+        return impostor_normalize({{0.5f*(u+v),0.5f*(u-v),
+            1.0f-(std::max)(std::fabs(u),std::fabs(v))}});
+    }
     // Texel centers avoid duplicate directions at the folded boundary.
     return impostor_oct_decode(2.0f*(float(layer%axis)+0.5f)/axis-1.0f,
                                2.0f*(float(layer/axis)+0.5f)/axis-1.0f);
 }
 // Direction grids are immutable and shared across every atlas of an axis size.
-inline std::array<impostor_vec3,256> const &impostor_direction_grid(unsigned axis) {
+inline std::array<impostor_vec3,256> const &impostor_direction_grid(unsigned axis,bool upper=false) {
     static const auto grids=[] {
-        std::array<std::array<impostor_vec3,256>,17> result{};
-        for(unsigned a=2;a<=16;++a)
-            for(unsigned n=0;n<a*a;++n)result[a][n]=impostor_view_direction(n,a);
+        std::array<std::array<std::array<impostor_vec3,256>,17>,2> result{};
+        for(unsigned m=0;m<2;++m)
+            for(unsigned a=2;a<=16;++a)
+                for(unsigned n=0;n<a*a;++n)
+                    result[m][a][n]=impostor_view_direction(n,a,m!=0);
         return result;
     }();
-    return grids[axis<=16U?axis:0U];
+    return grids[upper?1U:0U][axis<=16U?axis:0U];
 }
-inline unsigned impostor_nearest_view(impostor_vec3 direction,unsigned axis) {
+inline unsigned impostor_nearest_view(impostor_vec3 direction,unsigned axis,bool upper=false) {
     if(axis<2U || axis>16U)return 0;
     // Normalization is unnecessary for the argmax of dot products.
-    auto const &grid=impostor_direction_grid(axis);
+    if(upper)direction[2]=(std::max)(0.0f,direction[2]);
+    auto const &grid=impostor_direction_grid(axis,upper);
     float best=-std::numeric_limits<float>::infinity();unsigned result=0;
     for(unsigned i=0;i<axis*axis;++i) {
         float const score=impostor_dot(direction,grid[i]);
@@ -70,9 +82,10 @@ struct impostor_view_blend {
     std::array<unsigned,3> layers{};
     impostor_vec3 weights{{1,0,0}};
 };
-inline impostor_view_blend impostor_interpolated_views(impostor_vec3 direction,unsigned axis) {
+inline impostor_view_blend impostor_interpolated_views(impostor_vec3 direction,unsigned axis,bool upper=false) {
     impostor_view_blend out{};
     if(axis<2U || axis>16U)return out;
+    if(upper)direction[2]=(std::max)(0.0f,direction[2]);
     float const l1=std::fabs(direction[0])+std::fabs(direction[1])+std::fabs(direction[2]);
     if(!(l1>0.0f) || !std::isfinite(l1))return out;
     float x=direction[0]/l1,y=direction[1]/l1;
@@ -81,22 +94,33 @@ inline impostor_view_blend impostor_interpolated_views(impostor_vec3 direction,u
         x=(1.0f-std::fabs(y))*(ox<0.0f?-1.0f:1.0f);
         y=(1.0f-std::fabs(ox))*(y<0.0f?-1.0f:1.0f);
     }
-    x=(x*0.5f+0.5f)*float(axis)-0.5f;
-    y=(y*0.5f+0.5f)*float(axis)-0.5f;
-    int const ix=int(std::floor(x)),iy=int(std::floor(y));
+    if(upper) {
+        float const u=x+y,v=x-y;
+        float const end=float(axis-1U);
+        x=(std::max)(0.0f,(std::min)(end,(u*0.5f+0.5f)*end));
+        y=(std::max)(0.0f,(std::min)(end,(v*0.5f+0.5f)*end));
+    } else {
+        x=(x*0.5f+0.5f)*float(axis)-0.5f;
+        y=(y*0.5f+0.5f)*float(axis)-0.5f;
+    }
+    int const ix=upper?(std::min)(int(axis)-2,int(std::floor(x))):int(std::floor(x));
+    int const iy=upper?(std::min)(int(axis)-2,int(std::floor(y))):int(std::floor(y));
+    auto layer=[&](int a,int b) {
+        return upper?unsigned(b)*axis+unsigned(a):impostor_wrapped_layer(a,b,axis);
+    };
     float const fx=x-float(ix),fy=y-float(iy);
     // The same diagonal orientation in all cells is preserved under the
     // reflected seam mapping. In particular, all four virtual corner cells
     // meet at the same pair of layers at the south pole.
     if(fx>=fy) {
-        out.layers={{impostor_wrapped_layer(ix,iy,axis),
-                     impostor_wrapped_layer(ix+1,iy,axis),
-                     impostor_wrapped_layer(ix+1,iy+1,axis)}};
+        out.layers={{layer(ix,iy),
+                     layer(ix+1,iy),
+                     layer(ix+1,iy+1)}};
         out.weights={{1.0f-fx,fx-fy,fy}};
     } else {
-        out.layers={{impostor_wrapped_layer(ix,iy,axis),
-                     impostor_wrapped_layer(ix+1,iy+1,axis),
-                     impostor_wrapped_layer(ix,iy+1,axis)}};
+        out.layers={{layer(ix,iy),
+                     layer(ix+1,iy+1),
+                     layer(ix,iy+1)}};
         out.weights={{1.0f-fy,fx,fy-fx}};
     }
     // Merge duplicate wrapped layers and put the largest contribution
@@ -131,7 +155,7 @@ struct impostor_capture_view {
     bool valid=false;
 };
 inline impostor_capture_view make_impostor_capture_view(impostor_vec3 const &lo,
-    impostor_vec3 const &hi,unsigned layer,unsigned axis,unsigned side) {
+    impostor_vec3 const &hi,unsigned layer,unsigned axis,unsigned side,bool upper=false) {
     impostor_capture_view v{};
     if(side<16U || axis<2U || axis>16U || layer>=axis*axis)return v;
     impostor_vec3 center{},half{};
@@ -142,7 +166,7 @@ inline impostor_capture_view make_impostor_capture_view(impostor_vec3 const &lo,
     }
     float const radius=std::sqrt(impostor_dot(half,half));
     if(!(radius>0.0f) || !std::isfinite(radius))return v;
-    auto direction=impostor_view_direction(layer,axis);
+    auto direction=impostor_view_direction(layer,axis,upper);
     impostor_vec3 forward{{-direction[0],-direction[1],-direction[2]}};
     impostor_vec3 ref=std::fabs(forward[2])>0.98f
         ?impostor_vec3{{0,1,0}}:impostor_vec3{{0,0,1}};
@@ -224,7 +248,8 @@ struct impostor_billboard {
 inline impostor_billboard make_impostor_billboard(
     gpu_3do_matrix34 const &modelview,impostor_vec3 const &lo,
     impostor_vec3 const &hi,unsigned axis,unsigned side,bool interpolate=false,
-    impostor_capture_view const *cached_views=nullptr,bool depth_parallax=false) {
+    impostor_capture_view const *cached_views=nullptr,bool depth_parallax=false,
+    bool upper=false) {
     impostor_billboard b{};
     impostor_vec3 center{},eye{};
     if(!impostor_local_eye(modelview,eye))return b;
@@ -235,9 +260,13 @@ inline impostor_billboard make_impostor_billboard(
     }
     auto d=impostor_normalize(eye);
     if(impostor_dot(d,d)<0.99f)return b;
-    b.layer=impostor_nearest_view(d,axis);
+    // Slightly below the model center is common at street level. Clamp
+    // selection to horizon there but preserve the real eye-facing plane.
+    // For more substantial underside views, keep original geometry.
+    if(upper && d[2]<-0.2f)return b;
+    b.layer=impostor_nearest_view(d,axis,upper);
     auto const v=cached_views?cached_views[b.layer]:
-        make_impostor_capture_view(lo,hi,b.layer,axis,side);
+        make_impostor_capture_view(lo,hi,b.layer,axis,side,upper);
     if(!v.valid || impostor_dot(eye,eye)<=v.span*v.span*0.25f)return b;
     impostor_vec3 right{{v.matrix[0],v.matrix[3],v.matrix[6]}};
     float const projection=impostor_dot(right,d);
@@ -253,7 +282,7 @@ inline impostor_billboard make_impostor_billboard(
     b.uv_bounds=v.uv_bounds;
     b.blend.layers={{b.layer,b.layer,b.layer}};
     if(interpolate) {
-        auto blend=impostor_interpolated_views(d,axis);
+        auto blend=impostor_interpolated_views(d,axis,upper);
         std::array<std::array<float,4>,3> transforms{};
         std::array<float,4> bounds{{1,1,0,0}};
         bool usable=true;
@@ -261,8 +290,8 @@ inline impostor_billboard make_impostor_billboard(
         for(unsigned k=0;k<3;++k) {
             if(blend.weights[k]<=0.0f)continue;
             auto const capture=cached_views?cached_views[blend.layers[k]]:
-                make_impostor_capture_view(lo,hi,blend.layers[k],axis,side);
-            auto const &normal=impostor_direction_grid(axis)[blend.layers[k]];
+                make_impostor_capture_view(lo,hi,blend.layers[k],axis,side,upper);
+            auto const &normal=impostor_direction_grid(axis,upper)[blend.layers[k]];
             float const denom=impostor_dot(normal,d);
             // Very coarse atlases can contain grazing/opposite neighbors.
             // Keep the previous nearest-view behavior in that case.

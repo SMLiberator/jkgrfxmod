@@ -12,6 +12,34 @@ int main() {
     assert(impostor_rgba8_bytes(256,8)==16777216ULL);
     assert(impostor_atlas_bytes(64,8,true)==1310720ULL);
     assert(impostor_atlas_bytes(64,8,false)==1048576ULL);
+    // Upper octahedral grid includes the entire horizon, never the lower
+    // hemisphere. Its square edges are not folded or wrapped.
+    for(unsigned axis=2;axis<=16;++axis) {
+        unsigned horizon=0;
+        for(unsigned n=0;n<axis*axis;++n) {
+            auto const dir=impostor_view_direction(n,axis,true);
+            assert(dir[2]>=0.0f);
+            assert(std::fabs(impostor_dot(dir,dir)-1.0f)<0.00001f);
+            if(dir[2]==0.0f)++horizon;
+            assert(impostor_direction_grid(axis,true)[n]==dir);
+            assert(impostor_nearest_view(dir,axis,true)==n);
+            auto const blend=impostor_interpolated_views(dir,axis,true);
+            assert(blend.layers[0]==n && blend.weights[0]>0.9999f);
+        }
+        assert(horizon==4U*(axis-1U));
+        for(int x=-8;x<=8;++x)for(int y=-8;y<=8;++y) {
+            if(!x && !y)continue;
+            auto const b=impostor_interpolated_views({{float(x),float(y),-0.1f}},axis,true);
+            float sum=0.0f;
+            for(unsigned k=0;k<3;++k) {
+                assert(b.layers[k]<axis*axis && b.weights[k]>=0.0f);
+                if(b.weights[k]>0.00001f)
+                    assert(impostor_view_direction(b.layers[k],axis,true)[2]==0.0f);
+                sum+=b.weights[k];
+            }
+            assert(std::fabs(sum-1.0f)<0.00001f);
+        }
+    }
     bool upper=false,lower=false;
     for(unsigned i=0;i<64;++i) {
         auto d=impostor_view_direction(i,8);
@@ -121,6 +149,13 @@ int main() {
     }
     auto depth_record=impostor_instance_data(depth);
     assert(depth_record[9]==depth.depth_shift01 && depth_record[10]==depth.depth_shift2);
+    auto upper_billboard=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
+                                     8,64,true,nullptr,true,true);
+    assert(upper_billboard.valid && upper_billboard.depth_shift2[2]==1.0f);
+    auto below=oblique_view;
+    below[11]=10.0f; // local camera well below the model center
+    assert(!make_impostor_billboard(below,{{-1,-1,-1}},{{1,1,1}},
+                                   8,64,true,nullptr,false,true).valid);
     auto record=impostor_instance_data(interpolated);
     assert(record[0][1]==interpolated.center[1]);
     assert(record[3]==interpolated.uv_bounds);

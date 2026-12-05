@@ -104,6 +104,7 @@ namespace jkgm {
         bool impostor_instancing = true; // batch billboards sharing an atlas
         bool impostor_view_interpolation = false; // three reprojected octahedral views
         bool impostor_depth_parallax = false; // R8 depth atlas and corrected view sampling
+        bool impostor_upper_hemisphere = false; // upper octahedral grid with exact horizon
         int impostor_cache_budget_mib = 64;
         int impostor_min_mesh_triangles = 12;
         int impostor_atlas_views = 8; // directions per octahedral axis

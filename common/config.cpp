@@ -511,6 +511,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("impostor_view_interpolation").get_to(rv->impostor_view_interpolation);
         if(j.contains("impostor_depth_parallax"))
             j.at("impostor_depth_parallax").get_to(rv->impostor_depth_parallax);
+        if(j.contains("impostor_upper_hemisphere"))
+            j.at("impostor_upper_hemisphere").get_to(rv->impostor_upper_hemisphere);
         impostor_integer("impostor_cache_budget_mib",rv->impostor_cache_budget_mib,1,2048);
         impostor_integer("impostor_min_mesh_triangles",rv->impostor_min_mesh_triangles,1,1000000);
         impostor_integer("impostor_atlas_views",rv->impostor_atlas_views,2,16);

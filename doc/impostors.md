@@ -33,6 +33,12 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   depth buffer, reserves code 255 for background, and stores 255 linear
   depth levels over the padded object span (25% additional atlas payload).
   Main-view depth, alpha masking and lighting remain unchanged.
+- `impostor_upper_hemisphere`: opt-in square upper-octahedral layout, with
+  exact horizon samples around the four edges. Retains the same layer count
+  and memory budget as the full-sphere layout. Slightly below-center views
+  select horizon captures (actual billboard direction is retained); views
+  more than about 11.5 degrees below local horizontal keep original geometry.
+  Applies globally, so leave disabled for models that need underside views.
 - `impostor_cache_budget_mib`: total color and optional depth atlas budget (default 64 MiB).
 - `impostor_min_mesh_triangles`: minimum source triangles per mesh (default 12).
 - `impostor_atlas_views`: directions per octahedral axis (2–16).

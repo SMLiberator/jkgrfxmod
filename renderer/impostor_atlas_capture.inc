@@ -29,6 +29,7 @@
                mode!=renderer_mode::ingame || the_config->experimental_auto_3do_lod ||
                !engine_material_debug::matches_tested_executable())return;
             unsigned const axis=unsigned(the_config->impostor_atlas_views);
+            bool const upper=the_config->impostor_upper_hemisphere;
             uint64_t const budget=uint64_t(the_config->impostor_cache_budget_mib)*1024ULL*1024ULL;
             bool const depth=the_config->impostor_depth_parallax &&
                              the_config->impostor_view_interpolation;
@@ -36,6 +37,7 @@
             for(auto it=impostor_atlases.begin();it!=impostor_atlases.end();) {
                 if(it->second.source.expired() ||
                    it->second.runtime_revision!=last_runtime_revision ||
+                   it->second.upper!=upper || it->second.axis!=axis ||
                    (it->second.target->depth_texture()!=0)!=depth)
                     it=impostor_atlases.erase(it);
                 else {used+=impostor_atlas_bytes(it->second.side,it->second.axis,depth);++it;}
@@ -160,7 +162,7 @@
                 uint64_t const bytes=impostor_atlas_bytes(side,axis,depth);
                 if(bytes>budget || used>budget-bytes)return;
                 impostor_atlas_entry entry{};
-                entry.source=inst.geometry;entry.side=side;entry.axis=axis;
+                entry.source=inst.geometry;entry.side=side;entry.axis=axis;entry.upper=upper;
                 entry.bounds_min=lo;entry.bounds_max=hi;
                 entry.runtime_revision=last_runtime_revision;
                 entry.target=std::make_unique<reflection_probe_capture_target>();
@@ -175,12 +177,12 @@
                              " side=",side," views=",axis*axis," rgba8_bytes=",impostor_rgba8_bytes(side,axis),
                              " depth_bytes=",bytes-impostor_rgba8_bytes(side,axis)," atlas_bytes=",bytes,
                              " instances=",chosen_count," source_triangles=",inst.geometry->indices.size()/3U,
-                             " whole_model=",best_whole);
+                             " whole_model=",best_whole," upper_hemisphere=",upper);
             }
             auto &entry=found->second;
             if(entry.side!=side || entry.axis!=axis ||
                entry.next_layer>=axis*axis)return;
-            auto const capture=make_impostor_capture_view(lo,hi,entry.next_layer,axis,side);
+            auto const capture=make_impostor_capture_view(lo,hi,entry.next_layer,axis,side,entry.upper);
             if(!capture.valid)return;
             auto const projection=make_offscreen_capture_projection(int(side),int(side),
                 0.0f,capture.span,capture.far_plane);
@@ -319,7 +321,7 @@
             auto const b=make_impostor_billboard(modelview,entry.bounds_min,
                 entry.bounds_max,entry.axis,entry.side,
                 the_config->impostor_view_interpolation,entry.views.data(),
-                entry.target->depth_texture()!=0);
+                entry.target->depth_texture()!=0,entry.upper);
             if(!b.valid)return reject(3);
             if(enqueue)impostor_draw_jobs.push_back({b,entry.target->color_texture(),
                                                      entry.target->depth_texture()});
@@ -468,6 +470,7 @@
                          " triangles=",impostor_draw_jobs.size()*2U,
                          " mode=",the_config->impostor_debug_mode,
                          " interpolation=",the_config->impostor_view_interpolation,
+                         " upper_hemisphere=",the_config->impostor_upper_hemisphere,
                          " depth_parallax=",the_config->impostor_depth_parallax &&
                                              the_config->impostor_view_interpolation,
                          " whole_models=",std::count(frame_impostor_model_decisions.begin(),
