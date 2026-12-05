@@ -1457,12 +1457,42 @@ void main() {
         struct impostor_atlas_entry {
             std::weak_ptr<gpu_3do_geometry const> source;
             unsigned side=0,axis=0,next_layer=0;
-            uint64_t cpu_us=0;
+            uint64_t cpu_us=0,runtime_revision=0;
+            std::array<float,3> bounds_min{},bounds_max{};
             std::unique_ptr<reflection_probe_capture_target> target;
             std::vector<impostor_capture_view> views;
         };
         std::unordered_map<uint64_t,impostor_atlas_entry> impostor_atlases;
         size_t impostor_capture_cursor=0;
+        class impostor_debug_shader : public opengl_shader {
+            gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_;
+        public:
+            gl::vertex_array vao;
+            explicit impostor_debug_shader(fs::path const &root)
+                :opengl_shader("impostor_debug",root/"shaders/impostor_debug.vert",
+                              root/"shaders/impostor_debug.frag"),
+                 center_(gl::get_uniform_location(the_program,"billboard_center")),
+                 right_(gl::get_uniform_location(the_program,"billboard_right")),
+                 up_(gl::get_uniform_location(the_program,"billboard_up")),
+                 uv_(gl::get_uniform_location(the_program,"uv_bounds")),
+                 projection_(gl::get_uniform_location(the_program,"projection")),
+                 layer_(gl::get_uniform_location(the_program,"atlas_layer")),
+                 sampler_(gl::get_uniform_location(the_program,"atlas_texture")) {}
+            void setup(float tangent,float aspect,float far_plane) {
+                gl::set_uniform_integer(sampler_,0);
+                gl::set_uniform_vector(projection_,make_point(tangent,aspect,1.0f/far_plane,0.0f));
+            }
+            void set_billboard(impostor_billboard const &b) {
+                gl::set_uniform_vector(center_,make_point(b.center[0],b.center[1],b.center[2]));
+                gl::set_uniform_vector(right_,make_point(b.right[0],b.right[1],b.right[2]));
+                gl::set_uniform_vector(up_,make_point(b.up[0],b.up[1],b.up[2]));
+                gl::set_uniform_vector(uv_,make_point(b.uv_bounds[0],b.uv_bounds[1],b.uv_bounds[2],b.uv_bounds[3]));
+                gl::set_uniform_integer(layer_,int(b.layer));
+            }
+        };
+        std::unique_ptr<impostor_debug_shader> impostor_debug_program;
+        struct impostor_draw_job {impostor_billboard billboard;GLuint texture=0;};
+        std::vector<impostor_draw_job> impostor_draw_jobs;
         // Depth-tested receiver pixels from last frame's main opaque 3DO pass.
         // Query answers are asynchronous; never stall the driver to read them.
         std::unique_ptr<planar_receiver_visibility> planar_receiver_queries;
@@ -2607,6 +2637,8 @@ void main() {
                     smoke_half_stencil=0;
                 }
                 smoke_half_buffer.reset();
+                impostor_draw_jobs.clear();
+                impostor_debug_program.reset();
                 impostor_atlases.clear();
                 planar_capture_program.reset();
                 planar_capture_target.reset();
@@ -5859,6 +5891,11 @@ void main() {
                 ordinary_alpha_serial!=0 &&
                 ordinary_alpha_serial==gpu_3do_present_serial;
             if(prepare_both) {
+                impostor_draw_jobs.clear();
+                if(the_config->experimental_impostors && the_config->impostor_debug_mode &&
+                   !the_config->experimental_auto_3do_lod && !impostor_atlases.empty() &&
+                   !impostor_debug_program)
+                    impostor_debug_program=std::make_unique<impostor_debug_shader>(the_config->data_path);
                 ordinary_alpha_serial=0;
                 ordinary_alpha_draws.clear();
             }
@@ -6213,6 +6250,9 @@ void main() {
                     if(parallel)profile_frame.gpu_group_frustum_tests_avoided+=
                         parallel->group_frustum_tests_avoided;
                 }
+                // Preserve original instances for shadows and reflections.
+                if(prepare_both && queue_impostor_debug_draw(inst,modelview,
+                       have_perspective_frustum,tan_half_fov))continue;
                 auto &context=contexts.emplace_back();
                 context.modelview=modelview;
                 if(parallel) {
@@ -8365,7 +8405,9 @@ void main() {
                 opaque_geometry_gpu_queries.timestamp(2U,false);
                 opaque_geometry_gpu_queries.timestamp(3U,true);
             }
+            impostor_draw_jobs.clear();
             draw_gpu_3do_preview(false);
+            draw_impostor_debug_jobs();
             if(geometry_timing) {
                 opaque_geometry_gpu_queries.timestamp(3U,false);
                 opaque_geometry_gpu_queries.timestamp(4U,true);

@@ -494,6 +494,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                 throw std::runtime_error(std::string(key)+" out of range");
             out=n;
         };
+        impostor_integer("impostor_debug_mode",rv->impostor_debug_mode,0,2);
+        impostor_integer("impostor_min_mesh_triangles",rv->impostor_min_mesh_triangles,1,1000000);
         impostor_integer("impostor_atlas_views",rv->impostor_atlas_views,2,16);
         impostor_integer("impostor_standard_resolution",rv->impostor_standard_resolution,1,4096);
         impostor_integer("impostor_max_resolution",rv->impostor_max_resolution,16,512);

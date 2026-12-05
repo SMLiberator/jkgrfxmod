@@ -28,5 +28,16 @@ int main() {
         }
     }
     assert(upper && lower);
+    gpu_3do_matrix34 view{{1,0,0,0,1,0,0,0,1,0,10,0}};
+    auto b=make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64);
+    assert(b.valid && b.center[1]==10.0f);
+    assert(std::fabs(impostor_dot(b.right,b.up))<0.0001f);
+    assert(std::fabs(b.right[1])<0.0001f && std::fabs(b.up[1])<0.0001f);
+    assert(b.layer==impostor_nearest_view({{0,-1,0}},8));
+    view[9]=3.0f;
+    auto moved=make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64);
+    assert(moved.valid && moved.center[0]==3.0f);
+    view[0]=2.0f;
+    assert(!make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64).valid);
     assert(!make_impostor_capture_view({{0,0,0}},{{0,0,0}},0,8,64).valid);
 }

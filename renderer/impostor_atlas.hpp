@@ -100,6 +100,48 @@ inline impostor_capture_view make_impostor_capture_view(impostor_vec3 const &lo,
         std::isfinite(v.far_plane);
     return v;
 }
+// View-facing plane in camera coordinates, with roll inherited from the
+// selected capture. Works independently for rigid animated hierarchy nodes.
+struct impostor_billboard {
+    impostor_vec3 center{},right{},up{};
+    unsigned layer=0;
+    std::array<float,4> uv_bounds{};
+    bool valid=false;
+};
+inline impostor_billboard make_impostor_billboard(
+    gpu_3do_matrix34 const &modelview,impostor_vec3 const &lo,
+    impostor_vec3 const &hi,unsigned axis,unsigned side) {
+    impostor_billboard b{};
+    if(!gpu_3do_matrix_finite(modelview) ||
+       !gpu_3do_orthonormal_basis(modelview,0.005f))return b;
+    impostor_vec3 center{},eye{};
+    for(unsigned k=0;k<3;++k) {
+        if(!std::isfinite(lo[k]) || !std::isfinite(hi[k]) || hi[k]<lo[k])return b;
+        center[k]=0.5f*lo[k]+0.5f*hi[k];
+        eye[k]=-(modelview[k*3]*modelview[9]+modelview[k*3+1]*modelview[10]+
+                 modelview[k*3+2]*modelview[11])-center[k];
+    }
+    auto d=impostor_normalize(eye);
+    if(impostor_dot(d,d)<0.99f)return b;
+    b.layer=impostor_nearest_view(d,axis);
+    auto const v=make_impostor_capture_view(lo,hi,b.layer,axis,side);
+    if(!v.valid || impostor_dot(eye,eye)<=v.span*v.span*0.25f)return b;
+    impostor_vec3 right{{v.matrix[0],v.matrix[3],v.matrix[6]}};
+    float const projection=impostor_dot(right,d);
+    for(unsigned k=0;k<3;++k)right[k]-=projection*d[k];
+    right=impostor_normalize(right);
+    if(impostor_dot(right,right)<0.99f)return b;
+    auto const up=impostor_cross(d,right);
+    b.center=gpu_3do_native_transform_point(modelview,center);
+    for(unsigned k=0;k<3;++k) {
+        b.right[k]=v.span*(modelview[k]*right[0]+modelview[k+3]*right[1]+modelview[k+6]*right[2]);
+        b.up[k]=v.span*(modelview[k]*up[0]+modelview[k+3]*up[1]+modelview[k+6]*up[2]);
+    }
+    b.uv_bounds=v.uv_bounds;
+    float const extent=0.5f*(std::fabs(b.right[1])+std::fabs(b.up[1]));
+    b.valid=b.center[1]-extent>0.01f;
+    return b;
+}
 inline uint64_t impostor_rgba8_bytes(unsigned side,unsigned axis) {
     return uint64_t(side)*side*axis*axis*4U;
 }
