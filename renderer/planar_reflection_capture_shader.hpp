@@ -117,7 +117,8 @@ public:
         gl::set_uniform_vector(sky_viewport_,make_point(
             float(width),float(height)));
     }
-    // 0=opaque/emissive, 1=premultiplied alpha blend, 2=depth dither.
+    // 0=opaque/emissive, 1=premultiplied alpha blend, 2=depth dither,
+    // 3=impostor fractional coverage.
     void set_thing_fade(float opacity,int mode) {
         gl::set_uniform_float(thing_opacity_,opacity);
         gl::set_uniform_integer(thing_mode_,mode);

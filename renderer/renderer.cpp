@@ -1462,6 +1462,7 @@ void main() {
             std::vector<impostor_capture_view> views;
         };
         std::unordered_map<uint64_t,impostor_atlas_entry> impostor_atlases;
+        size_t impostor_capture_cursor=0;
         // Depth-tested receiver pixels from last frame's main opaque 3DO pass.
         // Query answers are asynchronous; never stall the driver to read them.
         std::unique_ptr<planar_receiver_visibility> planar_receiver_queries;

@@ -17,8 +17,14 @@
                 else {used+=impostor_rgba8_bytes(it->second.side,it->second.axis);++it;}
             }
             gpu_3do_instance const *candidate=nullptr;
-            // Prefer finishing an in-progress atlas over starting another.
-            for(auto const &inst:frame_gpu_3do_instances) {
+            // Rotate the search so an unsupported/oversized model cannot
+            // starve all later candidates. Prefer an existing partial atlas.
+            size_t const count=frame_gpu_3do_instances.size();
+            if(!count)return;
+            size_t chosen_index=0;
+            for(size_t n=0;n<count;++n) {
+                size_t const index=(impostor_capture_cursor+n)%count;
+                auto const &inst=frame_gpu_3do_instances[index];
                 if(!inst.geometry || !inst.id || !inst.shadow_owner || inst.shadow_only ||
                    inst.camera_hud || inst.is_sprite_quad || inst.is_projected_decal ||
                    inst.transient_procedural || inst.skybox_vertex_lighting ||
@@ -34,10 +40,13 @@
                 if(!read(uintptr_t(owner)+0x10U,&motion,4U) || motion!=0U ||
                    !read_direct_model_identity(read,owner+0xc4U,identity) ||
                    identity.count!=1U || identity.mesh_count!=1U)continue;
-                candidate=&inst;
+                if(!candidate || found!=impostor_atlases.end()) {
+                    candidate=&inst;chosen_index=index;
+                }
                 if(found!=impostor_atlases.end())break;
             }
             if(!candidate)return;
+            impostor_capture_cursor=(chosen_index+1U)%count;
             auto const &inst=*candidate;
             std::array<float,3> lo{},hi{};
             if(!inst.geometry->cached_group_bounds(lo,hi))return;
@@ -60,13 +69,18 @@
                     resolve_gpu_3do_material(group);
                 if(mat.special || mat.emissive_only || mat.blend!=material_blend_mode::normal ||
                    !std::isfinite(mat.opacity) || mat.opacity<=0.0f ||
+                   mat.albedo_transition!=0.0f ||
                    (mat.albedo_source!=2 && !(mat.albedo_source==1 && mat.has_image))) {
                     valid=false;break;
                 }
                 ranges.push_back({&group,std::move(mat)});
             }
             camera_to_mat_drawing=false;
-            if(!valid || ranges.empty())return;
+            if(!valid || ranges.empty()) {
+                // Drop incomplete atlases when their source becomes unsupported.
+                impostor_atlases.erase(inst.id);
+                return;
+            }
             auto found=impostor_atlases.find(inst.id);
             if(found==impostor_atlases.end()) {
                 uint64_t const bytes=impostor_rgba8_bytes(side,axis);
