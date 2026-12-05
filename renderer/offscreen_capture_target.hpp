@@ -108,6 +108,7 @@ public:
 class reflection_probe_capture_target {
     GLuint fbo_=0,color_=0,depth_=0;
     int side_=0,layers_=0;
+    bool impostor_=false;
 public:
     reflection_probe_capture_target()=default;
     reflection_probe_capture_target(reflection_probe_capture_target const &)=delete;
@@ -121,10 +122,10 @@ public:
         if(fbo_)glDeleteFramebuffers(1,&fbo_);
         depth_=color_=fbo_=0;side_=layers_=0;
     }
-    bool ensure(int side,int layers) {
+    bool ensure(int side,int layers,bool impostor=false) {
         offscreen_capture_state_invalidator invalidate_on_return;
-        if(side<1 || layers<1 || layers>6)return false;
-        if(ready() && side==side_ && layers==layers_)return true;
+        if(side<1 || layers<1 || layers>(impostor?256:6))return false;
+        if(ready() && side==side_ && layers==layers_ && impostor==impostor_)return true;
         GLint max_size=0,max_layers=0;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE,&max_size);
         glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&max_layers);
@@ -142,14 +143,15 @@ public:
         glGenRenderbuffers(1,&depth_);
         glBindFramebuffer(GL_FRAMEBUFFER,fbo_);
         glBindTexture(GL_TEXTURE_2D_ARRAY,color_);
-        glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_RGBA16F,
-                     side,side,layers,0,GL_RGBA,GL_HALF_FLOAT,nullptr);
+        glTexImage3D(GL_TEXTURE_2D_ARRAY,0,impostor?GL_RGBA8:GL_RGBA16F,
+                     side,side,layers,0,GL_RGBA,
+                     impostor?GL_UNSIGNED_BYTE:GL_HALF_FLOAT,nullptr);
         glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,
-                        GL_LINEAR_MIPMAP_LINEAR);
+                        impostor?GL_LINEAR:GL_LINEAR_MIPMAP_LINEAR);
         glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-        glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+        if(!impostor)glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
         glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,
                                   color_,0,0);
         glBindRenderbuffer(GL_RENDERBUFFER,depth_);
@@ -166,7 +168,7 @@ public:
         glBindTexture(GL_TEXTURE_2D_ARRAY,GLuint(old_array));
         glActiveTexture(GLenum(old_active));
         if(status!=GL_FRAMEBUFFER_COMPLETE) {release();return false;}
-        side_=side;layers_=layers;
+        side_=side;layers_=layers;impostor_=impostor;
         return true;
     }
     // Call with this framebuffer already bound; depth is cleared by caller.

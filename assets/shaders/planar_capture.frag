@@ -15,7 +15,7 @@ uniform vec3 fog_color;
 uniform vec4 clip_plane_view;
 uniform int clip_enabled,orthographic_mode;
 uniform float capture_thing_opacity;
-uniform int capture_thing_mode; // 0 full, 1 premultiplied alpha, 2 dither
+uniform int capture_thing_mode; // 0 full, 1 premultiplied alpha, 2 dither, 3 impostor coverage
 uniform int capture_sky_mode; // 0=world, 1=JK horizon, 2=JK ceiling
 uniform vec4 capture_sky_horizon; // x=distance*tanHalfFOV,y=pixelsPerRevolution,z=tanHalfFOV
 uniform vec3 capture_sky_angles;
@@ -73,6 +73,14 @@ void main() {
     vec2 tex_uv=pixel_uv*uv_scale;
     vec4 albedo=use_albedo!=0
         ?JKGM_MATERIAL_SAMPLE(albedo_map,tex_uv+uv_scroll):vec4(1.0);
+    // Impostor bake: retain fractional coverage for translucent/dithered
+    // material instead of freezing a capture-pixel Bayer pattern.
+    if(capture_thing_mode==3) {
+        float coverage=clamp(albedo.a*material_tint.a*capture_thing_opacity,0.0,1.0);
+        if(coverage<=0.0 || albedo.a*material_tint.a<alpha_cutoff)discard;
+        out_color=vec4(albedo.rgb*material_tint.rgb,coverage);
+        return;
+    }
     // Emission is independent of albedo pigment/opacity, as in JK's
     // primary world and 3DO shaders. Alpha-zero emissive-only surfaces
     // will be submitted in a separate additive, depth-tested pass.

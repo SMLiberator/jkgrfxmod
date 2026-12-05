@@ -97,6 +97,12 @@ namespace jkgm {
         bool profile_renderer_verbose = false; // opt-in detailed renderer diagnostics
         bool profile_audio = false; // read-only A3D/DirectSound DLL diagnostics
         bool use_gpu_cache = true; // unified GPU 3DO, sprite, and SithWorld rendering
+        bool experimental_impostors = false; // capture-only prototype
+        int impostor_atlas_views = 8; // directions per octahedral axis
+        int impostor_standard_resolution = 256; // texels per JKU
+        int impostor_max_resolution = 256; // maximum side per view
+        float impostor_screen_size = 48.0f; // projected diameter; reserved for replacement
+        float impostor_transition_time = 0.25f; // seconds; reserved for replacement
         bool experimental_auto_3do_lod = false; // force native GeoSet 0; select automatically generated GPU mesh LODs
         float gpu_3do_auto_lod_lod1_radius_px = 90.0f; // enter generated LOD1 below this projected radius
         float gpu_3do_auto_lod_lod2_radius_px = 28.0f; // enter generated LOD2 below this projected radius

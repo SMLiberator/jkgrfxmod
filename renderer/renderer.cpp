@@ -17,6 +17,8 @@
 #include "gpu_3do_packed_vertex.hpp"
 #include "gpu_3do_index_packing.hpp"
 #include "gpu_3do_auto_lod.hpp"
+#include "impostor_atlas.hpp"
+#include "native_3do_direct_model.hpp"
 #include "planar_reflection_things.hpp"
 #include "planar_reflection_workset.hpp"
 #include "planar_reflection_offscreen_gpu.hpp"
@@ -1452,6 +1454,14 @@ void main() {
         }
         // Transparent world screen-mode ray tracing only, allocated lazily.
         std::unique_ptr<planar_reflection_capture_shader> planar_capture_program;
+        struct impostor_atlas_entry {
+            std::weak_ptr<gpu_3do_geometry const> source;
+            unsigned side=0,axis=0,next_layer=0;
+            uint64_t cpu_us=0;
+            std::unique_ptr<reflection_probe_capture_target> target;
+            std::vector<impostor_capture_view> views;
+        };
+        std::unordered_map<uint64_t,impostor_atlas_entry> impostor_atlases;
         // Depth-tested receiver pixels from last frame's main opaque 3DO pass.
         // Query answers are asynchronous; never stall the driver to read them.
         std::unique_ptr<planar_receiver_visibility> planar_receiver_queries;
@@ -2596,6 +2606,7 @@ void main() {
                     smoke_half_stencil=0;
                 }
                 smoke_half_buffer.reset();
+                impostor_atlases.clear();
                 planar_capture_program.reset();
                 planar_capture_target.reset();
                 camera_to_mat_targets.clear();
@@ -2696,6 +2707,7 @@ void main() {
                     gpu_3do_gl_cache.clear();
                     gpu_3do_last_drawn.clear();
                     gpu_gl_sweep_window={};
+                    impostor_atlases.clear();
                     auto_3do_lod_cache.clear();
                     auto_3do_lod_history.clear();
                     gpu_3do_present_serial=0;
@@ -15560,6 +15572,7 @@ void main() {
 
 #include "reflection_sky_capture.inc"
 #include "camera_to_mat_capture.inc"
+#include "impostor_atlas_capture.inc"
         void render_planar_capture()
         {
             planar_capture_ready=false;
@@ -16595,6 +16608,7 @@ void main() {
                 // exist here; the offscreen camera does not touch rdCamera.
                 // Capture GPU timings are separate from scene_gpu_gbuffer:
                 // this is where Shared's six camera views execute.
+                render_impostor_atlas_captures();
                 presentation_gpu_profile::completed_sample capture_completed{};
                 bool const capture_timing=profiling &&
                     capture_gpu_queries.begin(capture_completed);

@@ -31,6 +31,12 @@ jobs:
     - name: Repository structure, sample config, and project headers
       run: python3 tests/repository_structure.py
 
+    - name: Octahedral impostor capture math
+      shell: cmd
+      run: |
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\impostor_atlas.cpp /Fe:impostor_atlas_test.exe || exit /b 1
+        impostor_atlas_test.exe || exit /b 1
+
     - name: Standalone native utility and mesh cache unit tests
       shell: cmd
       run: |

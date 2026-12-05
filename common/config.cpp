@@ -472,6 +472,33 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                     "gpu_3do_occlusion_min_triangles must be between 0 and 50000");
             rv->gpu_3do_occlusion_min_triangles=n;
         }
+        if(j.contains("experimental_impostors"))
+            j.at("experimental_impostors").get_to(rv->experimental_impostors);
+        auto impostor_integer=[&](char const *key,int &out,int low,int high) {
+            if(!j.contains(key))return;
+            auto const &v=j.at(key);
+            if(!v.is_number_integer())
+                throw std::runtime_error(std::string(key)+" must be an integer");
+            int const n=v.get<int>();
+            if(n<low || n>high)
+                throw std::runtime_error(std::string(key)+" out of range");
+            out=n;
+        };
+        auto impostor_float=[&](char const *key,float &out,float low,float high) {
+            if(!j.contains(key))return;
+            auto const &v=j.at(key);
+            if(!v.is_number())
+                throw std::runtime_error(std::string(key)+" must be a number");
+            float const n=v.get<float>();
+            if(!std::isfinite(n) || n<low || n>high)
+                throw std::runtime_error(std::string(key)+" out of range");
+            out=n;
+        };
+        impostor_integer("impostor_atlas_views",rv->impostor_atlas_views,2,16);
+        impostor_integer("impostor_standard_resolution",rv->impostor_standard_resolution,1,4096);
+        impostor_integer("impostor_max_resolution",rv->impostor_max_resolution,16,512);
+        impostor_float("impostor_screen_size",rv->impostor_screen_size,1.0f,4096.0f);
+        impostor_float("impostor_transition_time",rv->impostor_transition_time,0.0f,10.0f);
         if(j.contains("experimental_auto_3do_lod")) {
             j.at("experimental_auto_3do_lod").get_to(
                 rv->experimental_auto_3do_lod);

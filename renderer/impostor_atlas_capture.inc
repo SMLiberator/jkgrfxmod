@@ -1,0 +1,159 @@
+        // Capture-only experiment: one view per frame, no main-view
+        // substitution. Restrict to verified single-node static scenery
+        // until complete independent hierarchy acquisition is wired in.
+        void render_impostor_atlas_captures()
+        {
+            if(!the_config->experimental_impostors || !the_config->use_gpu_cache ||
+               mode!=renderer_mode::ingame || the_config->experimental_auto_3do_lod ||
+               !engine_material_debug::matches_tested_executable())return;
+            unsigned const axis=unsigned(the_config->impostor_atlas_views);
+            constexpr uint64_t budget=64ULL*1024ULL*1024ULL;
+            auto read=[](uintptr_t a,void *b,size_t n) {
+                return engine_material_debug::read_bytes(a,b,n);
+            };
+            uint64_t used=0;
+            for(auto it=impostor_atlases.begin();it!=impostor_atlases.end();) {
+                if(it->second.source.expired())it=impostor_atlases.erase(it);
+                else {used+=impostor_rgba8_bytes(it->second.side,it->second.axis);++it;}
+            }
+            gpu_3do_instance const *candidate=nullptr;
+            // Prefer finishing an in-progress atlas over starting another.
+            for(auto const &inst:frame_gpu_3do_instances) {
+                if(!inst.geometry || !inst.id || !inst.shadow_owner || inst.shadow_only ||
+                   inst.camera_hud || inst.is_sprite_quad || inst.is_projected_decal ||
+                   inst.transient_procedural || inst.skybox_vertex_lighting ||
+                   inst.effective_geometry_mode!=4U || inst.thing_opacity<0.999f ||
+                   inst.geometry->indices.size()<36U)continue;
+                auto found=impostor_atlases.find(inst.id);
+                if(found!=impostor_atlases.end() &&
+                   found->second.next_layer>=found->second.axis*found->second.axis)continue;
+                if(!global_env_capture_static_thing(read,inst.shadow_owner))continue;
+                uint32_t const owner=uint32_t(inst.shadow_owner>>32U);
+                uint32_t motion=0;
+                direct_model_identity identity{};
+                if(!read(uintptr_t(owner)+0x10U,&motion,4U) || motion!=0U ||
+                   !read_direct_model_identity(read,owner+0xc4U,identity) ||
+                   identity.count!=1U || identity.mesh_count!=1U)continue;
+                candidate=&inst;
+                if(found!=impostor_atlases.end())break;
+            }
+            if(!candidate)return;
+            auto const &inst=*candidate;
+            std::array<float,3> lo{},hi{};
+            if(!inst.geometry->cached_group_bounds(lo,hi))return;
+            float const diameter=std::sqrt(
+                (hi[0]-lo[0])*(hi[0]-lo[0])+
+                (hi[1]-lo[1])*(hi[1]-lo[1])+
+                (hi[2]-lo[2])*(hi[2]-lo[2]));
+            unsigned const side=impostor_view_resolution(diameter,
+                the_config->impostor_standard_resolution,the_config->impostor_max_resolution);
+            if(!side)return;
+            // Validate all ranges before allocating or drawing, avoiding
+            // partial/diagnostic-magenta captures. No live monitor feedback.
+            struct range {gpu_3do_group const *group;gpu_3do_texture material;};
+            std::vector<range> ranges;
+            camera_to_mat_drawing=true;
+            bool valid=true;
+            for(auto const &group:inst.geometry->groups) {
+                if(!group.count)continue;
+                auto mat=group.solid_color?resolve_gpu_3do_solid_material(group,false):
+                    resolve_gpu_3do_material(group);
+                if(mat.special || mat.emissive_only || mat.blend!=material_blend_mode::normal ||
+                   !std::isfinite(mat.opacity) || mat.opacity<=0.0f ||
+                   (mat.albedo_source!=2 && !(mat.albedo_source==1 && mat.has_image))) {
+                    valid=false;break;
+                }
+                ranges.push_back({&group,std::move(mat)});
+            }
+            camera_to_mat_drawing=false;
+            if(!valid || ranges.empty())return;
+            auto found=impostor_atlases.find(inst.id);
+            if(found==impostor_atlases.end()) {
+                uint64_t const bytes=impostor_rgba8_bytes(side,axis);
+                if(bytes>budget || used>budget-bytes)return;
+                impostor_atlas_entry entry{};
+                entry.source=inst.geometry;entry.side=side;entry.axis=axis;
+                entry.target=std::make_unique<reflection_probe_capture_target>();
+                if(!entry.target->ensure(int(side),int(axis*axis),true))return;
+                entry.views.reserve(axis*axis);
+                found=impostor_atlases.emplace(inst.id,std::move(entry)).first;
+                if(the_config->profile_renderer)
+                    LOG_INFO("IMPOSTOR begin id=",inst.id," diameter=",diameter,
+                             " side=",side," views=",axis*axis," rgba8_bytes=",bytes);
+            }
+            auto &entry=found->second;
+            if(entry.side!=side || entry.axis!=axis ||
+               entry.next_layer>=axis*axis)return;
+            auto const capture=make_impostor_capture_view(lo,hi,entry.next_layer,axis,side);
+            if(!capture.valid)return;
+            auto const projection=make_offscreen_capture_projection(int(side),int(side),
+                0.0f,capture.span,capture.far_plane);
+            if(!projection.valid)return;
+            auto const begin=std::chrono::steady_clock::now();
+            {
+                offscreen_capture_gl_scope restore;
+                if(!planar_capture_program)
+                    planar_capture_program=std::make_unique<planar_reflection_capture_shader>(
+                        the_config->data_path);
+                auto &shader=*planar_capture_program;
+                glBindFramebuffer(GL_FRAMEBUFFER,entry.target->framebuffer());
+                if(!entry.target->select_layer(int(entry.next_layer)))return;
+                glViewport(0,0,int(side),int(side));
+                glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);
+                glDisable(GL_POLYGON_OFFSET_FILL);glDisable(GL_FRAMEBUFFER_SRGB);
+                glDisable(GL_CLIP_DISTANCE0);glDisable(GL_CLIP_DISTANCE1);glDisable(GL_CLIP_DISTANCE2);
+                glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);
+                glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+                glClearColor(0,0,0,0);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+                shader.use_program();
+                shader.set_capture_sky(0,world_cache_sky_info{},{{0,0,0}},engine_camera{},
+                                       0.0f,int(side),int(side),{{0,0}});
+                shader.set_world_surface_descriptors(0);
+                shader.set_projection(projection);shader.set_capture_unlit(true);
+                shader.set_clip({{0,0,0,0}},false);
+                shader.set_fog(make_point(0.0f,0.0f,0.0f,0.0f),make_point(0.0f,0.0f,0.0f));
+                shader.set_model_lighting(1.0f,0.0f,make_point(1.0f,1.0f,1.0f),
+                                          make_point(0.0f,0.0f,0.0f));
+                shader.set_emission(false,make_point(0.0f,0.0f,0.0f,0.0f),
+                                    make_point(0.0f,0.0f),false);
+                gl::set_active_texture_unit(1);
+                gl::bind_texture(gl::texture_bind_target::texture_2d,gl::default_texture);
+                auto mesh=gpu_3do_gl_cache.find(inst.id);
+                if(mesh==gpu_3do_gl_cache.end()) {
+                    if(gpu_3do_gl_cache.size()>=8192U)return;
+                    mesh=gpu_3do_gl_cache.emplace(inst.id,
+                        std::make_unique<gpu_3do_gl_mesh>(*inst.geometry)).first;
+                }
+                shader.set_modelview(capture.matrix,true,mesh->second->vertex_format);
+                gl::bind_vertex_array(mesh->second->vao);
+                gl::set_face_cull_mode(gl::face_mode::back);
+                gl::set_front_face_raw(GL_CCW);
+                for(auto const &range:ranges) {
+                    auto const &g=*range.group;auto const &mat=range.material;
+                    bool const textured=!g.solid_color && mat.albedo_source==1 && mat.has_image;
+                    gl::set_active_texture_unit(0);
+                    gl::bind_texture(gl::texture_bind_target::texture_2d,
+                                     textured?mat.texture:gl::default_texture);
+                    // Preserve coverage for fractional alpha; hard masks
+                    // retain binary silhouette. Reflective lighting is omitted.
+                    bool const fractional=mat.dithered || (!mat.masked && mat.alpha) ||
+                        mat.opacity<0.999f;
+                    shader.set_material(mat.width,mat.height,mat.tint,
+                        mat.albedo_scroll,textured,mat.masked?mat.alpha_cutoff:0.0f);
+                    shader.set_thing_fade(mat.opacity,fractional?3:0);
+                    gl::set_cull_face_enabled(!(g.nonplanar || (g.face_type&1U)));
+                    gl::draw_elements(gl::element_type::triangles,GLsizei(g.count),
+                        mesh->second->gl_index_type(),
+                        static_cast<ptrdiff_t>(mesh->second->index_offset(g.offset)));
+                }
+                shader.set_thing_fade(1.0f,0);
+            }
+            entry.views.push_back(capture);
+            ++entry.next_layer;
+            entry.cpu_us+=uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now()-begin).count());
+            if(entry.next_layer==axis*axis && the_config->profile_renderer)
+                LOG_INFO("IMPOSTOR ready id=",inst.id," side=",side,
+                         " views=",entry.next_layer," cpu_us=",entry.cpu_us,
+                         " rgba8_bytes=",impostor_rgba8_bytes(side,axis));
+        }
