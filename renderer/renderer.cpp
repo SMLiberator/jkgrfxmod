@@ -1476,7 +1476,8 @@ void main() {
         uint64_t impostor_gpu_ns=0,impostor_gpu_samples=0;
         class impostor_debug_shader : public opengl_shader {
             gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_,instanced_,
-                depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_;
+                depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_,
+                depth_ray0_,depth_ray1_,depth_ray2_;
         public:
             gl::vertex_array vao;
             explicit impostor_debug_shader(fs::path const &root)
@@ -1497,7 +1498,10 @@ void main() {
                  depth_sampler_(gl::get_uniform_location(the_program,"atlas_depth")),
                  depth_enabled_(gl::get_uniform_location(the_program,"use_depth")),
                  depth_shift01_(gl::get_uniform_location(the_program,"depth_shift01")),
-                 depth_shift2_(gl::get_uniform_location(the_program,"depth_shift2")) {}
+                 depth_shift2_(gl::get_uniform_location(the_program,"depth_shift2")),
+                 depth_ray0_(gl::get_uniform_location(the_program,"depth_ray0")),
+                 depth_ray1_(gl::get_uniform_location(the_program,"depth_ray1")),
+                 depth_ray2_(gl::get_uniform_location(the_program,"depth_ray2")) {}
             void set_instanced(bool enabled) {
                 gl::set_uniform_integer(instanced_,enabled?1:0);
             }
@@ -1523,6 +1527,9 @@ void main() {
                 };
                 upload(depth_shift01_,b.depth_shift01);
                 upload(depth_shift2_,b.depth_shift2);
+                upload(depth_ray0_,b.depth_ray[0]);
+                upload(depth_ray1_,b.depth_ray[1]);
+                upload(depth_ray2_,b.depth_ray[2]);
                 upload(map0_,b.uv_transforms[0]);
                 if(b.blend.weights[1]>0.0f)upload(map1_,b.uv_transforms[1]);
                 if(b.blend.weights[2]>0.0f)upload(map2_,b.uv_transforms[2]);

@@ -4,6 +4,7 @@ uniform sampler2DArray atlas_texture,atlas_depth;
 uniform int use_depth;
 flat in vec3 v_atlas_layers,v_view_weights;
 flat in vec4 v_uv_map0,v_uv_map1,v_uv_map2,v_depth_shift01,v_depth_shift2;
+flat in vec3 v_depth_ray0,v_depth_ray1,v_depth_ray2;
 in vec2 atlas_uv;
 layout(location=0) out vec4 out_color;
 layout(location=1) out vec4 out_emissive;
@@ -12,10 +13,13 @@ layout(location=3) out vec4 out_depth;
 layout(location=4) out vec4 out_pigment;
 // Sample each source in its own projected coordinate frame, preserving
 // premultiplied pigment and binary/fractional alpha classification.
-vec4 view_sample(vec4 mapping,vec2 depth_shift,int layer,out float fractional) {
+vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
+                 out float fractional,out float ray_depth,out bool valid_depth) {
     vec2 q=atlas_uv-vec2(0.5);
     vec2 uv=vec2(dot(mapping.xy,q),dot(mapping.zw,q))+vec2(0.5);
     fractional=0.0;
+    ray_depth=0.0;
+    valid_depth=false;
     if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0))))
         return vec4(0.0);
     if(use_depth!=0 && v_depth_shift2.z>0.0) {
@@ -29,24 +33,45 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,int layer,out float fractional) {
         }
     }
     vec4 texel=texture(atlas_texture,vec3(uv,float(layer)));
+    if(use_depth!=0 && v_depth_shift2.w>0.0 && texel.a>0.0) {
+        // Read depth at the final (possibly parallax-corrected) UV, not
+        // at the initial guess. Convert to distance along the common
+        // current-view ray, in units of the capture span. Positive is near.
+        float z=texture(atlas_depth,vec3(uv,float(layer))).r;
+        if(z<1.0) {
+            ray_depth=(0.5-z*(255.0/254.0))*ray.z-dot(ray.xy,q);
+            valid_depth=true;
+        }
+    }
     ivec2 size=textureSize(atlas_texture,0).xy;
     ivec2 at=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
     float alpha_code=texelFetch(atlas_texture,ivec3(at,layer),0).a;
     fractional=alpha_code>0.0 && alpha_code<254.5/255.0?texel.a:0.0;
     return texel;
 }
+// Soft pairwise occlusion: a nearer, well-supported surface suppresses
+// a conflicting farther one. A vanishing angular weight cannot cause a pop.
+// The tolerance is in object-local span units, not raw capture depth codes.
+float surface_weight(float z,bool valid,float other_z,bool other_valid,
+                     float other_coverage) {
+    if(!other_valid)return 1.0;
+    float conflict=valid?smoothstep(0.025,0.075,other_z-z):1.0;
+    return 1.0-conflict*smoothstep(0.0,0.25,other_coverage);
+}
 void main() {
-    float cls;
-    vec4 texel=view_sample(v_uv_map0,v_depth_shift01.xy,int(v_atlas_layers.x),cls)*v_view_weights.x;
-    float fractional_coverage=cls*v_view_weights.x;
-    if(v_view_weights.y>0.0) {
-        texel+=view_sample(v_uv_map1,v_depth_shift01.zw,int(v_atlas_layers.y),cls)*v_view_weights.y;
-        fractional_coverage+=cls*v_view_weights.y;
-    }
-    if(v_view_weights.z>0.0) {
-        texel+=view_sample(v_uv_map2,v_depth_shift2.xy,int(v_atlas_layers.z),cls)*v_view_weights.z;
-        fractional_coverage+=cls*v_view_weights.z;
-    }
+    vec3 cls=vec3(0.0),z=vec3(0.0);
+    bvec3 valid=bvec3(false);
+    vec4 a=view_sample(v_uv_map0,v_depth_shift01.xy,v_depth_ray0,
+                       int(v_atlas_layers.x),cls.x,z.x,valid.x);
+    vec4 b=vec4(0.0),c=vec4(0.0);
+    if(v_view_weights.y>0.0)
+        b=view_sample(v_uv_map1,v_depth_shift01.zw,v_depth_ray1,
+                      int(v_atlas_layers.y),cls.y,z.y,valid.y);
+    if(v_view_weights.z>0.0)
+        c=view_sample(v_uv_map2,v_depth_shift2.xy,v_depth_ray2,
+                      int(v_atlas_layers.z),cls.z,z.z,valid.z);
+    vec4 texel=a*v_view_weights.x+b*v_view_weights.y+c*v_view_weights.z;
+    float fractional_coverage=dot(cls,v_view_weights);
     const float bayer[16]=float[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
     ivec2 p=ivec2(gl_FragCoord.xy);
     bool fractional=fractional_coverage>0.5*texel.a;
@@ -54,6 +79,20 @@ void main() {
     if(texel.a<threshold)discard;
     // Premultiplied atlas coverage avoids dark filtering fringes.
     vec3 pigment=texel.rgb/max(texel.a,0.00001);
+    if(use_depth!=0 && v_depth_shift2.w>0.0 && v_view_weights.y>0.0) {
+        vec3 coverage=vec3(a.a,b.a,c.a)*v_view_weights;
+        vec3 w=v_view_weights;
+        w.x*=surface_weight(z.x,valid.x,z.y,valid.y,coverage.y)
+            *surface_weight(z.x,valid.x,z.z,valid.z,coverage.z);
+        w.y*=surface_weight(z.y,valid.y,z.x,valid.x,coverage.x)
+            *surface_weight(z.y,valid.y,z.z,valid.z,coverage.z);
+        w.z*=surface_weight(z.z,valid.z,z.x,valid.x,coverage.x)
+            *surface_weight(z.z,valid.z,z.y,valid.y,coverage.y);
+        vec4 weighted=a*w.x+b*w.y+c*w.z;
+        // Normalize by surviving premultiplied alpha. Preserve the original
+        // barycentric coverage/mask, so this test changes pigment only.
+        if(weighted.a>0.00001)pigment=weighted.rgb/weighted.a;
+    }
     out_color=vec4(pigment,1.0);
     out_emissive=vec4(0.0,0.0,0.0,1.0);
     out_normal=gbuffer_pack_normal(vec3(0.0),1.0);

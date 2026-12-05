@@ -31,7 +31,8 @@
             unsigned const axis=unsigned(the_config->impostor_atlas_views);
             bool const upper=the_config->impostor_upper_hemisphere;
             uint64_t const budget=uint64_t(the_config->impostor_cache_budget_mib)*1024ULL*1024ULL;
-            bool const depth=the_config->impostor_depth_parallax &&
+            bool const depth=(the_config->impostor_depth_parallax ||
+                              the_config->impostor_depth_weighting) &&
                              the_config->impostor_view_interpolation;
             uint64_t used=0;
             for(auto it=impostor_atlases.begin();it!=impostor_atlases.end();) {
@@ -321,7 +322,9 @@
             auto const b=make_impostor_billboard(modelview,entry.bounds_min,
                 entry.bounds_max,entry.axis,entry.side,
                 the_config->impostor_view_interpolation,entry.views.data(),
-                entry.target->depth_texture()!=0,entry.upper);
+                entry.target->depth_texture()!=0 && the_config->impostor_depth_parallax,
+                entry.upper,entry.target->depth_texture()!=0 &&
+                    the_config->impostor_depth_weighting);
             if(!b.valid)return reject(3);
             if(enqueue)impostor_draw_jobs.push_back({b,entry.target->color_texture(),
                                                      entry.target->depth_texture()});
@@ -473,6 +476,8 @@
                          " upper_hemisphere=",the_config->impostor_upper_hemisphere,
                          " depth_parallax=",the_config->impostor_depth_parallax &&
                                              the_config->impostor_view_interpolation,
+                         " depth_weighting=",the_config->impostor_depth_weighting &&
+                                              the_config->impostor_view_interpolation,
                          " whole_models=",std::count(frame_impostor_model_decisions.begin(),
                              frame_impostor_model_decisions.end(),uint8_t(1)),
                          " draw_calls=",draws," instanced=",instanced?1:0,

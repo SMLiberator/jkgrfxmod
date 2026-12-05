@@ -33,6 +33,14 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   depth buffer, reserves code 255 for background, and stores 255 linear
   depth levels over the padded object span (25% additional atlas payload).
   Main-view depth, alpha masking and lighting remain unchanged.
+- `impostor_depth_weighting`: opt-in depth-aware pigment blending; requires
+  view interpolation but can be tested with or without parallax. Uses the
+  same R8 atlas. Reconstructs comparable depth along the current local
+  view ray at the final sampled UV and softly suppresses farther, conflicting
+  samples. Tolerance transitions over 2.5–7.5% of the capture span; near
+  sample confidence depends on barycentric weight and coverage. Renormalizes
+  surviving pigment; original silhouette coverage, alpha mask and main-view
+  depth remain unchanged. Approximate ray reconstruction is not a visibility proof.
 - `impostor_upper_hemisphere`: opt-in square upper-octahedral layout, with
   exact horizon samples around the four edges. Retains the same layer count
   and memory budget as the full-sphere layout. Slightly below-center views
@@ -62,7 +70,7 @@ orthographic plane reprojection. Depth parallax can reduce misalignment, but a s
 cannot reconstruct hidden surfaces. Ghosting and silhouette changes remain possible. No mipmaps or transition fade
 yet. Animated material cels and inter-mesh depth ordering still need testing.
 
-Instancing uses one streaming upload of 176 bytes per billboard and one
+Instancing uses one streaming upload of 224 bytes per billboard and one
 instanced draw per atlas, with core GL 3.3 vertex attributes. It falls back to
 individual draws if the upload fails. Capture directions and completed capture bases are reused. Oversized
 instances are rejected before billboard setup. Native owner validation is

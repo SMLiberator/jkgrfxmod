@@ -4,6 +4,7 @@ uniform vec4 uv_bounds,projection;
 uniform int use_instances;
 uniform vec3 atlas_layers,view_weights;
 uniform vec4 uv_map0,uv_map1,uv_map2,depth_shift01,depth_shift2;
+uniform vec4 depth_ray0,depth_ray1,depth_ray2;
 layout(location=0) in vec4 instance_center;
 layout(location=1) in vec4 instance_right;
 layout(location=2) in vec4 instance_up;
@@ -15,9 +16,13 @@ layout(location=7) in vec4 instance_map1;
 layout(location=8) in vec4 instance_map2;
 layout(location=9) in vec4 instance_depth_shift01;
 layout(location=10) in vec4 instance_depth_shift2;
+layout(location=11) in vec4 instance_depth_ray0;
+layout(location=12) in vec4 instance_depth_ray1;
+layout(location=13) in vec4 instance_depth_ray2;
 out vec2 atlas_uv;
 flat out vec3 v_atlas_layers,v_view_weights;
 flat out vec4 v_uv_map0,v_uv_map1,v_uv_map2,v_depth_shift01,v_depth_shift2;
+flat out vec3 v_depth_ray0,v_depth_ray1,v_depth_ray2;
 void main() {
     const vec2 corners[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),
                                  vec2(0,0),vec2(1,1),vec2(0,1));
@@ -33,6 +38,9 @@ void main() {
     v_uv_map2=instanced?instance_map2:uv_map2;
     v_depth_shift01=instanced?instance_depth_shift01:depth_shift01;
     v_depth_shift2=instanced?instance_depth_shift2:depth_shift2;
+    v_depth_ray0=(instanced?instance_depth_ray0:depth_ray0).xyz;
+    v_depth_ray1=(instanced?instance_depth_ray1:depth_ray1).xyz;
+    v_depth_ray2=(instanced?instance_depth_ray2:depth_ray2).xyz;
     atlas_uv=mix(bounds.xy,bounds.zw,corners[gl_VertexID]);
     vec2 q=atlas_uv-vec2(0.5);
     vec3 p=center+q.x*right+q.y*up;

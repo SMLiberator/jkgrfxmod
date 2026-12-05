@@ -147,6 +147,37 @@ int main() {
         assert(std::fabs((0.5f-encoded*255.0f/254.0f)*shift[offset+1U]
                          -projected[2]/capture.span)<0.005f);
     }
+    auto weighted=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
+                                         8,64,true,cached.data(),false,false,true);
+    auto combined=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
+                                         8,64,true,cached.data(),true,false,true);
+    assert(weighted.valid && weighted.depth_shift2[2]==0.0f &&
+           weighted.depth_shift2[3]==1.0f);
+    assert(combined.valid && combined.depth_shift2[2]==1.0f &&
+           combined.depth_shift2[3]==1.0f);
+    assert(weighted.depth_ray==combined.depth_ray);
+    assert(weighted.uv_transforms==interpolated.uv_transforms);
+    // A noncentral point on one common view ray must reconstruct the
+    // same signed ray coordinate from every capture's quantized depth.
+    float const qx=0.13f,qy=-0.17f,t=0.19f;
+    float const span=cached[weighted.blend.layers[0]].span;
+    impostor_vec3 point{};
+    for(unsigned a=0;a<3;++a)
+        point[a]=qx*weighted.right[a]+qy*weighted.up[a]+t*span*direction[a];
+    // The fixture has identity linear modelview, so right/up are also
+    // model-local vectors (scaled by span).
+    auto weighted_record=impostor_instance_data(weighted);
+    for(unsigned k=0;k<3;++k) {
+        auto const &capture=cached[weighted.blend.layers[k]];
+        auto projected=gpu_3do_native_transform_point(capture.matrix,point);
+        float const z=0.5f+(projected[1]-capture.center_distance)/capture.span;
+        float const code=std::round(z*254.0f)/255.0f;
+        auto const &ray=weighted.depth_ray[k];
+        float const reconstructed=(0.5f-code*255.0f/254.0f)*ray[2]
+                                  -ray[0]*qx-ray[1]*qy;
+        assert(std::fabs(reconstructed-t)<0.005f);
+        assert(weighted_record[11+k]==ray);
+    }
     auto depth_record=impostor_instance_data(depth);
     assert(depth_record[9]==depth.depth_shift01 && depth_record[10]==depth.depth_shift2);
     auto upper_billboard=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
