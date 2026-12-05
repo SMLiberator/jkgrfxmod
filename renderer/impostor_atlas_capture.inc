@@ -273,7 +273,8 @@
                !entry.target || !entry.target->ready() ||
                entry.source.lock()!=inst.geometry)return reject(2);
             auto const b=make_impostor_billboard(modelview,entry.bounds_min,
-                entry.bounds_max,entry.axis,entry.side);
+                entry.bounds_max,entry.axis,entry.side,
+                the_config->impostor_view_interpolation);
             if(!b.valid)return reject(3);
             if(!the_config->impostor_debug_mode) {
                 float const px=impostor_projected_diameter(modelview,entry.bounds_min,
@@ -325,6 +326,7 @@
             if(the_config->profile_renderer && gpu_3do_present_serial%120U==0U)
                 LOG_INFO("IMPOSTOR draw meshes=",impostor_draw_jobs.size(),
                          " triangles=",impostor_draw_jobs.size()*2U,
-                         " mode=",the_config->impostor_debug_mode);
+                         " mode=",the_config->impostor_debug_mode,
+                         " interpolation=",the_config->impostor_view_interpolation);
             impostor_draw_jobs.clear();
         }

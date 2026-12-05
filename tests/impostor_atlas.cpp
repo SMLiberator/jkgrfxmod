@@ -28,12 +28,47 @@ int main() {
         }
     }
     assert(upper && lower);
+    for(unsigned axis=2;axis<=16;++axis) {
+        for(unsigned n=0;n<axis*axis;++n) {
+            auto v=impostor_interpolated_views(impostor_view_direction(n,axis),axis);
+            assert(v.layers[0]==n && v.weights[0]>0.9999f);
+        }
+        for(int x=-30;x<=30;++x)for(int y=-30;y<=30;++y) {
+            auto v=impostor_interpolated_views({{float(x),float(y),-10.0f}},axis);
+            float sum=0.0f;
+            for(unsigned k=0;k<3;++k) {
+                assert(v.layers[k]<axis*axis && v.weights[k]>=-0.00001f);
+                sum+=v.weights[k];
+            }
+            assert(std::fabs(sum-1.0f)<0.00001f);
+        }
+    }
+    // Across a folded edge the same directions must use the same weights.
+    for(float y:{-0.4f,0.4f}) {
+        auto a=impostor_interpolated_views({{0.00001f,y,-1}},8);
+        auto b=impostor_interpolated_views({{-0.00001f,y,-1}},8);
+        std::array<float,64> wa{},wb{};
+        for(unsigned k=0;k<3;++k){wa[a.layers[k]]+=a.weights[k];wb[b.layers[k]]+=b.weights[k];}
+        for(unsigned k=0;k<64;++k)assert(std::fabs(wa[k]-wb[k])<0.001f);
+    }
+    // All approaches to the south pole must converge to the same blend.
+    for(float sx:{-1.0f,1.0f})for(float sy:{-1.0f,1.0f}) {
+        auto a=impostor_interpolated_views({{sx*0.00001f,sy*0.00001f,-1}},8);
+        std::array<float,64> w{};
+        for(unsigned k=0;k<3;++k)w[a.layers[k]]+=a.weights[k];
+        assert(std::fabs(w[0]-0.5f)<0.001f);
+        assert(std::fabs(w[63]-0.5f)<0.001f);
+    }
     gpu_3do_matrix34 view{{1,0,0,0,1,0,0,0,1,0,10,0}};
     auto b=make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64);
     assert(b.valid && b.center[1]==10.0f);
     assert(std::fabs(impostor_dot(b.right,b.up))<0.0001f);
     assert(std::fabs(b.right[1])<0.0001f && std::fabs(b.up[1])<0.0001f);
     assert(b.layer==impostor_nearest_view({{0,-1,0}},8));
+    auto interpolated=make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64,true);
+    assert(interpolated.valid && interpolated.blend.weights[1]>0.0f);
+    for(auto const &map:interpolated.uv_transforms)
+        for(float v:map)assert(std::isfinite(v));
     view[9]=3.0f;
     auto moved=make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64);
     assert(moved.valid && moved.center[0]==3.0f);

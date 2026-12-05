@@ -99,6 +99,7 @@ namespace jkgm {
         bool use_gpu_cache = true; // unified GPU 3DO, sprite, and SithWorld rendering
         bool experimental_impostors = false;
         bool impostor_debug_mode = false; // force ready meshes regardless of projected size
+        bool impostor_view_interpolation = false; // three reprojected octahedral views
         int impostor_cache_budget_mib = 64;
         int impostor_min_mesh_triangles = 12;
         int impostor_atlas_views = 8; // directions per octahedral axis

@@ -7,6 +7,8 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
 
 - `impostor_debug_mode`: false = screen-size selection; true = force ready
   eligible meshes at safe distances. Old integer 1 maps to true; 0/2 to false.
+- `impostor_view_interpolation`: blend three neighboring reprojected octahedral
+  views (default false; nearest view). No extra atlas storage.
 - `impostor_cache_budget_mib`: RGBA8 atlas color budget (default 64 MiB).
 - `impostor_min_mesh_triangles`: minimum source triangles per mesh (default 12).
 - `impostor_atlas_views`: directions per octahedral axis (2–16).
@@ -25,8 +27,10 @@ source coverage is dithered, using the nearest original alpha code for mode
 selection even with bilinear atlas filtering. The selected local capture plane
 is transformed by the full affine node matrix. The debug view remains unlit
 with planar depth. Original meshes remain in shadows and secondary captures.
-No view interpolation, mipmaps, or transition fade yet. Animated material cels
-and inter-mesh depth ordering still need visual testing.
+Interpolation uses barycentric weights in the folded octahedral grid and
+orthographic plane reprojection. Without per-pixel depth, different visible
+surfaces can still ghost or change silhouette. No mipmaps or transition fade
+yet. Animated material cels and inter-mesh depth ordering still need testing.
 
 With `profile_renderer`, inspect `IMPOSTOR begin`, `IMPOSTOR ready`,
 `IMPOSTOR draw`, `IMPOSTOR cache`, `IMPOSTOR reject` and

@@ -44,6 +44,64 @@ inline unsigned impostor_nearest_view(impostor_vec3 direction,unsigned axis) {
     }
     return result;
 }
+// The texel-centered octahedral grid has reflected seams. The virtual
+// one-texel border mirrors both coordinates across each folded edge.
+inline unsigned impostor_wrapped_layer(int x,int y,unsigned axis) {
+    int const n=int(axis);
+    if(x<0){x=-1-x;y=n-1-y;}
+    else if(x>=n){x=2*n-1-x;y=n-1-y;}
+    if(y<0){y=-1-y;x=n-1-x;}
+    else if(y>=n){y=2*n-1-y;x=n-1-x;}
+    return unsigned(y*n+x);
+}
+struct impostor_view_blend {
+    std::array<unsigned,3> layers{};
+    impostor_vec3 weights{{1,0,0}};
+};
+inline impostor_view_blend impostor_interpolated_views(impostor_vec3 direction,unsigned axis) {
+    impostor_view_blend out{};
+    if(axis<2U || axis>16U)return out;
+    float const l1=std::fabs(direction[0])+std::fabs(direction[1])+std::fabs(direction[2]);
+    if(!(l1>0.0f) || !std::isfinite(l1))return out;
+    float x=direction[0]/l1,y=direction[1]/l1;
+    if(direction[2]<0.0f) {
+        float const ox=x;
+        x=(1.0f-std::fabs(y))*(ox<0.0f?-1.0f:1.0f);
+        y=(1.0f-std::fabs(ox))*(y<0.0f?-1.0f:1.0f);
+    }
+    x=(x*0.5f+0.5f)*float(axis)-0.5f;
+    y=(y*0.5f+0.5f)*float(axis)-0.5f;
+    int const ix=int(std::floor(x)),iy=int(std::floor(y));
+    float const fx=x-float(ix),fy=y-float(iy);
+    // The same diagonal orientation in all cells is preserved under the
+    // reflected seam mapping. In particular, all four virtual corner cells
+    // meet at the same pair of layers at the south pole.
+    if(fx>=fy) {
+        out.layers={{impostor_wrapped_layer(ix,iy,axis),
+                     impostor_wrapped_layer(ix+1,iy,axis),
+                     impostor_wrapped_layer(ix+1,iy+1,axis)}};
+        out.weights={{1.0f-fx,fx-fy,fy}};
+    } else {
+        out.layers={{impostor_wrapped_layer(ix,iy,axis),
+                     impostor_wrapped_layer(ix+1,iy+1,axis),
+                     impostor_wrapped_layer(ix,iy+1,axis)}};
+        out.weights={{1.0f-fy,fx,fy-fx}};
+    }
+    // Merge duplicate wrapped layers and put the largest contribution
+    // first. Degenerate weights don't need extra texture reads.
+    for(unsigned a=0;a<3;++a)
+        for(unsigned b=a+1;b<3;++b)
+            if(out.layers[a]==out.layers[b]) {
+                out.weights[a]+=out.weights[b];out.weights[b]=0.0f;
+            }
+    for(unsigned a=0;a<3;++a)
+        for(unsigned b=a+1;b<3;++b)
+            if(out.weights[b]>out.weights[a]) {
+                std::swap(out.weights[a],out.weights[b]);
+                std::swap(out.layers[a],out.layers[b]);
+            }
+    return out;
+}
 inline unsigned impostor_view_resolution(float diameter,int density,int maximum) {
     if(!std::isfinite(diameter) || diameter<=0.0f || density<1 || maximum<16)return 0;
     unsigned cap=16U;
@@ -124,12 +182,15 @@ inline bool impostor_local_eye(gpu_3do_matrix34 const &m,impostor_vec3 &eye) {
 struct impostor_billboard {
     impostor_vec3 center{},right{},up{};
     unsigned layer=0;
+    impostor_view_blend blend{};
+    std::array<std::array<float,4>,3> uv_transforms{{
+        {{1,0,0,1}},{{1,0,0,1}},{{1,0,0,1}}}};
     std::array<float,4> uv_bounds{};
     bool valid=false;
 };
 inline impostor_billboard make_impostor_billboard(
     gpu_3do_matrix34 const &modelview,impostor_vec3 const &lo,
-    impostor_vec3 const &hi,unsigned axis,unsigned side) {
+    impostor_vec3 const &hi,unsigned axis,unsigned side,bool interpolate=false) {
     impostor_billboard b{};
     impostor_vec3 center{},eye{};
     if(!impostor_local_eye(modelview,eye))return b;
@@ -155,7 +216,51 @@ inline impostor_billboard make_impostor_billboard(
         b.up[k]=v.span*(modelview[k]*up[0]+modelview[k+3]*up[1]+modelview[k+6]*up[2]);
     }
     b.uv_bounds=v.uv_bounds;
-    float const extent=0.5f*(std::fabs(b.right[1])+std::fabs(b.up[1]));
+    b.blend.layers={{b.layer,b.layer,b.layer}};
+    if(interpolate) {
+        auto blend=impostor_interpolated_views(d,axis);
+        std::array<std::array<float,4>,3> transforms{};
+        std::array<float,4> bounds{{1,1,0,0}};
+        bool usable=true;
+        for(unsigned k=0;k<3;++k) {
+            if(blend.weights[k]<=0.0f)continue;
+            auto const capture=make_impostor_capture_view(lo,hi,blend.layers[k],axis,side);
+            auto const normal=impostor_view_direction(blend.layers[k],axis);
+            float const denom=impostor_dot(normal,d);
+            // Very coarse atlases can contain grazing/opposite neighbors.
+            // Keep the previous nearest-view behavior in that case.
+            if(!capture.valid || denom<=0.1f){usable=false;break;}
+            impostor_vec3 cr{{capture.matrix[0],capture.matrix[3],capture.matrix[6]}};
+            impostor_vec3 cu{{capture.matrix[2],capture.matrix[5],capture.matrix[8]}};
+            // Project rays parallel to the local eye direction onto the
+            // source capture plane. No depth atlas is required.
+            float const dr=impostor_dot(normal,right)/denom;
+            float const du=impostor_dot(normal,up)/denom;
+            float const rdot=impostor_dot(cr,d),udot=impostor_dot(cu,d);
+            transforms[k]={{impostor_dot(cr,right)-rdot*dr,
+                            impostor_dot(cr,up)-rdot*du,
+                            impostor_dot(cu,right)-udot*dr,
+                            impostor_dot(cu,up)-udot*du}};
+            // Union of the three projected padded capture rectangles.
+            // Each source lies on its own plane; project onto the current
+            // view plane and form a conservative tight quad.
+            for(unsigned corner=0;corner<4;++corner) {
+                float const x=capture.uv_bounds[(corner&1U)?2:0]-0.5f;
+                float const y=capture.uv_bounds[(corner&2U)?3:1]-0.5f;
+                float const u=0.5f+x*impostor_dot(cr,right)+y*impostor_dot(cu,right);
+                float const w=0.5f+x*impostor_dot(cr,up)+y*impostor_dot(cu,up);
+                bounds[0]=(std::min)(bounds[0],u);bounds[1]=(std::min)(bounds[1],w);
+                bounds[2]=(std::max)(bounds[2],u);bounds[3]=(std::max)(bounds[3],w);
+            }
+        }
+        if(usable) {
+            b.blend=blend;b.uv_transforms=transforms;b.uv_bounds=bounds;
+        }
+    }
+    float const extent=(std::max)(std::fabs(b.uv_bounds[0]-0.5f),
+                                  std::fabs(b.uv_bounds[2]-0.5f))*std::fabs(b.right[1])+
+                       (std::max)(std::fabs(b.uv_bounds[1]-0.5f),
+                                  std::fabs(b.uv_bounds[3]-0.5f))*std::fabs(b.up[1]);
     b.valid=std::isfinite(extent) && std::isfinite(b.center[0]) &&
         std::isfinite(b.center[1]) && std::isfinite(b.center[2]) &&
         b.center[1]-extent>0.01f;

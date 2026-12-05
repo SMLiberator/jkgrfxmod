@@ -1468,7 +1468,7 @@ void main() {
         std::unordered_map<uint64_t,uint64_t> impostor_retry_after;
         std::array<uint64_t,6> impostor_draw_rejects{};
         class impostor_debug_shader : public opengl_shader {
-            gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_;
+            gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_;
         public:
             gl::vertex_array vao;
             explicit impostor_debug_shader(fs::path const &root)
@@ -1479,8 +1479,12 @@ void main() {
                  up_(gl::get_uniform_location(the_program,"billboard_up")),
                  uv_(gl::get_uniform_location(the_program,"uv_bounds")),
                  projection_(gl::get_uniform_location(the_program,"projection")),
-                 layer_(gl::get_uniform_location(the_program,"atlas_layer")),
-                 sampler_(gl::get_uniform_location(the_program,"atlas_texture")) {}
+                 layer_(gl::get_uniform_location(the_program,"atlas_layers")),
+                 sampler_(gl::get_uniform_location(the_program,"atlas_texture")),
+                 weights_(gl::get_uniform_location(the_program,"view_weights")),
+                 map0_(gl::get_uniform_location(the_program,"uv_map0")),
+                 map1_(gl::get_uniform_location(the_program,"uv_map1")),
+                 map2_(gl::get_uniform_location(the_program,"uv_map2")) {}
             void setup(float tangent,float aspect,float far_plane) {
                 gl::set_uniform_integer(sampler_,0);
                 gl::set_uniform_vector(projection_,make_point(tangent,aspect,1.0f/far_plane,0.0f));
@@ -1490,7 +1494,16 @@ void main() {
                 gl::set_uniform_vector(right_,make_point(b.right[0],b.right[1],b.right[2]));
                 gl::set_uniform_vector(up_,make_point(b.up[0],b.up[1],b.up[2]));
                 gl::set_uniform_vector(uv_,make_point(b.uv_bounds[0],b.uv_bounds[1],b.uv_bounds[2],b.uv_bounds[3]));
-                gl::set_uniform_integer(layer_,int(b.layer));
+                gl::set_uniform_vector(layer_,make_point(float(b.blend.layers[0]),
+                    float(b.blend.layers[1]),float(b.blend.layers[2])));
+                gl::set_uniform_vector(weights_,make_point(b.blend.weights[0],
+                    b.blend.weights[1],b.blend.weights[2]));
+                auto upload=[](gl::uniform_location_id id,std::array<float,4> const &a) {
+                    gl::set_uniform_vector(id,make_point(a[0],a[1],a[2],a[3]));
+                };
+                upload(map0_,b.uv_transforms[0]);
+                if(b.blend.weights[1]>0.0f)upload(map1_,b.uv_transforms[1]);
+                if(b.blend.weights[2]>0.0f)upload(map2_,b.uv_transforms[2]);
             }
         };
         std::unique_ptr<impostor_debug_shader> impostor_debug_program;

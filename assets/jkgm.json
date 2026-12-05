@@ -57,6 +57,7 @@
     "experimental_world_surface_descriptors": 2,
     "experimental_impostors": false,
     "impostor_debug_mode": false,
+    "impostor_view_interpolation": false,
     "impostor_cache_budget_mib": 64,
     "impostor_min_mesh_triangles": 12,
     "impostor_atlas_views": 8,

@@ -501,6 +501,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                 rv->impostor_debug_mode=v.get<int>()==1; // old experimental configs
             else throw std::runtime_error("impostor_debug_mode must be a boolean");
         }
+        if(j.contains("impostor_view_interpolation"))
+            j.at("impostor_view_interpolation").get_to(rv->impostor_view_interpolation);
         impostor_integer("impostor_cache_budget_mib",rv->impostor_cache_budget_mib,1,2048);
         impostor_integer("impostor_min_mesh_triangles",rv->impostor_min_mesh_triangles,1,1000000);
         impostor_integer("impostor_atlas_views",rv->impostor_atlas_views,2,16);
