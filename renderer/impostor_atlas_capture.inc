@@ -31,6 +31,8 @@
             unsigned const axis=unsigned(the_config->impostor_atlas_views);
             bool const upper=the_config->impostor_upper_hemisphere;
             bool const surface=the_config->impostor_shading;
+            bool const compact_color=the_config->impostor_compact_albedo;
+            bool const compact_surface=surface && the_config->impostor_compact_surface;
             uint64_t const budget=uint64_t(the_config->impostor_cache_budget_mib)*1024ULL*1024ULL;
             bool const depth=(the_config->impostor_depth_parallax ||
                               the_config->impostor_depth_weighting ||
@@ -42,10 +44,12 @@
                    it->second.runtime_revision!=last_runtime_revision ||
                    it->second.upper!=upper || it->second.axis!=axis ||
                    (it->second.target->depth_texture()!=0)!=depth ||
-                   (it->second.target->surface_texture()!=0)!=surface)
+                   (it->second.target->surface_texture()!=0)!=surface ||
+                   it->second.target->compact_color()!=compact_color ||
+                   it->second.target->compact_surface()!=compact_surface)
                     it=impostor_atlases.erase(it);
                 else {used+=impostor_atlas_bytes(it->second.side,it->second.axis,depth,surface,
-                           it->second.target->emission_texture()!=0);++it;}
+                           it->second.target->emission_texture()!=0,compact_color,compact_surface);++it;}
             }
             // No useful candidate last scan: avoid continuously searching
             // an unchanged fully baked or over-budget scene. Active capture
@@ -111,7 +115,7 @@
                 unsigned const s=impostor_view_resolution(d,
                     the_config->impostor_standard_resolution,the_config->impostor_max_resolution);
                 if(!s){impostor_capture_reject(inst.id,"resolution");continue;}
-                uint64_t const bytes=impostor_atlas_bytes(s,axis,depth,surface);
+                uint64_t const bytes=impostor_atlas_bytes(s,axis,depth,surface,false,compact_color,compact_surface);
                 bool const partial=impostor_atlases.find(inst.id)!=impostor_atlases.end();
                 if(!partial && (bytes>budget || used>budget-bytes)) {
                     if(report)++rejected["memory_budget"];
@@ -175,7 +179,7 @@
             }
             auto found=impostor_atlases.find(inst.id);
             if(found==impostor_atlases.end()) {
-                uint64_t const bytes=impostor_atlas_bytes(side,axis,depth,surface,emission);
+                uint64_t const bytes=impostor_atlas_bytes(side,axis,depth,surface,emission,compact_color,compact_surface);
                 if(bytes>budget || used>budget-bytes) {
                     impostor_capture_reject(inst.id,"emission_memory_budget");return;
                 }
@@ -185,16 +189,18 @@
                 entry.runtime_revision=last_runtime_revision;
                 entry.target=std::make_unique<reflection_probe_capture_target>();
                 if(!entry.target->ensure(int(side),int(axis*axis),true,
-                                         the_config->enable_texture_filtering,depth,surface,emission)) {
+                                         the_config->enable_texture_filtering,depth,surface,emission,
+                                         compact_color,compact_surface)) {
                     impostor_capture_reject(inst.id,"allocation");return;
                 }
                 entry.views.reserve(axis*axis);
                 found=impostor_atlases.emplace(inst.id,std::move(entry)).first;
                 if(the_config->profile_renderer)
                     LOG_INFO("IMPOSTOR begin id=",inst.id," diameter=",diameter,
-                             " side=",side," views=",axis*axis," rgba8_bytes=",impostor_rgba8_bytes(side,axis),
+                             " side=",side," views=",axis*axis," albedo_bytes=",uint64_t(side)*side*axis*axis*(compact_color?2U:4U),
+                             " compact_albedo=",compact_color," compact_surface=",compact_surface,
                              " depth_bytes=",depth?uint64_t(side)*side*axis*axis:0ULL,
-                             " surface_bytes=",surface?impostor_rgba8_bytes(side,axis):0ULL,
+                             " surface_bytes=",surface?uint64_t(side)*side*axis*axis*(compact_surface?3U:4U):0ULL,
                              " emission_bytes=",emission?impostor_rgba8_bytes(side,axis):0ULL," atlas_bytes=",bytes,
                              " instances=",chosen_count," source_triangles=",inst.geometry->indices.size()/3U,
                              " whole_model=",best_whole," upper_hemisphere=",upper);
@@ -224,6 +230,8 @@
                 glViewport(0,0,int(side),int(side));
                 glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);
                 glDisable(GL_POLYGON_OFFSET_FILL);glDisable(GL_FRAMEBUFFER_SRGB);
+                // Encoded alpha/light fields must not be altered by GL dithering.
+                glDisable(GL_DITHER);
                 glDisable(GL_CLIP_DISTANCE0);glDisable(GL_CLIP_DISTANCE1);glDisable(GL_CLIP_DISTANCE2);
                 glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);
                 glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
@@ -237,6 +245,7 @@
                                        0.0f,int(side),int(side),{{0,0}});
                 shader.set_world_surface_descriptors(0);
                 shader.set_projection(projection);shader.set_capture_unlit(true);
+                shader.set_impostor_packing(compact_color,compact_surface);
                 if(depth)shader.set_impostor_depth_encoding(capture.far_plane/capture.span,
                     0.5f-capture.center_distance/capture.span);
                 shader.set_clip({{0,0,0,0}},false);
@@ -307,9 +316,9 @@
             if(entry.next_layer==axis*axis && the_config->profile_renderer)
                 LOG_INFO("IMPOSTOR ready id=",inst.id," side=",side,
                          " views=",entry.next_layer," cpu_us=",entry.cpu_us,
-                         " rgba8_bytes=",impostor_rgba8_bytes(side,axis),
+                         " albedo_bytes=",uint64_t(side)*side*axis*axis*(compact_color?2U:4U),
                          " atlas_bytes=",impostor_atlas_bytes(side,axis,depth,surface,
-                             entry.target->emission_texture()!=0));
+                             entry.target->emission_texture()!=0,compact_color,compact_surface));
         }
 
         bool can_use_early_impostor(gpu_3do_instance const &inst) override
@@ -341,6 +350,8 @@
             if(entry.next_layer!=entry.axis*entry.axis)return reject(1);
             if(entry.runtime_revision!=last_runtime_revision ||
                !entry.target || !entry.target->ready() ||
+               entry.target->compact_color()!=the_config->impostor_compact_albedo ||
+               entry.target->compact_surface()!=(the_config->impostor_shading && the_config->impostor_compact_surface) ||
                entry.source.lock()!=inst.geometry ||
                entry.views.size()!=entry.axis*entry.axis)return reject(2);
             if(impostor_mesh_rejection(inst))return false;
@@ -430,6 +441,8 @@
                 GLint previous_emission_array=0;
                 glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY,&previous_emission_array);
                 gl::set_active_texture_unit(0);
+                shader.set_packing(the_config->impostor_compact_albedo,
+                    the_config->impostor_shading && the_config->impostor_compact_surface);
                 auto bind_atlas=[&](GLuint color,GLuint depth_texture,GLuint surface_texture,GLuint emission_texture) {
                     gl::set_active_texture_unit(3);
                     gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,emission_texture);

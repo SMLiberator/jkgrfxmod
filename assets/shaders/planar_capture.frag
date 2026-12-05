@@ -32,6 +32,7 @@ layout(location=1) out float out_impostor_depth;
 layout(location=2) out vec4 out_impostor_surface;
 layout(location=3) out vec3 out_impostor_emission;
 uniform vec2 impostor_depth_encoding;
+uniform int impostor_packing; // bit 0 RGBA4, bit 1 RGB8 packed light/mode
 
 float capture_fog_fraction(float depth) {
     return (1.0-exp2(-max(depth,0.0)*fog_params.w))*fog_params.z;
@@ -94,9 +95,12 @@ void main() {
         if(source_alpha<=0.0 || source_alpha<alpha_cutoff)discard;
         // Alpha 255 identifies binary coverage. Fractional coverage reserves
         // 1..254; zero is empty. No separate mode texture is needed.
+        float levels=(impostor_packing&1)!=0?15.0:255.0;
+        // Quantize coverage explicitly before premultiplying color/emission.
+        // The maximum code is reserved for binary coverage in both formats.
         float coverage=capture_thing_mode==4?1.0:
-            min(source_alpha*capture_thing_opacity,254.0/255.0);
-        if(coverage<0.5/255.0)discard;
+            min(floor(source_alpha*capture_thing_opacity*levels+0.5),levels-1.0)/levels;
+        if(coverage<=0.0)discard;
         out_color=vec4(albedo.rgb*material_tint.rgb*coverage,coverage);
         vec3 emitted=emissive_factor.rgb;
         if(has_emissive!=0)
@@ -104,8 +108,12 @@ void main() {
         out_impostor_emission=max(emitted,vec3(0.0))*coverage;
         vec3 n=dot(capture_local_normal,capture_local_normal)>1e-8?
             normalize(capture_local_normal):vec3(0,0,1);
-        out_impostor_surface=vec4(gbuffer_oct_encode(n),capture_static_light*0.5,
-                                  clamp(capture_authored_mode,0.0,3.0)/3.0);
+        float mode=clamp(round(capture_authored_mode),0.0,3.0);
+        float light=clamp(capture_static_light*0.5,0.0,1.0);
+        if((impostor_packing&2)!=0)
+            out_impostor_surface=vec4(gbuffer_oct_encode(n),
+                (floor(light*63.0+0.5)*4.0+mode)/255.0,1.0);
+        else out_impostor_surface=vec4(gbuffer_oct_encode(n),light,mode/3.0);
         return;
     }
     // Emission is independent of albedo pigment/opacity, as in JK's

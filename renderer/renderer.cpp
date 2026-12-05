@@ -1478,7 +1478,7 @@ void main() {
             gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_,instanced_,
                 depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_,
                 depth_ray0_,depth_ray1_,depth_ray2_,surface_sampler_,surface_enabled_,
-                normal0_,normal1_,normal2_,light_cmp_,emission_sampler_,emission_enabled_;
+                normal0_,normal1_,normal2_,light_cmp_,emission_sampler_,emission_enabled_,packing_;
         public:
             gl::vertex_array vao;
             bool const writes_fragment_depth;
@@ -1514,6 +1514,7 @@ void main() {
                  light_cmp_(gl::get_uniform_location(the_program,"light_cmp")),
                  emission_sampler_(gl::get_uniform_location(the_program,"atlas_emission")),
                  emission_enabled_(gl::get_uniform_location(the_program,"use_emission")),
+                 packing_(gl::get_uniform_location(the_program,"atlas_packing")),
                  writes_fragment_depth(fragment_depth) {}
             void set_instanced(bool enabled) {
                 gl::set_uniform_integer(instanced_,enabled?1:0);
@@ -1524,6 +1525,9 @@ void main() {
                 gl::set_uniform_integer(surface_sampler_,2);
                 gl::set_uniform_integer(emission_sampler_,3);
                 gl::set_uniform_vector(projection_,make_point(tangent,aspect,1.0f/far_plane,0.0f));
+            }
+            void set_packing(bool color,bool surface) {
+                gl::set_uniform_integer(packing_,(color?1:0)|(surface?2:0));
             }
             void set_emission(bool enabled) {
                 gl::set_uniform_integer(emission_enabled_,enabled?1:0);

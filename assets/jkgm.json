@@ -65,6 +65,8 @@
     "impostor_depth_weighting": false,
     "impostor_fragment_depth": false,
     "impostor_shading": false,
+    "impostor_compact_albedo": false,
+    "impostor_compact_surface": false,
     "impostor_upper_hemisphere": false,
     "impostor_cache_budget_mib": 64,
     "impostor_min_mesh_triangles": 12,

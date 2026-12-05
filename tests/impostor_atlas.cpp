@@ -16,6 +16,29 @@ int main() {
     assert(impostor_atlas_bytes(64,8,false,true)==2097152ULL);
     assert(impostor_atlas_bytes(64,8,true,true,true)==3407872ULL);
     assert(impostor_atlas_bytes(64,8,false,true,true)==3145728ULL);
+    assert(impostor_atlas_bytes(64,8,true,true,false,true,false)==1835008ULL);
+    assert(impostor_atlas_bytes(64,8,true,true,false,false,true)==2097152ULL);
+    assert(impostor_atlas_bytes(64,8,true,true,false,true,true)==1572864ULL);
+    assert(impostor_atlas_bytes(64,8,true,true,true,true,true)==2621440ULL);
+    assert(impostor_atlas_bytes(64,8,false,false,false,true,true)==524288ULL);
+    // Mirror the GLSL UNORM encoding, including all exact light/mode codes.
+    for(unsigned light=0;light<64;++light)for(unsigned mode=0;mode<4;++mode) {
+        float const encoded=float(light*4+mode)/255.0f;
+        unsigned const code=unsigned(std::round(encoded*255.0f));
+        assert((code&3U)==mode && (code>>2U)==light);
+    }
+    // The maximum alpha code is reserved for binary coverage even when
+    // fractional source alpha rounds up. Zero remains transparent.
+    for(unsigned levels : {15U,255U}) {
+        for(unsigned alpha=0;alpha<=255;++alpha) {
+            unsigned const code=(std::min)(levels-1U,
+                unsigned(std::floor(float(alpha)*float(levels)/255.0f+0.5f)));
+            assert(code<levels);
+            float const decoded=float(code)/float(levels);
+            assert(decoded<(float(levels)-0.5f)/float(levels));
+        }
+        assert(1.0f>=(float(levels)-0.5f)/float(levels));
+    }
     // Upper octahedral grid includes the entire horizon, never the lower
     // hemisphere. Its square edges are not folded or wrapped.
     for(unsigned axis=2;axis<=16;++axis) {

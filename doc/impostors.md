@@ -73,7 +73,17 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   specular/reflective layers.
   The stored combined static/extra light is approximate when the runtime
   lighting cap changes. Independent of interpolation and depth switches.
-- `impostor_cache_budget_mib`: total color, optional depth, surface and emission atlas budget (default 64 MiB).
+- `impostor_compact_albedo`: optional RGBA4 premultiplied albedo/coverage
+  instead of RGBA8. Alpha code 15 is binary coverage, 1–14 fractional,
+  and 0 empty. Capture quantizes alpha before premultiplying pigment and
+  emission. Faint fractional surfaces may disappear and colors may band.
+  Default false, independent of shading and depth options.
+- `impostor_compact_surface`: optional RGB8 instead of RGBA8 surface
+  storage (requires shading). Two normal bytes remain unchanged; the
+  third byte stores six bits of authored light (0–2) and two bits of
+  authored mode. Nearest texel fetch preserves packed bits. Default false.
+  Memory accounting is nominal; drivers may pad RGB8 to four bytes.
+- `impostor_cache_budget_mib`: total nominal color, optional depth, surface and emission atlas budget (default 64 MiB). Format changes invalidate incompatible atlases.
 - `impostor_min_mesh_triangles`: minimum source triangles per mesh (default 12).
 - `impostor_atlas_views`: directions per octahedral axis (2–16).
 - `impostor_standard_resolution`: texels per JKU of mesh bounding diameter.

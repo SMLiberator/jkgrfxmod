@@ -107,6 +107,8 @@ namespace jkgm {
         bool impostor_depth_weighting = false; // suppress inconsistent deeper view samples
         bool impostor_fragment_depth = false; // reconstructed hardware and G-buffer depth
         bool impostor_shading = false; // local normal/static-light atlas and live ambient
+        bool impostor_compact_albedo = false; // RGBA4 pigment/coverage
+        bool impostor_compact_surface = false; // RGB8 normal + packed six-bit light/two-bit mode
         bool impostor_upper_hemisphere = false; // upper octahedral grid with exact horizon
         int impostor_cache_budget_mib = 64;
         int impostor_min_mesh_triangles = 12;

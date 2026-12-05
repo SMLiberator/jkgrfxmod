@@ -108,7 +108,7 @@ public:
 class reflection_probe_capture_target {
     GLuint fbo_=0,color_=0,depth_=0,depth_array_=0,surface_array_=0,emission_array_=0;
     int side_=0,layers_=0;
-    bool impostor_=false;
+    bool impostor_=false,compact_color_=false,compact_surface_=false;
 public:
     reflection_probe_capture_target()=default;
     reflection_probe_capture_target(reflection_probe_capture_target const &)=delete;
@@ -126,16 +126,20 @@ public:
         depth_=depth_array_=surface_array_=emission_array_=color_=fbo_=0;side_=layers_=0;
     }
     bool ensure(int side,int layers,bool impostor=false,bool filtered=true,
-                bool retain_depth=false,bool retain_surface=false,bool retain_emission=false) {
+                bool retain_depth=false,bool retain_surface=false,bool retain_emission=false,
+                bool compact_color=false,bool compact_surface=false) {
         offscreen_capture_state_invalidator invalidate_on_return;
         if(side<1 || layers<1 || layers>(impostor?256:6))return false;
         retain_depth=impostor && retain_depth;
         retain_surface=impostor && retain_surface;
         retain_emission=impostor && retain_emission;
+        compact_color=impostor && compact_color;
+        compact_surface=retain_surface && compact_surface;
         if(ready() && side==side_ && layers==layers_ && impostor==impostor_ &&
            (depth_array_!=0)==retain_depth &&
            (surface_array_!=0)==retain_surface &&
-           (emission_array_!=0)==retain_emission)return true;
+           (emission_array_!=0)==retain_emission &&
+           compact_color_==compact_color && compact_surface_==compact_surface)return true;
         GLint max_size=0,max_layers=0;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE,&max_size);
         glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&max_layers);
@@ -153,7 +157,7 @@ public:
         glGenRenderbuffers(1,&depth_);
         glBindFramebuffer(GL_FRAMEBUFFER,fbo_);
         glBindTexture(GL_TEXTURE_2D_ARRAY,color_);
-        glTexImage3D(GL_TEXTURE_2D_ARRAY,0,impostor?GL_RGBA8:GL_RGBA16F,
+        glTexImage3D(GL_TEXTURE_2D_ARRAY,0,impostor?(compact_color?GL_RGBA4:GL_RGBA8):GL_RGBA16F,
                      side,side,layers,0,GL_RGBA,
                      impostor?GL_UNSIGNED_BYTE:GL_HALF_FLOAT,nullptr);
         glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,
@@ -183,8 +187,8 @@ public:
         if(retain_surface) {
             glGenTextures(1,&surface_array_);
             glBindTexture(GL_TEXTURE_2D_ARRAY,surface_array_);
-            glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_RGBA8,side,side,layers,0,
-                         GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+            glTexImage3D(GL_TEXTURE_2D_ARRAY,0,compact_surface?GL_RGB8:GL_RGBA8,side,side,layers,0,
+                         compact_surface?GL_RGB:GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
             glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
             glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
             glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
@@ -216,6 +220,7 @@ public:
         glActiveTexture(GLenum(old_active));
         if(status!=GL_FRAMEBUFFER_COMPLETE) {release();return false;}
         side_=side;layers_=layers;impostor_=impostor;
+        compact_color_=compact_color;compact_surface_=compact_surface;
         return true;
     }
     // Call with this framebuffer already bound; depth is cleared by caller.
@@ -236,6 +241,8 @@ public:
     GLuint depth_texture()const{return depth_array_;}
     GLuint surface_texture()const{return surface_array_;}
     GLuint emission_texture()const{return emission_array_;}
+    bool compact_color()const{return compact_color_;}
+    bool compact_surface()const{return compact_surface_;}
     int width()const{return side_;}
     int height()const{return side_;}
     int layers()const{return layers_;}
@@ -253,7 +260,7 @@ class offscreen_capture_gl_scope {
     GLfloat clear_color_[4]{};
     GLboolean blend_=GL_FALSE,depth_test_=GL_FALSE,cull_test_=GL_FALSE;
     GLboolean scissor_=GL_FALSE,stencil_=GL_FALSE;
-    GLboolean framebuffer_srgb_=GL_FALSE;
+    GLboolean framebuffer_srgb_=GL_FALSE,dither_=GL_FALSE;
     GLboolean polygon_offset_=GL_FALSE;
     GLboolean clip_distance_[3]{GL_FALSE,GL_FALSE,GL_FALSE};
 public:
@@ -286,6 +293,7 @@ public:
         scissor_=glIsEnabled(GL_SCISSOR_TEST);
         stencil_=glIsEnabled(GL_STENCIL_TEST);
         framebuffer_srgb_=glIsEnabled(GL_FRAMEBUFFER_SRGB);
+        dither_=glIsEnabled(GL_DITHER);
         polygon_offset_=glIsEnabled(GL_POLYGON_OFFSET_FILL);
         clip_distance_[0]=glIsEnabled(GL_CLIP_DISTANCE0);
         clip_distance_[1]=glIsEnabled(GL_CLIP_DISTANCE1);
@@ -325,6 +333,7 @@ public:
         restore(GL_SCISSOR_TEST,scissor_);
         restore(GL_STENCIL_TEST,stencil_);
         restore(GL_FRAMEBUFFER_SRGB,framebuffer_srgb_);
+        restore(GL_DITHER,dither_);
         restore(GL_POLYGON_OFFSET_FILL,polygon_offset_);
         restore(GL_CLIP_DISTANCE0,clip_distance_[0]);
         restore(GL_CLIP_DISTANCE1,clip_distance_[1]);

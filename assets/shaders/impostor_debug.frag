@@ -1,7 +1,7 @@
 #version 330 core
 #include "gbuffer_normal_packed.glsl"
 uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
-uniform int use_depth,use_surface,use_emission;
+uniform int use_depth,use_surface,use_emission,atlas_packing;
 uniform vec4 projection;
 flat in vec4 v_normal0,v_normal1;
 flat in vec3 v_normal2,v_light_cmp;
@@ -59,7 +59,8 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
     ivec2 size=textureSize(atlas_texture,0).xy;
     ivec2 at=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
     float alpha_code=texelFetch(atlas_texture,ivec3(at,layer),0).a;
-    fractional=alpha_code>0.0 && alpha_code<254.5/255.0?texel.a:0.0;
+    float levels=(atlas_packing&1)!=0?15.0:255.0;
+    fractional=alpha_code>0.0 && alpha_code<(levels-0.5)/levels?texel.a:0.0;
     if(use_surface!=0 && alpha_code>0.0)
         surface=texelFetch(atlas_surface,ivec3(at,layer),0);
     if(use_emission!=0 && texel.a>0.0)
@@ -128,6 +129,12 @@ void main() {
             float authored=round(surfaces[k].a*3.0);
             float mode=min(authored,v_normal1.w);
             float raw=surfaces[k].b*2.0;
+            if((atlas_packing&2)!=0) {
+                int code=int(round(surfaces[k].b*255.0));
+                authored=float(code&3);
+                mode=min(authored,v_normal1.w);
+                raw=float(code>>2)*(2.0/63.0);
+            }
             float bright=mode<0.5?1.0:max(raw,v_normal0.w);
             // The ambient may be overbright; preserve authored 0..2
             // data. Color cap follows the configured baked-light policy.
