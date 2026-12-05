@@ -67,6 +67,14 @@ int main() {
     assert(b.layer==impostor_nearest_view({{0,-1,0}},8));
     auto interpolated=make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64,true);
     assert(interpolated.valid && interpolated.blend.weights[1]>0.0f);
+    auto record=impostor_instance_data(interpolated);
+    assert(record[0][1]==interpolated.center[1]);
+    assert(record[3]==interpolated.uv_bounds);
+    for(unsigned k=0;k<3;++k) {
+        assert(record[4][k]==float(interpolated.blend.layers[k]));
+        assert(record[5][k]==interpolated.blend.weights[k]);
+        assert(record[6+k]==interpolated.uv_transforms[k]);
+    }
     for(auto const &map:interpolated.uv_transforms)
         for(float v:map)assert(std::isfinite(v));
     view[9]=3.0f;

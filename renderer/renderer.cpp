@@ -1468,7 +1468,7 @@ void main() {
         std::unordered_map<uint64_t,uint64_t> impostor_retry_after;
         std::array<uint64_t,6> impostor_draw_rejects{};
         class impostor_debug_shader : public opengl_shader {
-            gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_;
+            gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_,instanced_;
         public:
             gl::vertex_array vao;
             explicit impostor_debug_shader(fs::path const &root)
@@ -1484,7 +1484,11 @@ void main() {
                  weights_(gl::get_uniform_location(the_program,"view_weights")),
                  map0_(gl::get_uniform_location(the_program,"uv_map0")),
                  map1_(gl::get_uniform_location(the_program,"uv_map1")),
-                 map2_(gl::get_uniform_location(the_program,"uv_map2")) {}
+                 map2_(gl::get_uniform_location(the_program,"uv_map2")),
+                 instanced_(gl::get_uniform_location(the_program,"use_instances")) {}
+            void set_instanced(bool enabled) {
+                gl::set_uniform_integer(instanced_,enabled?1:0);
+            }
             void setup(float tangent,float aspect,float far_plane) {
                 gl::set_uniform_integer(sampler_,0);
                 gl::set_uniform_vector(projection_,make_point(tangent,aspect,1.0f/far_plane,0.0f));
@@ -1509,6 +1513,9 @@ void main() {
         std::unique_ptr<impostor_debug_shader> impostor_debug_program;
         struct impostor_draw_job {impostor_billboard billboard;GLuint texture=0;};
         std::vector<impostor_draw_job> impostor_draw_jobs;
+        GLuint impostor_instance_buffer=0;
+        std::vector<size_t> impostor_instance_order;
+        std::vector<impostor_instance_record> impostor_instance_records;
         // Depth-tested receiver pixels from last frame's main opaque 3DO pass.
         // Query answers are asynchronous; never stall the driver to read them.
         std::unique_ptr<planar_receiver_visibility> planar_receiver_queries;
@@ -2654,6 +2661,10 @@ void main() {
                 }
                 smoke_half_buffer.reset();
                 impostor_draw_jobs.clear();
+                if(impostor_instance_buffer) {
+                    glDeleteBuffers(1,&impostor_instance_buffer);
+                    impostor_instance_buffer=0;
+                }
                 impostor_debug_program.reset();
                 impostor_atlases.clear();
                 impostor_retry_after.clear();

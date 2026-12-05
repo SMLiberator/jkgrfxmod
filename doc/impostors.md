@@ -7,6 +7,8 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
 
 - `impostor_debug_mode`: false = screen-size selection; true = force ready
   eligible meshes at safe distances. Old integer 1 maps to true; 0/2 to false.
+- `impostor_instancing`: group billboards by atlas (default true; also requires
+  `enable_gpu_instancing`). False selects individual draws for comparison.
 - `impostor_view_interpolation`: blend three neighboring reprojected octahedral
   views (default false; nearest view). No extra atlas storage.
 - `impostor_cache_budget_mib`: RGBA8 atlas color budget (default 64 MiB).
@@ -32,6 +34,12 @@ orthographic plane reprojection. Without per-pixel depth, different visible
 surfaces can still ghost or change silhouette. No mipmaps or transition fade
 yet. Animated material cels and inter-mesh depth ordering still need testing.
 
-With `profile_renderer`, inspect `IMPOSTOR begin`, `IMPOSTOR ready`,
+Instancing uses one streaming upload of 144 bytes per billboard and one
+instanced draw per atlas, with core GL 3.3 vertex attributes. It falls back to
+individual draws if the upload fails. View selection and capture scheduling
+are unchanged. Atlas grouping can change depth ties between overlapping quads.
+
+With `profile_renderer`, `IMPOSTOR draw` includes draw calls, instanced mesh
+count, upload bytes and sampled CPU submission time. Inspect `IMPOSTOR begin`, `IMPOSTOR ready`,
 `IMPOSTOR draw`, `IMPOSTOR cache`, `IMPOSTOR reject` and
 `IMPOSTOR eligibility` for capture, budget and fallback diagnostics.

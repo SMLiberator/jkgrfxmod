@@ -266,6 +266,21 @@ inline impostor_billboard make_impostor_billboard(
         b.center[1]-extent>0.01f;
     return b;
 }
+// One tightly packed record shared by the CPU upload and instanced vertex
+// attributes. Use vec4 slots to keep the eventual SSBO layout compatible.
+using impostor_instance_record=std::array<std::array<float,4>,9>;
+static_assert(sizeof(impostor_instance_record)==9U*16U,"impostor instance ABI");
+inline impostor_instance_record impostor_instance_data(impostor_billboard const &b) {
+    return {{
+        {{b.center[0],b.center[1],b.center[2],0.0f}},
+        {{b.right[0],b.right[1],b.right[2],0.0f}},
+        {{b.up[0],b.up[1],b.up[2],0.0f}},
+        b.uv_bounds,
+        {{float(b.blend.layers[0]),float(b.blend.layers[1]),float(b.blend.layers[2]),0.0f}},
+        {{b.blend.weights[0],b.blend.weights[1],b.blend.weights[2],0.0f}},
+        b.uv_transforms[0],b.uv_transforms[1],b.uv_transforms[2]
+    }};
+}
 // Conservative screen diameter from all eight transformed AABB corners.
 inline float impostor_projected_diameter(gpu_3do_matrix34 const &mv,
     impostor_vec3 const &lo,impostor_vec3 const &hi,float pixels_per_tangent) {

@@ -1,8 +1,8 @@
 #version 330 core
 #include "gbuffer_normal_packed.glsl"
 uniform sampler2DArray atlas_texture;
-uniform vec3 atlas_layers,view_weights;
-uniform vec4 uv_map0,uv_map1,uv_map2;
+flat in vec3 v_atlas_layers,v_view_weights;
+flat in vec4 v_uv_map0,v_uv_map1,v_uv_map2;
 in vec2 atlas_uv;
 layout(location=0) out vec4 out_color;
 layout(location=1) out vec4 out_emissive;
@@ -26,15 +26,15 @@ vec4 view_sample(vec4 mapping,int layer,out float fractional) {
 }
 void main() {
     float cls;
-    vec4 texel=view_sample(uv_map0,int(atlas_layers.x),cls)*view_weights.x;
-    float fractional_coverage=cls*view_weights.x;
-    if(view_weights.y>0.0) {
-        texel+=view_sample(uv_map1,int(atlas_layers.y),cls)*view_weights.y;
-        fractional_coverage+=cls*view_weights.y;
+    vec4 texel=view_sample(v_uv_map0,int(v_atlas_layers.x),cls)*v_view_weights.x;
+    float fractional_coverage=cls*v_view_weights.x;
+    if(v_view_weights.y>0.0) {
+        texel+=view_sample(v_uv_map1,int(v_atlas_layers.y),cls)*v_view_weights.y;
+        fractional_coverage+=cls*v_view_weights.y;
     }
-    if(view_weights.z>0.0) {
-        texel+=view_sample(uv_map2,int(atlas_layers.z),cls)*view_weights.z;
-        fractional_coverage+=cls*view_weights.z;
+    if(v_view_weights.z>0.0) {
+        texel+=view_sample(v_uv_map2,int(v_atlas_layers.z),cls)*v_view_weights.z;
+        fractional_coverage+=cls*v_view_weights.z;
     }
     const float bayer[16]=float[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
     ivec2 p=ivec2(gl_FragCoord.xy);

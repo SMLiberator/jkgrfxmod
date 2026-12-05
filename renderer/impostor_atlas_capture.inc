@@ -298,6 +298,9 @@
             if(impostor_draw_jobs.empty() || !impostor_debug_program)return;
             auto const &camera=frame_gpu_3do_camera;
             auto &shader=*impostor_debug_program;
+            auto const started=std::chrono::steady_clock::now();
+            size_t draws=0,instances=0,uploaded_bytes=0;
+            bool instanced=false;
             {
                 offscreen_capture_gl_scope restore;
                 gl::set_active_texture_unit(0);
@@ -312,21 +315,87 @@
                 shader.setup(std::tan(camera.camera.fov*0.008726646259971648f),
                     get<x>(internal_scr_res_f)/get<y>(internal_scr_res_f),camera.far_plane);
                 gl::bind_vertex_array(shader.vao);
-                GLuint previous=0;
-                for(auto const &job:impostor_draw_jobs) {
-                    if(job.texture!=previous) {
-                        gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,job.texture);
-                        previous=job.texture;
+                // One streaming upload per frame, one instanced draw per
+                // atlas. Use core 3.3 vertex divisors so this also works
+                // without the experimental SSBO backend.
+                size_t const n=impostor_draw_jobs.size();
+                GLint previous_buffer=0;
+                glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&previous_buffer);
+                if(the_config->impostor_instancing && the_config->enable_gpu_instancing &&
+                   n>1U && glDrawArraysInstanced && glVertexAttribDivisor &&
+                   n<=size_t((std::numeric_limits<GLsizeiptr>::max)())/sizeof(impostor_instance_record) &&
+                   n<=size_t((std::numeric_limits<GLsizei>::max)())) {
+                    auto &order=impostor_instance_order;
+                    auto &records=impostor_instance_records;
+                    order.resize(n);
+                    for(size_t k=0;k<n;++k)order[k]=k;
+                    std::sort(order.begin(),order.end(),[&](size_t a,size_t b) {
+                        GLuint const x=impostor_draw_jobs[a].texture,y=impostor_draw_jobs[b].texture;
+                        return x!=y?x<y:a<b;
+                    });
+                    records.clear();records.reserve(n);
+                    for(auto k:order)records.push_back(impostor_instance_data(impostor_draw_jobs[k].billboard));
+                    modern_gl::instance_stream::clear_errors();
+                    if(!impostor_instance_buffer)glGenBuffers(1,&impostor_instance_buffer);
+                    if(impostor_instance_buffer) {
+                        glBindBuffer(GL_ARRAY_BUFFER,impostor_instance_buffer);
+                        size_t const bytes=records.size()*sizeof(records[0]);
+                        glBufferData(GL_ARRAY_BUFFER,static_cast<GLsizeiptr>(bytes),
+                                     records.data(),GL_STREAM_DRAW);
+                        instanced=glGetError()==GL_NO_ERROR;
+                        if(instanced)uploaded_bytes=bytes;
                     }
-                    shader.set_billboard(job.billboard);
-                    glDrawArrays(GL_TRIANGLES,0,6);
+                    if(instanced) {
+                        shader.set_instanced(true);
+                        for(GLuint attr=0;attr<9U;++attr) {
+                            glEnableVertexAttribArray(attr);
+                            glVertexAttribDivisor(attr,1U);
+                        }
+                        for(size_t first=0;first<n;) {
+                            GLuint const texture=impostor_draw_jobs[order[first]].texture;
+                            size_t end=first+1U;
+                            while(end<n && impostor_draw_jobs[order[end]].texture==texture)++end;
+                            gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,texture);
+                            for(GLuint attr=0;attr<9U;++attr) {
+                                uintptr_t const offset=first*sizeof(impostor_instance_record)+attr*16U;
+                                glVertexAttribPointer(attr,4,GL_FLOAT,GL_FALSE,
+                                    GLsizei(sizeof(impostor_instance_record)),
+                                    reinterpret_cast<void const *>(offset));
+                            }
+                            glDrawArraysInstanced(GL_TRIANGLES,0,6,GLsizei(end-first));
+                            ++draws;instances+=end-first;
+                            first=end;
+                        }
+                        for(GLuint attr=0;attr<9U;++attr) {
+                            glDisableVertexAttribArray(attr);
+                            glVertexAttribDivisor(attr,0U);
+                        }
+                    }
                 }
+                if(!instanced) {
+                    shader.set_instanced(false);
+                    GLuint previous=0;
+                    for(auto const &job:impostor_draw_jobs) {
+                        if(job.texture!=previous) {
+                            gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,job.texture);
+                            previous=job.texture;
+                        }
+                        shader.set_billboard(job.billboard);
+                        glDrawArrays(GL_TRIANGLES,0,6);
+                        ++draws;
+                    }
+                }
+                glBindBuffer(GL_ARRAY_BUFFER,GLuint(previous_buffer));
                 gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,GLuint(previous_array));
             }
             if(the_config->profile_renderer && gpu_3do_present_serial%120U==0U)
                 LOG_INFO("IMPOSTOR draw meshes=",impostor_draw_jobs.size(),
                          " triangles=",impostor_draw_jobs.size()*2U,
                          " mode=",the_config->impostor_debug_mode,
-                         " interpolation=",the_config->impostor_view_interpolation);
+                         " interpolation=",the_config->impostor_view_interpolation,
+                         " draw_calls=",draws," instanced=",instanced?1:0,
+                         " instanced_meshes=",instances," upload_bytes=",uploaded_bytes,
+                         " submit_cpu_us=",std::chrono::duration_cast<std::chrono::microseconds>(
+                             std::chrono::steady_clock::now()-started).count());
             impostor_draw_jobs.clear();
         }
