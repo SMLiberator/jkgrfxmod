@@ -1467,6 +1467,10 @@ void main() {
         // selecting the same unsupported high-priority mesh every frame.
         std::unordered_map<uint64_t,uint64_t> impostor_retry_after;
         std::array<uint64_t,6> impostor_draw_rejects{};
+        uint64_t impostor_discovery_resume=0;
+        uint64_t impostor_queue_ns=0,impostor_queue_calls=0,impostor_capture_ns=0;
+        basic_presentation_gpu_profile<1> impostor_gpu_queries;
+        uint64_t impostor_gpu_ns=0,impostor_gpu_samples=0;
         class impostor_debug_shader : public opengl_shader {
             gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_,instanced_;
         public:
@@ -2665,9 +2669,11 @@ void main() {
                     glDeleteBuffers(1,&impostor_instance_buffer);
                     impostor_instance_buffer=0;
                 }
+                impostor_gpu_queries.release();
                 impostor_debug_program.reset();
                 impostor_atlases.clear();
                 impostor_retry_after.clear();
+                    impostor_discovery_resume=0;
                 planar_capture_program.reset();
                 planar_capture_target.reset();
                 camera_to_mat_targets.clear();
@@ -2770,6 +2776,7 @@ void main() {
                     gpu_gl_sweep_window={};
                     impostor_atlases.clear();
                     impostor_retry_after.clear();
+                    impostor_discovery_resume=0;
                     auto_3do_lod_cache.clear();
                     auto_3do_lod_history.clear();
                     gpu_3do_present_serial=0;
@@ -6280,8 +6287,16 @@ void main() {
                         parallel->group_frustum_tests_avoided;
                 }
                 // Preserve original instances for shadows and reflections.
-                if(prepare_both && queue_impostor_debug_draw(inst,modelview,
-                       have_perspective_frustum,tan_half_fov))continue;
+                if(prepare_both && the_config->experimental_impostors) {
+                    auto const started=gpu_profiling?profile_clock::now():profile_clock::time_point{};
+                    bool const replaced=queue_impostor_debug_draw(inst,modelview,
+                        have_perspective_frustum,tan_half_fov);
+                    if(gpu_profiling) {
+                        ++impostor_queue_calls;
+                        impostor_queue_ns+=elapsed_profile_ns(started,profile_clock::now());
+                    }
+                    if(replaced)continue;
+                }
                 auto &context=contexts.emplace_back();
                 context.modelview=modelview;
                 if(parallel) {
@@ -16680,7 +16695,11 @@ void main() {
                 // exist here; the offscreen camera does not touch rdCamera.
                 // Capture GPU timings are separate from scene_gpu_gbuffer:
                 // this is where Shared's six camera views execute.
-                render_impostor_atlas_captures();
+                if(the_config->experimental_impostors) {
+                    auto const started=profiling?profile_clock::now():profile_clock::time_point{};
+                    render_impostor_atlas_captures();
+                    if(profiling)impostor_capture_ns+=elapsed_profile_ns(started,profile_clock::now());
+                }
                 presentation_gpu_profile::completed_sample capture_completed{};
                 bool const capture_timing=profiling &&
                     capture_gpu_queries.begin(capture_completed);

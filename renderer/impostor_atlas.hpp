@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 namespace jkgm {
 using impostor_vec3=std::array<float,3>;
 inline float impostor_dot(impostor_vec3 const &a,impostor_vec3 const &b) {
@@ -34,12 +35,23 @@ inline impostor_vec3 impostor_view_direction(unsigned layer,unsigned axis) {
     return impostor_oct_decode(2.0f*(float(layer%axis)+0.5f)/axis-1.0f,
                                2.0f*(float(layer/axis)+0.5f)/axis-1.0f);
 }
+// Direction grids are immutable and shared across every atlas of an axis size.
+inline std::array<impostor_vec3,256> const &impostor_direction_grid(unsigned axis) {
+    static const auto grids=[] {
+        std::array<std::array<impostor_vec3,256>,17> result{};
+        for(unsigned a=2;a<=16;++a)
+            for(unsigned n=0;n<a*a;++n)result[a][n]=impostor_view_direction(n,a);
+        return result;
+    }();
+    return grids[axis<=16U?axis:0U];
+}
 inline unsigned impostor_nearest_view(impostor_vec3 direction,unsigned axis) {
     if(axis<2U || axis>16U)return 0;
-    direction=impostor_normalize(direction);
-    float best=-2.0f;unsigned result=0;
+    // Normalization is unnecessary for the argmax of dot products.
+    auto const &grid=impostor_direction_grid(axis);
+    float best=-std::numeric_limits<float>::infinity();unsigned result=0;
     for(unsigned i=0;i<axis*axis;++i) {
-        float const score=impostor_dot(direction,impostor_view_direction(i,axis));
+        float const score=impostor_dot(direction,grid[i]);
         if(score>best){best=score;result=i;}
     }
     return result;
@@ -190,7 +202,8 @@ struct impostor_billboard {
 };
 inline impostor_billboard make_impostor_billboard(
     gpu_3do_matrix34 const &modelview,impostor_vec3 const &lo,
-    impostor_vec3 const &hi,unsigned axis,unsigned side,bool interpolate=false) {
+    impostor_vec3 const &hi,unsigned axis,unsigned side,bool interpolate=false,
+    impostor_capture_view const *cached_views=nullptr) {
     impostor_billboard b{};
     impostor_vec3 center{},eye{};
     if(!impostor_local_eye(modelview,eye))return b;
@@ -202,7 +215,8 @@ inline impostor_billboard make_impostor_billboard(
     auto d=impostor_normalize(eye);
     if(impostor_dot(d,d)<0.99f)return b;
     b.layer=impostor_nearest_view(d,axis);
-    auto const v=make_impostor_capture_view(lo,hi,b.layer,axis,side);
+    auto const v=cached_views?cached_views[b.layer]:
+        make_impostor_capture_view(lo,hi,b.layer,axis,side);
     if(!v.valid || impostor_dot(eye,eye)<=v.span*v.span*0.25f)return b;
     impostor_vec3 right{{v.matrix[0],v.matrix[3],v.matrix[6]}};
     float const projection=impostor_dot(right,d);
@@ -224,8 +238,9 @@ inline impostor_billboard make_impostor_billboard(
         bool usable=true;
         for(unsigned k=0;k<3;++k) {
             if(blend.weights[k]<=0.0f)continue;
-            auto const capture=make_impostor_capture_view(lo,hi,blend.layers[k],axis,side);
-            auto const normal=impostor_view_direction(blend.layers[k],axis);
+            auto const capture=cached_views?cached_views[blend.layers[k]]:
+                make_impostor_capture_view(lo,hi,blend.layers[k],axis,side);
+            auto const &normal=impostor_direction_grid(axis)[blend.layers[k]];
             float const denom=impostor_dot(normal,d);
             // Very coarse atlases can contain grazing/opposite neighbors.
             // Keep the previous nearest-view behavior in that case.
@@ -244,11 +259,13 @@ inline impostor_billboard make_impostor_billboard(
             // Union of the three projected padded capture rectangles.
             // Each source lies on its own plane; project onto the current
             // view plane and form a conservative tight quad.
+            float const rr=impostor_dot(cr,right),ur=impostor_dot(cu,right);
+            float const ru=impostor_dot(cr,up),uu=impostor_dot(cu,up);
             for(unsigned corner=0;corner<4;++corner) {
                 float const x=capture.uv_bounds[(corner&1U)?2:0]-0.5f;
                 float const y=capture.uv_bounds[(corner&2U)?3:1]-0.5f;
-                float const u=0.5f+x*impostor_dot(cr,right)+y*impostor_dot(cu,right);
-                float const w=0.5f+x*impostor_dot(cr,up)+y*impostor_dot(cu,up);
+                float const u=0.5f+x*rr+y*ur;
+                float const w=0.5f+x*ru+y*uu;
                 bounds[0]=(std::min)(bounds[0],u);bounds[1]=(std::min)(bounds[1],w);
                 bounds[2]=(std::max)(bounds[2],u);bounds[3]=(std::max)(bounds[3],w);
             }

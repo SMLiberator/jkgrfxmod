@@ -36,10 +36,14 @@ yet. Animated material cels and inter-mesh depth ordering still need testing.
 
 Instancing uses one streaming upload of 144 bytes per billboard and one
 instanced draw per atlas, with core GL 3.3 vertex attributes. It falls back to
-individual draws if the upload fails. View selection and capture scheduling
-are unchanged. Atlas grouping can change depth ties between overlapping quads.
+individual draws if the upload fails. Capture directions and completed capture bases are reused. Oversized
+instances are rejected before billboard setup. Native owner validation is
+snapshotted in the model hook. Idle discovery retries every 30 frames. Atlas grouping can change depth ties between overlapping quads.
 
 With `profile_renderer`, `IMPOSTOR draw` includes draw calls, instanced mesh
 count, upload bytes and sampled CPU submission time. Inspect `IMPOSTOR begin`, `IMPOSTOR ready`,
 `IMPOSTOR draw`, `IMPOSTOR cache`, `IMPOSTOR reject` and
 `IMPOSTOR eligibility` for capture, budget and fallback diagnostics.
+
+The `IMPOSTOR timing window` line reports total queue and capture CPU time
+for the profiling window, plus mean asynchronous GPU draw time per sample.

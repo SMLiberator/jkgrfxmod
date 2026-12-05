@@ -11,19 +11,10 @@
             if(inst.thing_opacity<0.999f)return "thing_opacity";
             if(inst.geometry->indices.size()/3U<
                unsigned(the_config->impostor_min_mesh_triangles))return "triangle_minimum";
-            // Capture itself needs no valid instance basis. Rendering
-            // independently validates the full inverse affine matrix.
-            uintptr_t const owner=uintptr_t(uint32_t(inst.shadow_owner>>32U));
-            uint32_t flags=0,signature=0,render_type=0,linked=0;
-            auto read=[](uintptr_t a,void *b,size_t n) {
-                return engine_material_debug::read_bytes(a,b,n);
-            };
-            if(!planar_reflection_valid_native_pointer(owner) ||
-               !read(owner,&flags,4U) || !read(owner+0x74U,&signature,4U) ||
-               !read(owner+0xc4U,&render_type,4U) || !read(owner+0x108U,&linked,4U) ||
-               signature!=uint32_t(inst.shadow_owner) || linked!=owner)return "owner_identity";
-            if(render_type!=1U || (flags&(0x2U|0x10U|0x20U|0x80000U))!=0U)
-                return "owner_type_or_flags";
+            // The native model hook already validated the embedded rdThing
+            // and snapshotted its identity and flags. Do not reread live
+            // native memory in the presentation or capture hot paths.
+            if(!inst.impostor_owner_eligible)return "owner_type_or_flags";
             return nullptr;
         }
         void impostor_capture_reject(uint64_t id,char const *reason)
@@ -46,6 +37,10 @@
                     it=impostor_atlases.erase(it);
                 else {used+=impostor_rgba8_bytes(it->second.side,it->second.axis);++it;}
             }
+            // No useful candidate last scan: avoid continuously searching
+            // an unchanged fully baked or over-budget scene. Active capture
+            // still advances once per frame.
+            if(gpu_3do_present_serial<impostor_discovery_resume)return;
             // Aggregate unique visible mesh IDs. Prefer completing existing
             // atlases, then maximize potential triangles saved per atlas byte.
             // This keeps very large single-instance terrain meshes from
@@ -111,7 +106,10 @@
             }
             if(report && rejected.count("memory_budget"))
                 LOG_INFO("IMPOSTOR eligibility reason=memory_budget unique_meshes=",rejected["memory_budget"]);
-            if(!candidate)return;
+            if(!candidate) {
+                impostor_discovery_resume=gpu_3do_present_serial+30U;
+                return;
+            }
             auto const &inst=*candidate;
             // Validate all ranges before allocating or drawing, avoiding
             // partial/diagnostic-magenta captures. No live monitor feedback.
@@ -260,7 +258,6 @@
             if(!the_config->experimental_impostors ||
                the_config->experimental_auto_3do_lod || !perspective ||
                !impostor_debug_program || !(tangent>0.0f))return false;
-            if(impostor_mesh_rejection(inst))return false;
             auto reject=[&](size_t reason) {
                 if(the_config->profile_renderer)++impostor_draw_rejects[reason];
                 return false;
@@ -271,17 +268,21 @@
             if(entry.next_layer!=entry.axis*entry.axis)return reject(1);
             if(entry.runtime_revision!=last_runtime_revision ||
                !entry.target || !entry.target->ready() ||
-               entry.source.lock()!=inst.geometry)return reject(2);
-            auto const b=make_impostor_billboard(modelview,entry.bounds_min,
-                entry.bounds_max,entry.axis,entry.side,
-                the_config->impostor_view_interpolation);
-            if(!b.valid)return reject(3);
+               entry.source.lock()!=inst.geometry ||
+               entry.views.size()!=entry.axis*entry.axis)return reject(2);
+            if(impostor_mesh_rejection(inst))return false;
+            // Reject oversized instances before computing directions,
+            // interpolation transforms or billboard geometry.
             if(!the_config->impostor_debug_mode) {
                 float const px=impostor_projected_diameter(modelview,entry.bounds_min,
                     entry.bounds_max,get<x>(internal_scr_res_f)/(2.0f*tangent));
                 if(px<0.0f)return reject(4);
                 if(px>the_config->impostor_screen_size || px>float(entry.side))return reject(5);
             }
+            auto const b=make_impostor_billboard(modelview,entry.bounds_min,
+                entry.bounds_max,entry.axis,entry.side,
+                the_config->impostor_view_interpolation,entry.views.data());
+            if(!b.valid)return reject(3);
             impostor_draw_jobs.push_back({b,entry.target->color_texture()});
             return true;
         }
@@ -295,7 +296,24 @@
                     " near_plane=",x[4]," screen_size=",x[5]);
                 impostor_draw_rejects={};
             }
+            if(the_config->experimental_impostors && the_config->profile_renderer &&
+               gpu_3do_present_serial%120U==0U) {
+                LOG_INFO("IMPOSTOR timing window queue_calls=",impostor_queue_calls,
+                    " queue_cpu_us=",impostor_queue_ns/1000U,
+                    " capture_cpu_us=",impostor_capture_ns/1000U,
+                    " draw_gpu_samples=",impostor_gpu_samples,
+                    " draw_gpu_avg_us=",impostor_gpu_samples?
+                        impostor_gpu_ns/1000U/impostor_gpu_samples:0U);
+                impostor_queue_calls=impostor_queue_ns=impostor_capture_ns=0;
+                impostor_gpu_samples=impostor_gpu_ns=0;
+            }
             if(impostor_draw_jobs.empty() || !impostor_debug_program)return;
+            basic_presentation_gpu_profile<1>::completed_sample completed{};
+            bool const timing=the_config->profile_renderer && impostor_gpu_queries.begin(completed);
+            if(completed.ready) {
+                impostor_gpu_ns+=completed.nanoseconds[0];++impostor_gpu_samples;
+            }
+            if(timing)impostor_gpu_queries.timestamp(0U,true);
             auto const &camera=frame_gpu_3do_camera;
             auto &shader=*impostor_debug_program;
             auto const started=std::chrono::steady_clock::now();
@@ -387,6 +405,10 @@
                 }
                 glBindBuffer(GL_ARRAY_BUFFER,GLuint(previous_buffer));
                 gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,GLuint(previous_array));
+            }
+            if(timing) {
+                impostor_gpu_queries.timestamp(0U,false);
+                impostor_gpu_queries.end();
             }
             if(the_config->profile_renderer && gpu_3do_present_serial%120U==0U)
                 LOG_INFO("IMPOSTOR draw meshes=",impostor_draw_jobs.size(),

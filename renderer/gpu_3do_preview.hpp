@@ -488,6 +488,7 @@ namespace jkgm {
         bool casts_sun_shadows=true; // writes depth into sun/spotlight shadow maps
         bool world_lighting_exempt=false; // receives no sunlight/shadows/SSAO; independent of casting
         uint64_t shadow_owner=0; // pointer + signature, not shared rdMesh id
+        bool impostor_owner_eligible=false; // verified native model ownership and flags at acquisition
         uint64_t decal_source_owner=0; // source SPR Thing; range policy only
         // Attachment-root owner for spotlight self-shadow suppression only.
         // Keep shadow_owner unchanged for sun atlas grouping.

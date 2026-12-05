@@ -67,6 +67,16 @@ int main() {
     assert(b.layer==impostor_nearest_view({{0,-1,0}},8));
     auto interpolated=make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64,true);
     assert(interpolated.valid && interpolated.blend.weights[1]>0.0f);
+    std::array<impostor_capture_view,64> cached{};
+    for(unsigned k=0;k<64;++k) {
+        cached[k]=make_impostor_capture_view({{-1,-1,-1}},{{1,1,1}},k,8,64);
+        assert(impostor_direction_grid(8)[k]==impostor_view_direction(k,8));
+    }
+    auto fast=make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64,true,cached.data());
+    assert(fast.valid && fast.blend.layers==interpolated.blend.layers);
+    assert(fast.blend.weights==interpolated.blend.weights);
+    assert(fast.uv_bounds==interpolated.uv_bounds);
+    assert(fast.uv_transforms==interpolated.uv_transforms);
     auto record=impostor_instance_data(interpolated);
     assert(record[0][1]==interpolated.center[1]);
     assert(record[3]==interpolated.uv_bounds);

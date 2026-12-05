@@ -163,6 +163,7 @@ namespace {
     // Set for the duration of a single rdModel3_Draw invocation. Nested
     // model calls restore their parent Thing's flags on return.
     thread_local uint32_t active_native_model_thing_flags=0U;
+    thread_local bool active_native_impostor_owner=false;
     // Camera is SithThing type 1, distinct from the active rdCamera.
     // This is a per-Thing choice, never a shared rdMesh/MAT property.
     thread_local bool active_native_model_camera_hud=false;
@@ -1733,6 +1734,7 @@ namespace {
                 native_rd+4U),sizeof(native_model_ptr));
         }
         uint32_t hud_owner=0;
+        bool embedded_model_owner=false;
         if(gpu_span_readable(reinterpret_cast<void const *>(
                 native_rd+0x44U),4)) {
             std::memcpy(&hud_owner,reinterpret_cast<void const *>(
@@ -1746,6 +1748,8 @@ namespace {
                     uintptr_t(hud_owner)+0xc4U),4);
                 camera_hud=jkgm::is_camera_hud_model(
                     native_type,native_render_type);
+                embedded_model_owner=native_render_type==1U &&
+                    uintptr_t(hud_owner)+0xc4U==native_rd;
                 // A HUD with ThingFlag 0x20 uses world-depth occlusion
                 // even if sun and spotlight shadows are disabled. The
                 // owner memory was already validated above; do not add
@@ -1865,6 +1869,7 @@ namespace {
                 return 0;
         }
         if(render_distance>0.0f || shadow_enabled || (the_config && the_config->enable_decals) ||
+           (the_config && the_config->experimental_impostors) ||
            (the_config && the_config->experimental_planar_thing_discovery) ||
            (the_config && the_config->experimental_3do_occlusion_culling) ||
            (the_config && the_config->experimental_auto_3do_lod) ||
@@ -2055,6 +2060,7 @@ namespace {
         active_native_model_filename_ready=false;
         active_native_rdthing_ptr=native_rd;
         uint32_t const previous_flags=active_native_model_thing_flags;
+        bool const previous_impostor_owner=active_native_impostor_owner;
         bool const previous_camera_hud=active_native_model_camera_hud;
         bool const previous_sector_tint_valid=active_native_model_sector_tint_valid;
         auto const previous_sector_tint=active_native_model_sector_tint;
@@ -2074,6 +2080,8 @@ namespace {
         active_native_decal_model=decal_model;
         active_native_decal_receiver=decal_receiver;
         active_native_model_thing_flags=flags;
+        active_native_impostor_owner=embedded_model_owner && have_thing_flags && owner_key &&
+            uint32_t(owner_key>>32U)==hud_owner && (flags&(0x2U|0x10U|0x20U|0x80000U))==0U;
         active_native_model_camera_hud=camera_hud;
         active_native_model_sector_tint_valid=own_sector_tint_valid;
         active_native_model_sector_tint=own_sector_tint;
@@ -2133,6 +2141,7 @@ namespace {
         }
         uint64_t const engine_ns=profiling?elapsed_native_ns(engine_start):0;
         active_native_model_thing_flags=previous_flags;
+        active_native_impostor_owner=previous_impostor_owner;
         active_native_model_camera_hud=previous_camera_hud;
         active_native_model_sector_tint_valid=previous_sector_tint_valid;
         active_native_model_sector_tint=previous_sector_tint;
@@ -2614,6 +2623,7 @@ bool submit_gpu_3do_instance(void const *mesh,native_mesh const &m,
     // SithThing flag 0x20 and Camera HUDs remain light-exempt.
     inst.world_lighting_exempt=!casts_sun_shadows;
     inst.shadow_owner=active_native_shadow_owner;
+    inst.impostor_owner_eligible=active_native_impostor_owner;
     inst.spotlight_shadow_family=active_native_spotlight_family;
     inst.dynamic_sun_caster=active_native_shadow_dynamic;
     // Snapshot ONCE from rdModel3_Draw; every hierarchy node inherits
