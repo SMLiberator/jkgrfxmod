@@ -15,7 +15,7 @@ uniform vec3 fog_color;
 uniform vec4 clip_plane_view;
 uniform int clip_enabled,orthographic_mode;
 uniform float capture_thing_opacity;
-uniform int capture_thing_mode; // 0 full, 1 premultiplied alpha, 2 dither, 3 impostor coverage
+uniform int capture_thing_mode; // 0 full, 1 premultiplied alpha, 2 dither, 3 impostor fractional, 4 impostor mask
 uniform int capture_sky_mode; // 0=world, 1=JK horizon, 2=JK ceiling
 uniform vec4 capture_sky_horizon; // x=distance*tanHalfFOV,y=pixelsPerRevolution,z=tanHalfFOV
 uniform vec3 capture_sky_angles;
@@ -75,9 +75,14 @@ void main() {
         ?JKGM_MATERIAL_SAMPLE(albedo_map,tex_uv+uv_scroll):vec4(1.0);
     // Impostor bake: retain fractional coverage for translucent/dithered
     // material instead of freezing a capture-pixel Bayer pattern.
-    if(capture_thing_mode==3) {
-        float coverage=clamp(albedo.a*material_tint.a*capture_thing_opacity,0.0,1.0);
-        if(coverage<=0.0 || albedo.a*material_tint.a<alpha_cutoff)discard;
+    if(capture_thing_mode==3 || capture_thing_mode==4) {
+        float source_alpha=clamp(albedo.a*material_tint.a,0.0,1.0);
+        if(source_alpha<=0.0 || source_alpha<alpha_cutoff)discard;
+        // Alpha 255 identifies binary coverage. Fractional coverage reserves
+        // 1..254; zero is empty. No separate mode texture is needed.
+        float coverage=capture_thing_mode==4?1.0:
+            min(source_alpha*capture_thing_opacity,254.0/255.0);
+        if(coverage<0.5/255.0)discard;
         out_color=vec4(albedo.rgb*material_tint.rgb*coverage,coverage);
         return;
     }

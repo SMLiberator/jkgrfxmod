@@ -98,7 +98,8 @@ namespace jkgm {
         bool profile_audio = false; // read-only A3D/DirectSound DLL diagnostics
         bool use_gpu_cache = true; // unified GPU 3DO, sprite, and SithWorld rendering
         bool experimental_impostors = false;
-        int impostor_debug_mode = 0; // 0=capture only, 1=force ready mesh, 2=screen size
+        bool impostor_debug_mode = false; // force ready meshes regardless of projected size
+        int impostor_cache_budget_mib = 64;
         int impostor_min_mesh_triangles = 12;
         int impostor_atlas_views = 8; // directions per octahedral axis
         int impostor_standard_resolution = 256; // texels per JKU

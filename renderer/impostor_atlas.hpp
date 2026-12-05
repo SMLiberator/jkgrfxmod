@@ -100,8 +100,27 @@ inline impostor_capture_view make_impostor_capture_view(impostor_vec3 const &lo,
         std::isfinite(v.far_plane);
     return v;
 }
-// View-facing plane in camera coordinates, with roll inherited from the
-// selected capture. Works independently for rigid animated hierarchy nodes.
+// Inverse affine camera position. Relative determinant rejects singular or
+// nearly collinear bases without rejecting ordinary scale or shear.
+inline bool impostor_local_eye(gpu_3do_matrix34 const &m,impostor_vec3 &eye) {
+    if(!gpu_3do_matrix_finite(m))return false;
+    impostor_vec3 r{{m[0],m[1],m[2]}},f{{m[3],m[4],m[5]}},u{{m[6],m[7],m[8]}};
+    impostor_vec3 t{{-m[9],-m[10],-m[11]}};
+    if(gpu_3do_orthonormal_basis(m,0.00001f)) {
+        eye={{impostor_dot(r,t),impostor_dot(f,t),impostor_dot(u,t)}};
+    } else {
+        auto cr=impostor_cross(f,u),cf=impostor_cross(u,r),cu=impostor_cross(r,f);
+        float const det=impostor_dot(r,cr);
+        double const scale=std::sqrt(double(impostor_dot(r,r))*impostor_dot(f,f)*impostor_dot(u,u));
+        if(!std::isfinite(scale) || !(scale>0.0) ||
+           !std::isfinite(det) || std::fabs(double(det))<=scale*1e-6)return false;
+        eye={{impostor_dot(cr,t)/det,impostor_dot(cf,t)/det,impostor_dot(cu,t)/det}};
+    }
+    return std::isfinite(eye[0]) && std::isfinite(eye[1]) && std::isfinite(eye[2]);
+}
+// Local eye-facing plane transformed by the full affine node matrix.
+// Nonuniform scale/shear intentionally preserve the transformed silhouette
+// rather than forcing a perpendicular screen-facing plane.
 struct impostor_billboard {
     impostor_vec3 center{},right{},up{};
     unsigned layer=0;
@@ -112,14 +131,12 @@ inline impostor_billboard make_impostor_billboard(
     gpu_3do_matrix34 const &modelview,impostor_vec3 const &lo,
     impostor_vec3 const &hi,unsigned axis,unsigned side) {
     impostor_billboard b{};
-    if(!gpu_3do_matrix_finite(modelview) ||
-       !gpu_3do_orthonormal_basis(modelview,0.005f))return b;
     impostor_vec3 center{},eye{};
+    if(!impostor_local_eye(modelview,eye))return b;
     for(unsigned k=0;k<3;++k) {
         if(!std::isfinite(lo[k]) || !std::isfinite(hi[k]) || hi[k]<lo[k])return b;
         center[k]=0.5f*lo[k]+0.5f*hi[k];
-        eye[k]=-(modelview[k*3]*modelview[9]+modelview[k*3+1]*modelview[10]+
-                 modelview[k*3+2]*modelview[11])-center[k];
+        eye[k]-=center[k];
     }
     auto d=impostor_normalize(eye);
     if(impostor_dot(d,d)<0.99f)return b;
@@ -139,8 +156,27 @@ inline impostor_billboard make_impostor_billboard(
     }
     b.uv_bounds=v.uv_bounds;
     float const extent=0.5f*(std::fabs(b.right[1])+std::fabs(b.up[1]));
-    b.valid=b.center[1]-extent>0.01f;
+    b.valid=std::isfinite(extent) && std::isfinite(b.center[0]) &&
+        std::isfinite(b.center[1]) && std::isfinite(b.center[2]) &&
+        b.center[1]-extent>0.01f;
     return b;
+}
+// Conservative screen diameter from all eight transformed AABB corners.
+inline float impostor_projected_diameter(gpu_3do_matrix34 const &mv,
+    impostor_vec3 const &lo,impostor_vec3 const &hi,float pixels_per_tangent) {
+    float minx=0,maxx=0,minz=0,maxz=0;
+    for(unsigned k=0;k<8U;++k) {
+        auto p=gpu_3do_native_transform_point(mv,{{k&1U?hi[0]:lo[0],
+            k&2U?hi[1]:lo[1],k&4U?hi[2]:lo[2]}});
+        if(!std::isfinite(p[0]) || !std::isfinite(p[1]) ||
+           !std::isfinite(p[2]) || p[1]<=0.01f)return -1.0f;
+        float x=p[0]/p[1],z=p[2]/p[1];
+        if(k==0){minx=maxx=x;minz=maxz=z;}
+        else {minx=(std::min)(minx,x);maxx=(std::max)(maxx,x);
+              minz=(std::min)(minz,z);maxz=(std::max)(maxz,z);}
+    }
+    float px=(std::max)(maxx-minx,maxz-minz)*pixels_per_tangent;
+    return std::isfinite(px)?px:-1.0f;
 }
 inline uint64_t impostor_rgba8_bytes(unsigned side,unsigned axis) {
     return uint64_t(side)*side*axis*axis*4U;

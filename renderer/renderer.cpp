@@ -1463,7 +1463,10 @@ void main() {
             std::vector<impostor_capture_view> views;
         };
         std::unordered_map<uint64_t,impostor_atlas_entry> impostor_atlases;
-        size_t impostor_capture_cursor=0;
+        // Retry transient material/allocator failures, rather than
+        // selecting the same unsupported high-priority mesh every frame.
+        std::unordered_map<uint64_t,uint64_t> impostor_retry_after;
+        std::array<uint64_t,6> impostor_draw_rejects{};
         class impostor_debug_shader : public opengl_shader {
             gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_;
         public:
@@ -2640,6 +2643,7 @@ void main() {
                 impostor_draw_jobs.clear();
                 impostor_debug_program.reset();
                 impostor_atlases.clear();
+                impostor_retry_after.clear();
                 planar_capture_program.reset();
                 planar_capture_target.reset();
                 camera_to_mat_targets.clear();
@@ -2741,6 +2745,7 @@ void main() {
                     gpu_3do_last_drawn.clear();
                     gpu_gl_sweep_window={};
                     impostor_atlases.clear();
+                    impostor_retry_after.clear();
                     auto_3do_lod_cache.clear();
                     auto_3do_lod_history.clear();
                     gpu_3do_present_serial=0;
@@ -5892,7 +5897,7 @@ void main() {
                 ordinary_alpha_serial==gpu_3do_present_serial;
             if(prepare_both) {
                 impostor_draw_jobs.clear();
-                if(the_config->experimental_impostors && the_config->impostor_debug_mode &&
+                if(the_config->experimental_impostors &&
                    !the_config->experimental_auto_3do_lod && !impostor_atlases.empty() &&
                    !impostor_debug_program)
                     impostor_debug_program=std::make_unique<impostor_debug_shader>(the_config->data_path);

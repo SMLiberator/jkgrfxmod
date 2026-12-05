@@ -122,7 +122,7 @@ public:
         if(fbo_)glDeleteFramebuffers(1,&fbo_);
         depth_=color_=fbo_=0;side_=layers_=0;
     }
-    bool ensure(int side,int layers,bool impostor=false) {
+    bool ensure(int side,int layers,bool impostor=false,bool filtered=true) {
         offscreen_capture_state_invalidator invalidate_on_return;
         if(side<1 || layers<1 || layers>(impostor?256:6))return false;
         if(ready() && side==side_ && layers==layers_ && impostor==impostor_)return true;
@@ -147,8 +147,9 @@ public:
                      side,side,layers,0,GL_RGBA,
                      impostor?GL_UNSIGNED_BYTE:GL_HALF_FLOAT,nullptr);
         glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,
-                        impostor?GL_LINEAR:GL_LINEAR_MIPMAP_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+                        impostor?(filtered?GL_LINEAR:GL_NEAREST):GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,
+                        impostor && !filtered?GL_NEAREST:GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
         if(!impostor)glGenerateMipmap(GL_TEXTURE_2D_ARRAY);

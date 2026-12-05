@@ -118,7 +118,7 @@ public:
             float(width),float(height)));
     }
     // 0=opaque/emissive, 1=premultiplied alpha blend, 2=depth dither,
-    // 3=impostor fractional coverage.
+    // 3=impostor fractional coverage, 4=impostor binary coverage.
     void set_thing_fade(float opacity,int mode) {
         gl::set_uniform_float(thing_opacity_,opacity);
         gl::set_uniform_integer(thing_mode_,mode);

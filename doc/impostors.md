@@ -1,29 +1,33 @@
 # Experimental per-mesh impostors
 
 Enable `experimental_impostors` and leave `experimental_auto_3do_lod` false.
-Each rigid native 3DO mesh has a shared atlas, regardless of hierarchy size
-or owning Thing motion. Nonrigid, procedural, faded, HUD, sky and unsupported
-material meshes retain their ordinary rendering.
+Each native 3DO mesh has a shared atlas, regardless of hierarchy size,
+owning Thing motion, scale or shear. Invalid/singular billboard transforms,
+procedural, faded, HUD, sky and unsupported materials retain original geometry.
 
-- `impostor_debug_mode`: 0 = capture only; 1 = replace ready eligible meshes
-  at any safe distance; 2 = replace below the configured screen diameter.
+- `impostor_debug_mode`: false = screen-size selection; true = force ready
+  eligible meshes at safe distances. Old integer 1 maps to true; 0/2 to false.
+- `impostor_cache_budget_mib`: RGBA8 atlas color budget (default 64 MiB).
 - `impostor_min_mesh_triangles`: minimum source triangles per mesh (default 12).
 - `impostor_atlas_views`: directions per octahedral axis (2–16).
 - `impostor_standard_resolution`: texels per JKU of mesh bounding diameter.
 - `impostor_max_resolution`: upper limit on the power-of-two view side.
-- `impostor_screen_size`: maximum projected diameter in internal pixels
-  for mode 2, additionally limited by captured view resolution.
+- `impostor_screen_size`: maximum projected diameter in internal pixels,
+  additionally limited by captured view resolution.
 - `impostor_transition_time`: reserved for future dithered crossfade (seconds).
 
-One RGBA8 array layer is captured per eligible frame, with a 64 MiB color
-storage budget. Missing or unfinished atlases retain original geometry.
-The nearest capture direction is selected in mesh-local space and its
-padded projected rectangle is placed on a camera-facing two-triangle quad.
-Alpha uses screen-space dithered coverage and writes opaque depth. The
-debug view is unlit and has planar depth, with no reconstructed normals.
-Original meshes remain in shadows and secondary camera captures.
-There is no view interpolation, mipmap generation, or transition fade yet.
-Runtime material revision changes invalidate the atlas cache. Animated
-material cels and inter-mesh depth ordering still need visual testing.
-Look for `IMPOSTOR begin`, `IMPOSTOR ready` and `IMPOSTOR draw` with
-`profile_renderer` enabled.
+One RGBA8 array layer is captured per eligible frame. Existing partial atlases
+take priority, then estimated triangle savings per byte among visible instances.
+Missing, unfinished or over-budget atlases retain original geometry.
+Source material filtering is respected while baking; atlas filtering follows
+`enable_texture_filtering`. Binary silhouettes are hard masked and fractional
+source coverage is dithered, using the nearest original alpha code for mode
+selection even with bilinear atlas filtering. The selected local capture plane
+is transformed by the full affine node matrix. The debug view remains unlit
+with planar depth. Original meshes remain in shadows and secondary captures.
+No view interpolation, mipmaps, or transition fade yet. Animated material cels
+and inter-mesh depth ordering still need visual testing.
+
+With `profile_renderer`, inspect `IMPOSTOR begin`, `IMPOSTOR ready`,
+`IMPOSTOR draw`, `IMPOSTOR cache`, `IMPOSTOR reject` and
+`IMPOSTOR eligibility` for capture, budget and fallback diagnostics.

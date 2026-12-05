@@ -1,25 +1,36 @@
-        // Rigid mesh-local geometry is independent of the hierarchy pose
+        // Mesh-local geometry is independent of the hierarchy pose
         // and owning Thing motion. Never bake procedural or faded geometry.
-        bool impostor_mesh_eligible(gpu_3do_instance const &inst) const
+        char const *impostor_mesh_rejection(gpu_3do_instance const &inst) const
         {
-            if(!inst.geometry || !inst.id || !inst.shadow_owner || inst.shadow_only ||
-               inst.camera_hud || inst.is_sprite_quad || inst.is_projected_decal ||
-               inst.transient_procedural || inst.skybox_vertex_lighting ||
-               inst.saber_trail_active || inst.world_lighting_exempt ||
-               inst.effective_geometry_mode!=4U || inst.thing_opacity<0.999f ||
-               inst.geometry->indices.size()/3U<
-                   unsigned(the_config->impostor_min_mesh_triangles) ||
-               !gpu_3do_orthonormal_basis(inst.transform,0.005f))return false;
+            if(!inst.geometry || !inst.id || !inst.shadow_owner)return "missing_source";
+            if(inst.shadow_only || inst.camera_hud || inst.is_sprite_quad ||
+               inst.is_projected_decal || inst.transient_procedural ||
+               inst.skybox_vertex_lighting || inst.saber_trail_active ||
+               inst.world_lighting_exempt)return "excluded_type";
+            if(inst.effective_geometry_mode!=4U)return "geometry_mode";
+            if(inst.thing_opacity<0.999f)return "thing_opacity";
+            if(inst.geometry->indices.size()/3U<
+               unsigned(the_config->impostor_min_mesh_triangles))return "triangle_minimum";
+            // Capture itself needs no valid instance basis. Rendering
+            // independently validates the full inverse affine matrix.
             uintptr_t const owner=uintptr_t(uint32_t(inst.shadow_owner>>32U));
             uint32_t flags=0,signature=0,render_type=0,linked=0;
             auto read=[](uintptr_t a,void *b,size_t n) {
                 return engine_material_debug::read_bytes(a,b,n);
             };
-            return planar_reflection_valid_native_pointer(owner) &&
-                read(owner,&flags,4U) && read(owner+0x74U,&signature,4U) &&
-                read(owner+0xc4U,&render_type,4U) && read(owner+0x108U,&linked,4U) &&
-                signature==uint32_t(inst.shadow_owner) && linked==owner &&
-                render_type==1U && (flags&(0x2U|0x10U|0x20U|0x80000U))==0U;
+            if(!planar_reflection_valid_native_pointer(owner) ||
+               !read(owner,&flags,4U) || !read(owner+0x74U,&signature,4U) ||
+               !read(owner+0xc4U,&render_type,4U) || !read(owner+0x108U,&linked,4U) ||
+               signature!=uint32_t(inst.shadow_owner) || linked!=owner)return "owner_identity";
+            if(render_type!=1U || (flags&(0x2U|0x10U|0x20U|0x80000U))!=0U)
+                return "owner_type_or_flags";
+            return nullptr;
+        }
+        void impostor_capture_reject(uint64_t id,char const *reason)
+        {
+            impostor_retry_after[id]=gpu_3do_present_serial+120U;
+            if(the_config->profile_renderer)
+                LOG_INFO("IMPOSTOR reject id=",id," reason=",reason);
         }
         void render_impostor_atlas_captures()
         {
@@ -27,7 +38,7 @@
                mode!=renderer_mode::ingame || the_config->experimental_auto_3do_lod ||
                !engine_material_debug::matches_tested_executable())return;
             unsigned const axis=unsigned(the_config->impostor_atlas_views);
-            constexpr uint64_t budget=64ULL*1024ULL*1024ULL;
+            uint64_t const budget=uint64_t(the_config->impostor_cache_budget_mib)*1024ULL*1024ULL;
             uint64_t used=0;
             for(auto it=impostor_atlases.begin();it!=impostor_atlases.end();) {
                 if(it->second.source.expired() ||
@@ -35,60 +46,100 @@
                     it=impostor_atlases.erase(it);
                 else {used+=impostor_rgba8_bytes(it->second.side,it->second.axis);++it;}
             }
-            gpu_3do_instance const *candidate=nullptr;
-            // Rotate the search so an unsupported/oversized model cannot
-            // starve all later candidates. Prefer an existing partial atlas.
-            size_t const count=frame_gpu_3do_instances.size();
-            if(!count)return;
-            size_t chosen_index=0;
-            for(size_t n=0;n<count;++n) {
-                size_t const index=(impostor_capture_cursor+n)%count;
-                auto const &inst=frame_gpu_3do_instances[index];
+            // Aggregate unique visible mesh IDs. Prefer completing existing
+            // atlases, then maximize potential triangles saved per atlas byte.
+            // This keeps very large single-instance terrain meshes from
+            // dominating discovery before repeated cars/vegetation.
+            struct candidate_record {
+                gpu_3do_instance const *inst=nullptr;
+                size_t count=0;
+            };
+            std::unordered_map<uint64_t,candidate_record> candidates;
+            std::map<std::string,size_t> rejected;
+            bool const report=the_config->profile_renderer && gpu_3do_present_serial%120U==0U;
+            for(auto const &inst:frame_gpu_3do_instances) {
                 if(!inst.geometry || !inst.id)continue;
-                auto found=impostor_atlases.find(inst.id);
+                auto const found=impostor_atlases.find(inst.id);
                 if(found!=impostor_atlases.end() &&
                    found->second.next_layer>=found->second.axis*found->second.axis)continue;
-                if(!impostor_mesh_eligible(inst))continue;
-                if(!candidate || found!=impostor_atlases.end()) {
-                    candidate=&inst;chosen_index=index;
-                }
-                if(found!=impostor_atlases.end())break;
+                auto const retry=impostor_retry_after.find(inst.id);
+                if(retry!=impostor_retry_after.end() && retry->second>gpu_3do_present_serial)continue;
+                auto const reason=impostor_mesh_rejection(inst);
+                if(reason){if(report)++rejected[reason];continue;}
+                auto &c=candidates[inst.id];c.inst=&inst;++c.count;
             }
-            if(!candidate)return;
-            impostor_capture_cursor=(chosen_index+1U)%count;
-            auto const &inst=*candidate;
+            if(report) {
+                LOG_INFO("IMPOSTOR cache entries=",impostor_atlases.size(),
+                    " bytes=",used," budget=",budget," candidates=",candidates.size());
+                for(auto const &e:rejected)
+                    LOG_INFO("IMPOSTOR eligibility reason=",e.first," instances=",e.second);
+            }
+            gpu_3do_instance const *candidate=nullptr;
             std::array<float,3> lo{},hi{};
-            if(!inst.geometry->cached_group_bounds(lo,hi))return;
-            float const diameter=std::sqrt(
-                (hi[0]-lo[0])*(hi[0]-lo[0])+
-                (hi[1]-lo[1])*(hi[1]-lo[1])+
-                (hi[2]-lo[2])*(hi[2]-lo[2]));
-            unsigned const side=impostor_view_resolution(diameter,
-                the_config->impostor_standard_resolution,the_config->impostor_max_resolution);
-            if(!side)return;
+            float diameter=0.0f;
+            unsigned side=0;
+            double best=-1.0;
+            bool best_partial=false;
+            size_t chosen_count=0;
+            for(auto const &pair:candidates) {
+                auto const &c=pair.second;
+                auto const &inst=*c.inst;
+                std::array<float,3> low{},high{};
+                if(!inst.geometry->cached_group_bounds(low,high)) {
+                    impostor_capture_reject(inst.id,"bounds");continue;
+                }
+                float const d=std::sqrt(
+                    (high[0]-low[0])*(high[0]-low[0])+
+                    (high[1]-low[1])*(high[1]-low[1])+
+                    (high[2]-low[2])*(high[2]-low[2]));
+                unsigned const s=impostor_view_resolution(d,
+                    the_config->impostor_standard_resolution,the_config->impostor_max_resolution);
+                if(!s){impostor_capture_reject(inst.id,"resolution");continue;}
+                uint64_t const bytes=impostor_rgba8_bytes(s,axis);
+                bool const partial=impostor_atlases.find(inst.id)!=impostor_atlases.end();
+                if(!partial && (bytes>budget || used>budget-bytes)) {
+                    if(report)++rejected["memory_budget"];
+                    continue;
+                }
+                double const score=double(c.count)*double(inst.geometry->indices.size()/3U-1U)/double(bytes);
+                if(!candidate || (partial && !best_partial) ||
+                   (partial==best_partial && (score>best ||
+                     (score==best && inst.id<candidate->id)))) {
+                    candidate=&inst;lo=low;hi=high;diameter=d;side=s;
+                    best=score;best_partial=partial;chosen_count=c.count;
+                }
+            }
+            if(report && rejected.count("memory_budget"))
+                LOG_INFO("IMPOSTOR eligibility reason=memory_budget unique_meshes=",rejected["memory_budget"]);
+            if(!candidate)return;
+            auto const &inst=*candidate;
             // Validate all ranges before allocating or drawing, avoiding
             // partial/diagnostic-magenta captures. No live monitor feedback.
             struct range {gpu_3do_group const *group;gpu_3do_texture material;};
             std::vector<range> ranges;
             camera_to_mat_drawing=true;
-            bool valid=true;
+            char const *material_rejection=nullptr;
             for(auto const &group:inst.geometry->groups) {
                 if(!group.count)continue;
                 auto mat=group.solid_color?resolve_gpu_3do_solid_material(group,false):
                     resolve_gpu_3do_material(group);
-                if(mat.special || mat.emissive_only || mat.blend!=material_blend_mode::normal ||
-                   !std::isfinite(mat.opacity) || mat.opacity<=0.0f ||
-                   mat.albedo_transition!=0.0f ||
-                   get<0>(mat.albedo_scroll)!=0.0f || get<1>(mat.albedo_scroll)!=0.0f ||
-                   (mat.albedo_source!=2 && !(mat.albedo_source==1 && mat.has_image))) {
-                    valid=false;break;
-                }
+                if(mat.special || mat.blend!=material_blend_mode::normal)
+                    material_rejection="special_blend";
+                else if(mat.emissive_only)material_rejection="emissive_only";
+                else if(!std::isfinite(mat.opacity))material_rejection="invalid_opacity";
+                else if(mat.albedo_transition!=0.0f)material_rejection="albedo_transition";
+                else if(get<0>(mat.albedo_scroll)!=0.0f || get<1>(mat.albedo_scroll)!=0.0f)
+                    material_rejection="scrolling_albedo";
+                else if(mat.albedo_source!=2 && !(mat.albedo_source==1 && mat.has_image))
+                    material_rejection="albedo_unavailable";
+                if(material_rejection)break;
+                if(mat.opacity<=0.0f)continue; // invisible group, not a mesh rejection
                 ranges.push_back({&group,std::move(mat)});
             }
             camera_to_mat_drawing=false;
-            if(!valid || ranges.empty()) {
-                // Drop incomplete atlases when their source becomes unsupported.
+            if(material_rejection || ranges.empty()) {
                 impostor_atlases.erase(inst.id);
+                impostor_capture_reject(inst.id,material_rejection?material_rejection:"empty_materials");
                 return;
             }
             auto found=impostor_atlases.find(inst.id);
@@ -100,12 +151,16 @@
                 entry.bounds_min=lo;entry.bounds_max=hi;
                 entry.runtime_revision=last_runtime_revision;
                 entry.target=std::make_unique<reflection_probe_capture_target>();
-                if(!entry.target->ensure(int(side),int(axis*axis),true))return;
+                if(!entry.target->ensure(int(side),int(axis*axis),true,
+                                         the_config->enable_texture_filtering)) {
+                    impostor_capture_reject(inst.id,"allocation");return;
+                }
                 entry.views.reserve(axis*axis);
                 found=impostor_atlases.emplace(inst.id,std::move(entry)).first;
                 if(the_config->profile_renderer)
                     LOG_INFO("IMPOSTOR begin id=",inst.id," diameter=",diameter,
-                             " side=",side," views=",axis*axis," rgba8_bytes=",bytes);
+                             " side=",side," views=",axis*axis," rgba8_bytes=",bytes,
+                             " instances=",chosen_count," source_triangles=",inst.geometry->indices.size()/3U);
             }
             auto &entry=found->second;
             if(entry.side!=side || entry.axis!=axis ||
@@ -154,20 +209,34 @@
                 gl::bind_vertex_array(mesh->second->vao);
                 gl::set_face_cull_mode(gl::face_mode::back);
                 gl::set_front_face_raw(GL_CCW);
+                std::unordered_map<unsigned int,bool> source_filters;
                 for(auto const &range:ranges) {
                     auto const &g=*range.group;auto const &mat=range.material;
                     bool const textured=!g.solid_color && mat.albedo_source==1 && mat.has_image;
                     gl::set_active_texture_unit(0);
                     gl::bind_texture(gl::texture_bind_target::texture_2d,
                                      textured?mat.texture:gl::default_texture);
-                    // Preserve coverage for fractional alpha; hard masks
-                    // retain binary silhouette. Reflective lighting is omitted.
+                    if(textured && mat.texture.value()!=0U) {
+                        auto result=source_filters.emplace(mat.texture.value(),mat.filtered);
+                        if(result.second || result.first->second!=mat.filtered) {
+                            result.first->second=mat.filtered;
+                            gl::set_texture_mag_filter(gl::texture_bind_target::texture_2d,
+                                mat.filtered?gl::mag_filter::linear:gl::mag_filter::nearest);
+                            gl::set_texture_min_filter(gl::texture_bind_target::texture_2d,
+                                mat.filtered?gl::min_filter::linear_mipmap_linear:
+                                             gl::min_filter::nearest_mipmap_nearest);
+                            gl::set_texture_max_anisotropy(gl::texture_bind_target::texture_2d,
+                                mat.filtered?(std::max)(1.0f,the_config->max_anisotropy):1.0f);
+                        }
+                    }
+                    // Preserve source material coverage; opaque/masked
+                    // surfaces have binary coverage in the baked atlas.
                     bool const fractional=mat.dithered || (!mat.masked && mat.alpha) ||
                         mat.opacity<0.999f || (g.face_type&2U)!=0U;
                     shader.set_material(mat.width,mat.height,mat.tint,
                         mat.albedo_scroll,textured,mat.masked?mat.alpha_cutoff:0.0f);
                     // Material opacity is already in material_tint.a.
-                    shader.set_thing_fade((g.face_type&2U)?0.5f:1.0f,fractional?3:0);
+                    shader.set_thing_fade((g.face_type&2U)?90.0f/255.0f:1.0f,fractional?3:4);
                     gl::set_cull_face_enabled(!(g.nonplanar || (g.face_type&1U)));
                     gl::draw_elements(gl::element_type::triangles,GLsizei(g.count),
                         mesh->second->gl_index_type(),
@@ -188,32 +257,43 @@
         bool queue_impostor_debug_draw(gpu_3do_instance const &inst,
             gpu_3do_matrix34 const &modelview,bool perspective,float tangent)
         {
-            if(!the_config->experimental_impostors || !the_config->impostor_debug_mode ||
+            if(!the_config->experimental_impostors ||
                the_config->experimental_auto_3do_lod || !perspective ||
                !impostor_debug_program || !(tangent>0.0f))return false;
-            auto const found=impostor_atlases.find(inst.id);
-            if(found==impostor_atlases.end())return false;
-            auto const &entry=found->second;
-            if(entry.next_layer!=entry.axis*entry.axis ||
-               entry.runtime_revision!=last_runtime_revision ||
-               !entry.target || !entry.target->ready() ||
-               entry.source.lock()!=inst.geometry || !impostor_mesh_eligible(inst))
+            if(impostor_mesh_rejection(inst))return false;
+            auto reject=[&](size_t reason) {
+                if(the_config->profile_renderer)++impostor_draw_rejects[reason];
                 return false;
+            };
+            auto const found=impostor_atlases.find(inst.id);
+            if(found==impostor_atlases.end())return reject(0);
+            auto const &entry=found->second;
+            if(entry.next_layer!=entry.axis*entry.axis)return reject(1);
+            if(entry.runtime_revision!=last_runtime_revision ||
+               !entry.target || !entry.target->ready() ||
+               entry.source.lock()!=inst.geometry)return reject(2);
             auto const b=make_impostor_billboard(modelview,entry.bounds_min,
                 entry.bounds_max,entry.axis,entry.side);
-            if(!b.valid)return false;
-            if(the_config->impostor_debug_mode==2) {
-                float const diameter=std::sqrt(impostor_dot(b.right,b.right));
-                float const depth=b.center[1]-diameter*0.5f;
-                if(!(depth>0.01f))return false;
-                float const px=diameter*get<x>(internal_scr_res_f)/(2.0f*tangent*depth);
-                if(px>the_config->impostor_screen_size || px>float(entry.side))return false;
+            if(!b.valid)return reject(3);
+            if(!the_config->impostor_debug_mode) {
+                float const px=impostor_projected_diameter(modelview,entry.bounds_min,
+                    entry.bounds_max,get<x>(internal_scr_res_f)/(2.0f*tangent));
+                if(px<0.0f)return reject(4);
+                if(px>the_config->impostor_screen_size || px>float(entry.side))return reject(5);
             }
             impostor_draw_jobs.push_back({b,entry.target->color_texture()});
             return true;
         }
         void draw_impostor_debug_jobs()
         {
+            if(the_config->experimental_impostors && the_config->profile_renderer &&
+               gpu_3do_present_serial%120U==0U) {
+                auto const &x=impostor_draw_rejects;
+                LOG_INFO("IMPOSTOR draw fallback window missing=",x[0],
+                    " incomplete=",x[1]," stale=",x[2]," unsafe_billboard=",x[3],
+                    " near_plane=",x[4]," screen_size=",x[5]);
+                impostor_draw_rejects={};
+            }
             if(impostor_draw_jobs.empty() || !impostor_debug_program)return;
             auto const &camera=frame_gpu_3do_camera;
             auto &shader=*impostor_debug_program;

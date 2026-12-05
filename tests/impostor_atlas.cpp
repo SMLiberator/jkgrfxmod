@@ -38,6 +38,19 @@ int main() {
     auto moved=make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64);
     assert(moved.valid && moved.center[0]==3.0f);
     view[0]=2.0f;
+    auto scaled=make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64);
+    assert(scaled.valid);
+    view[3]=0.4f;view[8]=0.5f;
+    impostor_vec3 eye{};
+    assert(impostor_local_eye(view,eye));
+    auto origin=gpu_3do_native_transform_point(view,eye);
+    assert(impostor_dot(origin,origin)<0.00001f);
+    assert(make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64).valid);
+    view[0]=-2.0f;
+    assert(make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64).valid);
+    assert(impostor_projected_diameter(view,{{-1,-1,-1}},{{1,1,1}},100.0f)>0.0f);
+    view[0]=0.0f;
+    assert(!impostor_local_eye(view,eye));
     assert(!make_impostor_billboard(view,{{-1,-1,-1}},{{1,1,1}},8,64).valid);
     assert(!make_impostor_capture_view({{0,0,0}},{{0,0,0}},0,8,64).valid);
 }
