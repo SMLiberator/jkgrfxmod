@@ -121,7 +121,6 @@ namespace jkgm {
         int gpu_3do_occlusion_query_budget = 128; // 0=unlimited stress test; 1..256 budgeted queries/frame
         int gpu_3do_occlusion_debug_view = 0; // 0=off, 1=x-ray wireframe proxies, 2=x-ray translucent filled proxies
         int gpu_3do_occlusion_min_triangles = 0; // test coverage: query any sized Thing, 0..50000
-        bool experimental_planar_thing_discovery = false; // read-only 120-frame native 3DO diagnostics
         bool enable_reflection_capture = true; // realtime shared/cube/planar; EnvMaps and COG capture independent
         bool enable_reflection_probes = false; // specialized cube/planar; false uses shared
         std::string debug_reflection_mode = "off"; // off, cube, shared; world-direction capture viewer

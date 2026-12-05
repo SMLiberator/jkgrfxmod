@@ -425,6 +425,11 @@ namespace {
     std::map<std::vector<uint64_t>,whole_impostor_source> whole_impostor_sources;
     std::vector<jkgm::gpu_3do_instance> pending_impostor_models;
     uint64_t early_impostor_attempts=0,early_impostor_hits=0,early_impostor_nodes=0;
+    enum class early_impostor_block : size_t {
+        renderer,revision,source,sun,spotlight,reflection,decal,occlusion,
+        distance,camera_mat,owner,capacity,count
+    };
+    std::array<uint64_t,size_t(early_impostor_block::count)> early_impostor_blocked{};
     void prepare_whole_impostor(size_t first,std::vector<uint64_t> const &key,
                                void const *placement) {
         using namespace jkgm;
@@ -1687,18 +1692,26 @@ namespace {
                                   void const *placement,uint32_t &last_mesh,
                                   uint64_t &mesh_count) {
         using namespace jkgm;
-        if(!the_config->impostor_early_model || !the_renderer ||
-           !mesh_revision::active() || whole_impostor_sources.empty() ||
-           the_config->enable_sun_shadows ||
-           (the_config->enable_spotlights && the_config->enable_spotlight_shadows) ||
-           the_config->enable_reflections || the_config->enable_decals ||
-           the_config->experimental_planar_thing_discovery ||
-           the_config->experimental_3do_occlusion_culling ||
-           get_render_distance()>0.0f ||
-           get_camera_to_mat_controls().has_requests() ||
-           !thing_casts_sun_shadows(active_native_model_thing_flags) ||
-           pending_gpu_instances.size()>=16384U ||
-           pending_impostor_models.size()>=16384U)return false;
+        if(!the_config->impostor_early_model)return false;
+        auto blocked=[](early_impostor_block reason) {
+            if(the_config->profile_renderer)++early_impostor_blocked[size_t(reason)];
+            return false;
+        };
+        using block=early_impostor_block;
+        if(!the_renderer)return blocked(block::renderer);
+        if(!mesh_revision::active())return blocked(block::revision);
+        if(whole_impostor_sources.empty())return blocked(block::source);
+        if(the_config->enable_sun_shadows)return blocked(block::sun);
+        if(the_config->enable_spotlights && the_config->enable_spotlight_shadows)
+            return blocked(block::spotlight);
+        if(the_config->enable_reflections)return blocked(block::reflection);
+        if(the_config->enable_decals)return blocked(block::decal);
+        if(the_config->experimental_3do_occlusion_culling)return blocked(block::occlusion);
+        if(get_render_distance()>0.0f)return blocked(block::distance);
+        if(get_camera_to_mat_controls().has_requests())return blocked(block::camera_mat);
+        if(!thing_casts_sun_shadows(active_native_model_thing_flags))return blocked(block::owner);
+        if(pending_gpu_instances.size()>=16384U || pending_impostor_models.size()>=16384U)
+            return blocked(block::capacity);
         if(the_config->profile_renderer)++early_impostor_attempts;
         uint64_t const source_revision=mesh_revision::source_current();
         uint64_t const material_revision=mesh_revision::material_current();
@@ -2109,7 +2122,6 @@ namespace {
         }
         if(render_distance>0.0f || shadow_enabled || (the_config && the_config->enable_decals) ||
            (the_config && the_config->experimental_impostors) ||
-           (the_config && the_config->experimental_planar_thing_discovery) ||
            (the_config && the_config->experimental_3do_occlusion_culling) ||
            (the_config && the_config->experimental_auto_3do_lod) ||
            (the_config && the_config->enable_reflections &&
@@ -3785,10 +3797,23 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
     std::vector<gpu_3do_instance> out;
     out.swap(pending_impostor_models);
     if(gpu_frame_serial%120U==0U) {
-        if(the_config && the_config->profile_renderer && the_config->impostor_early_model)
+        if(the_config && the_config->profile_renderer && the_config->impostor_early_model) {
             LOG_INFO("IMPOSTOR early window attempts=",early_impostor_attempts,
                      " hits=",early_impostor_hits," native_nodes_skipped=",early_impostor_nodes);
+            auto count=[](early_impostor_block reason) {
+                return early_impostor_blocked[size_t(reason)];
+            };
+            using block=early_impostor_block;
+            LOG_INFO("IMPOSTOR early blocked renderer=",count(block::renderer),
+                     " revision=",count(block::revision)," source=",count(block::source),
+                     " sun=",count(block::sun)," spotlight=",count(block::spotlight),
+                     " reflection=",count(block::reflection)," decal=",count(block::decal),
+                     " occlusion=",count(block::occlusion)," distance=",count(block::distance),
+                     " camera_mat=",count(block::camera_mat)," owner=",count(block::owner),
+                     " capacity=",count(block::capacity));
+        }
         early_impostor_attempts=early_impostor_hits=early_impostor_nodes=0;
+        early_impostor_blocked.fill(0);
         for(auto it=whole_impostor_sources.begin();it!=whole_impostor_sources.end();) {
             if(gpu_frame_serial-it->second.last_used>600U)it=whole_impostor_sources.erase(it);
             else ++it;
@@ -3800,6 +3825,7 @@ void jkgm::reset_gpu_3do_instances()
 {
     pending_impostor_models.clear();
     early_impostor_attempts=early_impostor_hits=early_impostor_nodes=0;
+    early_impostor_blocked.fill(0);
     whole_impostor_sources.clear();
     pending_gpu_instances.clear();
     moving_mesh_occurrences.clear();

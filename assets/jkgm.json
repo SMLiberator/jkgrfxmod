@@ -79,7 +79,6 @@
     "gpu_3do_occlusion_query_budget": 128,
     "gpu_3do_occlusion_debug_view": 0,
     "gpu_3do_occlusion_min_triangles": 0,
-    "experimental_planar_thing_discovery": false,
     "enable_reflection_capture": true,
     "enable_reflection_probes": false,
     "debug_reflection_mode": "off",

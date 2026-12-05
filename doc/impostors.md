@@ -16,9 +16,11 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   Requires whole-model impostors, reliable mesh-revision tracking, a completed
   atlas and an unchanged active hierarchy. This initial main-view-only path
   is disabled with reflections, shadows, decals, Thing occlusion, render
-  distance, planar discovery or CameraToMat requests. If final presentation
+  distance or CameraToMat requests. If final presentation
   validation changes, merged representative geometry remains as a fallback.
   `IMPOSTOR early window` reports attempts, hits and skipped native mesh nodes.
+  `IMPOSTOR early blocked` counts the first failed eligibility guard per
+  candidate, before attempts are counted.
 - `impostor_instancing`: group billboards by atlas (default true; also requires
   `enable_gpu_instancing`). False selects individual draws for comparison.
 - `impostor_view_interpolation`: blend three neighboring reprojected octahedral

@@ -571,10 +571,6 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                 "gpu_3do_auto_lod_min_object_triangles must be between 0 and 1000000");
             rv->gpu_3do_auto_lod_min_object_triangles=count;
         }
-        if(j.contains("experimental_planar_thing_discovery")) {
-            j.at("experimental_planar_thing_discovery").get_to(
-                rv->experimental_planar_thing_discovery);
-        }
         if(j.contains("enable_reflection_capture")) {
             j.at("enable_reflection_capture").get_to(
                 rv->enable_reflection_capture);
