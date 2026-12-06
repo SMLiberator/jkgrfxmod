@@ -1,7 +1,7 @@
 #version 330 core
 #include "gbuffer_normal_packed.glsl"
 uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
-uniform int use_depth,use_surface,use_emission,atlas_packing;
+uniform int use_depth,use_surface,use_emission,atlas_packing,validate_parallax;
 uniform vec4 projection;
 flat in vec4 v_normal0,v_normal1;
 flat in vec3 v_normal2,v_light_cmp,v_sector_light_scale;
@@ -21,7 +21,8 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
                  out float fractional,out float ray_depth,out bool valid_depth,
                  out vec4 surface,out vec3 emission) {
     vec2 q=atlas_uv-vec2(0.5);
-    vec2 uv=vec2(dot(mapping.xy,q),dot(mapping.zw,q))+vec2(0.5);
+    vec2 mapped=vec2(dot(mapping.xy,q),dot(mapping.zw,q));
+    vec2 uv=mapped+vec2(0.5);
     fractional=0.0;
     ray_depth=0.0;
     valid_depth=false;
@@ -31,7 +32,6 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
     if(perspective) {
         // Inverse project the current pixel's converging ray, not a
         // parallel ray. P=Q*(1-r*t)+d*span*t; r=span/eye distance.
-        vec2 mapped=uv-vec2(0.5);
         float plane=dot(ray.xy,q);
         float denom=1.0-v_depth_eye_ratio*plane;
         if(denom<=0.1)return vec4(0.0);
@@ -68,15 +68,39 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
     }
     vec4 texel=texture(atlas_texture,vec3(uv,float(layer)));
     bool need_ray_depth=v_depth_shift2.w>0.0;
+    bool validate=validate_parallax!=0 && use_depth!=0 && v_depth_shift2.z>0.0;
 #ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
     need_ray_depth=need_ray_depth || v_depth_eye_ratio>0.0;
 #endif
-    if(use_depth!=0 && need_ray_depth && texel.a>0.0) {
+    if(use_depth!=0 && (need_ray_depth || validate) && texel.a>0.0) {
         // Read depth at the final (possibly parallax-corrected) UV, not
         // at the initial guess. Convert to distance along the common
         // current-view ray, in units of the capture span. Positive is near.
         float z=texture(atlas_depth,vec3(uv,float(layer))).r;
-        if(z<1.0) {
+        if(validate) {
+            // A color sample must agree with its own depth, not only
+            // with the depth at the seed UV. Re-evaluate the same inverse
+            // mapping with the destination depth and measure the residual
+            // in source texels. Reject this VIEW, before alpha blending.
+            if(z>=1.0)return vec4(0.0);
+            float h=0.5-z*(255.0/254.0);
+            vec2 expected=vec2(0.5)+mapped+h*depth_shift;
+            vec2 slope=depth_shift;
+            if(perspective) {
+                float plane=dot(ray.xy,q);
+                float denom=max(1.0-v_depth_eye_ratio*plane,0.1);
+                float t=clamp((h*ray.z-plane)/denom,-0.5,0.5);
+                expected=vec2(0.5)+mapped*(1.0-v_depth_eye_ratio*t)+h*depth_shift;
+                slope-=mapped*(v_depth_eye_ratio*ray.z/denom);
+            }
+            // Allow 1.5 texels plus one R8 depth step. Near discontinuities
+            // this intentionally prefers holes over duplicated surfaces.
+            vec2 tolerance=1.5/vec2(textureSize(atlas_texture,0).xy)
+                          +(abs(slope)+abs(depth_shift))/254.0;
+            if(any(greaterThan(abs(expected-uv),tolerance)))
+                return vec4(0.0);
+        }
+        if(z<1.0 && need_ray_depth) {
             float plane=dot(ray.xy,q);
             ray_depth=(0.5-z*(255.0/254.0))*ray.z-plane;
             if(perspective)ray_depth/=max(1.0-v_depth_eye_ratio*plane,0.1);

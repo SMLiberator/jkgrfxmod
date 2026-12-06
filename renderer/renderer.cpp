@@ -1486,7 +1486,7 @@ void main() {
             gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_,instanced_,
                 depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_,
                 depth_ray0_,depth_ray1_,depth_ray2_,surface_sampler_,surface_enabled_,
-                normal0_,normal1_,normal2_,light_cmp_,emission_sampler_,emission_enabled_,packing_;
+                normal0_,normal1_,normal2_,light_cmp_,emission_sampler_,emission_enabled_,packing_,parallax_validation_;
         public:
             gl::vertex_array vao;
             bool const writes_fragment_depth;
@@ -1523,6 +1523,7 @@ void main() {
                  emission_sampler_(gl::get_uniform_location(the_program,"atlas_emission")),
                  emission_enabled_(gl::get_uniform_location(the_program,"use_emission")),
                  packing_(gl::get_uniform_location(the_program,"atlas_packing")),
+                 parallax_validation_(gl::get_uniform_location(the_program,"validate_parallax")),
                  writes_fragment_depth(fragment_depth) {}
             void set_instanced(bool enabled) {
                 gl::set_uniform_integer(instanced_,enabled?1:0);
@@ -1545,6 +1546,9 @@ void main() {
             }
             void set_depth(bool enabled) {
                 gl::set_uniform_integer(depth_enabled_,enabled?1:0);
+            }
+            void set_parallax_validation(bool enabled) {
+                gl::set_uniform_integer(parallax_validation_,enabled?1:0);
             }
             void set_billboard(impostor_billboard const &b) {
                 gl::set_uniform_vector(center_,make_point(b.center[0],b.center[1],b.center[2]));

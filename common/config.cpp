@@ -511,6 +511,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("impostor_view_interpolation").get_to(rv->impostor_view_interpolation);
         if(j.contains("impostor_depth_parallax"))
             j.at("impostor_depth_parallax").get_to(rv->impostor_depth_parallax);
+        if(j.contains("impostor_parallax_validation"))
+            j.at("impostor_parallax_validation").get_to(rv->impostor_parallax_validation);
         if(j.contains("impostor_perspective_correction"))
             j.at("impostor_perspective_correction").get_to(rv->impostor_perspective_correction);
         if(j.contains("impostor_depth_weighting"))

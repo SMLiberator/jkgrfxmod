@@ -62,6 +62,7 @@
     "impostor_instancing": true,
     "impostor_view_interpolation": false,
     "impostor_depth_parallax": false,
+    "impostor_parallax_validation": false,
     "impostor_perspective_correction": false,
     "impostor_depth_weighting": false,
     "impostor_fragment_depth": false,

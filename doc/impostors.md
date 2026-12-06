@@ -45,6 +45,14 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   depth buffer, reserves code 255 for background, and stores 255 linear
   depth levels over the padded object span (25% additional atlas payload).
   Main-view depth, alpha masking and lighting remain unchanged.
+- `impostor_parallax_validation`: experimental A/B switch (default false;
+  requires depth parallax). Rechecks the final sampled depth against the
+  inverse warp and rejects inconsistent source samples before blending.
+  Tolerance is 1.5 source texels plus an allowance for R8 depth quantization.
+  Applies to both parallel and perspective-corrected parallax, with or without
+  interpolation. Reuses final depth reads when needed by other depth features;
+  otherwise adds one depth sample per covered view. May expose holes at
+  disocclusions. Does not change atlas contents or memory.
 - `impostor_perspective_correction`: optional converging-ray UV reprojection
   (default false; requires depth parallax, not view interpolation). Uses the
   same R8 atlas and instance record; expands billboard bounds for near-side
