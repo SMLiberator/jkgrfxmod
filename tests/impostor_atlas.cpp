@@ -269,6 +269,53 @@ int main() {
                              -projected[2]/span)<0.0001f);
         }
     }
+    // The nearest-view path must support each depth feature independently.
+    auto nearest=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
+        8,64,false,cached.data());
+    auto single_parallax=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
+        8,64,false,cached.data(),true);
+    auto single_perspective=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
+        8,64,false,cached.data(),true,false,true,false,true);
+    auto single_fragment=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
+        8,64,false,cached.data(),false,false,false,true);
+    auto single_weight=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
+        8,64,false,cached.data(),false,false,true);
+    for(auto const *single: {&nearest,&single_parallax,&single_perspective,
+                              &single_fragment,&single_weight}) {
+        assert(single->valid && single->blend.layers[0]==nearest.layer);
+        assert(single->blend.weights[0]==1.0f &&
+               single->blend.weights[1]==0.0f && single->blend.weights[2]==0.0f);
+        assert(single->depth_shift2[3]==0.0f);
+    }
+    assert(single_weight.uv_transforms==nearest.uv_transforms &&
+           single_weight.uv_bounds==nearest.uv_bounds);
+    assert(single_parallax.depth_shift2[2]==1.0f);
+    assert(single_perspective.depth_shift2[2]==2.0f);
+    assert(single_perspective.depth_ray[0][3]==ratio);
+    assert(single_fragment.depth_shift2[2]==0.0f &&
+           single_fragment.depth_ray[0][3]==ratio);
+    assert(single_perspective.uv_bounds[0]<single_parallax.uv_bounds[0]);
+    auto const &single_capture=cached[nearest.layer];
+    auto const &single_ray=single_perspective.depth_ray[0];
+    auto const &single_map=single_perspective.uv_transforms[0];
+    auto const &single_shift=single_perspective.depth_shift01;
+    for(float front: {-0.19f,0.0f,0.19f}) {
+        impostor_vec3 surface{};
+        for(unsigned a=0;a<3;++a) {
+            float const q=qx*single_perspective.right[a]+qy*single_perspective.up[a];
+            surface[a]=q*(1.0f-front*ratio)+front*span*direction[a];
+        }
+        auto const projected=gpu_3do_native_transform_point(single_capture.matrix,surface);
+        float const h=(single_capture.center_distance-projected[1])/span;
+        float const plane=single_ray[0]*qx+single_ray[1]*qy;
+        float const recovered=(h*single_ray[2]-plane)/(1.0f-ratio*plane);
+        assert(std::fabs(recovered-front)<0.0001f);
+        float const scale=1.0f-ratio*recovered;
+        assert(std::fabs((single_map[0]*qx+single_map[1]*qy)*scale+h*single_shift[0]
+                         -projected[0]/span)<0.0001f);
+        assert(std::fabs((single_map[2]*qx+single_map[3]*qy)*scale+h*single_shift[1]
+                         -projected[2]/span)<0.0001f);
+    }
     assert(weighted.depth_ray[0][3]==0.0f);
     auto depth_record=impostor_instance_data(depth);
     assert(depth_record[9]==depth.depth_shift01 && depth_record[10]==depth.depth_shift2);

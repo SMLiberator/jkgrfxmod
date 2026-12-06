@@ -271,7 +271,8 @@ inline impostor_billboard make_impostor_billboard(
     impostor_capture_view const *cached_views=nullptr,bool depth_parallax=false,
     bool upper=false,bool depth_weighting=false,bool fragment_depth=false,
     bool perspective_correction=false) {
-    perspective_correction=perspective_correction && interpolate && depth_parallax;
+    perspective_correction=perspective_correction && depth_parallax;
+    depth_weighting=depth_weighting && interpolate;
     impostor_billboard b{};
     impostor_vec3 center{},eye{};
     if(!impostor_local_eye(modelview,eye))return b;
@@ -302,8 +303,10 @@ inline impostor_billboard make_impostor_billboard(
     }
     b.uv_bounds=v.uv_bounds;
     b.blend.layers={{b.layer,b.layer,b.layer}};
-    if(interpolate) {
-        auto blend=impostor_interpolated_views(d,axis,upper);
+    // Reproject the selected capture even in nearest-view mode if a
+    // depth feature needs its actual ray. No second view is sampled.
+    if(interpolate || depth_parallax || fragment_depth) {
+        auto blend=interpolate?impostor_interpolated_views(d,axis,upper):b.blend;
         std::array<std::array<float,4>,3> transforms{};
         std::array<float,4> bounds{{1,1,0,0}};
         bool usable=true;

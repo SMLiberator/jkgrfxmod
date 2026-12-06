@@ -41,18 +41,18 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
 - `impostor_view_interpolation`: blend three neighboring reprojected octahedral
   views (default false; nearest view). No extra atlas storage.
 - `impostor_depth_parallax`: opt-in R8 depth capture and single-step inverse
-  UV reprojection; requires view interpolation. Keeps the normal capture
+  UV reprojection with either nearest-view or interpolated sampling. Keeps the normal capture
   depth buffer, reserves code 255 for background, and stores 255 linear
   depth levels over the padded object span (25% additional atlas payload).
   Main-view depth, alpha masking and lighting remain unchanged.
 - `impostor_perspective_correction`: optional converging-ray UV reprojection
-  (default false; requires view interpolation and depth parallax). Uses the
+  (default false; requires depth parallax, not view interpolation). Uses the
   same R8 atlas and instance record; expands billboard bounds for near-side
   magnification and applies a single inverse warp, with a second depth seed
   only when the first misses. Does not reveal hidden surfaces; close views
   may still stretch or have holes. Independent of fragment-depth writes.
 - `impostor_depth_weighting`: opt-in depth-aware pigment blending; requires
-  view interpolation but can be tested with or without parallax. Uses the
+  view interpolation (ignored in nearest-view mode) but can be tested with or without parallax. Uses the
   same R8 atlas. Reconstructs comparable depth along the current local
   view ray at the final sampled UV and softly suppresses farther, conflicting
   samples. Tolerance transitions over 2.5–7.5% of the capture span; near
@@ -60,7 +60,7 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   surviving pigment; original silhouette coverage, alpha mask and main-view
   depth remain unchanged. Approximate ray reconstruction is not a visibility proof.
 - `impostor_fragment_depth`: optional per-pixel main-view depth using the
-  existing R8 atlas and interpolated views. Uses the surviving pigment
+  existing R8 atlas with nearest-view or interpolated sampling. Uses the surviving pigment
   weights and valid depth samples, converts the local surface estimate to
   perspective forward distance, and writes matching hardware and G-buffer
   depth. Falls back to planar depth if reconstruction is unavailable.

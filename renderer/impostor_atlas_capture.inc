@@ -35,10 +35,10 @@
             bool const compact_color=the_config->impostor_compact_albedo;
             bool const compact_surface=surface && the_config->impostor_compact_surface;
             uint64_t const budget=uint64_t(the_config->impostor_cache_budget_mib)*1024ULL*1024ULL;
-            bool const depth=(the_config->impostor_depth_parallax ||
-                              the_config->impostor_depth_weighting ||
-                              the_config->impostor_fragment_depth) &&
-                             the_config->impostor_view_interpolation;
+            bool const depth=the_config->impostor_depth_parallax ||
+                             the_config->impostor_fragment_depth ||
+                             (the_config->impostor_depth_weighting &&
+                              the_config->impostor_view_interpolation);
             uint64_t used=0;
             for(auto it=impostor_atlases.begin();it!=impostor_atlases.end();) {
                 if(it->second.source.expired() ||
@@ -577,8 +577,9 @@
                          " mode=",the_config->impostor_debug_mode,
                          " interpolation=",the_config->impostor_view_interpolation,
                          " upper_hemisphere=",the_config->impostor_upper_hemisphere,
-                         " depth_parallax=",the_config->impostor_depth_parallax &&
-                                             the_config->impostor_view_interpolation,
+                         " depth_parallax=",the_config->impostor_depth_parallax,
+                         " perspective_correction=",the_config->impostor_perspective_correction &&
+                                                   the_config->impostor_depth_parallax,
                          " depth_weighting=",the_config->impostor_depth_weighting &&
                                               the_config->impostor_view_interpolation,
                          " fragment_depth=",shader.writes_fragment_depth,

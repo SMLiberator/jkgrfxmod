@@ -5994,10 +5994,9 @@ void main() {
                    !the_config->experimental_auto_3do_lod && !impostor_atlases.empty() &&
                    (!impostor_debug_program ||
                     impostor_debug_program->writes_fragment_depth!=
-                        (the_config->impostor_fragment_depth && the_config->impostor_view_interpolation)))
+                        the_config->impostor_fragment_depth))
                     impostor_debug_program=std::make_unique<impostor_debug_shader>(
-                        the_config->data_path,the_config->impostor_fragment_depth &&
-                                               the_config->impostor_view_interpolation);
+                        the_config->data_path,the_config->impostor_fragment_depth);
                 ordinary_alpha_serial=0;
                 ordinary_alpha_draws.clear();
             }
