@@ -234,6 +234,41 @@ int main() {
         assert(std::fabs(plane_y*(1.0f-t*ratio)-actual[1])<0.0001f);
     }
     assert(impostor_instance_data(fragment_depth)[11][3]==ratio);
+    auto perspective=make_impostor_billboard(oblique_view,{{-1,-1,-1}},
+        {{1,1,1}},8,64,true,cached.data(),true,false,false,false,true);
+    assert(perspective.valid && perspective.depth_shift2[2]==2.0f);
+    assert(perspective.depth_ray[0][3]==ratio);
+    assert(perspective.uv_bounds[0]<depth.uv_bounds[0] &&
+           perspective.uv_bounds[2]>depth.uv_bounds[2]);
+    auto no_parallax=make_impostor_billboard(oblique_view,{{-1,-1,-1}},
+        {{1,1,1}},8,64,true,cached.data(),false,false,false,false,true);
+    assert(no_parallax.depth_shift2[2]==0.0f && no_parallax.depth_ray[0][3]==0.0f);
+    // A known point on a perspective ray must map to its actual capture
+    // UV when the inverse warp is given the corresponding depth.
+    for(unsigned k=0;k<3;++k) {
+        auto const &capture=cached[perspective.blend.layers[k]];
+        auto const &ray=perspective.depth_ray[k];
+        auto const &map=perspective.uv_transforms[k];
+        auto const &shift=k<2U?perspective.depth_shift01:perspective.depth_shift2;
+        unsigned const offset=k<2U?2U*k:0U;
+        for(float front: {-0.19f,0.0f,0.19f}) {
+            impostor_vec3 surface{};
+            for(unsigned a=0;a<3;++a) {
+                float const q=qx*perspective.right[a]+qy*perspective.up[a];
+                surface[a]=q*(1.0f-front*ratio)+front*span*direction[a];
+            }
+            auto const projected=gpu_3do_native_transform_point(capture.matrix,surface);
+            float const h=(capture.center_distance-projected[1])/capture.span;
+            float const plane=ray[0]*qx+ray[1]*qy;
+            float const recovered=(h*ray[2]-plane)/(1.0f-ratio*plane);
+            assert(std::fabs(recovered-front)<0.0001f);
+            float const scale=1.0f-ratio*recovered;
+            assert(std::fabs((map[0]*qx+map[1]*qy)*scale+h*shift[offset]
+                             -projected[0]/span)<0.0001f);
+            assert(std::fabs((map[2]*qx+map[3]*qy)*scale+h*shift[offset+1U]
+                             -projected[2]/span)<0.0001f);
+        }
+    }
     assert(weighted.depth_ray[0][3]==0.0f);
     auto depth_record=impostor_instance_data(depth);
     assert(depth_record[9]==depth.depth_shift01 && depth_record[10]==depth.depth_shift2);

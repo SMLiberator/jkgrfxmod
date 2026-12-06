@@ -104,6 +104,7 @@ namespace jkgm {
         bool impostor_instancing = true; // batch billboards sharing an atlas
         bool impostor_view_interpolation = false; // three reprojected octahedral views
         bool impostor_depth_parallax = false; // R8 depth atlas and corrected view sampling
+        bool impostor_perspective_correction = false; // converging depth-parallax rays
         bool impostor_depth_weighting = false; // suppress inconsistent deeper view samples
         bool impostor_fragment_depth = false; // reconstructed hardware and G-buffer depth
         bool impostor_shading = false; // local normal/static-light atlas and live ambient

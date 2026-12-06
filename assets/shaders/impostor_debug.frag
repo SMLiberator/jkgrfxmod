@@ -8,9 +8,7 @@ flat in vec3 v_normal2,v_light_cmp,v_sector_light_scale;
 flat in vec3 v_atlas_layers,v_view_weights;
 flat in vec4 v_uv_map0,v_uv_map1,v_uv_map2,v_depth_shift01,v_depth_shift2;
 flat in vec3 v_depth_ray0,v_depth_ray1,v_depth_ray2;
-#ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
 flat in float v_depth_eye_ratio;
-#endif
 in vec2 atlas_uv;
 layout(location=0) out vec4 out_color;
 layout(location=1) out vec4 out_emissive;
@@ -29,16 +27,43 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
     valid_depth=false;
     surface=vec4(0.0,0.0,0.0,-1.0);
     emission=vec3(0.0);
-    if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0))))
-        return vec4(0.0);
-    if(use_depth!=0 && v_depth_shift2.z>0.0) {
-        // One inverse-warp iteration. R8 code 255 is background;
-        // 0..254 map linearly across the padded object-local capture span.
-        float z=texture(atlas_depth,vec3(uv,float(layer))).r;
-        if(z<1.0) {
-            uv+=(0.5-z*(255.0/254.0))*depth_shift;
-            if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0))))
-                return vec4(0.0);
+    bool perspective=use_depth!=0 && v_depth_shift2.z>1.5;
+    if(perspective) {
+        // Inverse project the current pixel's converging ray, not a
+        // parallel ray. P=Q*(1-r*t)+d*span*t; r=span/eye distance.
+        vec2 mapped=uv-vec2(0.5);
+        float plane=dot(ray.xy,q);
+        float denom=1.0-v_depth_eye_ratio*plane;
+        if(denom<=0.1)return vec4(0.0);
+        float z=1.0;
+        if(all(greaterThanEqual(uv,vec2(0.0))) && all(lessThanEqual(uv,vec2(1.0))))
+            z=texture(atlas_depth,vec3(uv,float(layer))).r;
+        if(z>=1.0) {
+            // A magnified near silhouette may extend beyond the original
+            // footprint. Try a near-plane seed only when the first misses.
+            float near_scale=1.0-0.5*v_depth_eye_ratio;
+            float near_h=(0.5+near_scale*plane)/ray.z;
+            vec2 seed=vec2(0.5)+mapped*near_scale+depth_shift*near_h;
+            if(all(greaterThanEqual(seed,vec2(0.0))) && all(lessThanEqual(seed,vec2(1.0))))
+                z=texture(atlas_depth,vec3(seed,float(layer))).r;
+        }
+        if(z>=1.0)return vec4(0.0);
+        float h=0.5-z*(255.0/254.0);
+        float t=clamp((h*ray.z-plane)/denom,-0.5,0.5);
+        uv=vec2(0.5)+mapped*(1.0-v_depth_eye_ratio*t)+h*depth_shift;
+        if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0))))
+            return vec4(0.0);
+    } else {
+        if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0))))
+            return vec4(0.0);
+        if(use_depth!=0 && v_depth_shift2.z>0.0) {
+            // Original parallel-ray inverse warp.
+            float z=texture(atlas_depth,vec3(uv,float(layer))).r;
+            if(z<1.0) {
+                uv+=(0.5-z*(255.0/254.0))*depth_shift;
+                if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0))))
+                    return vec4(0.0);
+            }
         }
     }
     vec4 texel=texture(atlas_texture,vec3(uv,float(layer)));
@@ -52,7 +77,9 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         // current-view ray, in units of the capture span. Positive is near.
         float z=texture(atlas_depth,vec3(uv,float(layer))).r;
         if(z<1.0) {
-            ray_depth=(0.5-z*(255.0/254.0))*ray.z-dot(ray.xy,q);
+            float plane=dot(ray.xy,q);
+            ray_depth=(0.5-z*(255.0/254.0))*ray.z-plane;
+            if(perspective)ray_depth/=max(1.0-v_depth_eye_ratio*plane,0.1);
             valid_depth=true;
         }
     }
@@ -174,7 +201,8 @@ void main() {
         vec2 q=atlas_uv-vec2(0.5);
         // Convert parallel-ray estimates to the actual perspective ray
         // through this billboard pixel. Sampling UVs is still approximate.
-        vec3 denom=vec3(1.0)-v_depth_eye_ratio*vec3(
+        // Perspective-corrected samples already report converging-ray depth.
+        vec3 denom=v_depth_shift2.z>1.5?vec3(1.0):vec3(1.0)-v_depth_eye_ratio*vec3(
             dot(v_depth_ray0.xy,q),dot(v_depth_ray1.xy,q),dot(v_depth_ray2.xy,q));
         vec3 dw=w*vec3(a.a,b.a,c.a);
         for(int k=0;k<3;++k) {

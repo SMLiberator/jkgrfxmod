@@ -267,7 +267,9 @@ inline impostor_billboard make_impostor_billboard(
     gpu_3do_matrix34 const &modelview,impostor_vec3 const &lo,
     impostor_vec3 const &hi,unsigned axis,unsigned side,bool interpolate=false,
     impostor_capture_view const *cached_views=nullptr,bool depth_parallax=false,
-    bool upper=false,bool depth_weighting=false,bool fragment_depth=false) {
+    bool upper=false,bool depth_weighting=false,bool fragment_depth=false,
+    bool perspective_correction=false) {
+    perspective_correction=perspective_correction && interpolate && depth_parallax;
     impostor_billboard b{};
     impostor_vec3 center{},eye{};
     if(!impostor_local_eye(modelview,eye))return b;
@@ -326,14 +328,14 @@ inline impostor_billboard make_impostor_billboard(
                             impostor_dot(cr,up)-rdot*du,
                             impostor_dot(cu,right)-udot*dr,
                             impostor_dot(cu,up)-udot*du}};
-            if(depth_weighting || fragment_depth)
+            if(depth_weighting || fragment_depth || perspective_correction)
                 depth_ray[k]={{dr,du,1.0f/denom,0.0f}};
             if(depth_parallax) {
                 auto &shift=k<2U?shift01:shift2;
                 unsigned const offset=k<2U?2U*k:0U;
                 shift[offset]=rdot/denom;
                 shift[offset+1U]=udot/denom;
-                shift2[2]=1.0f;
+                shift2[2]=perspective_correction?2.0f:1.0f;
             }
             // Union of the three projected padded capture rectangles.
             // Each source lies on its own plane; project onto the current
@@ -351,27 +353,36 @@ inline impostor_billboard make_impostor_billboard(
         }
         if(usable) {
             b.blend=blend;b.uv_transforms=transforms;b.uv_bounds=bounds;
-            if(depth_weighting || fragment_depth) {
+            if(depth_weighting || fragment_depth || perspective_correction) {
                 b.depth_ray=depth_ray;
                 b.depth_shift2[3]=depth_weighting?1.0f:0.0f;
                 // Spare slot: capture span / local eye distance. Converts
                 // local ray offsets into perspective view-depth ratios.
-                if(fragment_depth)
+                if(fragment_depth || perspective_correction)
                     b.depth_ray[0][3]=v.span/std::sqrt(impostor_dot(eye,eye));
             }
             if(depth_parallax) {
                 b.depth_shift01=shift01;b.depth_shift2=shift2;
                 b.depth_shift2[3]=depth_weighting?1.0f:0.0f;
                 // Project the full local AABB, not just the capture planes.
-                float x=0.0f,y=0.0f;
+                float x=0.0f,y=0.0f,front=0.0f;
                 for(unsigned k=0;k<3U;++k) {
                     float const half=0.5f*(hi[k]-lo[k]);
                     x+=std::fabs(right[k])*half;
                     y+=std::fabs(up[k])*half;
+                    if(perspective_correction)front+=std::fabs(d[k])*half;
+                }
+                float scale=1.0f;
+                if(perspective_correction) {
+                    // Every AABB point projects to Q/(1-depth/eye_distance).
+                    // Reject unsafe near-eye cases instead of enormous quads.
+                    float const denom=1.0f-front*b.depth_ray[0][3]/v.span;
+                    if(!(denom>0.1f))return {};
+                    scale=1.0f/denom;
                 }
                 float const pad=1.0f/side;
-                b.uv_bounds={{0.5f-x/v.span-pad,0.5f-y/v.span-pad,
-                              0.5f+x/v.span+pad,0.5f+y/v.span+pad}};
+                b.uv_bounds={{0.5f-x/v.span*scale-pad,0.5f-y/v.span*scale-pad,
+                              0.5f+x/v.span*scale+pad,0.5f+y/v.span*scale+pad}};
             }
         }
     }

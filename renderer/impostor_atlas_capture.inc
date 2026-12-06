@@ -376,7 +376,8 @@
                 entry.target->depth_texture()!=0 && the_config->impostor_depth_parallax,
                 entry.upper,entry.target->depth_texture()!=0 &&
                     the_config->impostor_depth_weighting,
-                entry.target->depth_texture()!=0 && the_config->impostor_fragment_depth);
+                entry.target->depth_texture()!=0 && the_config->impostor_fragment_depth,
+                the_config->impostor_perspective_correction);
             if(!b.valid)return reject(3);
             if(enqueue && entry.target->surface_texture()) {
                 impostor_vec3 r{{modelview[0],modelview[1],modelview[2]}};
