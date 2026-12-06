@@ -3,6 +3,7 @@
 uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
 uniform int use_depth,use_surface,use_emission,atlas_packing,validate_parallax;
 uniform int fallback_limit;
+uniform float alpha_threshold;
 uniform samplerBuffer fallback_records;
 flat in int v_fallback_index;
 uniform vec4 projection;
@@ -175,6 +176,13 @@ void main() {
         c=view_sample(v_uv_map2,v_depth_shift2.xy,v_depth_ray2,
                       int(v_atlas_layers.z),cls.z,z.z,valid.z,sc,ec,rejected.z);
     vec3 weights=v_view_weights;
+#ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
+    // Each accepted sample must retain its own capture-plane ray, including
+    // a replacement from the alternative-view buffer.
+    vec2 depth_q=atlas_uv-vec2(0.5);
+    vec3 depth_planes=vec3(dot(v_depth_ray0.xy,depth_q),
+                           dot(v_depth_ray1.xy,depth_q),dot(v_depth_ray2.xy,depth_q));
+#endif
     if((validate_parallax&4)!=0 && v_view_weights.y>0.0 &&
        (rejected.x || rejected.y || rejected.z)) {
         // Transfer only the weight of failed covered reprojections. Keep
@@ -198,13 +206,13 @@ void main() {
     const float bayer[16]=float[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
     ivec2 p=ivec2(gl_FragCoord.xy);
     bool fractional=fractional_coverage>0.5*texel.a;
-    float threshold=fractional?(bayer[(p.y&3)*4+(p.x&3)]+0.5)/16.0:0.5;
+    float threshold=fractional?(bayer[(p.y&3)*4+(p.x&3)]+0.5)/16.0:alpha_threshold;
     // On a coverage failure, query additional nearby captures from the
     // optional per-instance texture buffer. Only a surviving, validated
     // sample with enough alpha replaces the complete primary result.
     // Existing valid pixels incur no additional atlas texture reads.
     if(texel.a<threshold && fallback_limit>0 && use_depth!=0 &&
-       (validate_parallax&1)!=0) {
+       v_depth_shift2.z>0.0 && (validate_parallax&1)!=0) {
         for(int i=0;i<8;++i) {
             if(i>=fallback_limit)break;
             int offset=(v_fallback_index*8+i)*3;
@@ -220,7 +228,7 @@ void main() {
                                        fc,fz,fv,fs,fe,fr);
             bool fractional_fallback=fc>0.5*candidate.a;
             float required=fractional_fallback?
-                (bayer[(p.y&3)*4+(p.x&3)]+0.5)/16.0:0.5;
+                (bayer[(p.y&3)*4+(p.x&3)]+0.5)/16.0:alpha_threshold;
             if(candidate.a<required)continue;
             // A fallback is a single surviving surface, not an extra
             // interpolated layer. Keep every downstream attachment aligned.
@@ -228,6 +236,9 @@ void main() {
             cls=vec3(fc,0.0,0.0);
             z=vec3(fz,0.0,0.0);
             valid=bvec3(fv,false,false);
+#ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
+            depth_planes.x=dot(ray.xy,depth_q);
+#endif
             sa=fs;sb=vec4(0.0,0.0,0.0,-1.0);sc=sb;
             ea=fe;eb=vec3(0.0);ec=vec3(0.0);
             weights=vec3(1.0,0.0,0.0);
@@ -312,12 +323,11 @@ void main() {
     // reconstructed forward distance for hardware and G-buffer depth.
     gl_FragDepth=gl_FragCoord.z;
     if(use_depth!=0 && v_depth_eye_ratio>0.0) {
-        vec2 q=atlas_uv-vec2(0.5);
         // Convert parallel-ray estimates to the actual perspective ray
         // through this billboard pixel. Sampling UVs is still approximate.
         // Perspective-corrected samples already report converging-ray depth.
-        vec3 denom=v_depth_shift2.z>1.5?vec3(1.0):vec3(1.0)-v_depth_eye_ratio*vec3(
-            dot(v_depth_ray0.xy,q),dot(v_depth_ray1.xy,q),dot(v_depth_ray2.xy,q));
+        vec3 denom=v_depth_shift2.z>1.5?vec3(1.0):
+            vec3(1.0)-v_depth_eye_ratio*depth_planes;
         vec3 dw=w*vec3(a.a,b.a,c.a);
         for(int k=0;k<3;++k) {
             if(!valid[k] || denom[k]<=0.1)dw[k]=0.0;

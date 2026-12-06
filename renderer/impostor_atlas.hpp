@@ -406,7 +406,7 @@ inline impostor_billboard make_impostor_billboard(
             }
         }
     }
-    if(fallback_limit) {
+    if(fallback_limit && b.depth_shift2[2]>0.0f) {
         // Angle-ranked *other* captures are tried only by fragments whose
         // primary reconstruction fails coverage. Exclude the active primary
         // views, not all the layers in their triangle with zero weight.

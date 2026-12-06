@@ -73,13 +73,20 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   0). When interpolation/validation/refinement leave insufficient coverage,
   check up to this many additional angle-ranked atlas captures, excluding
   active primary views. Accept the first validated, sufficiently covered
-  fallback (color, lighting, emission and depth); ordinary background is
-  not treated as a failed sample. Extra views are sampled only for affected
-  fragments. Uses an optional GL 3.3 texture-buffer stream to preserve 3DO
+  fallback (color, lighting, emission and depth). A primary coverage miss,
+  including ordinary background, can trigger this search. Extra views are
+  sampled only for affected fragments. Uses an optional GL 3.3 texture-buffer stream to preserve 3DO
   impostor instancing and the existing 16-attribute instance ABI; no new
   atlas captures. Requires depth parallax and parallax validation.
+- `impostor_alpha_threshold`: experimental binary-coverage cutoff for the
+  presented impostor (0.05–1.0, default 0.5). Lower values preserve pixels
+  supported by a smaller fraction of the interpolated views, but can enlarge
+  silhouettes or reveal ghost surfaces. Applies to primary and fallback
+  binary samples, not fractional-material dithering or atlas capture. No new
+  atlas data, instance attributes or texture reads. Test 0.35 and 0.25
+  independently of fallback views.
 - `impostor_perspective_correction`: optional converging-ray UV reprojection
-  (default false; requires depth parallax, not view interpolation). Uses the
+  (default false; requires depth parallax; works with or without interpolation). Uses the
   same R8 atlas and instance record; expands billboard bounds for near-side
   magnification and applies a single inverse warp, with a second depth seed
   only when the first misses. Does not reveal hidden surfaces; close views

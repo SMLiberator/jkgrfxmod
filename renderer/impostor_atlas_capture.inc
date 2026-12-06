@@ -377,7 +377,9 @@
                 entry.upper,entry.target->depth_texture()!=0 &&
                     the_config->impostor_depth_weighting,
                 entry.target->depth_texture()!=0 && the_config->impostor_fragment_depth,
-                the_config->impostor_perspective_correction);
+                the_config->impostor_perspective_correction,
+                enqueue && the_config->impostor_parallax_validation ?
+                    unsigned(the_config->impostor_parallax_fallback_views):0U);
             if(!b.valid)return reject(3);
             if(enqueue && entry.target->surface_texture()) {
                 impostor_vec3 r{{modelview[0],modelview[1],modelview[2]}};
@@ -482,6 +484,7 @@
                 glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);
                 glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
                 shader.use_program();
+                shader.set_alpha_threshold(the_config->impostor_alpha_threshold);
                 shader.set_parallax_validation(the_config->impostor_parallax_validation,
                                                the_config->impostor_parallax_refinement,
                                                the_config->impostor_parallax_coverage_recovery);
@@ -639,6 +642,8 @@
                                                   the_config->impostor_parallax_validation &&
                                                   the_config->impostor_depth_parallax &&
                                                   the_config->impostor_view_interpolation,
+                         " alpha_threshold=",the_config->impostor_alpha_threshold,
+                         " fallback_views_requested=",the_config->impostor_parallax_fallback_views,
                          " perspective_correction=",the_config->impostor_perspective_correction &&
                                                    the_config->impostor_depth_parallax,
                          " depth_weighting=",the_config->impostor_depth_weighting &&

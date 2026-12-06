@@ -108,6 +108,7 @@ namespace jkgm {
         bool impostor_parallax_refinement = false; // retry failed validation once
         bool impostor_parallax_coverage_recovery = false; // redistribute rejected view coverage
         int impostor_parallax_fallback_views = 0; // max additional atlas views on holes
+        float impostor_alpha_threshold = 0.5f; // binary coverage cutoff, presentation only
         bool impostor_perspective_correction = false; // converging depth-parallax rays
         bool impostor_depth_weighting = false; // suppress inconsistent deeper view samples
         bool impostor_fragment_depth = false; // reconstructed hardware and G-buffer depth
