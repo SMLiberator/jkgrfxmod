@@ -494,8 +494,7 @@
                 size_t const n=impostor_draw_jobs.size();
                 GLint previous_buffer=0;
                 glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&previous_buffer);
-                GLint previous_texture_buffer=0,previous_fallback_texture=0;
-                glGetIntegerv(GL_TEXTURE_BUFFER_BINDING,&previous_texture_buffer);
+                GLint previous_fallback_texture=0;
                 gl::set_active_texture_unit(4);
                 glGetIntegerv(GL_TEXTURE_BINDING_BUFFER,&previous_fallback_texture);
                 gl::set_active_texture_unit(0);
@@ -521,8 +520,10 @@
                        n<=size_t((std::numeric_limits<GLsizeiptr>::max)())/sizeof(records[0]) &&
                        n<=size_t((std::numeric_limits<GLint>::max)())/24U) {
                         modern_gl::instance_stream::clear_errors();
-                        glBindBuffer(GL_TEXTURE_BUFFER,impostor_fallback_buffer);
-                        glBufferData(GL_TEXTURE_BUFFER,GLsizeiptr(records.size()*sizeof(records[0])),
+                        // Buffer storage is target-agnostic. Use ARRAY_BUFFER
+                        // to preserve the known 3.3 binding restore path.
+                        glBindBuffer(GL_ARRAY_BUFFER,impostor_fallback_buffer);
+                        glBufferData(GL_ARRAY_BUFFER,GLsizeiptr(records.size()*sizeof(records[0])),
                                      records.data(),GL_STREAM_DRAW);
                         gl::set_active_texture_unit(4);
                         glBindTexture(GL_TEXTURE_BUFFER,impostor_fallback_texture);
@@ -531,7 +532,7 @@
                         gl::set_active_texture_unit(0);
                         if(fallback_ready)uploaded_bytes+=records.size()*sizeof(records[0]);
                     }
-                    glBindBuffer(GL_TEXTURE_BUFFER,GLuint(previous_texture_buffer));
+                    glBindBuffer(GL_ARRAY_BUFFER,GLuint(previous_buffer));
                 }
                 shader.set_fallback_limit(fallback_ready?
                     unsigned(the_config->impostor_parallax_fallback_views):0U);
