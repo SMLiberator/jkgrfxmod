@@ -61,6 +61,14 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   and lighting. Adds a depth read and, on success, a replacement pigment
   read only on the retry path. Background and genuinely hidden surfaces
   can still leave holes. No distance threshold or extra atlas storage.
+- `impostor_parallax_coverage_recovery`: experimental A/B switch (default
+  false; requires depth parallax, validation and view interpolation).
+  Redistributes the weight of covered samples that fail validation (including
+  failed refinement retries) among surviving covered views, provided at least
+  one has alpha >= 0.5. Initial background/misses retain their original weight.
+  Uses the recovered weights for coverage, pigment, lighting, emission and
+  depth. Does not add texture reads or atlas storage; cannot recover pixels
+  missed by every view.
 - `impostor_perspective_correction`: optional converging-ray UV reprojection
   (default false; requires depth parallax, not view interpolation). Uses the
   same R8 atlas and instance record; expands billboard bounds for near-side

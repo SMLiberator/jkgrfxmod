@@ -33,13 +33,14 @@ vec2 parallax_expected_uv(vec2 mapped,vec2 depth_shift,vec3 ray,vec2 q,
 // premultiplied pigment and binary/fractional alpha classification.
 vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
                  out float fractional,out float ray_depth,out bool valid_depth,
-                 out vec4 surface,out vec3 emission) {
+                 out vec4 surface,out vec3 emission,out bool rejected) {
     vec2 q=atlas_uv-vec2(0.5);
     vec2 mapped=vec2(dot(mapping.xy,q),dot(mapping.zw,q));
     vec2 uv=mapped+vec2(0.5);
     fractional=0.0;
     ray_depth=0.0;
     valid_depth=false;
+    rejected=false;
     surface=vec4(0.0,0.0,0.0,-1.0);
     emission=vec3(0.0);
     bool perspective=use_depth!=0 && v_depth_shift2.z>1.5;
@@ -82,8 +83,8 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
     }
     vec4 texel=texture(atlas_texture,vec3(uv,float(layer)));
     bool need_ray_depth=v_depth_shift2.w>0.0;
-    bool validate=validate_parallax!=0 && use_depth!=0 && v_depth_shift2.z>0.0;
-    bool refine=validate && validate_parallax>1;
+    bool validate=(validate_parallax&1)!=0 && use_depth!=0 && v_depth_shift2.z>0.0;
+    bool refine=validate && (validate_parallax&2)!=0;
 #ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
     need_ray_depth=need_ray_depth || v_depth_eye_ratio>0.0;
 #endif
@@ -110,6 +111,10 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
             vec2 tolerance=1.5/vec2(textureSize(atlas_texture,0).xy)
                           +(abs(slope)+abs(depth_shift))/254.0;
             if(any(greaterThan(abs(expected-uv),tolerance))) {
+                // Only a covered candidate with a real depth that fails
+                // consistency is recoverable. Initial misses, background
+                // and out-of-bounds samples never set this flag.
+                rejected=texel.a>0.0;
                 if(!refine)return vec4(0.0);
                 // One extra fixed-point iteration, only on failed samples.
                 // Reuse the depth just read; sample the new UV's own depth
@@ -122,6 +127,7 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
                 expected=parallax_expected_uv(mapped,depth_shift,ray,q,z,perspective);
                 if(any(greaterThan(abs(expected-uv),tolerance)))return vec4(0.0);
                 texel=texture(atlas_texture,vec3(uv,float(layer)));
+                rejected=false;
             }
         }
         if(z<1.0 && need_ray_depth && texel.a>0.0) {
@@ -153,20 +159,39 @@ float surface_weight(float z,bool valid,float other_z,bool other_valid,
 }
 void main() {
     vec3 cls=vec3(0.0),z=vec3(0.0);
-    bvec3 valid=bvec3(false);
+    bvec3 valid=bvec3(false),rejected=bvec3(false);
     vec4 sa=vec4(0,0,0,-1),sb=sa,sc=sa;
     vec3 ea=vec3(0.0),eb=ea,ec=ea;
     vec4 a=view_sample(v_uv_map0,v_depth_shift01.xy,v_depth_ray0,
-                       int(v_atlas_layers.x),cls.x,z.x,valid.x,sa,ea);
+                       int(v_atlas_layers.x),cls.x,z.x,valid.x,sa,ea,rejected.x);
     vec4 b=vec4(0.0),c=vec4(0.0);
     if(v_view_weights.y>0.0)
         b=view_sample(v_uv_map1,v_depth_shift01.zw,v_depth_ray1,
-                      int(v_atlas_layers.y),cls.y,z.y,valid.y,sb,eb);
+                      int(v_atlas_layers.y),cls.y,z.y,valid.y,sb,eb,rejected.y);
     if(v_view_weights.z>0.0)
         c=view_sample(v_uv_map2,v_depth_shift2.xy,v_depth_ray2,
-                      int(v_atlas_layers.z),cls.z,z.z,valid.z,sc,ec);
-    vec4 texel=a*v_view_weights.x+b*v_view_weights.y+c*v_view_weights.z;
-    float fractional_coverage=dot(cls,v_view_weights);
+                      int(v_atlas_layers.z),cls.z,z.z,valid.z,sc,ec,rejected.z);
+    vec3 weights=v_view_weights;
+    if((validate_parallax&4)!=0 && v_view_weights.y>0.0 &&
+       (rejected.x || rejected.y || rejected.z)) {
+        // Transfer only the weight of failed covered reprojections. Keep
+        // true background weight intact; do not manufacture any coverage
+        // if every view misses, or only weak fractional samples survive.
+        vec3 alpha=vec3(a.a,b.a,c.a);
+        vec3 lost=vec3(rejected.x?weights.x:0.0,
+                       rejected.y?weights.y:0.0,
+                       rejected.z?weights.z:0.0);
+        vec3 surviving=vec3(alpha.x>0.0?weights.x:0.0,
+                            alpha.y>0.0?weights.y:0.0,
+                            alpha.z>0.0?weights.z:0.0);
+        float total=surviving.x+surviving.y+surviving.z;
+        if(total>0.00001 && max(alpha.x,max(alpha.y,alpha.z))>=0.5) {
+            float recover=lost.x+lost.y+lost.z;
+            weights=weights-lost+surviving*(recover/total);
+        }
+    }
+    vec4 texel=a*weights.x+b*weights.y+c*weights.z;
+    float fractional_coverage=dot(cls,weights);
     const float bayer[16]=float[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
     ivec2 p=ivec2(gl_FragCoord.xy);
     bool fractional=fractional_coverage>0.5*texel.a;
@@ -174,9 +199,9 @@ void main() {
     if(texel.a<threshold)discard;
     // Premultiplied atlas coverage avoids dark filtering fringes.
     vec3 pigment=texel.rgb/max(texel.a,0.00001);
-    vec3 w=v_view_weights;
+    vec3 w=weights;
     if(use_depth!=0 && v_depth_shift2.w>0.0 && v_view_weights.y>0.0) {
-        vec3 coverage=vec3(a.a,b.a,c.a)*v_view_weights;
+        vec3 coverage=vec3(a.a,b.a,c.a)*weights;
         w.x*=surface_weight(z.x,valid.x,z.y,valid.y,coverage.y)
             *surface_weight(z.x,valid.x,z.z,valid.z,coverage.z);
         w.y*=surface_weight(z.y,valid.y,z.x,valid.x,coverage.x)
@@ -184,10 +209,10 @@ void main() {
         w.z*=surface_weight(z.z,valid.z,z.x,valid.x,coverage.x)
             *surface_weight(z.z,valid.z,z.y,valid.y,coverage.y);
         vec4 weighted=a*w.x+b*w.y+c*w.z;
-        // Normalize by surviving premultiplied alpha. Preserve the original
-        // barycentric coverage/mask, so this test changes pigment only.
+        // Normalize by surviving premultiplied alpha. Depth weighting
+        // still changes pigment only, not the recovered coverage/mask.
         if(weighted.a>0.00001)pigment=weighted.rgb/weighted.a;
-        else w=v_view_weights;
+        else w=weights;
     }
     vec3 shaded=pigment;
     vec3 normal=vec3(0.0);

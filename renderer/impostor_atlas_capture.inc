@@ -483,7 +483,8 @@
                 glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
                 shader.use_program();
                 shader.set_parallax_validation(the_config->impostor_parallax_validation,
-                                               the_config->impostor_parallax_refinement);
+                                               the_config->impostor_parallax_refinement,
+                                               the_config->impostor_parallax_coverage_recovery);
                 shader.setup(std::tan(camera.camera.fov*0.008726646259971648f),
                     get<x>(internal_scr_res_f)/get<y>(internal_scr_res_f),camera.far_plane);
                 gl::bind_vertex_array(shader.vao);
@@ -585,6 +586,10 @@
                          " parallax_refinement=",the_config->impostor_parallax_refinement &&
                                                   the_config->impostor_parallax_validation &&
                                                   the_config->impostor_depth_parallax,
+                         " parallax_coverage_recovery=",the_config->impostor_parallax_coverage_recovery &&
+                                                  the_config->impostor_parallax_validation &&
+                                                  the_config->impostor_depth_parallax &&
+                                                  the_config->impostor_view_interpolation,
                          " perspective_correction=",the_config->impostor_perspective_correction &&
                                                    the_config->impostor_depth_parallax,
                          " depth_weighting=",the_config->impostor_depth_weighting &&
