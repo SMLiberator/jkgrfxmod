@@ -1461,7 +1461,7 @@ void main() {
         struct impostor_atlas_entry {
             std::weak_ptr<gpu_3do_geometry const> source;
             unsigned side=0,axis=0,next_layer=0;
-            bool upper=false;
+            bool upper=false,whole_model=false;
             uint64_t cpu_us=0,runtime_revision=0;
             std::array<float,3> bounds_min{},bounds_max{};
             std::unique_ptr<reflection_probe_capture_target> target;
@@ -6370,7 +6370,8 @@ void main() {
                         parallel->group_frustum_tests_avoided;
                 }
                 // Preserve original instances for shadows and reflections.
-                if(prepare_both && the_config->experimental_impostors) {
+                if(prepare_both && the_config->experimental_impostors &&
+                   !the_config->impostor_whole_model) {
                     auto const started=gpu_profiling?profile_clock::now():profile_clock::time_point{};
                     bool const replaced=queue_impostor_debug_draw(inst,modelview,
                         have_perspective_frustum,tan_half_fov);

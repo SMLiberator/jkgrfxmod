@@ -30,6 +30,7 @@
                !engine_material_debug::matches_tested_executable())return;
             unsigned const axis=unsigned(the_config->impostor_atlas_views);
             bool const upper=the_config->impostor_upper_hemisphere;
+            bool const whole_model=the_config->impostor_whole_model;
             bool const surface=the_config->impostor_shading;
             bool const compact_color=the_config->impostor_compact_albedo;
             bool const compact_surface=surface && the_config->impostor_compact_surface;
@@ -43,6 +44,7 @@
                 if(it->second.source.expired() ||
                    it->second.runtime_revision!=last_runtime_revision ||
                    it->second.upper!=upper || it->second.axis!=axis ||
+                   it->second.whole_model!=whole_model ||
                    (it->second.target->depth_texture()!=0)!=depth ||
                    (it->second.target->surface_texture()!=0)!=surface ||
                    it->second.target->compact_color()!=compact_color ||
@@ -55,8 +57,9 @@
             // an unchanged fully baked or over-budget scene. Active capture
             // still advances once per frame.
             if(gpu_3do_present_serial<impostor_discovery_resume)return;
-            // Aggregate unique visible mesh IDs. Prefer completing existing
-            // atlases, then maximize potential triangles saved per atlas byte.
+            // Aggregate unique visible sources in the selected mode only.
+            // Prefer completing existing atlases, then maximize potential
+            // triangles saved per atlas byte.
             // This keeps very large single-instance terrain meshes from
             // dominating discovery before repeated cars/vegetation.
             struct candidate_record {
@@ -69,13 +72,6 @@
             bool const report=the_config->profile_renderer && gpu_3do_present_serial%120U==0U;
             auto consider=[&](gpu_3do_instance const &inst,bool whole) {
                 if(!inst.geometry || !inst.id)return;
-                if(!whole && inst.impostor_model_slot &&
-                   inst.impostor_model_slot<=frame_impostor_models.size()) {
-                    auto const &proxy=frame_impostor_models[inst.impostor_model_slot-1U];
-                    auto const atlas=impostor_atlases.find(proxy.id);
-                    if(atlas!=impostor_atlases.end() &&
-                       atlas->second.next_layer==atlas->second.axis*atlas->second.axis)return;
-                }
                 auto const found=impostor_atlases.find(inst.id);
                 if(found!=impostor_atlases.end() &&
                    found->second.next_layer>=found->second.axis*found->second.axis)return;
@@ -85,9 +81,11 @@
                 if(reason){if(report)++rejected[reason];return;}
                 auto &c=candidates[inst.id];c.inst=&inst;++c.count;c.whole=whole;
             };
-            if(the_config->impostor_whole_model)
+            if(whole_model) {
                 for(auto const &inst:frame_impostor_models)consider(inst,true);
-            for(auto const &inst:frame_gpu_3do_instances)consider(inst,false);
+            } else {
+                for(auto const &inst:frame_gpu_3do_instances)consider(inst,false);
+            }
             if(report) {
                 LOG_INFO("IMPOSTOR cache entries=",impostor_atlases.size(),
                     " bytes=",used," budget=",budget," candidates=",candidates.size());
@@ -185,6 +183,7 @@
                 }
                 impostor_atlas_entry entry{};
                 entry.source=inst.geometry;entry.side=side;entry.axis=axis;entry.upper=upper;
+                entry.whole_model=whole_model;
                 entry.bounds_min=lo;entry.bounds_max=hi;
                 entry.runtime_revision=last_runtime_revision;
                 entry.target=std::make_unique<reflection_probe_capture_target>();
@@ -349,6 +348,7 @@
             auto const &entry=found->second;
             if(entry.next_layer!=entry.axis*entry.axis)return reject(1);
             if(entry.runtime_revision!=last_runtime_revision ||
+               entry.whole_model!=the_config->impostor_whole_model ||
                !entry.target || !entry.target->ready() ||
                entry.target->compact_color()!=the_config->impostor_compact_albedo ||
                entry.target->compact_surface()!=(the_config->impostor_shading && the_config->impostor_compact_surface) ||

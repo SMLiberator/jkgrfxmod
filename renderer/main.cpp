@@ -442,7 +442,7 @@ namespace {
         size_t const end=pending_gpu_instances.size();
         if(end<=first || pending_impostor_models.size()>=16384U)return;
         bool const single=end-first==1U;
-        if(single && (!the_config->impostor_early_model || key.size()!=4U))return;
+        if(single && key.size()!=4U)return;
         auto const &seed=pending_gpu_instances[first];
         if(!seed.impostor_owner_eligible || !seed.shadow_owner ||
            seed.thing_opacity<0.999f)return;
@@ -459,26 +459,33 @@ namespace {
         if(!impostor_affine_inverse(root,inverse))return;
         auto found=whole_impostor_sources.find(key);
         if(single) {
-            // Keep ordinary per-mesh submission/capture until the atlas is
-            // ready. Do not create a second atlas or freeze the late path.
-            if(found==whole_impostor_sources.end()) {
-                if(whole_impostor_sources.size()>=128U ||
-                   seed.geometry->indices.size()/3U<
-                       unsigned(the_config->impostor_min_mesh_triangles))return;
-                whole_impostor_source source{};
-                source.id=seed.id;
-                source.geometry=seed.geometry;
-                source.single_mesh_local=gpu_3do_native_modelview(inverse,seed.transform);
-                gpu_3do_matrix34 inverse_local{};
-                if(!impostor_affine_inverse(source.single_mesh_local,inverse_local))return;
-                source.single_mesh=true;
-                found=whole_impostor_sources.emplace(key,std::move(source)).first;
-                if(the_config->profile_renderer)
-                    LOG_INFO("IMPOSTOR single source 3do=",active_native_debug_model_filename(),
-                             " id=",found->second.id,
-                             " triangles=",found->second.geometry->indices.size()/3U);
+            // A complete single-mesh hierarchy already IS a whole model.
+            // Reuse its ID and geometry; keep the live node pose on the late
+            // path. Only early bypass needs a cached node-to-root transform.
+            if(seed.geometry->indices.size()/3U<
+                   unsigned(the_config->impostor_min_mesh_triangles))return;
+            if(the_config->impostor_early_model) {
+                if(found==whole_impostor_sources.end() &&
+                   whole_impostor_sources.size()<128U) {
+                    whole_impostor_source source{};
+                    source.id=seed.id;
+                    source.geometry=seed.geometry;
+                    source.single_mesh_local=gpu_3do_native_modelview(inverse,seed.transform);
+                    gpu_3do_matrix34 inverse_local{};
+                    if(impostor_affine_inverse(source.single_mesh_local,inverse_local)) {
+                        source.single_mesh=true;
+                        found=whole_impostor_sources.emplace(key,std::move(source)).first;
+                        if(the_config->profile_renderer)
+                            LOG_INFO("IMPOSTOR single source 3do=",active_native_debug_model_filename(),
+                                     " id=",found->second.id,
+                                     " triangles=",found->second.geometry->indices.size()/3U);
+                    }
+                }
+                if(found!=whole_impostor_sources.end())found->second.last_used=gpu_frame_serial;
             }
-            found->second.last_used=gpu_frame_serial;
+            pending_impostor_models.push_back(seed);
+            pending_gpu_instances[first].impostor_model_slot=
+                uint32_t(pending_impostor_models.size());
             return;
         }
         if(found==whole_impostor_sources.end()) {

@@ -1,8 +1,9 @@
-# Experimental per-mesh impostors
+# Experimental impostors
 
 Enable `experimental_impostors` and leave `experimental_auto_3do_lod` false.
-Each native 3DO mesh has a shared atlas, regardless of hierarchy size,
-owning Thing motion, scale or shear. Invalid/singular billboard transforms,
+Each native 3DO mesh or complete model has a shared atlas, depending on
+the selected mode, regardless of owning Thing motion, scale or shear.
+Invalid/singular billboard transforms,
 procedural, faded, HUD, sky and unsupported materials retain original geometry.
 
 - `impostor_debug_mode`: false = screen-size selection; true = force ready
@@ -10,8 +11,10 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
 - `impostor_whole_model`: experimental full-model atlas (default false).
   Captures the first complete active hierarchy pose for each source/node
   combination, including animated models. Frozen pose at impostor distances;
-  original geometry or per-mesh impostors remain the fallback for incomplete
-  native mesh submissions, unsupported materials, or unready atlases.
+  only original geometry remains as fallback for incomplete native mesh
+  submissions, unsupported materials, or unready atlases. This mode neither
+  generates nor draws individual mesh impostors. A complete single-mesh
+  model reuses its mesh geometry and ID without a redundant merged atlas.
 - `impostor_early_model`: opt-in native hierarchy bypass (default false).
   Requires whole-model impostors, reliable mesh-revision tracking, a completed
   atlas and an unchanged active hierarchy. Single-drawable-mesh models
@@ -133,8 +136,9 @@ The `IMPOSTOR timing window` line reports total queue and capture CPU time
 for the profiling window, plus mean asynchronous GPU draw time per sample.
 
 Whole-model capture merges the source meshes in model-root coordinates once,
-retaining material ranges and mirrored winding. Whole-model candidates are
-prioritized over new per-mesh candidates. Original nodes still undergo native
+retaining material ranges and mirrored winding. Whole-model mode captures
+only complete-model candidates, and releases incompatible per-mesh atlases.
+Original nodes still undergo native
 acquisition and remain available to shadows, reflections and decals. This is
 the normal collector path; the optional early path bypasses native posing and
 mesh acquisition only when its additional restrictions are met. Reflections
