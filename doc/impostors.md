@@ -20,7 +20,10 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   can coexist with reflections and shadow maps: early replacements do not cast
   sun or spotlight shadows or appear in reflection captures, and do not request
   realtime reflection probes. Existing deferred billboard lighting is unchanged.
-  The path remains disabled with decals, render distance or CameraToMat requests.
+  Render distance and projected decals can also coexist with early replacement.
+  The ordinary range policy is preserved, and early-replaced Things omit
+  their moving and stationary 3DO decal fragments while world decals remain.
+  The path remains disabled with CameraToMat requests.
   Thing occlusion can coexist with early replacement:
   native confirmed-hidden lookup runs first, and early proxies retain the
   original Thing's identity and authored sphere for GPU queries. If final presentation
@@ -28,7 +31,8 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   `IMPOSTOR early window` reports attempts, hits, skipped native mesh nodes
   and single-mesh hits. Source creation logs include the 3DO filename and atlas ID.
   `IMPOSTOR early blocked` counts the first failed eligibility guard per
-  candidate, before attempts are counted.
+  candidate, before attempts are counted. `distance` now counts actual
+  out-of-range models, not merely an enabled render distance.
 - `impostor_instancing`: group billboards by atlas (default true; also requires
   `enable_gpu_instancing`). False selects individual draws for comparison.
 - `impostor_view_interpolation`: blend three neighboring reprojected octahedral

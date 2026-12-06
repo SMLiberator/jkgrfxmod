@@ -428,11 +428,11 @@ namespace {
     };
     std::map<std::vector<uint64_t>,whole_impostor_source> whole_impostor_sources;
     std::vector<jkgm::gpu_3do_instance> pending_impostor_models;
+    std::unordered_set<uint64_t> pending_early_impostor_owners;
     uint64_t early_impostor_attempts=0,early_impostor_hits=0,early_impostor_nodes=0;
     uint64_t early_impostor_single_hits=0;
     enum class early_impostor_block : size_t {
-        renderer,revision,source,decal,
-        distance,camera_mat,owner,capacity,count
+        renderer,revision,source,distance,camera_mat,owner,capacity,count
     };
     std::array<uint64_t,size_t(early_impostor_block::count)> early_impostor_blocked{};
     char const *active_native_debug_model_filename();
@@ -1722,7 +1722,8 @@ namespace {
     }
     // This opt-in first stage avoids pose refresh and mesh submission.
     // Early replacements deliberately omit shadow casters and reflection captures;
-    // other secondary consumers still require the original node snapshot.
+    // projected decals also omit the replaced receiver. CameraToMat still
+    // requires the original node snapshot.
     // Reuse the same source key as the late whole-model collector.
     bool try_early_whole_impostor(jkgm::direct_model_plan const &plan,
                                   uint32_t const *cuts,uint32_t model,
@@ -1738,11 +1739,20 @@ namespace {
         if(!the_renderer)return blocked(block::renderer);
         if(!mesh_revision::active())return blocked(block::revision);
         if(whole_impostor_sources.empty())return blocked(block::source);
-        if(the_config->enable_decals)return blocked(block::decal);
         // The native occlusion lookup already ran before this hook's
         // direct model path. Visible early proxies retain the Thing identity
         // and authored bound inputs for asynchronous query collection.
-        if(get_render_distance()>0.0f)return blocked(block::distance);
+        // Keep the ordinary main-view range policy, including native Thing
+        // exemptions. Out-of-range models may still be needed by secondary
+        // passes; leave their normal acquisition path intact.
+        float const distance=get_render_distance();
+        if(render_distance_for_thing(distance,true,active_native_model_thing_flags)>0.0f &&
+           active_native_model_world_position_valid && active_native_model_lod_radius_valid) {
+            auto const camera=read_active_render_camera();
+            if(camera.valid && reflection_probe_sphere_outside_range(
+                   active_native_model_world_position,active_native_model_lod_radius,
+                   camera.position,distance))return blocked(block::distance);
+        }
         if(get_camera_to_mat_controls().has_requests())return blocked(block::camera_mat);
         if(!thing_casts_sun_shadows(active_native_model_thing_flags))return blocked(block::owner);
         if(pending_gpu_instances.size()>=16384U || pending_impostor_models.size()>=16384U)
@@ -1820,6 +1830,8 @@ namespace {
         // One slot retains the normal whole-model decision and statistics.
         source->second.last_used=gpu_frame_serial;
         pending_impostor_models.push_back(proxy);
+        if(the_config->enable_decals)
+            pending_early_impostor_owners.insert(proxy.shadow_owner);
         proxy.impostor_model_slot=uint32_t(pending_impostor_models.size());
         pending_gpu_instances.push_back(std::move(proxy));
         last_mesh=final_mesh;mesh_count=nodes;
@@ -3832,6 +3844,16 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_3do_instances()
 {
     std::vector<gpu_3do_instance> out;
     append_moving_sprite_decals();
+    // Static SPRs can be submitted before their receiving Thing. Resolve
+    // receiver-specific fragments only after the full native snapshot exists.
+    if(!pending_early_impostor_owners.empty()) {
+        pending_gpu_instances.erase(std::remove_if(pending_gpu_instances.begin(),
+            pending_gpu_instances.end(),[](gpu_3do_instance const &inst) {
+                return inst.is_projected_decal && pending_early_impostor_owners.count(
+                    inst.receiver_state().decal_receiver_thing)!=0U;
+            }),pending_gpu_instances.end());
+    }
+    pending_early_impostor_owners.clear();
     out.swap(pending_gpu_instances);
     moving_mesh_occurrences.clear();
     native_moving_decal_receivers.clear();
@@ -3853,7 +3875,6 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
             using block=early_impostor_block;
             LOG_INFO("IMPOSTOR early blocked renderer=",count(block::renderer),
                      " revision=",count(block::revision)," source=",count(block::source),
-                     " decal=",count(block::decal),
                      " distance=",count(block::distance),
                      " camera_mat=",count(block::camera_mat)," owner=",count(block::owner),
                      " capacity=",count(block::capacity));
@@ -3870,6 +3891,7 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
 void jkgm::reset_gpu_3do_instances()
 {
     pending_impostor_models.clear();
+    pending_early_impostor_owners.clear();
     early_impostor_attempts=early_impostor_hits=early_impostor_nodes=early_impostor_single_hits=0;
     early_impostor_blocked.fill(0);
     whole_impostor_sources.clear();
@@ -5728,6 +5750,10 @@ namespace {
     // over actual level architecture, preserving the original loaded MAT.
     // Static receivers are cached per Thing/world/projector to avoid a full
     // level-surface scan on every physics/render frame.
+    struct cached_static_decal_piece {
+        uint64_t owner=0,id=0;
+        std::shared_ptr<jkgm::gpu_3do_geometry const> geometry;
+    };
     struct cached_runtime_sprite_decal {
         uint32_t world=0;
         uintptr_t resource=0;
@@ -5740,7 +5766,8 @@ namespace {
         std::array<float,10> settings{}; // size(4), offset(3), scale(2), roll
         uint64_t id=0;
         uint64_t last_seen_frame=0;
-        std::shared_ptr<jkgm::gpu_3do_geometry const> geometry;
+        bool split_receivers=false;
+        std::vector<cached_static_decal_piece> pieces;
     };
     std::unordered_map<uint64_t,cached_runtime_sprite_decal> sprite_gpu_decals;
 
@@ -6022,6 +6049,7 @@ namespace {
                the_config->experimental_auto_3do_lod)
                 active_lod=0U;
             for(auto &fragment:decal.fragments) {
+                if(pending_early_impostor_owners.count(fragment.receiver.thing_key))continue;
                 if(active_lod!=0xffffffffU &&
                    fragment.geoset!=0xffffffffU &&
                    fragment.geoset!=active_lod)
@@ -6150,6 +6178,7 @@ namespace {
     };
     std::unordered_map<uint64_t,static_sprite_decal_mesh> sprite_static_meshes;
     jkgm::decal_world_geometry sprite_static_receiver_world;
+    std::vector<uint64_t> sprite_static_receiver_owners;
     uint32_t sprite_static_world=0;
     uint64_t sprite_static_revision=1;
     bool sprite_static_receivers_dirty=true;
@@ -6164,6 +6193,7 @@ namespace {
         if(sprite_static_world!=0 && sprite_static_world!=world)
             clear_moving_sprite_decals();
         sprite_static_receiver_world.clear();
+        sprite_static_receiver_owners.clear();
         sprite_static_projection_logs=0;
         sprite_static_mesh_logs=0;
         sprite_static_world=world;
@@ -6299,6 +6329,7 @@ namespace {
             reset_static_sprite_decal_meshes(world);
         if(!sprite_static_receivers_dirty)return;
         sprite_static_receiver_world.clear();
+        sprite_static_receiver_owners.clear();
         sprite_static_receiver_world.world=world;
         constexpr size_t limit=100000U;
         for(auto const &item:sprite_static_meshes) {
@@ -6306,8 +6337,15 @@ namespace {
             if(item.second.receivers.size()>
                limit-sprite_static_receiver_world.receivers.size())
                 break;
-            for(auto const &receiver:item.second.receivers)
-                sprite_static_receiver_world.receivers.push_back(receiver);
+            uint64_t const owner=(item.first&0xffffffff00000000ULL)|item.second.signature;
+            for(auto const &receiver:item.second.receivers) {
+                // Give the flattened static receiver a unique index so the
+                // clipped triangles can retain exact Thing ownership.
+                auto copy=receiver;
+                copy.surface_index=uint32_t(sprite_static_receiver_owners.size());
+                sprite_static_receiver_world.receivers.push_back(std::move(copy));
+                sprite_static_receiver_owners.push_back(owner);
+            }
         }
         sprite_static_receiver_world.surface_count=static_cast<uint32_t>(
             sprite_static_receiver_world.receivers.size());
@@ -6923,7 +6961,10 @@ namespace {
         uint64_t const key=(uint64_t(world)<<32) |
             uint32_t(reinterpret_cast<uintptr_t>(rd_thing));
         auto it=sprite_gpu_decals.find(key);
+        bool const split_receivers=the_config->experimental_impostors &&
+            the_config->impostor_whole_model && the_config->impostor_early_model;
         bool const hit=it!=sprite_gpu_decals.end() &&
+            it->second.split_receivers==split_receivers &&
             it->second.object_revision==sprite_static_revision &&
             it->second.world==world && it->second.resource==sprite &&
             it->second.material==resource.material &&
@@ -7068,6 +7109,7 @@ namespace {
             // but keep rejecting strongly opposite-facing slab undersides.
             auto scan=jkgm::project_cached_decal_world(
                 sprite_world_geometry,projector,2048U,true);
+            size_t const world_triangles=scan.triangles.size();
             uint32_t object_triangles=0,object_receivers=0;
             if(!sprite_static_receiver_world.receivers.empty() &&
                !scan.truncated && scan.triangles.size()<2048U) {
@@ -7092,10 +7134,40 @@ namespace {
                          " faces=",sprite_static_receiver_world.receivers.size(),
                          " clipped_tris=",object_triangles,
                          " clipped_faces=",object_receivers);
-            jkgm::sprite_decal_mesh mesh{};
-            bool const ready=jkgm::make_sprite_decal_gpu_mesh(
-                scan,projector,resource.material,resource.texcoords,
-                info.opacity,mesh,true);
+            std::vector<cached_static_decal_piece> pieces;
+            bool ready=false;
+            if(split_receivers && object_triangles && scan.valid_world && !scan.truncated) {
+                // Keep world geometry and each stationary Thing separate,
+                // but preserve the original shared corner-normal field.
+                jkgm::decal_normal_map normals;
+                normals.reserve(scan.triangles.size()*3U);
+                if(jkgm::accumulate_sprite_decal_normals(scan,projector,normals)) {
+                    std::map<uint64_t,jkgm::decal_world_scan> by_owner;
+                    for(size_t i=0;i<scan.triangles.size();++i) {
+                        auto const &tri=scan.triangles[i];
+                        uint64_t const receiver=i<world_triangles?0U:
+                            sprite_static_receiver_owners.at(tri.surface_index);
+                        auto &part=by_owner[receiver];
+                        part.valid_world=true;
+                        part.triangles.push_back(tri);
+                    }
+                    ready=true;
+                    for(auto const &part:by_owner) {
+                        jkgm::sprite_decal_mesh mesh{};
+                        if(!jkgm::make_sprite_decal_gpu_mesh(part.second,projector,
+                               resource.material,resource.texcoords,info.opacity,
+                               mesh,true,false,&normals)) {
+                            ready=false;pieces.clear();break;
+                        }
+                        pieces.push_back({part.first,next_gpu_id++,std::move(mesh.geometry)});
+                    }
+                }
+            } else {
+                jkgm::sprite_decal_mesh mesh{};
+                ready=jkgm::make_sprite_decal_gpu_mesh(scan,projector,resource.material,
+                    resource.texcoords,info.opacity,mesh,true);
+                if(ready)pieces.push_back({0U,next_gpu_id++,std::move(mesh.geometry)});
+            }
             if(!ready && the_config->profile_renderer &&
                sprite_decal_submit_logs++<12U) {
                 std::ostringstream msg;
@@ -7127,8 +7199,9 @@ namespace {
             entry.attached_to_face=attached_to_face;
             entry.attached_normal=attached_normal;
             entry.settings=settings;
-            entry.id=ready?next_gpu_id++:0;
-            entry.geometry=ready?std::move(mesh.geometry):nullptr;
+            entry.id=ready?pieces.front().id:0U;
+            entry.split_receivers=split_receivers;
+            entry.pieces=std::move(pieces);
             // Do not discard EVERY blood splat when crossing the cache
             // limit: that previously caused repeated projection and GPU
             // uploads for all still-visible decals after the 128th entry.
@@ -7162,8 +7235,8 @@ namespace {
                          " id=",it->second.id);
         }
         it->second.last_seen_frame=gpu_frame_serial;
-        if(!it->second.geometry)return moving_ready; // Cached no-receiver.
-        if(!gpu_mesh_materials_ready(*it->second.geometry)) {
+        if(it->second.pieces.empty())return moving_ready; // Cached no-receiver.
+        if(!gpu_mesh_materials_ready(*it->second.pieces.front().geometry)) {
             if(the_config->profile_renderer &&
                sprite_decal_material_logs++<12U)
                 LOG_INFO("SPR decal GPU stage=mat_wait id=",it->second.id,
@@ -7175,8 +7248,6 @@ namespace {
            sprite_decal_material_logs++<12U)
             LOG_INFO("SPR decal GPU stage=mat_ready id=",it->second.id);
         jkgm::gpu_3do_instance inst{};
-        inst.id=it->second.id;
-        inst.geometry=it->second.geometry;
         inst.transform={{1,0,0, 0,1,0, 0,0,1, 0,0,0}};
         inst.is_projected_decal=true;
         if(owner>=0x10000U && thing_signature!=0U)
@@ -7189,13 +7260,26 @@ namespace {
            jkgm::decal_native_address_ok(owner))
             inst.sector_tint_valid=jkgm::read_jk_thing_sector_tint(
                 read,owner,inst.sector_tint);
-        pending_gpu_instances.emplace_back(std::move(inst));
+        size_t vertices=0;
+        for(auto const &piece:it->second.pieces) {
+            if(piece.owner && pending_early_impostor_owners.count(piece.owner))continue;
+            auto draw=inst;
+            draw.id=piece.id;
+            draw.geometry=piece.geometry;
+            if(piece.owner) {
+                jkgm::gpu_3do_decal_receiver_state receiver{};
+                receiver.decal_receiver_thing=piece.owner;
+                draw.decal_receiver=std::make_shared<jkgm::gpu_3do_decal_receiver_state const>(receiver);
+            }
+            vertices+=piece.geometry->vertices.size();
+            pending_gpu_instances.emplace_back(std::move(draw));
+        }
         if(the_config->profile_renderer &&
            sprite_decal_queued_logs++<12U) {
             std::ostringstream msg;
             msg<<"SPR decal GPU stage=queued id="<<it->second.id
                <<" opacity="<<info.opacity
-               <<" vertices="<<it->second.geometry->vertices.size();
+               <<" vertices="<<vertices;
             LOG_INFO(msg.str());
         }
         return true;
