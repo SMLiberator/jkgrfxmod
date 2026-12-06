@@ -113,6 +113,7 @@ namespace jkgm {
         int impostor_cache_budget_mib = 64;
         int impostor_min_mesh_triangles = 12;
         int impostor_atlas_views = 8; // directions per octahedral axis
+        int impostor_captures_per_frame = 8; // views of one atlas per frame
         int impostor_standard_resolution = 256; // texels per JKU
         int impostor_max_resolution = 256; // maximum side per view
         float impostor_screen_size = 48.0f; // projected diameter in internal pixels

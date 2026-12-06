@@ -212,11 +212,8 @@
             }
             if(entry.side!=side || entry.axis!=axis ||
                entry.next_layer>=axis*axis)return;
-            auto const capture=make_impostor_capture_view(lo,hi,entry.next_layer,axis,side,entry.upper);
-            if(!capture.valid)return;
-            auto const projection=make_offscreen_capture_projection(int(side),int(side),
-                0.0f,capture.span,capture.far_plane);
-            if(!projection.valid)return;
+            unsigned const count=(std::min)(unsigned(the_config->impostor_captures_per_frame),
+                                           axis*axis-entry.next_layer);
             auto const begin=std::chrono::steady_clock::now();
             {
                 offscreen_capture_gl_scope restore;
@@ -225,7 +222,6 @@
                         the_config->data_path);
                 auto &shader=*planar_capture_program;
                 glBindFramebuffer(GL_FRAMEBUFFER,entry.target->framebuffer());
-                if(!entry.target->select_layer(int(entry.next_layer)))return;
                 glViewport(0,0,int(side),int(side));
                 glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);
                 glDisable(GL_POLYGON_OFFSET_FILL);glDisable(GL_FRAMEBUFFER_SRGB);
@@ -234,19 +230,13 @@
                 glDisable(GL_CLIP_DISTANCE0);glDisable(GL_CLIP_DISTANCE1);glDisable(GL_CLIP_DISTANCE2);
                 glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);
                 glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
-                glClearColor(0,0,0,0);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-                if(depth) {
-                    GLfloat const background[4]={1.0f,1.0f,1.0f,1.0f};
-                    glClearBufferfv(GL_COLOR,1,background);
-                }
+                glClearColor(0,0,0,0);
                 shader.use_program();
                 shader.set_capture_sky(0,world_cache_sky_info{},{{0,0,0}},engine_camera{},
                                        0.0f,int(side),int(side),{{0,0}});
                 shader.set_world_surface_descriptors(0);
-                shader.set_projection(projection);shader.set_capture_unlit(true);
+                shader.set_capture_unlit(true);
                 shader.set_impostor_packing(compact_color,compact_surface);
-                if(depth)shader.set_impostor_depth_encoding(capture.far_plane/capture.span,
-                    0.5f-capture.center_distance/capture.span);
                 shader.set_clip({{0,0,0,0}},false);
                 shader.set_fog(make_point(0.0f,0.0f,0.0f,0.0f),make_point(0.0f,0.0f,0.0f));
                 shader.set_model_lighting(1.0f,0.0f,make_point(1.0f,1.0f,1.0f),
@@ -261,55 +251,72 @@
                     mesh=gpu_3do_gl_cache.emplace(inst.id,
                         std::make_unique<gpu_3do_gl_mesh>(*inst.geometry)).first;
                 }
-                shader.set_modelview(capture.matrix,true,mesh->second->vertex_format);
                 gl::bind_vertex_array(mesh->second->vao);
                 gl::set_face_cull_mode(gl::face_mode::back);
                 gl::set_front_face_raw(GL_CCW);
                 std::unordered_map<unsigned int,bool> source_filters;
-                for(auto const &range:ranges) {
-                    auto const &g=*range.group;auto const &mat=range.material;
-                    bool const textured=!g.solid_color && mat.albedo_source==1 && mat.has_image;
-                    gl::set_active_texture_unit(0);
-                    gl::bind_texture(gl::texture_bind_target::texture_2d,
-                                     textured?mat.texture:gl::default_texture);
-                    if(textured && mat.texture.value()!=0U) {
-                        auto result=source_filters.emplace(mat.texture.value(),mat.filtered);
-                        if(result.second || result.first->second!=mat.filtered) {
-                            result.first->second=mat.filtered;
-                            gl::set_texture_mag_filter(gl::texture_bind_target::texture_2d,
-                                mat.filtered?gl::mag_filter::linear:gl::mag_filter::nearest);
-                            gl::set_texture_min_filter(gl::texture_bind_target::texture_2d,
-                                mat.filtered?gl::min_filter::linear_mipmap_linear:
-                                             gl::min_filter::nearest_mipmap_nearest);
-                            gl::set_texture_max_anisotropy(gl::texture_bind_target::texture_2d,
-                                mat.filtered?(std::max)(1.0f,the_config->max_anisotropy):1.0f);
-                        }
+                for(unsigned view=0;view<count;++view) {
+                    auto const capture=make_impostor_capture_view(
+                        lo,hi,entry.next_layer,axis,side,entry.upper);
+                    if(!capture.valid)break;
+                    auto const projection=make_offscreen_capture_projection(int(side),int(side),
+                        0.0f,capture.span,capture.far_plane);
+                    if(!projection.valid || !entry.target->select_layer(int(entry.next_layer)))break;
+                    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+                    if(depth) {
+                        GLfloat const background[4]={1.0f,1.0f,1.0f,1.0f};
+                        glClearBufferfv(GL_COLOR,1,background);
                     }
-                    if(entry.target->emission_texture()) {
-                        gl::set_active_texture_unit(1);
-                        gl::bind_texture(gl::texture_bind_target::texture_2d,
-                            mat.has_emission?mat.emission:gl::default_texture);
-                        shader.set_emission(mat.has_emission,mat.emission_factor,
-                                            mat.emissive_scroll,false);
+                    shader.set_projection(projection);
+                    if(depth)shader.set_impostor_depth_encoding(capture.far_plane/capture.span,
+                        0.5f-capture.center_distance/capture.span);
+                    shader.set_modelview(capture.matrix,true,mesh->second->vertex_format);
+                    for(auto const &range:ranges) {
+                        auto const &g=*range.group;auto const &mat=range.material;
+                        bool const textured=!g.solid_color && mat.albedo_source==1 && mat.has_image;
                         gl::set_active_texture_unit(0);
+                        gl::bind_texture(gl::texture_bind_target::texture_2d,
+                                         textured?mat.texture:gl::default_texture);
+                        if(textured && mat.texture.value()!=0U) {
+                            auto result=source_filters.emplace(mat.texture.value(),mat.filtered);
+                            if(result.second || result.first->second!=mat.filtered) {
+                                result.first->second=mat.filtered;
+                                gl::set_texture_mag_filter(gl::texture_bind_target::texture_2d,
+                                    mat.filtered?gl::mag_filter::linear:gl::mag_filter::nearest);
+                                gl::set_texture_min_filter(gl::texture_bind_target::texture_2d,
+                                    mat.filtered?gl::min_filter::linear_mipmap_linear:
+                                                 gl::min_filter::nearest_mipmap_nearest);
+                                gl::set_texture_max_anisotropy(gl::texture_bind_target::texture_2d,
+                                    mat.filtered?(std::max)(1.0f,the_config->max_anisotropy):1.0f);
+                            }
+                        }
+                        if(entry.target->emission_texture()) {
+                            gl::set_active_texture_unit(1);
+                            gl::bind_texture(gl::texture_bind_target::texture_2d,
+                                mat.has_emission?mat.emission:gl::default_texture);
+                            shader.set_emission(mat.has_emission,mat.emission_factor,
+                                                mat.emissive_scroll,false);
+                            gl::set_active_texture_unit(0);
+                        }
+                        // Preserve source material coverage; opaque/masked
+                        // surfaces have binary coverage in the baked atlas.
+                        bool const fractional=mat.dithered || (!mat.masked && mat.alpha) ||
+                            mat.opacity<0.999f || (g.face_type&2U)!=0U;
+                        shader.set_material(mat.width,mat.height,mat.tint,
+                            mat.albedo_scroll,textured,mat.masked?mat.alpha_cutoff:0.0f);
+                        // Material opacity is already in material_tint.a.
+                        shader.set_thing_fade((g.face_type&2U)?90.0f/255.0f:1.0f,fractional?3:4);
+                        gl::set_cull_face_enabled(!(g.nonplanar || (g.face_type&1U)));
+                        gl::draw_elements(gl::element_type::triangles,GLsizei(g.count),
+                            mesh->second->gl_index_type(),
+                            static_cast<ptrdiff_t>(mesh->second->index_offset(g.offset)));
                     }
-                    // Preserve source material coverage; opaque/masked
-                    // surfaces have binary coverage in the baked atlas.
-                    bool const fractional=mat.dithered || (!mat.masked && mat.alpha) ||
-                        mat.opacity<0.999f || (g.face_type&2U)!=0U;
-                    shader.set_material(mat.width,mat.height,mat.tint,
-                        mat.albedo_scroll,textured,mat.masked?mat.alpha_cutoff:0.0f);
-                    // Material opacity is already in material_tint.a.
-                    shader.set_thing_fade((g.face_type&2U)?90.0f/255.0f:1.0f,fractional?3:4);
-                    gl::set_cull_face_enabled(!(g.nonplanar || (g.face_type&1U)));
-                    gl::draw_elements(gl::element_type::triangles,GLsizei(g.count),
-                        mesh->second->gl_index_type(),
-                        static_cast<ptrdiff_t>(mesh->second->index_offset(g.offset)));
+                    entry.views.push_back(capture);
+                    ++entry.next_layer;
+                    ++impostor_capture_views;
                 }
                 shader.set_thing_fade(1.0f,0);
             }
-            entry.views.push_back(capture);
-            ++entry.next_layer;
             entry.cpu_us+=uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now()-begin).count());
             if(entry.next_layer==axis*axis && the_config->profile_renderer)
@@ -408,11 +415,21 @@
                 LOG_INFO("IMPOSTOR timing window queue_calls=",impostor_queue_calls,
                     " queue_cpu_us=",impostor_queue_ns/1000U,
                     " capture_cpu_us=",impostor_capture_ns/1000U,
+                    " capture_views=",impostor_capture_views,
+                    " capture_gpu_samples=",impostor_capture_gpu_samples,
+                    " capture_gpu_views=",impostor_capture_gpu_views,
+                    " capture_gpu_avg_us=",impostor_capture_gpu_samples?
+                        impostor_capture_gpu_ns/1000U/impostor_capture_gpu_samples:0U,
+                    " capture_gpu_view_avg_us=",impostor_capture_gpu_views?
+                        impostor_capture_gpu_ns/1000U/impostor_capture_gpu_views:0U,
+                    " capture_gpu_max_us=",impostor_capture_gpu_max_ns/1000U,
                     " draw_gpu_samples=",impostor_gpu_samples,
                     " draw_gpu_avg_us=",impostor_gpu_samples?
                         impostor_gpu_ns/1000U/impostor_gpu_samples:0U);
                 impostor_queue_calls=impostor_queue_ns=impostor_capture_ns=0;
                 impostor_gpu_samples=impostor_gpu_ns=0;
+                impostor_capture_views=impostor_capture_gpu_views=0;
+                impostor_capture_gpu_samples=impostor_capture_gpu_ns=impostor_capture_gpu_max_ns=0;
             }
             if(impostor_draw_jobs.empty() || !impostor_debug_program)return;
             basic_presentation_gpu_profile<1>::completed_sample completed{};

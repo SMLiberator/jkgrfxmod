@@ -526,6 +526,7 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         impostor_integer("impostor_cache_budget_mib",rv->impostor_cache_budget_mib,1,2048);
         impostor_integer("impostor_min_mesh_triangles",rv->impostor_min_mesh_triangles,1,1000000);
         impostor_integer("impostor_atlas_views",rv->impostor_atlas_views,2,16);
+        impostor_integer("impostor_captures_per_frame",rv->impostor_captures_per_frame,1,64);
         impostor_integer("impostor_standard_resolution",rv->impostor_standard_resolution,1,4096);
         impostor_integer("impostor_max_resolution",rv->impostor_max_resolution,16,512);
         impostor_float("impostor_screen_size",rv->impostor_screen_size,1.0f,4096.0f);

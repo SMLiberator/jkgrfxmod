@@ -71,6 +71,7 @@
     "impostor_cache_budget_mib": 64,
     "impostor_min_mesh_triangles": 12,
     "impostor_atlas_views": 8,
+    "impostor_captures_per_frame": 8,
     "impostor_standard_resolution": 256,
     "impostor_max_resolution": 256,
     "impostor_screen_size": 48.0,

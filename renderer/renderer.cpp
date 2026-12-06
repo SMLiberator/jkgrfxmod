@@ -1474,8 +1474,14 @@ void main() {
         std::array<uint64_t,6> impostor_draw_rejects{};
         uint64_t impostor_discovery_resume=0;
         uint64_t impostor_queue_ns=0,impostor_queue_calls=0,impostor_capture_ns=0;
-        basic_presentation_gpu_profile<1> impostor_gpu_queries;
+        basic_presentation_gpu_profile<1> impostor_gpu_queries,impostor_capture_gpu_queries;
         uint64_t impostor_gpu_ns=0,impostor_gpu_samples=0;
+        // Match the asynchronous query ring with the number of views in
+        // each submitted batch. Empty frames drain old results.
+        std::array<unsigned,basic_presentation_gpu_profile<1>::ring_size> impostor_capture_query_views{};
+        size_t impostor_capture_query_cursor=0;
+        uint64_t impostor_capture_views=0,impostor_capture_gpu_views=0;
+        uint64_t impostor_capture_gpu_ns=0,impostor_capture_gpu_samples=0,impostor_capture_gpu_max_ns=0;
         class impostor_debug_shader : public opengl_shader {
             gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_,instanced_,
                 depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_,
@@ -2722,6 +2728,8 @@ void main() {
                     impostor_instance_buffer=0;
                 }
                 impostor_gpu_queries.release();
+                impostor_capture_gpu_queries.release();
+                impostor_capture_query_views.fill(0U);
                 impostor_debug_program.reset();
                 impostor_atlases.clear();
                 impostor_retry_after.clear();
@@ -16747,7 +16755,25 @@ void main() {
                 // this is where Shared's six camera views execute.
                 if(the_config->experimental_impostors) {
                     auto const started=profiling?profile_clock::now():profile_clock::time_point{};
+                    basic_presentation_gpu_profile<1>::completed_sample completed{};
+                    bool const timing=profiling && impostor_capture_gpu_queries.begin(completed);
+                    auto &query_views=impostor_capture_query_views[impostor_capture_query_cursor];
+                    if(completed.ready && query_views) {
+                        impostor_capture_gpu_ns+=completed.nanoseconds[0];
+                        impostor_capture_gpu_max_ns=(std::max)(impostor_capture_gpu_max_ns,completed.nanoseconds[0]);
+                        impostor_capture_gpu_views+=query_views;
+                        ++impostor_capture_gpu_samples;
+                    }
+                    if(timing)impostor_capture_gpu_queries.timestamp(0U,true);
+                    uint64_t const before=impostor_capture_views;
                     render_impostor_atlas_captures();
+                    if(timing) {
+                        impostor_capture_gpu_queries.timestamp(0U,false);
+                        query_views=unsigned(impostor_capture_views-before);
+                        impostor_capture_gpu_queries.end();
+                        impostor_capture_query_cursor=(impostor_capture_query_cursor+1U)%
+                            impostor_capture_query_views.size();
+                    }
                     if(profiling)impostor_capture_ns+=elapsed_profile_ns(started,profile_clock::now());
                 }
                 presentation_gpu_profile::completed_sample capture_completed{};

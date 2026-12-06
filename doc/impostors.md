@@ -101,13 +101,17 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
 - `impostor_cache_budget_mib`: total nominal color, optional depth, surface and emission atlas budget (default 64 MiB). Format changes invalidate incompatible atlases.
 - `impostor_min_mesh_triangles`: minimum source triangles per mesh (default 12).
 - `impostor_atlas_views`: directions per octahedral axis (2–16).
+- `impostor_captures_per_frame`: maximum views of one atlas per frame (1–64, default 8).
 - `impostor_standard_resolution`: texels per JKU of mesh bounding diameter.
 - `impostor_max_resolution`: upper limit on the power-of-two view side.
 - `impostor_screen_size`: maximum projected diameter in internal pixels,
   additionally limited by captured view resolution.
 - `impostor_transition_time`: reserved for future dithered crossfade (seconds).
 
-One view (all enabled atlas attachments) is captured per eligible frame. Existing partial atlases
+Up to `impostor_captures_per_frame` views (all enabled atlas attachments)
+are captured from one atlas per eligible frame, reusing material discovery,
+mesh acquisition and GL state setup. The last batch stops at atlas completion.
+Existing partial atlases
 take priority, then estimated triangle savings per byte among visible instances.
 Missing, unfinished or over-budget atlases retain original geometry.
 Source material filtering is respected while baking; atlas filtering follows
@@ -133,7 +137,13 @@ count, upload bytes and sampled CPU submission time. Inspect `IMPOSTOR begin`, `
 `IMPOSTOR eligibility` for capture, budget and fallback diagnostics.
 
 The `IMPOSTOR timing window` line reports total queue and capture CPU time
-for the profiling window, plus mean asynchronous GPU draw time per sample.
+for the profiling window, plus asynchronous GPU draw and capture timings.
+`capture_views` counts submitted views; `capture_gpu_samples` and
+`capture_gpu_views` count completed nonempty batches and their views.
+`capture_gpu_avg_us` and `capture_gpu_max_us` report mean and peak batch
+GPU elapsed time; `capture_gpu_view_avg_us` is the weighted mean per view.
+Capture timings cover the capture routine, including command submission gaps;
+results arrive asynchronously, so sampled views can cross profiling windows.
 
 Whole-model capture merges the source meshes in model-root coordinates once,
 retaining material ranges and mirrored winding. Whole-model mode captures
