@@ -59,10 +59,12 @@ inline std::array<impostor_vec3,256> const &impostor_direction_grid(unsigned axi
 inline unsigned impostor_nearest_view(impostor_vec3 direction,unsigned axis,bool upper=false) {
     if(axis<2U || axis>16U)return 0;
     // Normalization is unnecessary for the argmax of dot products.
+    bool const horizon_only=upper && direction[2]<=0.0f;
     if(upper)direction[2]=(std::max)(0.0f,direction[2]);
     auto const &grid=impostor_direction_grid(axis,upper);
     float best=-std::numeric_limits<float>::infinity();unsigned result=0;
     for(unsigned i=0;i<axis*axis;++i) {
+        if(horizon_only && grid[i][2]>0.0f)continue;
         float const score=impostor_dot(direction,grid[i]);
         if(score>best){best=score;result=i;}
     }
@@ -280,10 +282,9 @@ inline impostor_billboard make_impostor_billboard(
     }
     auto d=impostor_normalize(eye);
     if(impostor_dot(d,d)<0.99f)return b;
-    // Slightly below the model center is common at street level. Clamp
-    // selection to horizon there but preserve the real eye-facing plane.
-    // For more substantial underside views, keep original geometry.
-    if(upper && d[2]<-0.2f)return b;
+    // Upper-only atlases deliberately sacrifice underside accuracy:
+    // clamp capture selection to the horizon at every negative elevation,
+    // retaining the actual eye-facing plane and normal safety checks.
     b.layer=impostor_nearest_view(d,axis,upper);
     auto const v=cached_views?cached_views[b.layer]:
         make_impostor_capture_view(lo,hi,b.layer,axis,side,upper);

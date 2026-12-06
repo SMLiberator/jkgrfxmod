@@ -277,8 +277,16 @@ int main() {
     assert(upper_billboard.valid && upper_billboard.depth_shift2[2]==1.0f);
     auto below=oblique_view;
     below[11]=10.0f; // local camera well below the model center
-    assert(!make_impostor_billboard(below,{{-1,-1,-1}},{{1,1,1}},
-                                   8,64,true,nullptr,false,true).valid);
+    for(float elevation: {10.0f,30.0f,300.0f}) {
+        below[11]=elevation;
+        auto underside=make_impostor_billboard(below,{{-1,-1,-1}},{{1,1,1}},
+                                      8,64,true,nullptr,true,true,true,true,true);
+        assert(underside.valid);
+        for(unsigned k=0;k<3;++k)
+            if(underside.blend.weights[k]>0.0f)
+                assert(impostor_view_direction(underside.blend.layers[k],8,true)[2]==0.0f);
+    }
+    assert(impostor_view_direction(impostor_nearest_view({{0,0,-1}},8,true),8,true)[2]==0.0f);
     auto lit=interpolated;
     lit.normal_basis={{{{1,2,3}},{{4,5,6}},{{7,8,9}}}};
     lit.light_cmp={{0.2f,0.4f,0.6f}};

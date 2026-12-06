@@ -69,10 +69,11 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   surfaces can still cause intersection errors.
 - `impostor_upper_hemisphere`: opt-in square upper-octahedral layout, with
   exact horizon samples around the four edges. Retains the same layer count
-  and memory budget as the full-sphere layout. Slightly below-center views
-  select horizon captures (actual billboard direction is retained); views
-  more than about 11.5 degrees below local horizontal keep original geometry.
-  Applies globally, so leave disabled for models that need underside views.
+  and memory budget as the full-sphere layout. All views below local horizontal
+  select horizon captures while retaining the actual billboard direction.
+  Grazing reprojection falls back to the nearest horizon image without depth
+  warping. Undersides can look distorted; leave disabled for accurate underside
+  views. Ordinary distance, eligibility and billboard safety checks still apply.
 - `impostor_shading`: optional RGBA8 surface atlas containing octahedral
   model-local normals, static + extra light and authored lighting mode.
   Apply live Thing ambient, CMP tint and owning-sector RGB tint to the
