@@ -53,6 +53,14 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   interpolation. Reuses final depth reads when needed by other depth features;
   otherwise adds one depth sample per covered view. May expose holes at
   disocclusions. Does not change atlas contents or memory.
+- `impostor_parallax_refinement`: experimental A/B switch (default false;
+  requires depth parallax and parallax validation). If the first warped
+  sample fails the consistency test but has a valid depth, retry the warp
+  once using that depth. Accept only if the refined sample passes the same
+  validation tolerance. Reuses its final UV and depth for all attachments
+  and lighting. Adds a depth read and, on success, a replacement pigment
+  read only on the retry path. Background and genuinely hidden surfaces
+  can still leave holes. No distance threshold or extra atlas storage.
 - `impostor_perspective_correction`: optional converging-ray UV reprojection
   (default false; requires depth parallax, not view interpolation). Uses the
   same R8 atlas and instance record; expands billboard bounds for near-side

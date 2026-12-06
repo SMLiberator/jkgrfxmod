@@ -15,6 +15,20 @@ layout(location=1) out vec4 out_emissive;
 layout(location=2) out vec4 out_normal;
 layout(location=3) out vec4 out_depth;
 layout(location=4) out vec4 out_pigment;
+// Re-evaluate the inverse mapping using the destination depth. Keep the
+// tolerance identical for the original validation and the refinement retry.
+vec2 parallax_expected_uv(vec2 mapped,vec2 depth_shift,vec3 ray,vec2 q,
+                         float z,bool perspective) {
+    float h=0.5-z*(255.0/254.0);
+    float scale=1.0;
+    if(perspective) {
+        float plane=dot(ray.xy,q);
+        float denom=max(1.0-v_depth_eye_ratio*plane,0.1);
+        float t=clamp((h*ray.z-plane)/denom,-0.5,0.5);
+        scale=1.0-v_depth_eye_ratio*t;
+    }
+    return vec2(0.5)+mapped*scale+h*depth_shift;
+}
 // Sample each source in its own projected coordinate frame, preserving
 // premultiplied pigment and binary/fractional alpha classification.
 vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
@@ -69,10 +83,11 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
     vec4 texel=texture(atlas_texture,vec3(uv,float(layer)));
     bool need_ray_depth=v_depth_shift2.w>0.0;
     bool validate=validate_parallax!=0 && use_depth!=0 && v_depth_shift2.z>0.0;
+    bool refine=validate && validate_parallax>1;
 #ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
     need_ray_depth=need_ray_depth || v_depth_eye_ratio>0.0;
 #endif
-    if(use_depth!=0 && (need_ray_depth || validate) && texel.a>0.0) {
+    if(use_depth!=0 && (need_ray_depth || validate) && (texel.a>0.0 || refine)) {
         // Read depth at the final (possibly parallax-corrected) UV, not
         // at the initial guess. Convert to distance along the common
         // current-view ray, in units of the capture span. Positive is near.
@@ -83,24 +98,33 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
             // mapping with the destination depth and measure the residual
             // in source texels. Reject this VIEW, before alpha blending.
             if(z>=1.0)return vec4(0.0);
-            float h=0.5-z*(255.0/254.0);
-            vec2 expected=vec2(0.5)+mapped+h*depth_shift;
+            vec2 expected=parallax_expected_uv(mapped,depth_shift,ray,q,z,perspective);
             vec2 slope=depth_shift;
             if(perspective) {
                 float plane=dot(ray.xy,q);
                 float denom=max(1.0-v_depth_eye_ratio*plane,0.1);
-                float t=clamp((h*ray.z-plane)/denom,-0.5,0.5);
-                expected=vec2(0.5)+mapped*(1.0-v_depth_eye_ratio*t)+h*depth_shift;
                 slope-=mapped*(v_depth_eye_ratio*ray.z/denom);
             }
             // Allow 1.5 texels plus one R8 depth step. Near discontinuities
             // this intentionally prefers holes over duplicated surfaces.
             vec2 tolerance=1.5/vec2(textureSize(atlas_texture,0).xy)
                           +(abs(slope)+abs(depth_shift))/254.0;
-            if(any(greaterThan(abs(expected-uv),tolerance)))
-                return vec4(0.0);
+            if(any(greaterThan(abs(expected-uv),tolerance))) {
+                if(!refine)return vec4(0.0);
+                // One extra fixed-point iteration, only on failed samples.
+                // Reuse the depth just read; sample the new UV's own depth
+                // before accepting its pigment, normals or emission.
+                if(any(lessThan(expected,vec2(0.0))) ||
+                   any(greaterThan(expected,vec2(1.0))))return vec4(0.0);
+                uv=expected;
+                z=texture(atlas_depth,vec3(uv,float(layer))).r;
+                if(z>=1.0)return vec4(0.0);
+                expected=parallax_expected_uv(mapped,depth_shift,ray,q,z,perspective);
+                if(any(greaterThan(abs(expected-uv),tolerance)))return vec4(0.0);
+                texel=texture(atlas_texture,vec3(uv,float(layer)));
+            }
         }
-        if(z<1.0 && need_ray_depth) {
+        if(z<1.0 && need_ray_depth && texel.a>0.0) {
             float plane=dot(ray.xy,q);
             ray_depth=(0.5-z*(255.0/254.0))*ray.z-plane;
             if(perspective)ray_depth/=max(1.0-v_depth_eye_ratio*plane,0.1);

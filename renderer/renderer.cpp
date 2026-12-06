@@ -1547,8 +1547,8 @@ void main() {
             void set_depth(bool enabled) {
                 gl::set_uniform_integer(depth_enabled_,enabled?1:0);
             }
-            void set_parallax_validation(bool enabled) {
-                gl::set_uniform_integer(parallax_validation_,enabled?1:0);
+            void set_parallax_validation(bool enabled,bool refine) {
+                gl::set_uniform_integer(parallax_validation_,enabled?(refine?2:1):0);
             }
             void set_billboard(impostor_billboard const &b) {
                 gl::set_uniform_vector(center_,make_point(b.center[0],b.center[1],b.center[2]));
