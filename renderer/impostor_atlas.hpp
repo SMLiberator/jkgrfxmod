@@ -247,6 +247,19 @@ inline float impostor_pack_sector_tint(impostor_vec3 const &tint) {
     }
     return float(packed);
 }
+// Each fallback view uses three vec4 texels in the optional GL 3.3
+// texture-buffer stream. The existing 16 vertex attributes are untouched.
+constexpr unsigned impostor_max_fallback_views=8U;
+struct impostor_fallback_view {
+    std::array<float,4> map{};
+    // shift.xy, layer, enabled (1 if a valid candidate)
+    std::array<float,4> shift_layer{};
+    // dr, du, reciprocal capture-plane dot, reserved
+    std::array<float,4> ray{};
+};
+using impostor_fallback_record=std::array<impostor_fallback_view,impostor_max_fallback_views>;
+static_assert(sizeof(impostor_fallback_record)==impostor_max_fallback_views*3U*16U,
+              "impostor fallback buffer ABI");
 struct impostor_billboard {
     impostor_vec3 center{},right{},up{};
     std::array<impostor_vec3,3> normal_basis{};
@@ -263,6 +276,8 @@ struct impostor_billboard {
     // Ray 0.w stores eye ratio, ray 2.w stores packed owning-sector tint.
     std::array<std::array<float,4>,3> depth_ray{};
     std::array<float,4> uv_bounds{};
+    impostor_fallback_record fallback{};
+    unsigned fallback_count=0;
     bool valid=false;
 };
 inline impostor_billboard make_impostor_billboard(
@@ -270,8 +285,9 @@ inline impostor_billboard make_impostor_billboard(
     impostor_vec3 const &hi,unsigned axis,unsigned side,bool interpolate=false,
     impostor_capture_view const *cached_views=nullptr,bool depth_parallax=false,
     bool upper=false,bool depth_weighting=false,bool fragment_depth=false,
-    bool perspective_correction=false) {
+    bool perspective_correction=false,unsigned fallback_limit=0U) {
     perspective_correction=perspective_correction && depth_parallax;
+    fallback_limit=depth_parallax?(std::min)(fallback_limit,impostor_max_fallback_views):0U;
     depth_weighting=depth_weighting && interpolate;
     impostor_billboard b{};
     impostor_vec3 center{},eye{};
@@ -388,6 +404,54 @@ inline impostor_billboard make_impostor_billboard(
                 b.uv_bounds={{0.5f-x/v.span*scale-pad,0.5f-y/v.span*scale-pad,
                               0.5f+x/v.span*scale+pad,0.5f+y/v.span*scale+pad}};
             }
+        }
+    }
+    if(fallback_limit) {
+        // Angle-ranked *other* captures are tried only by fragments whose
+        // primary reconstruction fails coverage. Exclude the active primary
+        // views, not all the layers in their triangle with zero weight.
+        auto const &grid=impostor_direction_grid(axis,upper);
+        auto search=d;
+        if(upper)search[2]=(std::max)(search[2],0.0f);
+        std::array<unsigned,impostor_max_fallback_views> candidates{};
+        std::array<float,impostor_max_fallback_views> scores{};
+        scores.fill(-std::numeric_limits<float>::infinity());
+        for(unsigned layer=0;layer<axis*axis;++layer) {
+            bool primary=false;
+            for(unsigned k=0;k<3;++k)
+                if(b.blend.weights[k]>0.0f && b.blend.layers[k]==layer)primary=true;
+            if(primary)continue;
+            float const score=impostor_dot(search,grid[layer]);
+            if(impostor_dot(d,grid[layer])<=0.1f)continue;
+            for(unsigned j=0;j<fallback_limit;++j) {
+                if(score<=scores[j])continue;
+                for(unsigned t=fallback_limit-1U;t>j;--t) {
+                    scores[t]=scores[t-1U];candidates[t]=candidates[t-1U];
+                }
+                scores[j]=score;candidates[j]=layer;
+                break;
+            }
+        }
+        for(unsigned j=0;j<fallback_limit;++j) {
+            if(!std::isfinite(scores[j]))break;
+            unsigned const layer=candidates[j];
+            auto const capture=cached_views?cached_views[layer]:
+                make_impostor_capture_view(lo,hi,layer,axis,side,upper);
+            auto const &normal=grid[layer];
+            float const denom=impostor_dot(normal,d);
+            if(!capture.valid || denom<=0.1f)continue;
+            impostor_vec3 const cr{{capture.matrix[0],capture.matrix[3],capture.matrix[6]}};
+            impostor_vec3 const cu{{capture.matrix[2],capture.matrix[5],capture.matrix[8]}};
+            float const dr=impostor_dot(normal,right)/denom;
+            float const du=impostor_dot(normal,up)/denom;
+            float const rdot=impostor_dot(cr,d),udot=impostor_dot(cu,d);
+            auto &f=b.fallback[b.fallback_count++];
+            f.map={{impostor_dot(cr,right)-rdot*dr,
+                    impostor_dot(cr,up)-rdot*du,
+                    impostor_dot(cu,right)-udot*dr,
+                    impostor_dot(cu,up)-udot*du}};
+            f.shift_layer={{rdot/denom,udot/denom,float(layer),1.0f}};
+            f.ray={{dr,du,1.0f/denom,0.0f}};
         }
     }
     float const extent=(std::max)(std::fabs(b.uv_bounds[0]-0.5f),

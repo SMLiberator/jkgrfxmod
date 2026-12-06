@@ -69,6 +69,15 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   Uses the recovered weights for coverage, pigment, lighting, emission and
   depth. Does not add texture reads or atlas storage; cannot recover pixels
   missed by every view.
+- `impostor_parallax_fallback_views`: experimental integer (0..8, default
+  0). When interpolation/validation/refinement leave insufficient coverage,
+  check up to this many additional angle-ranked atlas captures, excluding
+  active primary views. Accept the first validated, sufficiently covered
+  fallback (color, lighting, emission and depth); ordinary background is
+  not treated as a failed sample. Extra views are sampled only for affected
+  fragments. Uses an optional GL 3.3 texture-buffer stream to preserve 3DO
+  impostor instancing and the existing 16-attribute instance ABI; no new
+  atlas captures. Requires depth parallax and parallax validation.
 - `impostor_perspective_correction`: optional converging-ray UV reprojection
   (default false; requires depth parallax, not view interpolation). Uses the
   same R8 atlas and instance record; expands billboard bounds for near-side

@@ -65,6 +65,7 @@
     "impostor_parallax_validation": false,
     "impostor_parallax_refinement": false,
     "impostor_parallax_coverage_recovery": false,
+    "impostor_parallax_fallback_views": 0,
     "impostor_perspective_correction": false,
     "impostor_depth_weighting": false,
     "impostor_fragment_depth": false,

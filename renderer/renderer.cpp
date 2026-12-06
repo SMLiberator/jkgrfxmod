@@ -1486,7 +1486,8 @@ void main() {
             gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_,instanced_,
                 depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_,
                 depth_ray0_,depth_ray1_,depth_ray2_,surface_sampler_,surface_enabled_,
-                normal0_,normal1_,normal2_,light_cmp_,emission_sampler_,emission_enabled_,packing_,parallax_validation_;
+                normal0_,normal1_,normal2_,light_cmp_,emission_sampler_,emission_enabled_,packing_,parallax_validation_,
+                fallback_sampler_,fallback_base_,fallback_limit_;
         public:
             gl::vertex_array vao;
             bool const writes_fragment_depth;
@@ -1524,6 +1525,9 @@ void main() {
                  emission_enabled_(gl::get_uniform_location(the_program,"use_emission")),
                  packing_(gl::get_uniform_location(the_program,"atlas_packing")),
                  parallax_validation_(gl::get_uniform_location(the_program,"validate_parallax")),
+                 fallback_sampler_(gl::get_uniform_location(the_program,"fallback_records")),
+                 fallback_base_(gl::get_uniform_location(the_program,"fallback_base")),
+                 fallback_limit_(gl::get_uniform_location(the_program,"fallback_limit")),
                  writes_fragment_depth(fragment_depth) {}
             void set_instanced(bool enabled) {
                 gl::set_uniform_integer(instanced_,enabled?1:0);
@@ -1533,6 +1537,7 @@ void main() {
                 gl::set_uniform_integer(depth_sampler_,1);
                 gl::set_uniform_integer(surface_sampler_,2);
                 gl::set_uniform_integer(emission_sampler_,3);
+                gl::set_uniform_integer(fallback_sampler_,4);
                 gl::set_uniform_vector(projection_,make_point(tangent,aspect,1.0f/far_plane,0.0f));
             }
             void set_packing(bool color,bool surface) {
@@ -1551,6 +1556,12 @@ void main() {
                 // Bit flags: validation, optional retry, optional coverage recovery.
                 gl::set_uniform_integer(parallax_validation_,
                     enabled?(1|(refine?2:0)|(recover?4:0)):0);
+            }
+            void set_fallback_limit(unsigned count) {
+                gl::set_uniform_integer(fallback_limit_,int(count));
+            }
+            void set_fallback_base(size_t index) {
+                gl::set_uniform_integer(fallback_base_,int(index));
             }
             void set_billboard(impostor_billboard const &b) {
                 gl::set_uniform_vector(center_,make_point(b.center[0],b.center[1],b.center[2]));
@@ -1581,7 +1592,8 @@ void main() {
         std::unique_ptr<impostor_debug_shader> impostor_debug_program;
         struct impostor_draw_job {impostor_billboard billboard;GLuint texture=0,depth=0,surface=0,emission=0;};
         std::vector<impostor_draw_job> impostor_draw_jobs;
-        GLuint impostor_instance_buffer=0;
+        GLuint impostor_instance_buffer=0,impostor_fallback_buffer=0,impostor_fallback_texture=0;
+        std::vector<impostor_fallback_record> impostor_fallback_records;
         std::vector<size_t> impostor_instance_order;
         std::vector<impostor_instance_record> impostor_instance_records;
         // Depth-tested receiver pixels from last frame's main opaque 3DO pass.
@@ -2733,6 +2745,10 @@ void main() {
                     glDeleteBuffers(1,&impostor_instance_buffer);
                     impostor_instance_buffer=0;
                 }
+                if(impostor_fallback_texture)glDeleteTextures(1,&impostor_fallback_texture);
+                if(impostor_fallback_buffer)glDeleteBuffers(1,&impostor_fallback_buffer);
+                impostor_fallback_texture=impostor_fallback_buffer=0;
+                impostor_fallback_records.clear();
                 impostor_gpu_queries.release();
                 impostor_capture_gpu_queries.release();
                 impostor_capture_query_views.fill(0U);

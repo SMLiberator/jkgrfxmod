@@ -150,6 +150,34 @@ int main() {
     assert(fast.blend.weights==interpolated.blend.weights);
     assert(fast.uv_bounds==interpolated.uv_bounds);
     assert(fast.uv_transforms==interpolated.uv_transforms);
+    // Fallback candidates are distinct from active views, ranked by
+    // direction, and serialize to the independent texture-buffer format.
+    auto fallback=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
+        8,64,true,cached.data(),true,false,true,true,true,4);
+    assert(fallback.valid && fallback.fallback_count==4U);
+    auto const &directions=impostor_direction_grid(8);
+    impostor_vec3 local_eye{};
+    assert(impostor_local_eye(oblique_view,local_eye));
+    auto const look=impostor_normalize(local_eye);
+    float last=2.0f;
+    for(unsigned k=0;k<fallback.fallback_count;++k) {
+        auto const &f=fallback.fallback[k];
+        assert(f.shift_layer[3]==1.0f);
+        unsigned const layer=unsigned(f.shift_layer[2]);
+        assert(layer<64U);
+        for(unsigned j=0;j<3;++j)
+            if(fallback.blend.weights[j]>0.0f)
+                assert(layer!=fallback.blend.layers[j]);
+        float const score=impostor_dot(look,directions[layer]);
+        assert(score<=last+0.00001f && score>0.1f);
+        last=score;
+        for(float v:f.map)assert(std::isfinite(v));
+        for(float v:f.ray)assert(std::isfinite(v));
+    }
+    auto fallback_off=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
+        8,64,true,cached.data(),true,false,true,true,true,0);
+    assert(fallback_off.valid && fallback_off.fallback_count==0U);
+    assert(impostor_instance_data(fallback)==impostor_instance_data(fallback_off));
     auto depth=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
                                       8,64,true,cached.data(),true);
     assert(depth.valid && depth.blend.layers==interpolated.blend.layers);

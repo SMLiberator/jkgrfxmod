@@ -494,18 +494,60 @@
                 size_t const n=impostor_draw_jobs.size();
                 GLint previous_buffer=0;
                 glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&previous_buffer);
-                if(the_config->impostor_instancing && the_config->enable_gpu_instancing &&
-                   n>1U && glDrawArraysInstanced && glVertexAttribDivisor &&
-                   n<=size_t((std::numeric_limits<GLsizeiptr>::max)())/sizeof(impostor_instance_record) &&
-                   n<=size_t((std::numeric_limits<GLsizei>::max)())) {
-                    auto &order=impostor_instance_order;
-                    auto &records=impostor_instance_records;
+                GLint previous_texture_buffer=0,previous_fallback_texture=0;
+                glGetIntegerv(GL_TEXTURE_BUFFER_BINDING,&previous_texture_buffer);
+                gl::set_active_texture_unit(4);
+                glGetIntegerv(GL_TEXTURE_BINDING_BUFFER,&previous_fallback_texture);
+                gl::set_active_texture_unit(0);
+                bool const fallback_requested=the_config->impostor_parallax_fallback_views>0 &&
+                    the_config->impostor_parallax_validation &&
+                    the_config->impostor_depth_parallax;
+                bool fallback_ready=false;
+                auto &order=impostor_instance_order;
+                if(fallback_requested) {
                     order.resize(n);
                     for(size_t k=0;k<n;++k)order[k]=k;
                     std::sort(order.begin(),order.end(),[&](size_t a,size_t b) {
                         GLuint const x=impostor_draw_jobs[a].texture,y=impostor_draw_jobs[b].texture;
                         return x!=y?x<y:a<b;
                     });
+                    auto &records=impostor_fallback_records;
+                    records.clear();records.reserve(n);
+                    for(size_t k:order)
+                        records.push_back(impostor_draw_jobs[k].billboard.fallback);
+                    if(!impostor_fallback_buffer)glGenBuffers(1,&impostor_fallback_buffer);
+                    if(!impostor_fallback_texture)glGenTextures(1,&impostor_fallback_texture);
+                    if(impostor_fallback_buffer && impostor_fallback_texture && glTexBuffer &&
+                       n<=size_t((std::numeric_limits<GLsizeiptr>::max)())/sizeof(records[0]) &&
+                       n<=size_t((std::numeric_limits<GLint>::max)())/24U) {
+                        modern_gl::instance_stream::clear_errors();
+                        glBindBuffer(GL_TEXTURE_BUFFER,impostor_fallback_buffer);
+                        glBufferData(GL_TEXTURE_BUFFER,GLsizeiptr(records.size()*sizeof(records[0])),
+                                     records.data(),GL_STREAM_DRAW);
+                        gl::set_active_texture_unit(4);
+                        glBindTexture(GL_TEXTURE_BUFFER,impostor_fallback_texture);
+                        glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,impostor_fallback_buffer);
+                        fallback_ready=glGetError()==GL_NO_ERROR;
+                        gl::set_active_texture_unit(0);
+                        if(fallback_ready)uploaded_bytes+=records.size()*sizeof(records[0]);
+                    }
+                    glBindBuffer(GL_TEXTURE_BUFFER,GLuint(previous_texture_buffer));
+                }
+                shader.set_fallback_limit(fallback_ready?
+                    unsigned(the_config->impostor_parallax_fallback_views):0U);
+                if(the_config->impostor_instancing && the_config->enable_gpu_instancing &&
+                   n>1U && glDrawArraysInstanced && glVertexAttribDivisor &&
+                   n<=size_t((std::numeric_limits<GLsizeiptr>::max)())/sizeof(impostor_instance_record) &&
+                   n<=size_t((std::numeric_limits<GLsizei>::max)())) {
+                    auto &records=impostor_instance_records;
+                    if(!fallback_requested) {
+                        order.resize(n);
+                        for(size_t k=0;k<n;++k)order[k]=k;
+                        std::sort(order.begin(),order.end(),[&](size_t a,size_t b) {
+                            GLuint const x=impostor_draw_jobs[a].texture,y=impostor_draw_jobs[b].texture;
+                            return x!=y?x<y:a<b;
+                        });
+                    }
                     records.clear();records.reserve(n);
                     for(auto k:order)records.push_back(impostor_instance_data(impostor_draw_jobs[k].billboard));
                     modern_gl::instance_stream::clear_errors();
@@ -516,7 +558,7 @@
                         glBufferData(GL_ARRAY_BUFFER,static_cast<GLsizeiptr>(bytes),
                                      records.data(),GL_STREAM_DRAW);
                         instanced=glGetError()==GL_NO_ERROR;
-                        if(instanced)uploaded_bytes=bytes;
+                        if(instanced)uploaded_bytes+=bytes;
                     }
                     if(instanced) {
                         shader.set_instanced(true);
@@ -537,6 +579,7 @@
                                     GLsizei(sizeof(impostor_instance_record)),
                                     reinterpret_cast<void const *>(offset));
                             }
+                            shader.set_fallback_base(first);
                             glDrawArraysInstanced(GL_TRIANGLES,0,6,GLsizei(end-first));
                             ++draws;instances+=end-first;
                             first=end;
@@ -550,7 +593,10 @@
                 if(!instanced) {
                     shader.set_instanced(false);
                     GLuint previous=0;
-                    for(auto const &job:impostor_draw_jobs) {
+                    for(size_t k=0;k<n;++k) {
+                        size_t const job_index=fallback_ready?order[k]:k;
+                        auto const &job=impostor_draw_jobs[job_index];
+                        shader.set_fallback_base(k);
                         if(job.texture!=previous) {
                             bind_atlas(job.texture,job.depth,job.surface,job.emission);
                             previous=job.texture;
@@ -561,6 +607,8 @@
                     }
                 }
                 glBindBuffer(GL_ARRAY_BUFFER,GLuint(previous_buffer));
+                gl::set_active_texture_unit(4);
+                glBindTexture(GL_TEXTURE_BUFFER,GLuint(previous_fallback_texture));
                 gl::set_active_texture_unit(3);
                 gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,GLuint(previous_emission_array));
                 gl::set_active_texture_unit(2);

@@ -2,6 +2,9 @@
 #include "gbuffer_normal_packed.glsl"
 uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
 uniform int use_depth,use_surface,use_emission,atlas_packing,validate_parallax;
+uniform int fallback_limit;
+uniform samplerBuffer fallback_records;
+flat in int v_fallback_index;
 uniform vec4 projection;
 flat in vec4 v_normal0,v_normal1;
 flat in vec3 v_normal2,v_light_cmp,v_sector_light_scale;
@@ -196,6 +199,44 @@ void main() {
     ivec2 p=ivec2(gl_FragCoord.xy);
     bool fractional=fractional_coverage>0.5*texel.a;
     float threshold=fractional?(bayer[(p.y&3)*4+(p.x&3)]+0.5)/16.0:0.5;
+    // On a coverage failure, query additional nearby captures from the
+    // optional per-instance texture buffer. Only a surviving, validated
+    // sample with enough alpha replaces the complete primary result.
+    // Existing valid pixels incur no additional atlas texture reads.
+    if(texel.a<threshold && fallback_limit>0 && use_depth!=0 &&
+       (validate_parallax&1)!=0) {
+        for(int i=0;i<8;++i) {
+            if(i>=fallback_limit)break;
+            int offset=(v_fallback_index*8+i)*3;
+            vec4 info=texelFetch(fallback_records,offset+1);
+            if(info.w<0.5)break;
+            vec4 map=texelFetch(fallback_records,offset);
+            vec4 ray=texelFetch(fallback_records,offset+2);
+            float fc=0.0,fz=0.0;
+            bool fv=false,fr=false;
+            vec4 fs=vec4(0.0,0.0,0.0,-1.0);
+            vec3 fe=vec3(0.0);
+            vec4 candidate=view_sample(map,info.xy,ray.xyz,int(info.z),
+                                       fc,fz,fv,fs,fe,fr);
+            bool fractional_fallback=fc>0.5*candidate.a;
+            float required=fractional_fallback?
+                (bayer[(p.y&3)*4+(p.x&3)]+0.5)/16.0:0.5;
+            if(candidate.a<required)continue;
+            // A fallback is a single surviving surface, not an extra
+            // interpolated layer. Keep every downstream attachment aligned.
+            a=candidate;b=vec4(0.0);c=vec4(0.0);
+            cls=vec3(fc,0.0,0.0);
+            z=vec3(fz,0.0,0.0);
+            valid=bvec3(fv,false,false);
+            sa=fs;sb=vec4(0.0,0.0,0.0,-1.0);sc=sb;
+            ea=fe;eb=vec3(0.0);ec=vec3(0.0);
+            weights=vec3(1.0,0.0,0.0);
+            texel=candidate;
+            fractional_coverage=fc;
+            threshold=required;
+            break;
+        }
+    }
     if(texel.a<threshold)discard;
     // Premultiplied atlas coverage avoids dark filtering fringes.
     vec3 pigment=texel.rgb/max(texel.a,0.00001);
