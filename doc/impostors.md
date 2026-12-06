@@ -85,6 +85,25 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   binary samples, not fractional-material dithering or atlas capture. No new
   atlas data, instance attributes or texture reads. Test 0.35 and 0.25
   independently of fallback views.
+- `impostor_parallax_steps`: experimental bounded front-to-back depth-ray
+  traversal (0–128, default 0 = original inverse warp; requires depth
+  parallax). Visits each crossed source texel when the budget permits;
+  otherwise samples uniformly along the clipped ray. A depth is accepted
+  only when its reconstructed intersection lies within the sampled texel
+  (with limited R8 quantization tolerance), not simply behind its depth.
+  The ray converges toward the eye when perspective correction is enabled,
+  otherwise it is parallel. Misses remain transparent; validation/refinement
+  of the old warp are bypassed for this path. Alternative views can still
+  be enabled via parallax validation. No additional atlas or instance data.
+  Start with 16/32/64 steps; cost scales with the traversed texels and views.
+- `impostor_ray_depth_blending`: experimental (default false; requires
+  positive parallax steps, depth parallax and view interpolation). Normalize
+  angular weights over compatible depth-ray hits before alpha masking;
+  prefer the nearest surface cluster, suppress conflicting farther hits,
+  and use identical weights for color, normals, light, emission and depth.
+  Supersedes legacy depth weighting and coverage recovery for ray hits.
+  Fractional alpha remains fractional; isolated view hits can enlarge
+  silhouettes. No additional texture reads or atlas data.
 - `impostor_perspective_correction`: optional converging-ray UV reprojection
   (default false; requires depth parallax; works with or without interpolation). Uses the
   same R8 atlas and instance record; expands billboard bounds for near-side

@@ -348,7 +348,7 @@ inline impostor_billboard make_impostor_billboard(
                             impostor_dot(cr,up)-rdot*du,
                             impostor_dot(cu,right)-udot*dr,
                             impostor_dot(cu,up)-udot*du}};
-            if(depth_weighting || fragment_depth || perspective_correction)
+            if(depth_parallax || depth_weighting || fragment_depth || perspective_correction)
                 depth_ray[k]={{dr,du,1.0f/denom,0.0f}};
             if(depth_parallax) {
                 auto &shift=k<2U?shift01:shift2;
@@ -373,7 +373,7 @@ inline impostor_billboard make_impostor_billboard(
         }
         if(usable) {
             b.blend=blend;b.uv_transforms=transforms;b.uv_bounds=bounds;
-            if(depth_weighting || fragment_depth || perspective_correction) {
+            if(depth_parallax || depth_weighting || fragment_depth || perspective_correction) {
                 b.depth_ray=depth_ray;
                 b.depth_shift2[3]=depth_weighting?1.0f:0.0f;
                 // Spare slot: capture span / local eye distance. Converts

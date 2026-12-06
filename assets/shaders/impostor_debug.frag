@@ -2,7 +2,7 @@
 #include "gbuffer_normal_packed.glsl"
 uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
 uniform int use_depth,use_surface,use_emission,atlas_packing,validate_parallax;
-uniform int fallback_limit;
+uniform int fallback_limit,parallax_steps,ray_depth_blending;
 uniform float alpha_threshold;
 uniform samplerBuffer fallback_records;
 flat in int v_fallback_index;
@@ -33,6 +33,92 @@ vec2 parallax_expected_uv(vec2 mapped,vec2 depth_shift,vec3 ray,vec2 q,
     }
     return vec2(0.5)+mapped*scale+h*depth_shift;
 }
+// Intersect a current-view ray with the source's single-layer height field.
+// For signed current-view depth t, h(t) is capture-normal depth and UV(t)
+// is affine, including converging perspective rays. Visit the nearest
+// texels first. A foreground discontinuity is not itself a valid hit.
+bool march_capture(vec2 mapped,vec2 shift,vec3 ray,vec2 q,int layer,
+                   bool perspective,out vec2 hit_uv,out float hit_t) {
+    float plane=dot(ray.xy,q);
+    float ratio=perspective?v_depth_eye_ratio:0.0;
+    float denom=1.0-ratio*plane;
+    if(ray.z<=0.0 || denom<=0.1)return false;
+    vec2 origin=vec2(0.5)+mapped+shift*(plane/ray.z);
+    vec2 slope=shift*(denom/ray.z)-mapped*ratio;
+    float lo=-0.5,hi=0.5;
+    // Clip the ray to the capture image before spending any texture reads.
+    for(int k=0;k<2;++k) {
+        if(abs(slope[k])<1e-7) {
+            if(origin[k]<0.0 || origin[k]>1.0)return false;
+        } else {
+            float a=-origin[k]/slope[k],b=(1.0-origin[k])/slope[k];
+            lo=max(lo,min(a,b));hi=min(hi,max(a,b));
+        }
+    }
+    if(lo>hi)return false;
+    ivec2 size=textureSize(atlas_depth,0).xy;
+    vec2 dims=vec2(size);
+    vec2 start=(origin+slope*hi)*dims;
+    vec2 delta=slope*(lo-hi)*dims;
+    // Exact grid traversal for short rays. If the budget cannot cover
+    // every crossed cell, distribute the probes across the entire ray
+    // instead of blindly truncating the search at the near end.
+    int budget=clamp(parallax_steps,1,128);
+    bool exact=ceil(abs(delta.x))+ceil(abs(delta.y))+1.0<=float(budget);
+    ivec2 cell=clamp(ivec2(floor(start+sign(delta)*0.0001)),ivec2(0),size-1);
+    ivec2 step_dir=ivec2(sign(delta));
+    vec2 next_edge=vec2(cell)+vec2(delta.x>0.0?1.0:0.0,delta.y>0.0?1.0:0.0);
+    vec2 crossing=vec2(1e20),stride=vec2(1e20);
+    for(int k=0;k<2;++k)if(abs(delta[k])>1e-7) {
+        crossing[k]=max(0.0,(next_edge[k]-start[k])/delta[k]);
+        stride[k]=1.0/abs(delta[k]);
+    }
+    // R8 quantization can move a reconstructed point across a cell edge.
+    // Allow at most a quarter source texel, never a full neighboring cell.
+    vec2 tolerance=min(vec2(0.25),abs(slope*dims)*(0.5/254.0*ray.z/denom))+vec2(0.0001);
+    float depth_tolerance=0.5/254.0*ray.z/denom;
+    float entry=0.0;
+    for(int i=0;i<128;++i) {
+        if(i>=budget)break;
+        if(!exact) {
+            float s=budget==1?0.5:float(i)/float(budget-1);
+            cell=clamp(ivec2(floor(start+delta*s)),ivec2(0),size-1);
+        }
+        float exit_s=exact?min(1.0,min(crossing.x,crossing.y)):1.0;
+        float z=texelFetch(atlas_depth,ivec3(cell,layer),0).r;
+        if(z<1.0) {
+            float h=0.5-z*(255.0/254.0);
+            float t=(h*ray.z-plane)/denom;
+            vec2 p=(origin+slope*t)*dims;
+            vec2 lower=vec2(cell),upper=lower+vec2(1.0);
+            // Validate the intersection against its own texel. For exact
+            // traversal also check the ray interval through that cell.
+            bool interval_ok=!exact ||
+                (t<=mix(hi,lo,entry)+depth_tolerance &&
+                 t>=mix(hi,lo,exit_s)-depth_tolerance);
+            if(interval_ok && t>=lo-depth_tolerance && t<=hi+depth_tolerance &&
+               all(greaterThanEqual(p,lower-tolerance)) &&
+               all(lessThanEqual(p,upper+tolerance))) {
+                hit_t=clamp(t,lo,hi);
+                // Keep nearest depth/normal/alpha classification in the
+                // accepted cell even at an exact texel boundary.
+                hit_uv=clamp((origin+slope*hit_t)*dims,
+                    lower+vec2(0.001),upper-vec2(0.001))/dims;
+                return true;
+            }
+        }
+        if(exact) {
+            if(exit_s>=1.0)break;
+            bvec2 advance=lessThanEqual(crossing,vec2(exit_s+1e-7));
+            for(int k=0;k<2;++k)if(advance[k]) {
+                cell[k]+=step_dir[k];crossing[k]+=stride[k];
+            }
+            if(any(lessThan(cell,ivec2(0))) || any(greaterThanEqual(cell,size)))break;
+            entry=exit_s;
+        }
+    }
+    return false;
+}
 // Sample each source in its own projected coordinate frame, preserving
 // premultiplied pigment and binary/fractional alpha classification.
 vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
@@ -48,7 +134,12 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
     surface=vec4(0.0,0.0,0.0,-1.0);
     emission=vec3(0.0);
     bool perspective=use_depth!=0 && v_depth_shift2.z>1.5;
-    if(perspective) {
+    bool march=use_depth!=0 && v_depth_shift2.z>0.0 && parallax_steps>0;
+    if(march) {
+        if(!march_capture(mapped,depth_shift,ray,q,layer,perspective,uv,ray_depth))
+            return vec4(0.0);
+        valid_depth=true;
+    } else if(perspective) {
         // Inverse project the current pixel's converging ray, not a
         // parallel ray. P=Q*(1-r*t)+d*span*t; r=span/eye distance.
         float plane=dot(ray.xy,q);
@@ -92,7 +183,9 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
 #ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
     need_ray_depth=need_ray_depth || v_depth_eye_ratio>0.0;
 #endif
-    if(use_depth!=0 && (need_ray_depth || validate) && (texel.a>0.0 || refine)) {
+    if(march) {
+        valid_depth=texel.a>0.0;
+    } else if(use_depth!=0 && (need_ray_depth || validate) && (texel.a>0.0 || refine)) {
         // Read depth at the final (possibly parallax-corrected) UV, not
         // at the initial guess. Convert to distance along the common
         // current-view ray, in units of the capture span. Positive is near.
@@ -183,7 +276,22 @@ void main() {
     vec3 depth_planes=vec3(dot(v_depth_ray0.xy,depth_q),
                            dot(v_depth_ray1.xy,depth_q),dot(v_depth_ray2.xy,depth_q));
 #endif
-    if((validate_parallax&4)!=0 && v_view_weights.y>0.0 &&
+    bool ray_blend=ray_depth_blending!=0 && parallax_steps>0 && use_depth!=0 &&
+                   v_depth_shift2.z>0.0 && (v_view_weights.y>0.0 || v_view_weights.z>0.0);
+    if(ray_blend) {
+        // A ray miss is not evidence of transparency in other captures.
+        // Normalize over valid intersections, retaining their actual alpha.
+        // Select a nearest well-covered cluster (or any hit if all are faint).
+        vec3 alpha=vec3(a.a,b.a,c.a);
+        vec3 hits=vec3(valid.x?weights.x:0.0,valid.y?weights.y:0.0,valid.z?weights.z:0.0);
+        float nearest=-2.0;
+        for(int k=0;k<3;++k)if(hits[k]>0.0 && alpha[k]>=0.5)nearest=max(nearest,z[k]);
+        if(nearest< -1.0)
+            for(int k=0;k<3;++k)if(hits[k]>0.0)nearest=max(nearest,z[k]);
+        for(int k=0;k<3;++k)hits[k]*=1.0-smoothstep(0.015,0.05,nearest-z[k]);
+        float total=hits.x+hits.y+hits.z;
+        if(total>0.0)weights=hits/total;
+    } else if((validate_parallax&4)!=0 && v_view_weights.y>0.0 &&
        (rejected.x || rejected.y || rejected.z)) {
         // Transfer only the weight of failed covered reprojections. Keep
         // true background weight intact; do not manufacture any coverage
@@ -252,7 +360,7 @@ void main() {
     // Premultiplied atlas coverage avoids dark filtering fringes.
     vec3 pigment=texel.rgb/max(texel.a,0.00001);
     vec3 w=weights;
-    if(use_depth!=0 && v_depth_shift2.w>0.0 && v_view_weights.y>0.0) {
+    if(!ray_blend && use_depth!=0 && v_depth_shift2.w>0.0 && v_view_weights.y>0.0) {
         vec3 coverage=vec3(a.a,b.a,c.a)*weights;
         w.x*=surface_weight(z.x,valid.x,z.y,valid.y,coverage.y)
             *surface_weight(z.x,valid.x,z.z,valid.z,coverage.z);

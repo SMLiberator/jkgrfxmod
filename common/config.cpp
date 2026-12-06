@@ -535,6 +535,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         impostor_integer("impostor_min_mesh_triangles",rv->impostor_min_mesh_triangles,1,1000000);
         impostor_integer("impostor_atlas_views",rv->impostor_atlas_views,2,16);
         impostor_integer("impostor_parallax_fallback_views",rv->impostor_parallax_fallback_views,0,8);
+        impostor_integer("impostor_parallax_steps",rv->impostor_parallax_steps,0,128);
+        if(j.contains("impostor_ray_depth_blending"))
+            j.at("impostor_ray_depth_blending").get_to(rv->impostor_ray_depth_blending);
         impostor_float("impostor_alpha_threshold",rv->impostor_alpha_threshold,0.05f,1.0f);
         impostor_integer("impostor_captures_per_frame",rv->impostor_captures_per_frame,1,64);
         impostor_integer("impostor_standard_resolution",rv->impostor_standard_resolution,1,4096);

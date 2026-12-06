@@ -1487,7 +1487,7 @@ void main() {
                 depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_,
                 depth_ray0_,depth_ray1_,depth_ray2_,surface_sampler_,surface_enabled_,
                 normal0_,normal1_,normal2_,light_cmp_,emission_sampler_,emission_enabled_,packing_,parallax_validation_,
-                fallback_sampler_,fallback_base_,fallback_limit_,alpha_threshold_;
+                fallback_sampler_,fallback_base_,fallback_limit_,alpha_threshold_,parallax_steps_,ray_depth_blending_;
         public:
             gl::vertex_array vao;
             bool const writes_fragment_depth;
@@ -1529,6 +1529,8 @@ void main() {
                  fallback_base_(gl::get_uniform_location(the_program,"fallback_base")),
                  fallback_limit_(gl::get_uniform_location(the_program,"fallback_limit")),
                  alpha_threshold_(gl::get_uniform_location(the_program,"alpha_threshold")),
+                 parallax_steps_(gl::get_uniform_location(the_program,"parallax_steps")),
+                 ray_depth_blending_(gl::get_uniform_location(the_program,"ray_depth_blending")),
                  writes_fragment_depth(fragment_depth) {}
             void set_instanced(bool enabled) {
                 gl::set_uniform_integer(instanced_,enabled?1:0);
@@ -1557,6 +1559,10 @@ void main() {
                 // Bit flags: validation, optional retry, optional coverage recovery.
                 gl::set_uniform_integer(parallax_validation_,
                     enabled?(1|(refine?2:0)|(recover?4:0)):0);
+            }
+            void set_ray_search(int steps,bool depth_blending) {
+                gl::set_uniform_integer(parallax_steps_,steps);
+                gl::set_uniform_integer(ray_depth_blending_,depth_blending?1:0);
             }
             void set_alpha_threshold(float value) {
                 gl::set_uniform_float(alpha_threshold_,value);
