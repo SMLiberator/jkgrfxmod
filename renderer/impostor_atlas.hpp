@@ -285,10 +285,11 @@ inline impostor_billboard make_impostor_billboard(
     impostor_vec3 const &hi,unsigned axis,unsigned side,bool interpolate=false,
     impostor_capture_view const *cached_views=nullptr,bool depth_parallax=false,
     bool upper=false,bool depth_weighting=false,bool fragment_depth=false,
-    bool perspective_correction=false,unsigned fallback_limit=0U) {
+    bool perspective_correction=false,unsigned fallback_limit=0U,bool expanded_ray_views=false) {
     perspective_correction=perspective_correction && depth_parallax;
     fallback_limit=depth_parallax?(std::min)(fallback_limit,impostor_max_fallback_views):0U;
     depth_weighting=depth_weighting && interpolate;
+    expanded_ray_views=expanded_ray_views && depth_parallax;
     impostor_billboard b{};
     impostor_vec3 center{},eye{};
     if(!impostor_local_eye(modelview,eye))return b;
@@ -323,6 +324,20 @@ inline impostor_billboard make_impostor_billboard(
     // depth feature needs its actual ray. No second view is sampled.
     if(interpolate || depth_parallax || fragment_depth) {
         auto blend=interpolate?impostor_interpolated_views(d,axis,upper):b.blend;
+        if(expanded_ray_views) {
+            // A grazing primary should not disable reconstruction for every
+            // other view. Compact usable primary layers, then renormalize.
+            impostor_view_blend kept{};kept.weights={{0,0,0}};
+            unsigned count=0;float sum=0.0f;
+            auto const &grid=impostor_direction_grid(axis,upper);
+            for(unsigned k=0;k<3;++k)if(blend.weights[k]>0.0f &&
+                impostor_dot(d,grid[blend.layers[k]])>0.1f) {
+                kept.layers[count]=blend.layers[k];kept.weights[count++]=blend.weights[k];
+                sum+=blend.weights[k];
+            }
+            if(sum>0.0f) {for(float &w:kept.weights)w/=sum;blend=kept;}
+            else blend=b.blend;
+        }
         std::array<std::array<float,4>,3> transforms{};
         std::array<float,4> bounds{{1,1,0,0}};
         bool usable=true;
@@ -407,12 +422,17 @@ inline impostor_billboard make_impostor_billboard(
         }
     }
     if(fallback_limit && b.depth_shift2[2]>0.0f) {
-        // Angle-ranked *other* captures are tried only by fragments whose
-        // primary reconstruction fails coverage. Exclude the active primary
-        // views, not all the layers in their triangle with zero weight.
+        // Additional captures are either hole recovery or competing ray hits.
+        // Exclude active primary layers, not zero-weight triangle vertices.
         auto const &grid=impostor_direction_grid(axis,upper);
         auto search=d;
         if(upper)search[2]=(std::max)(search[2],0.0f);
+        std::array<impostor_vec3,8> corner_eyes{};
+        if(expanded_ray_views && perspective_correction)for(unsigned k=0;k<8;++k) {
+            impostor_vec3 e=eye;
+            for(unsigned a=0;a<3;++a)e[a]-=(k&(1U<<a)?0.5f:-0.5f)*(hi[a]-lo[a]);
+            corner_eyes[k]=impostor_normalize(e);
+        }
         std::array<unsigned,impostor_max_fallback_views> candidates{};
         std::array<float,impostor_max_fallback_views> scores{};
         scores.fill(-std::numeric_limits<float>::infinity());
@@ -421,8 +441,12 @@ inline impostor_billboard make_impostor_billboard(
             for(unsigned k=0;k<3;++k)
                 if(b.blend.weights[k]>0.0f && b.blend.layers[k]==layer)primary=true;
             if(primary)continue;
-            float const score=impostor_dot(search,grid[layer]);
+            float score=impostor_dot(search,grid[layer]);
             if(impostor_dot(d,grid[layer])<=0.1f)continue;
+            // Nearby objects subtend a cone of directions, not just the
+            // center ray. Keep captures useful at either edge of the cone.
+            if(expanded_ray_views && perspective_correction)
+                for(auto const &e:corner_eyes)score=(std::max)(score,impostor_dot(e,grid[layer]));
             for(unsigned j=0;j<fallback_limit;++j) {
                 if(score<=scores[j])continue;
                 for(unsigned t=fallback_limit-1U;t>j;--t) {

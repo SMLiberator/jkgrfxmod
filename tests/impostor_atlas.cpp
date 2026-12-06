@@ -178,6 +178,23 @@ int main() {
         8,64,true,cached.data(),true,false,true,true,true,0);
     assert(fallback_off.valid && fallback_off.fallback_count==0U);
     assert(impostor_instance_data(fallback)==impostor_instance_data(fallback_off));
+    // Expanded ray candidates remain unique, non-grazing and compatible
+    // with the existing instance ABI even on a coarse perspective atlas.
+    auto coarse=oblique_view;coarse[9]=1.0f;coarse[10]=4.0f;coarse[11]=-1.5f;
+    auto expanded=make_impostor_billboard(coarse,{{-1,-1,-1}},{{1,1,1}},
+        4,64,true,nullptr,true,false,true,true,true,8,true);
+    assert(expanded.valid && expanded.fallback_count>0U && expanded.fallback_count<=8U);
+    std::array<bool,16> seen{};
+    for(unsigned k=0;k<3;++k)if(expanded.blend.weights[k]>0.0f) {
+        assert(expanded.blend.layers[k]<16U);
+        seen[expanded.blend.layers[k]]=true;
+    }
+    for(unsigned k=0;k<expanded.fallback_count;++k) {
+        auto const &f=expanded.fallback[k];
+        unsigned const layer=unsigned(f.shift_layer[2]);
+        assert(layer<16U && !seen[layer] && f.ray[2]>0.0f && f.ray[2]<10.0f);
+        seen[layer]=true;
+    }
     auto depth=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
                                       8,64,true,cached.data(),true);
     assert(depth.valid && depth.blend.layers==interpolated.blend.layers);

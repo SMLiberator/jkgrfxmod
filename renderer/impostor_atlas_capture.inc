@@ -378,8 +378,11 @@
                     the_config->impostor_depth_weighting,
                 entry.target->depth_texture()!=0 && the_config->impostor_fragment_depth,
                 the_config->impostor_perspective_correction,
-                enqueue && the_config->impostor_parallax_validation ?
-                    unsigned(the_config->impostor_parallax_fallback_views):0U);
+                enqueue && (the_config->impostor_parallax_validation ||
+                            the_config->impostor_parallax_steps>0) ?
+                    unsigned(the_config->impostor_parallax_fallback_views):0U,
+                the_config->impostor_parallax_steps>0 && the_config->impostor_ray_depth_blending &&
+                    the_config->impostor_parallax_fallback_views>0);
             if(!b.valid)return reject(3);
             if(enqueue && entry.target->surface_texture()) {
                 impostor_vec3 r{{modelview[0],modelview[1],modelview[2]}};
@@ -486,7 +489,8 @@
                 shader.use_program();
                 shader.set_alpha_threshold(the_config->impostor_alpha_threshold);
                 shader.set_ray_search(the_config->impostor_parallax_steps,
-                                      the_config->impostor_ray_depth_blending);
+                                      the_config->impostor_ray_depth_blending,
+                                      the_config->impostor_upper_hemisphere);
                 shader.set_parallax_validation(the_config->impostor_parallax_validation,
                                                the_config->impostor_parallax_refinement,
                                                the_config->impostor_parallax_coverage_recovery);
@@ -504,7 +508,7 @@
                 glGetIntegerv(GL_TEXTURE_BINDING_BUFFER,&previous_fallback_texture);
                 gl::set_active_texture_unit(0);
                 bool const fallback_requested=the_config->impostor_parallax_fallback_views>0 &&
-                    the_config->impostor_parallax_validation &&
+                    (the_config->impostor_parallax_validation || the_config->impostor_parallax_steps>0) &&
                     the_config->impostor_depth_parallax;
                 bool fallback_ready=false;
                 auto &order=impostor_instance_order;
@@ -651,6 +655,9 @@
                              the_config->impostor_depth_parallax && the_config->impostor_view_interpolation,
                          " alpha_threshold=",the_config->impostor_alpha_threshold,
                          " fallback_views_requested=",the_config->impostor_parallax_fallback_views,
+                         " expanded_ray_views=",the_config->impostor_parallax_steps>0 &&
+                             the_config->impostor_depth_parallax && the_config->impostor_ray_depth_blending &&
+                             the_config->impostor_parallax_fallback_views>0,
                          " perspective_correction=",the_config->impostor_perspective_correction &&
                                                    the_config->impostor_depth_parallax,
                          " depth_weighting=",the_config->impostor_depth_weighting &&

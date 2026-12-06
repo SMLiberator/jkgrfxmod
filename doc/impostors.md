@@ -70,14 +70,17 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   depth. Does not add texture reads or atlas storage; cannot recover pixels
   missed by every view.
 - `impostor_parallax_fallback_views`: experimental integer (0..8, default
-  0). When interpolation/validation/refinement leave insufficient coverage,
-  check up to this many additional angle-ranked atlas captures, excluding
-  active primary views. Accept the first validated, sufficiently covered
-  fallback (color, lighting, emission and depth). A primary coverage miss,
-  including ordinary background, can trigger this search. Extra views are
-  sampled only for affected fragments. Uses an optional GL 3.3 texture-buffer stream to preserve 3DO
-  impostor instancing and the existing 16-attribute instance ABI; no new
-  atlas captures. Requires depth parallax and parallax validation.
+  0). Requires depth parallax and either parallax validation or positive
+  ray traversal steps. Without ray-depth blending, additional angle-ranked
+  captures are tested only on coverage misses. With positive steps and
+  ray-depth blending, all available extra captures compete at each pixel,
+  even when primary coverage succeeds. Perspective mode ranks extra captures
+  over the object's viewing cone; per-pixel selection uses actual ray angle,
+  optional captured normal facing and agreement with the nearest depth cluster.
+  Up to three compatible hits contribute all attachments. Normal facing is
+  a preference, not an unconditional backface rejection (two-sided materials).
+  Uses the existing GL 3.3 texture-buffer stream and instance ABI, no new atlas
+  data. May be substantially more expensive than miss-only fallback.
 - `impostor_alpha_threshold`: experimental binary-coverage cutoff for the
   presented impostor (0.05–1.0, default 0.5). Lower values preserve pixels
   supported by a smaller fraction of the interpolated views, but can enlarge
@@ -93,8 +96,8 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   (with limited R8 quantization tolerance), not simply behind its depth.
   The ray converges toward the eye when perspective correction is enabled,
   otherwise it is parallel. Misses remain transparent; validation/refinement
-  of the old warp are bypassed for this path. Alternative views can still
-  be enabled via parallax validation. No additional atlas or instance data.
+  of the old warp are bypassed for this path. Alternative views do not
+  require legacy validation when ray traversal is active. No additional atlas or instance data.
   Start with 16/32/64 steps; cost scales with the traversed texels and views.
 - `impostor_ray_depth_blending`: experimental (default false; requires
   positive parallax steps, depth parallax and view interpolation). Normalize
@@ -103,7 +106,8 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   and use identical weights for color, normals, light, emission and depth.
   Supersedes legacy depth weighting and coverage recovery for ray hits.
   Fractional alpha remains fractional; isolated view hits can enlarge
-  silhouettes. No additional texture reads or atlas data.
+  silhouettes. Without fallback views this adds no texture reads or atlas data;
+  expanded selection also works with nearest-view primary selection.
 - `impostor_perspective_correction`: optional converging-ray UV reprojection
   (default false; requires depth parallax; works with or without interpolation). Uses the
   same R8 atlas and instance record; expands billboard bounds for near-side
