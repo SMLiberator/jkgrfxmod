@@ -234,6 +234,17 @@ inline bool impostor_affine_inverse(gpu_3do_matrix34 const &m,gpu_3do_matrix34 &
 // Local eye-facing plane transformed by the full affine node matrix.
 // Nonuniform scale/shear intentionally preserve the transformed silhouette
 // rather than forcing a perpendicular screen-facing plane.
+// RGB8 encoded as an exact numeric float (all 24-bit integers fit).
+// Neutral tint is zero. The vertex shader reconstructs the JK light scale.
+inline float impostor_pack_sector_tint(impostor_vec3 const &tint) {
+    uint32_t packed=0U;
+    for(unsigned i=0;i<3;++i) {
+        if(!std::isfinite(tint[i]))return 0.0f;
+        uint32_t const code=uint32_t(std::round(std::clamp(tint[i],0.0f,1.0f)*255.0f));
+        packed|=code<<(8U*i);
+    }
+    return float(packed);
+}
 struct impostor_billboard {
     impostor_vec3 center{},right{},up{};
     std::array<impostor_vec3,3> normal_basis{};
@@ -247,6 +258,7 @@ struct impostor_billboard {
     std::array<float,4> depth_shift01{},depth_shift2{};
     // Per-view ray depth: front/denom - dr*q.x - du*q.y.
     // q is the current billboard coordinate relative to its center.
+    // Ray 0.w stores eye ratio, ray 2.w stores packed owning-sector tint.
     std::array<std::array<float,4>,3> depth_ray{};
     std::array<float,4> uv_bounds{};
     bool valid=false;

@@ -248,9 +248,14 @@ int main() {
     lit.normal_basis={{{{1,2,3}},{{4,5,6}},{{7,8,9}}}};
     lit.light_cmp={{0.2f,0.4f,0.6f}};
     lit.light_ambient=0.25f;lit.light_mode=2.0f;
+    assert(impostor_pack_sector_tint({{0,0,0}})==0.0f);
+    assert(impostor_pack_sector_tint({{1,1,1}})==16777215.0f);
+    assert(impostor_pack_sector_tint({{1,0.5f,0}})==float(255U|(128U<<8U)));
+    lit.depth_ray[2][3]=impostor_pack_sector_tint({{0,0.5f,1}});
     auto lit_record=impostor_instance_data(lit);
     assert(lit_record[0][3]==7 && lit_record[1][3]==8 && lit_record[2][3]==9);
     assert(lit_record[4][3]==0.2f && lit_record[5][3]==0.4f && lit_record[12][3]==0.6f);
+    assert(lit_record[13][3]==float((128U<<8U)|(255U<<16U)));
     assert(lit_record[14][0]==1 && lit_record[14][3]==0.25f);
     assert(lit_record[15][0]==4 && lit_record[15][3]==2.0f);
     auto record=impostor_instance_data(interpolated);

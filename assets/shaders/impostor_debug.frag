@@ -4,7 +4,7 @@ uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
 uniform int use_depth,use_surface,use_emission,atlas_packing;
 uniform vec4 projection;
 flat in vec4 v_normal0,v_normal1;
-flat in vec3 v_normal2,v_light_cmp;
+flat in vec3 v_normal2,v_light_cmp,v_sector_light_scale;
 flat in vec3 v_atlas_layers,v_view_weights;
 flat in vec4 v_uv_map0,v_uv_map1,v_uv_map2,v_depth_shift01,v_depth_shift2;
 flat in vec3 v_depth_ray0,v_depth_ray1,v_depth_ray2;
@@ -140,6 +140,8 @@ void main() {
             // data. Color cap follows the configured baked-light policy.
             float limit=use_surface==2?2.0:1.0;
             vec3 light=max(vec3(pow(clamp(bright,0.0,limit),1.8))*v_light_cmp,vec3(0.0));
+            if(use_surface==1)light=min(light,vec3(1.0));
+            light*=v_sector_light_scale;
             if(use_surface==1)light=min(light,vec3(1.0));
             float coverage=colors[k].a*w[k];
             lit_sum+=colors[k].rgb*w[k]*light;

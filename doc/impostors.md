@@ -66,7 +66,10 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   Applies globally, so leave disabled for models that need underside views.
 - `impostor_shading`: optional RGBA8 surface atlas containing octahedral
   model-local normals, static + extra light and authored lighting mode.
-  Apply live Thing ambient and CMP tint to the sampled pigment, transform
+  Apply live Thing ambient, CMP tint and owning-sector RGB tint to the
+  sampled pigment (no portal crossing; independent of
+  `enable_sector_crossing_lighting`). Sector tint is carried as RGB8 in
+  the existing instance record, without changing atlas contents or size. Transform
   normals by the inverse-transpose node basis into the main G-buffer's
   projected normal convention. Uses the same corrected UVs and surviving
   view weights as the pigment. The shared compositor receives geometric
@@ -78,7 +81,7 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   Emissive-only and scrolling emissive materials retain original geometry;
   emission animation is not tracked after capture.
   Does not yet reproduce vertex RGB, live native point lights, sector
-  tint/crossing, material normal maps, palette fullbright masks or
+  crossing, material normal maps, palette fullbright masks or
   specular/reflective layers.
   The stored combined static/extra light is approximate when the runtime
   lighting cap changes. Independent of interpolation and depth switches.

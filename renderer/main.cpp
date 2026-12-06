@@ -558,6 +558,8 @@ namespace {
         proxy.transform=root;proxy.shadow_owner=seed.shadow_owner;
         proxy.ambient=seed.ambient;proxy.effective_light_mode=seed.effective_light_mode;
         proxy.colormap_tint=seed.colormap_tint;
+        proxy.sector_tint=seed.sector_tint;
+        proxy.sector_tint_valid=seed.sector_tint_valid;
         proxy.impostor_owner_eligible=true;
         proxy.owning_thing_world_position=seed.owning_thing_world_position;
         proxy.owning_thing_world_position_valid=seed.owning_thing_world_position_valid;
@@ -2088,7 +2090,10 @@ namespace {
                 std::memcpy(out,reinterpret_cast<void const *>(addr),len);
                 return true;
             };
-            if(the_config->enable_sector_crossing_lighting)
+            // Shaded impostors need only their owning sector's RGB, even
+            // with portal-aware sector crossing disabled.
+            if(the_config->enable_sector_crossing_lighting ||
+               (the_config->experimental_impostors && the_config->impostor_shading))
                 own_sector_tint_valid=jkgm::read_jk_thing_sector_tint(
                     read,hud_owner,own_sector_tint);
             // Unlike rdMesh, the linked

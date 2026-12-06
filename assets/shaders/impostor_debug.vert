@@ -29,7 +29,7 @@ flat out vec4 v_uv_map0,v_uv_map1,v_uv_map2,v_depth_shift01,v_depth_shift2;
 flat out vec3 v_depth_ray0,v_depth_ray1,v_depth_ray2;
 flat out float v_depth_eye_ratio;
 flat out vec4 v_normal0,v_normal1;
-flat out vec3 v_normal2,v_light_cmp;
+flat out vec3 v_normal2,v_light_cmp,v_sector_light_scale;
 void main() {
     const vec2 corners[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),
                                  vec2(0,0),vec2(1,1),vec2(0,1));
@@ -49,7 +49,14 @@ void main() {
     v_depth_ray0=ray0.xyz;
     v_depth_eye_ratio=ray0.w;
     v_depth_ray1=(instanced?instance_depth_ray1:depth_ray1).xyz;
-    v_depth_ray2=(instanced?instance_depth_ray2:depth_ray2).xyz;
+    vec4 ray2=instanced?instance_depth_ray2:depth_ray2;
+    v_depth_ray2=ray2.xyz;
+    // The spare float carries exact RGB8 sector tint; convert the JK
+    // palette-space scale to linear lighting once per billboard vertex.
+    uint packed_tint=uint(ray2.w);
+    vec3 t=vec3(float(packed_tint&255u),float((packed_tint>>8u)&255u),
+                float((packed_tint>>16u)&255u))*(1.0/255.0);
+    v_sector_light_scale=pow(max(vec3(1.0)+t-0.5*(t.yzx+t.zxy),vec3(0.0)),vec3(1.8));
     v_normal0=instanced?instance_normal0:normal_basis0;
     v_normal1=instanced?instance_normal1:normal_basis1;
     v_normal2=instanced?vec3(instance_center.w,instance_right.w,instance_up.w):normal_basis2;

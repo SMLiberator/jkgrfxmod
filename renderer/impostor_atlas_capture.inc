@@ -385,6 +385,8 @@
                 b.light_ambient=inst.ambient;
                 b.light_mode=inst.effective_light_mode;
                 b.light_cmp=inst.colormap_tint;
+                if(inst.sector_tint_valid)
+                    b.depth_ray[2][3]=impostor_pack_sector_tint(inst.sector_tint);
             }
             if(enqueue)impostor_draw_jobs.push_back({b,entry.target->color_texture(),
                 entry.target->depth_texture(),entry.target->surface_texture(),
