@@ -1244,13 +1244,22 @@ void main() {
         std::unordered_set<uint64_t> frame_early_impostor_owners;
         std::vector<uint8_t> frame_impostor_model_decisions;
         struct impostor_transition_state {
-            uint64_t source=0,last_seen=0;
+            // Indexed by owning Thing, NOT by the active native GeoSet.
+            // Retain the previous atlas geometry across authored distance
+            // LOD changes until a replacement atlas is ready.
+            uint64_t source=0,last_seen=0,pending_source=0;
+            std::shared_ptr<gpu_3do_geometry const> visual_geometry;
+            gpu_3do_matrix34 visual_transform{},pending_to_visual{};
             float blend=0.0f;
             bool wanted=false;
             std::chrono::steady_clock::time_point updated{};
         };
         std::unordered_map<uint64_t,impostor_transition_state> impostor_transitions;
         std::vector<float> frame_impostor_blends;
+        // Only copied while an authored LOD changes with an unfinished
+        // replacement atlas. The old billboard remains on screen instead
+        // of replaying the 3D->2D fade after a native GeoSet switch.
+        std::vector<gpu_3do_instance> frame_impostor_display_models;
         // Scoped to the main view. Reflections, shadows and decals retain
         // their unmodified original GPU instance snapshot.
         std::vector<gpu_3do_instance> frame_impostor_crossfade_instances;
@@ -5749,6 +5758,7 @@ void main() {
         void prepare_impostor_crossfades(gpu_preview_frame_camera const &camera)
         {
             frame_impostor_crossfade_instances.clear();
+            frame_impostor_display_models.clear();
             frame_impostor_blends.clear();
             if(!the_config->experimental_impostors ||
                !the_config->impostor_whole_model ||
@@ -5768,21 +5778,86 @@ void main() {
                 auto const &proxy=frame_impostor_models[slot];
                 if(!proxy.shadow_owner || !proxy.geometry)continue;
                 auto &state=impostor_transitions[proxy.shadow_owner];
+                auto const mv=gpu_3do_native_modelview(camera.native_view,proxy.transform);
+                gpu_3do_instance displayed=proxy;
+                gpu_3do_matrix34 display_mv=mv;
                 if(state.source!=proxy.id) {
-                    state=impostor_transition_state{};
-                    state.source=proxy.id;
+                    // A model's native distance LOD may change its GeoSet
+                    // (and consequently its entire impostor source ID).
+                    // Don't reset an already-completed fade just because
+                    // the next LOD's atlas is being baked. Draw the previous
+                    // atlas with the current Thing pose until the new one
+                    // is actually usable.
+                    bool const new_ready=queue_impostor_debug_draw(proxy,mv,true,tangent,
+                                                                  false,false,1.10f);
+                    bool old_ready=false;
+                    if(!new_ready && state.source && state.blend>0.0f &&
+                       state.visual_geometry) {
+                        if(state.pending_source!=proxy.id) {
+                            gpu_3do_matrix34 inverse{};
+                            if(impostor_affine_inverse(proxy.transform,inverse)) {
+                                state.pending_to_visual=gpu_3do_native_modelview(
+                                    inverse,state.visual_transform);
+                                state.pending_source=proxy.id;
+                            } else state.pending_source=0;
+                        }
+                        if(state.pending_source==proxy.id) {
+                            displayed.id=state.source;
+                            displayed.geometry=state.visual_geometry;
+                            displayed.transform=gpu_3do_native_modelview(
+                                proxy.transform,state.pending_to_visual);
+                            display_mv=gpu_3do_native_modelview(camera.native_view,
+                                                               displayed.transform);
+                            old_ready=queue_impostor_debug_draw(displayed,display_mv,
+                                                                true,tangent,false,true);
+                        }
+                    }
+                    if(the_config->profile_renderer_verbose && state.source &&
+                       state.pending_source!=proxy.id)
+                        LOG_INFO("IMPOSTOR source handoff owner=",proxy.shadow_owner,
+                                 " old=",state.source," new=",proxy.id,
+                                 " new_ready=",new_ready,
+                                 " old_ready=",old_ready,
+                                 " blend=",state.blend);
+                    switch(impostor_choose_atlas_handoff(new_ready,old_ready)) {
+                    case impostor_atlas_handoff::next:
+                        // Preserve blend and target direction without a
+                        // second 3D->2D transition on atlas replacement.
+                        state.source=proxy.id;
+                        state.pending_source=0;
+                        state.visual_geometry=proxy.geometry;
+                        state.visual_transform=proxy.transform;
+                        break;
+                    case impostor_atlas_handoff::previous:
+                        if(frame_impostor_display_models.empty())
+                            frame_impostor_display_models=frame_impostor_models;
+                        frame_impostor_display_models[slot]=displayed;
+                        break;
+                    case impostor_atlas_handoff::native:
+                        // Neither atlas is drawable. Fail open to real 3DOs.
+                        state=impostor_transition_state{};
+                        state.source=proxy.id;
+                        state.visual_geometry=proxy.geometry;
+                        state.visual_transform=proxy.transform;
+                        displayed=proxy;
+                        display_mv=mv;
+                        break;
+                    }
+                } else {
+                    state.pending_source=0;
+                    state.visual_geometry=proxy.geometry;
+                    state.visual_transform=proxy.transform;
                 }
                 float const elapsed=state.updated==std::chrono::steady_clock::time_point{}
                     ?0.0f:std::chrono::duration<float>(now-state.updated).count();
                 state.updated=now;
                 state.last_seen=gpu_3do_present_serial;
-                auto const mv=gpu_3do_native_modelview(camera.native_view,proxy.transform);
                 // 10% entry/exit hysteresis prevents a slowly moving or
                 // animated Thing from reversing the transition at the
                 // exact screen-size cutoff every other frame.
                 bool const previously_wanted=state.wanted;
                 float const size_limit=impostor_transition_size_limit(previously_wanted);
-                state.wanted=queue_impostor_debug_draw(proxy,mv,true,tangent,
+                state.wanted=queue_impostor_debug_draw(displayed,display_mv,true,tangent,
                                                       false,false,size_limit);
                 if(the_config->profile_renderer_verbose &&
                    state.wanted!=previously_wanted)
@@ -5795,7 +5870,7 @@ void main() {
                 // atlas briefly past the normal screen-size boundary.
                 bool const available=state.wanted ||
                     (state.blend>0.0f &&
-                     queue_impostor_debug_draw(proxy,mv,true,tangent,false,true));
+                     queue_impostor_debug_draw(displayed,display_mv,true,tangent,false,true));
                 state.blend=available
                     ?impostor_advance_transition(state.blend,state.wanted,elapsed,
                                                  the_config->impostor_transition_time)
@@ -6434,7 +6509,8 @@ void main() {
                     size_t const slot=inst.impostor_model_slot-1U;
                     auto &decision=frame_impostor_model_decisions[slot];
                     if(!decision) {
-                        auto const &proxy=frame_impostor_models[slot];
+                        auto const &proxy=frame_impostor_display_models.empty()
+                            ?frame_impostor_models[slot]:frame_impostor_display_models[slot];
                         auto const mv=gpu_3do_native_modelview(native_view,proxy.transform);
                         std::array<float,3> lo{},hi{};
                         auto const started=gpu_profiling?profile_clock::now():profile_clock::time_point{};
@@ -16705,6 +16781,7 @@ void main() {
             frame_impostor_models=consume_gpu_impostor_models();
             frame_early_impostor_owners.clear();
             frame_impostor_crossfade_instances.clear();
+            frame_impostor_display_models.clear();
             frame_impostor_blends.clear();
             for(auto const &proxy:frame_impostor_models)
                 if(proxy.impostor_early_proxy && proxy.shadow_owner)

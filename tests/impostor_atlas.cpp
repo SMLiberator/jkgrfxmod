@@ -10,6 +10,13 @@ int main() {
     assert(impostor_transition_size_limit(false)<1.0f);
     assert(impostor_transition_size_limit(true)==1.10f);
     assert(impostor_transition_size_limit(false)==0.90f);
+    // An authored native GeoSet LOD change must not replay the fade.
+    // Retain the previous atlas until the next LOD's capture is ready.
+    assert(impostor_choose_atlas_handoff(true,false)==impostor_atlas_handoff::next);
+    assert(impostor_choose_atlas_handoff(true,true)==impostor_atlas_handoff::next);
+    assert(impostor_choose_atlas_handoff(false,true)==impostor_atlas_handoff::previous);
+    assert(impostor_choose_atlas_handoff(false,false)==impostor_atlas_handoff::native);
+    assert(impostor_advance_transition(1.0f,true,0.25f,0.5f)==1.0f);
     // A reversible, duration-based handoff does not snap on rapid camera
     // threshold crossings; zero duration restores the old immediate path.
     assert(impostor_advance_transition(0.0f,true,0.125f,0.5f)==0.25f);

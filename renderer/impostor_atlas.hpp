@@ -433,6 +433,15 @@ inline impostor_instance_record impostor_instance_data(impostor_billboard const 
 inline float impostor_transition_size_limit(bool wanted) {
     return wanted?1.10f:0.90f;
 }
+// Choose a new LOD atlas only after it is ready; otherwise keep the
+// previous impostor instead of replaying a transition for the same Thing.
+enum class impostor_atlas_handoff { next, previous, native };
+inline impostor_atlas_handoff impostor_choose_atlas_handoff(
+    bool next_ready,bool previous_ready) {
+    return next_ready?impostor_atlas_handoff::next:
+           previous_ready?impostor_atlas_handoff::previous:
+                          impostor_atlas_handoff::native;
+}
 inline float impostor_advance_transition(float current,bool wanted,
                                         float seconds,float duration) {
     if(!(duration>0.0f) || !std::isfinite(duration))return wanted?1.0f:0.0f;
