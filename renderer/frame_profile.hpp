@@ -35,6 +35,7 @@ struct profile_sample {
   uint64_t native_model_hook_ns=0,native_model_engine_ns=0;
   uint64_t native_model_engine_self_ns=0;
   uint64_t native_model_prepare_ns=0,native_direct_prepare_ns=0;
+  uint64_t native_model_aux_ns=0,native_model_aux_prepares=0;
   uint64_t native_mesh_queue_ns=0,native_mesh_native_ns=0,native_mesh_decal_ns=0;
   uint64_t native_static_decal_capture_calls=0,native_static_decal_capture_skipped=0;
   uint64_t native_mesh_camera_reads=0;
@@ -146,6 +147,8 @@ struct profile_sample {
     native_face_ns+=o.native_face_ns;
     native_model_hook_ns+=o.native_model_hook_ns;
     native_model_prepare_ns+=o.native_model_prepare_ns;
+    native_model_aux_ns+=o.native_model_aux_ns;
+    native_model_aux_prepares+=o.native_model_aux_prepares;
     native_direct_prepare_ns+=o.native_direct_prepare_ns;
     native_model_engine_ns+=o.native_model_engine_ns;
     native_model_engine_self_ns+=o.native_model_engine_self_ns;

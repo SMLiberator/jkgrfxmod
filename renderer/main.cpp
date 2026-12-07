@@ -1873,8 +1873,10 @@ namespace {
         }
         return true;
     }
+    template<class PrepareAux>
     bool try_direct_model_draw(void *thing,void *placement,int &result,
-                               bool allow_whole,bool &retry_authored) {
+                               bool allow_whole,bool &retry_authored,
+                               PrepareAux const &prepare_aux) {
         retry_authored=false;
         bool const profiling=the_config->profile_renderer;
         if(profiling)++native_totals.direct_attempts;
@@ -1989,6 +1991,7 @@ namespace {
                !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(matrices)),
                                   size_t(plan.node_count)*48))return false;
         }
+        prepare_aux();
         set_direct_model_global(0x73a5d8U,uint32_t(state.modes.geo));
         set_direct_model_global(0x73c218U,uint32_t(state.modes.light));
         set_direct_model_global(0x73a9e4U,uint32_t(state.modes.tex));
@@ -2377,80 +2380,6 @@ namespace {
                 }
             }
         }
-        if(owner_key) {
-            uint32_t const owner=hud_owner;
-            if(the_config && the_config->enable_decals &&
-               native_model_ptr>=0x10000U && native_model_ptr<0x7ff00000U) {
-                decal_model=native_model_ptr;
-                decal_receiver=true;
-            }
-            // Verified JK23 SithThing layout: orient +0x88, position
-            // +0xb8, linked animation class +0x128, puppet +0x12c.
-            // rdThing.puppet is +0x14 relative to embedded rdThing.
-            std::array<uint8_t,0xa8> state{};
-            // Moving-decal ownership only needs the native Thing
-            // signature, movement/collision class and rdModel. Avoid
-            // the expensive sun motion-history tracking when shadow
-            // rendering is disabled.
-            if(shadow_enabled &&
-               read(uintptr_t(owner)+0x88U,
-                    state.data(),state.size())) {
-                std::array<float,12> pose{};
-                std::memcpy(pose.data(),state.data(),9*sizeof(float));
-                std::memcpy(pose.data()+9,state.data()+0x30U,
-                            3*sizeof(float));
-                uint32_t animation_class=0,puppet=0,rd_puppet=0;
-                std::memcpy(&animation_class,state.data()+0xa0U,4);
-                std::memcpy(&puppet,state.data()+0xa4U,4);
-                std::memcpy(&rd_puppet,state.data()+0x50U,4);
-                bool finite=true;
-                for(float v:pose)finite=finite && std::isfinite(v);
-                if(finite) {
-                    auto const stamp=gpu_frame_serial;
-                    auto found=native_shadow_poses.find(owner_key);
-                    bool changed=false;
-                    if(found==native_shadow_poses.end()) {
-                        native_shadow_pose_state record{};
-                        record.pose=pose;
-                        record.last_seen=stamp;
-                        found=native_shadow_poses.emplace(
-                            owner_key,std::move(record)).first;
-                    } else if(found->second.last_seen!=stamp) {
-                        for(size_t n=0;n<pose.size();++n)
-                            if(std::fabs(found->second.pose[n]-pose[n])>
-                               0.0001f) {
-                                changed=true;
-                                break;
-                            }
-                        found->second.pose=pose;
-                        found->second.last_seen=stamp;
-                        if(changed)found->second.last_moved=stamp;
-                    }
-                    // A one-frame tail prevents rapidly changing
-                    // static/dynamic membership on tiny pose jitter.
-                    bool const recent_motion=changed ||
-                        (found->second.last_moved!=0 &&
-                         stamp-found->second.last_moved<=1U);
-                    moving=animation_class!=0 || puppet!=0 ||
-                           rd_puppet!=0 || recent_motion;
-                    // Bound long sessions with rapidly recycled Things.
-                    if((stamp%1024U)==0U &&
-                       native_shadow_poses.size()>4096) {
-                        for(auto it=native_shadow_poses.begin();
-                            it!=native_shadow_poses.end();) {
-                            if(stamp>it->second.last_seen+1024U)
-                                it=native_shadow_poses.erase(it);
-                            else ++it;
-                        }
-                    }
-                }
-            }
-        }
-        // A nominally static collide=3 Thing may still be moved/animated
-        // by COG. When the sun pose tracker already detects that motion,
-        // allow it to receive moving decals too.
-        if(decal_model && shadow_enabled && moving)
-            decal_receiver=true;
         auto const previous_model_filename=active_native_model_filename;
         bool const previous_model_filename_ready=
             active_native_model_filename_ready;
@@ -2482,8 +2411,8 @@ namespace {
         bool const previous_moving=active_native_shadow_dynamic;
         uintptr_t const previous_decal_model=active_native_decal_model;
         bool const previous_decal_receiver=active_native_decal_receiver;
-        active_native_decal_model=decal_model;
-        active_native_decal_receiver=decal_receiver;
+        active_native_decal_model=0;
+        active_native_decal_receiver=false;
         active_native_model_thing_flags=flags;
         active_native_impostor_owner=embedded_model_owner && have_thing_flags && owner_key &&
             uint32_t(owner_key>>32U)==hud_owner && (flags&(0x2U|0x10U|0x20U|0x80000U))==0U;
@@ -2501,7 +2430,100 @@ namespace {
             the_config && the_config->enable_spotlights &&
             the_config->enable_spotlight_shadows
             ? spotlight_shadow_family_key(owner_key) : owner_key;
-        active_native_shadow_dynamic=moving;
+        active_native_shadow_dynamic=true;
+        // Auxiliary state is only required for actual mesh submission.
+        // One closure serves both the direct path and native fallback,
+        // including a retry with authored GeoSets after direct rollback.
+        bool auxiliary_prepared=false;
+        auto prepare_aux=[&] {
+            if(auxiliary_prepared)return;
+            auxiliary_prepared=true;
+            auto const aux_start=profiling?std::chrono::steady_clock::now():
+                                           std::chrono::steady_clock::time_point{};
+            if(owner_key) {
+                uint32_t const owner=hud_owner;
+                if(the_config && the_config->enable_decals &&
+                   native_model_ptr>=0x10000U && native_model_ptr<0x7ff00000U) {
+                    decal_model=native_model_ptr;
+                    decal_receiver=true;
+                }
+                // Verified JK23 SithThing layout: orient +0x88, position
+                // +0xb8, linked animation class +0x128, puppet +0x12c.
+                // rdThing.puppet is +0x14 relative to embedded rdThing.
+                std::array<uint8_t,0xa8> state{};
+                // Moving-decal ownership only needs the native Thing
+                // signature, movement/collision class and rdModel. Avoid
+                // the expensive sun motion-history tracking when shadow
+                // rendering is disabled.
+                if(shadow_enabled &&
+                   read(uintptr_t(owner)+0x88U,
+                        state.data(),state.size())) {
+                    std::array<float,12> pose{};
+                    std::memcpy(pose.data(),state.data(),9*sizeof(float));
+                    std::memcpy(pose.data()+9,state.data()+0x30U,
+                                3*sizeof(float));
+                    uint32_t animation_class=0,puppet=0,rd_puppet=0;
+                    std::memcpy(&animation_class,state.data()+0xa0U,4);
+                    std::memcpy(&puppet,state.data()+0xa4U,4);
+                    std::memcpy(&rd_puppet,state.data()+0x50U,4);
+                    bool finite=true;
+                    for(float v:pose)finite=finite && std::isfinite(v);
+                    if(finite) {
+                        auto const stamp=gpu_frame_serial;
+                        auto found=native_shadow_poses.find(owner_key);
+                        bool changed=false;
+                        if(found==native_shadow_poses.end()) {
+                            native_shadow_pose_state record{};
+                            record.pose=pose;
+                            record.last_seen=stamp;
+                            found=native_shadow_poses.emplace(
+                                owner_key,std::move(record)).first;
+                        } else if(found->second.last_seen!=stamp) {
+                            for(size_t n=0;n<pose.size();++n)
+                                if(std::fabs(found->second.pose[n]-pose[n])>
+                                   0.0001f) {
+                                    changed=true;
+                                    break;
+                                }
+                            found->second.pose=pose;
+                            found->second.last_seen=stamp;
+                            if(changed)found->second.last_moved=stamp;
+                        }
+                        // A one-frame tail prevents rapidly changing
+                        // static/dynamic membership on tiny pose jitter.
+                        bool const recent_motion=changed ||
+                            (found->second.last_moved!=0 &&
+                             stamp-found->second.last_moved<=1U);
+                        moving=animation_class!=0 || puppet!=0 ||
+                               rd_puppet!=0 || recent_motion;
+                        // Bound long sessions with rapidly recycled Things.
+                        static uint64_t last_pruned=~uint64_t(0);
+                        if((stamp%1024U)==0U && stamp!=last_pruned &&
+                           native_shadow_poses.size()>4096) {
+                            last_pruned=stamp;
+                            for(auto it=native_shadow_poses.begin();
+                                it!=native_shadow_poses.end();) {
+                                if(stamp>it->second.last_seen+1024U)
+                                    it=native_shadow_poses.erase(it);
+                                else ++it;
+                            }
+                        }
+                    }
+                }
+            }
+            // A nominally static collide=3 Thing may still be moved/animated
+            // by COG. When the sun pose tracker already detects that motion,
+            // allow it to receive moving decals too.
+            if(decal_model && shadow_enabled && moving)
+                decal_receiver=true;
+            active_native_decal_model=decal_model;
+            active_native_decal_receiver=decal_receiver;
+            active_native_shadow_dynamic=moving;
+            if(profiling) {
+                ++native_totals.model_aux_prepares;
+                native_totals.model_aux_ns+=elapsed_native_ns(aux_start);
+            }
+        };
         auto const engine_start=profiling ? std::chrono::steady_clock::now()
                                           : std::chrono::steady_clock::time_point{};
         if(profiling)native_totals.model_prepare_ns+=uint64_t(
@@ -2530,26 +2552,25 @@ namespace {
                     &lod0.previous,sizeof(lod0.previous));
         };
         auto draw_native=[&] {
+            prepare_aux();
+            jkgm::native_draw_scope<native_model_mesh_state> scope(
+                active_model_mesh_state,the_config!=nullptr);
             auto const lod0=begin_native_lod0();
             int const result=RealNativeModel(thing,placement);
             end_native_lod0(lod0);
             return result;
         };
         int result=0;
-        {
-            jkgm::native_draw_scope<native_model_mesh_state> scope(
-                active_model_mesh_state,the_config!=nullptr);
-            if(the_config && the_config->use_gpu_cache) {
-                bool retry_authored=false;
-                bool drawn=try_direct_model_draw(thing,placement,result,true,retry_authored);
-                if(!drawn && retry_authored)
-                    drawn=try_direct_model_draw(thing,placement,result,false,retry_authored);
-                if(!drawn) {
-                    if(profiling)++native_totals.direct_fallbacks;
-                    result=draw_native();
-                }
-            } else result=draw_native();
-        }
+        if(the_config && the_config->use_gpu_cache) {
+            bool retry_authored=false;
+            bool drawn=try_direct_model_draw(thing,placement,result,true,retry_authored,prepare_aux);
+            if(!drawn && retry_authored)
+                drawn=try_direct_model_draw(thing,placement,result,false,retry_authored,prepare_aux);
+            if(!drawn) {
+                if(profiling)++native_totals.direct_fallbacks;
+                result=draw_native();
+            }
+        } else result=draw_native();
         uint64_t const engine_ns=profiling?elapsed_native_ns(engine_start):0;
         active_native_model_thing_flags=previous_flags;
         active_native_impostor_owner=previous_impostor_owner;

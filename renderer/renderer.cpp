@@ -2047,6 +2047,8 @@ void main() {
                 LOG_INFO("PERF native_3do breakdown_us model_hook=",
                          (profile_window.native_model_hook_ns/1000)/frames,
                          " model_prepare=",(profile_window.native_model_prepare_ns/1000)/frames,
+                         " model_aux=",(profile_window.native_model_aux_ns/1000)/frames,
+                         " model_aux_calls_avg=",profile_window.native_model_aux_prepares/frames,
                          " direct_prepare=",(profile_window.native_direct_prepare_ns/1000)/frames,
                          " model_engine_inclusive=",
                          (profile_window.native_model_engine_ns/1000)/frames,
@@ -17214,6 +17216,8 @@ void main() {
                 profile_frame.native_face_ns += native.face_ns;
                 profile_frame.native_model_hook_ns += native.model_hook_ns;
                 profile_frame.native_model_prepare_ns += native.model_prepare_ns;
+                profile_frame.native_model_aux_ns += native.model_aux_ns;
+                profile_frame.native_model_aux_prepares += native.model_aux_prepares;
                 profile_frame.native_direct_prepare_ns += native.direct_prepare_ns;
                 profile_frame.native_model_engine_ns += native.model_engine_ns;
                 profile_frame.native_model_engine_self_ns += native.model_engine_self_ns;
