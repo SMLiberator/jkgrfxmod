@@ -379,10 +379,10 @@
                 entry.bounds_max,entry.axis,entry.side,
                 (entry.six_view || the_config->impostor_view_interpolation),entry.views.data(),
                 entry.target->depth_texture()!=0 && (entry.six_view || the_config->impostor_depth_parallax),
-                entry.upper,entry.target->depth_texture()!=0 &&
+                entry.upper,!entry.six_view && entry.target->depth_texture()!=0 &&
                     the_config->impostor_depth_weighting,
                 entry.target->depth_texture()!=0 && the_config->impostor_fragment_depth,
-                (entry.six_view || the_config->impostor_perspective_correction),
+                the_config->impostor_perspective_correction,
                 !entry.six_view && enqueue && (the_config->impostor_parallax_validation ||
                             the_config->impostor_parallax_steps>0) ?
                     unsigned(the_config->impostor_parallax_fallback_views):0U,
@@ -498,7 +498,7 @@
                 shader.set_ray_search(the_config->impostor_six_view?0:the_config->impostor_parallax_steps,
                                       !the_config->impostor_six_view && the_config->impostor_ray_depth_blending,
                                       the_config->impostor_upper_hemisphere);
-                shader.set_parallax_validation(!the_config->impostor_six_view && the_config->impostor_parallax_validation,
+                shader.set_parallax_validation(the_config->impostor_parallax_validation,
                                                the_config->impostor_parallax_refinement,
                                                the_config->impostor_parallax_coverage_recovery);
                 shader.setup(std::tan(camera.camera.fov*0.008726646259971648f),

@@ -45,14 +45,19 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   surface normal/light and emission formats. Three facing-axis views
   are selected with absolute camera-direction weights; captures with
   negligible grazing contribution are excluded. One inverse parallax
-  correction per sample (perspective-corrected), followed by a nearest
-  compatible depth/coverage selection so a roof is not erased by angular
-  alpha blending. No additional draws or ray marching in presentation;
-  legacy fallback/validation, iterative ray traversal, and their large
-  texture-buffer uploads are bypassed. Depth atlas is always captured in
-  this mode. `impostor_fragment_depth` remains optional; enable it for
-  corrected scene depth. Shading works unchanged. Switching modes
-  invalidates cached atlases. The original octahedral mode is unchanged.
+  correction per sample, followed by depth-consistent selection.
+  The most angularly relevant valid capture owns coverage; other views may
+  fill missing pixels or blend at compatible depths. This avoids preferring
+  an unrelated near-depth hit over a valid dominant projection.
+  `impostor_perspective_correction` controls converging vs. parallel
+  reprojection (previously forced on). `impostor_parallax_validation` uses
+  the existing final-UV consistency check with the final depth already read
+  for selection. Optional `impostor_parallax_refinement` retries failed
+  samples with extra reads. Six-view coverage recovery is built in;
+  `impostor_parallax_coverage_recovery` and `impostor_depth_weighting`
+  are not applied a second time. Ray marching and fallback searches remain
+  disabled. Depth is always captured; `impostor_fragment_depth` remains
+  optional, shading works unchanged, and the octahedral mode is unaffected.
 - `impostor_view_interpolation`: blend three neighboring reprojected octahedral
   views (default false; nearest view). No extra atlas storage.
 - `impostor_depth_parallax`: opt-in R8 depth capture and single-step inverse
@@ -127,8 +132,9 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   (default false; requires depth parallax; works with or without interpolation). Uses the
   same R8 atlas and instance record; expands billboard bounds for near-side
   magnification and applies a single inverse warp, with a second depth seed
-  only when the first misses. Does not reveal hidden surfaces; close views
-  may still stretch or have holes. Independent of fragment-depth writes.
+  only when the first misses. Applies to both octahedral and six-cardinal
+  captures. Does not reveal hidden surfaces; close views may still stretch
+  or have holes. Independent of fragment-depth writes.
 - `impostor_depth_weighting`: opt-in depth-aware pigment blending; requires
   view interpolation (ignored in nearest-view mode) but can be tested with or without parallax. Uses the
   same R8 atlas. Reconstructs comparable depth along the current local

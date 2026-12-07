@@ -51,6 +51,28 @@ int main() {
         }
         assert(std::fabs(total-1.0f)<0.00001f);
     }
+    // Perspective correction is a user-controlled option in six-view mode.
+    // Changing the projection does not change the selected capture layers.
+    // Optional validation/refinement are shader-side and reuse these
+    // correct per-capture reprojection matrices.
+    gpu_3do_matrix34 six_oblique{{1,0,0,0,1,0,0,0,1,3,12,4}};
+    auto six_parallel=make_impostor_billboard(
+        six_oblique,{{-1,-1,-1}},{{1,1,1}},4,128,
+        true,six_cached.data(),true,false,false,true,false,0,false,true);
+    auto six_perspective=make_impostor_billboard(
+        six_oblique,{{-1,-1,-1}},{{1,1,1}},4,128,
+        true,six_cached.data(),true,false,false,true,true,8,true,true);
+    assert(six_parallel.valid && six_perspective.valid);
+    assert(six_parallel.blend.layers==six_perspective.blend.layers);
+    assert(six_parallel.blend.weights==six_perspective.blend.weights);
+    assert(six_parallel.depth_shift2[2]==1.0f);
+    assert(six_perspective.depth_shift2[2]==2.0f);
+    assert(six_parallel.fallback_count==0U && six_perspective.fallback_count==0U);
+    for(unsigned i=0;i<3;++i)if(six_parallel.blend.weights[i]>0.0f) {
+        assert(six_parallel.depth_ray[i]==six_perspective.depth_ray[i]);
+        for(float v:six_parallel.uv_transforms[i])assert(std::isfinite(v));
+        for(float v:six_perspective.uv_transforms[i])assert(std::isfinite(v));
+    }
     assert(impostor_atlas_bytes(128,4,true,true,false,true,true,true)==6ULL*128*128*6);
     auto oblique_six=impostor_interpolated_views({{0.4f,-0.35f,0.25f}},4,false,true);
     assert(oblique_six.layers[0]==0U && oblique_six.layers[1]==3U && oblique_six.layers[2]==4U);

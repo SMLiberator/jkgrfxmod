@@ -349,22 +349,43 @@ void main() {
     vec3 depth_planes=vec3(dot(v_depth_ray0.xy,depth_q),
                            dot(v_depth_ray1.xy,depth_q),dot(v_depth_ray2.xy,depth_q));
 #endif
-    // Six cardinal captures use the same three-slot ABI. For solid objects,
-    // visibility (depth/coverage) must not be lost to angular alpha weights.
+    // Six cardinal views are already sorted by angular relevance on the
+    // CPU. Prefer the dominant valid projection instead of always choosing
+    // the largest reconstructed depth (which often belongs to an unrelated
+    // side surface). A weaker view fills a missing primary, or blends only
+    // where its projected surface agrees with the chosen one.
+    // The final depth has already been read in view_sample(); enabling
+    // parallax validation only adds arithmetic unless refinement retries.
     if(six_view_mode!=0 && use_depth!=0) {
         vec3 alpha=vec3(a.a,b.a,c.a);
-        vec3 candidate=vec3(valid.x && alpha.x>0.0?weights.x:0.0,
+        vec3 available=vec3(valid.x && alpha.x>0.0?weights.x:0.0,
                             valid.y && alpha.y>0.0?weights.y:0.0,
                             valid.z && alpha.z>0.0?weights.z:0.0);
-        float nearest=-2.0;
-        for(int k=0;k<3;++k)if(candidate[k]>0.0)nearest=max(nearest,z[k]);
-        // Only combine surfaces in the same approximate depth layer.
-        // Unlike conventional interpolation, a single valid face keeps
-        // its complete opacity instead of disappearing near a grid seam.
-        for(int k=0;k<3;++k)candidate[k]*=
-            1.0-smoothstep(0.025,0.075,nearest-z[k]);
-        float total=candidate.x+candidate.y+candidate.z;
-        if(total>0.0)weights=candidate/total;
+        int primary=-1;
+        // Prefer sufficiently covered binary surfaces. If every candidate
+        // is fractional, retain the strongest available fractional view
+        // and leave the existing ordered dithering decision unchanged.
+        for(int k=0;k<3;++k)
+            if(primary<0 && available[k]>0.0 && alpha[k]>=alpha_threshold)
+                primary=k;
+        if(primary<0)for(int k=0;k<3;++k)
+            if(primary<0 && available[k]>0.0 && cls[k]>0.0)
+                primary=k;
+        if(primary<0)for(int k=0;k<3;++k)
+            if(primary<0 && available[k]>0.0)
+                primary=k;
+        if(primary>=0) {
+            float primary_depth=z[primary];
+            for(int k=0;k<3;++k)
+                if(k!=primary)
+                    available[k]*=1.0-smoothstep(0.025,0.075,
+                                                abs(z[k]-primary_depth));
+            // Give the selected view priority without imposing a hard
+            // single-view cut at the angular boundary.
+            available[primary]*=2.0;
+            float total=available.x+available.y+available.z;
+            weights=total>0.0?available/total:vec3(0.0);
+        } else weights=vec3(0.0);
     }
     bool expanded=ray_depth_blending!=0 && parallax_steps>0 && use_depth!=0 &&
                   v_depth_shift2.z>0.0 && fallback_limit>0;
@@ -424,7 +445,7 @@ void main() {
         for(int k=0;k<3;++k)hits[k]*=1.0-smoothstep(0.015,0.05,nearest-z[k]);
         float total=hits.x+hits.y+hits.z;
         if(total>0.0)weights=hits/total;
-    } else if((validate_parallax&4)!=0 && v_view_weights.y>0.0 &&
+    } else if(six_view_mode==0 && (validate_parallax&4)!=0 && v_view_weights.y>0.0 &&
        (rejected.x || rejected.y || rejected.z)) {
         // Transfer only the weight of failed covered reprojections. Keep
         // true background weight intact; do not manufacture any coverage
@@ -493,7 +514,8 @@ void main() {
     // Premultiplied atlas coverage avoids dark filtering fringes.
     vec3 pigment=texel.rgb/max(texel.a,0.00001);
     vec3 w=weights;
-    if(!ray_blend && use_depth!=0 && v_depth_shift2.w>0.0 && v_view_weights.y>0.0) {
+    if(six_view_mode==0 && !ray_blend && use_depth!=0 &&
+       v_depth_shift2.w>0.0 && v_view_weights.y>0.0) {
         vec3 coverage=vec3(a.a,b.a,c.a)*weights;
         w.x*=surface_weight(z.x,valid.x,z.y,valid.y,coverage.y)
             *surface_weight(z.x,valid.x,z.z,valid.z,coverage.z);
