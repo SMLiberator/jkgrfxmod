@@ -137,6 +137,25 @@ int main() {
     write(cuts+8,1);
     assert(predict_direct_model_nodes(read,uint32_t(rdthing),draw_plan));
     assert(draw_plan.nodes.size()==2 && draw_plan.nodes[1].node==1);
+    // The compact native header path must match the sparse-read fallback
+    // and retain live structural identity validation on each lookup.
+    direct_model_identity sparse{},bulk{};
+    assert(read_direct_model_identity(read,uint32_t(rdthing),sparse));
+    for(uintptr_t p=model+0x24;p<model+0x5c;++p)
+        if(bytes.find(p)==bytes.end())bytes[p]=0;
+    unsigned calls=0;
+    auto counted=[&](uintptr_t ptr,void *dst,size_t n) {
+        ++calls;return read(ptr,dst,n);
+    };
+    assert(read_direct_model_identity(counted,uint32_t(rdthing),bulk));
+    assert(bulk==sparse && calls==3);
+    calls=0;
+    assert(read_direct_model_identity(counted,uint32_t(rdthing),bulk,true,uint32_t(model)));
+    assert(bulk==sparse && calls==1);
+    write(model+0x28,meshes+0x1000U);
+    assert(read_direct_model_identity(read,uint32_t(rdthing),bulk));
+    assert(!(bulk==sparse) && bulk.meshes==meshes+0x1000U);
+    write(model+0x28,meshes);
     // Full topology can be reused by a second Thing with different cuts.
     direct_model_topology_cache topology;
     topology.prepare(1,1,true);

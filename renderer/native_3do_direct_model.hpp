@@ -31,26 +31,44 @@ struct direct_model_identity {
 };
 template<class Read>
 bool read_direct_model_identity(Read const &read,uint32_t rd,
-                                direct_model_identity &out,bool force_lod0=false) {
+                                direct_model_identity &out,bool force_lod0=false,
+                                uint32_t known_model=0) {
     out={};
     uint32_t model=0,count=0,base=0,geo_count=0,meshes=0,mesh_count=0;
     int32_t geo=-1;
     auto u32=[&](uint64_t at,uint32_t &v) {
         return direct_model_span(at,4) && read(uintptr_t(at),&v,4);
     };
-    if(!direct_model_span(rd,0x44) ||
-       !u32(uint64_t(rd)+4,model) || !direct_model_span(model,0x60) ||
-       !u32(uint64_t(model)+0x44,geo_count) ||
-       geo_count==0 || geo_count>4 ||
-       (!force_lod0 && !read(rd+0x30,&geo,4)) ||
-       (force_lod0 ? (geo=0,false) :
-           (geo==-1 && !read(model+0x50,&geo,4))) ||
-       geo<0 || uint32_t(geo)>=geo_count ||
-       !u32(model+0x54,count) || !u32(model+0x58,base) ||
+    if(!direct_model_span(rd,0x44))return false;
+    model=known_model;
+    if((!model && !u32(uint64_t(rd)+4,model)) ||
+       !direct_model_span(model,0x60))return false;
+    // All structural fields occupy one compact native model-header span.
+    // Keep the narrow read fallback for partial/sparse readable mappings.
+    // Still validate the live header on EVERY cache lookup; no new
+    // assumptions about mutations or model-pointer reuse.
+    uint32_t header[14]{};
+    bool const bulk=read(model+0x24,header,sizeof(header));
+    auto field=[&](unsigned offset,uint32_t &value) {
+        if(bulk) {value=header[(offset-0x24U)/4U];return true;}
+        return u32(model+offset,value);
+    };
+    if(!field(0x44,geo_count) || geo_count==0 || geo_count>4)return false;
+    if(force_lod0)geo=0;
+    else {
+        if(!read(rd+0x30,&geo,4))return false;
+        if(geo==-1) {
+            uint32_t shared=0;
+            if(!field(0x50,shared))return false;
+            std::memcpy(&geo,&shared,4);
+        }
+    }
+    if(geo<0 || uint32_t(geo)>=geo_count ||
+       !field(0x54,count) || !field(0x58,base) ||
        count==0 || count>1024 ||
        !direct_model_span(base,uint64_t(count)*0xb4) ||
-       !u32(model+0x24+uint32_t(geo)*8,mesh_count) ||
-       !u32(model+0x28+uint32_t(geo)*8,meshes) ||
+       !field(0x24+uint32_t(geo)*8,mesh_count) ||
+       !field(0x28+uint32_t(geo)*8,meshes) ||
        mesh_count>4096 ||
        (mesh_count && !direct_model_span(meshes,uint64_t(mesh_count)*0x70)))
         return false;
@@ -137,10 +155,10 @@ public:
     }
     template<class Read>
     direct_model_plan const *get(Read const &read,uint32_t rd,bool &hit,
-                                 bool force_lod0=false) {
+                                 bool force_lod0=false,uint32_t known_model=0) {
         hit=false;
         direct_model_identity key{};
-        if(!read_direct_model_identity(read,rd,key,force_lod0))return nullptr;
+        if(!read_direct_model_identity(read,rd,key,force_lod0,known_model))return nullptr;
         uint32_t const id=key.model+0x24+key.geo*8;
         auto it=entries_.find(id);
         if(it!=entries_.end() && it->second.key==key) {

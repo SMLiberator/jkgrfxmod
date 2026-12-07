@@ -1684,11 +1684,16 @@ namespace {
             constexpr uintptr_t transform=0x4423a0U,clip=0x4758d0U;
             constexpr uint8_t transform_sig[]={0x8b,0x44,0x24,0x0c,0x8b,0x4c,0x24,0x08};
             constexpr uint8_t clip_sig[]={0x83,0xec,0x0c,0x8b,0x54,0x24,0x14};
-            uint8_t tb[sizeof(transform_sig)]{},cb[sizeof(clip_sig)]{};
-            if(!direct_model_read(transform,tb,sizeof(tb)) ||
-               !direct_model_read(clip,cb,sizeof(cb)) ||
-               std::memcmp(tb,transform_sig,sizeof(tb)) ||
-               std::memcmp(cb,clip_sig,sizeof(cb)) ||
+            // These executable helpers are immutable for this session.
+            // Verify once, like the native joint-matrix accessor below.
+            static bool const helpers_verified=[&] {
+                uint8_t tb[sizeof(transform_sig)]{},cb[sizeof(clip_sig)]{};
+                return direct_model_read(transform,tb,sizeof(tb)) &&
+                       direct_model_read(clip,cb,sizeof(cb)) &&
+                       std::memcmp(tb,transform_sig,sizeof(tb))==0 &&
+                       std::memcmp(cb,clip_sig,sizeof(cb))==0;
+            }();
+            if(!helpers_verified ||
                !direct_model_read_value(cam+0x48,frustum) ||
                !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(frustum)),0x30) ||
                !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(cam)+8),48) ||
@@ -1895,10 +1900,10 @@ namespace {
         auto const authored_lod0=[&] {
             jkgm::direct_model_identity identity{};
             return jkgm::read_direct_model_identity(
-                direct_model_read,state.rd,identity) && identity.geo==0U;
+                direct_model_read,state.rd,identity,false,model) && identity.geo==0U;
         };
         auto const *cached=direct_model_topologies.get(
-            direct_model_read,state.rd,hit,force_lod0);
+            direct_model_read,state.rd,hit,force_lod0,model);
         if(!cached)return false;
         if(profiling) {
             if(hit)++native_totals.direct_topology_hits;
@@ -1907,9 +1912,13 @@ namespace {
         auto const &plan=*cached;
         uint32_t matrices=0,cuts_ptr=0;
         std::array<uint32_t,1024> cuts;
-        if(!direct_model_read_value(state.rd+0x28,cuts_ptr) ||
-           !direct_model_read(cuts_ptr,cuts.data(),size_t(plan.node_count)*4) ||
-           !gpu_span_readable(placement,48))return false;
+        // The root is unconditional. A single-node hierarchy never
+        // consults amputation flags, so avoid the pointer read and copy.
+        if(plan.node_count==1U)cuts[0]=0U;
+        else if(!direct_model_read_value(state.rd+0x28,cuts_ptr) ||
+                !direct_model_read(cuts_ptr,cuts.data(),size_t(plan.node_count)*4))
+            return false;
+        if(!gpu_span_readable(placement,48))return false;
         uint32_t early_last_mesh=0;
         uint64_t early_mesh_count=0;
         bool source_rejected=false;
