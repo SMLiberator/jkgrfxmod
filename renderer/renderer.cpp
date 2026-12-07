@@ -2046,6 +2046,8 @@ void main() {
                          " face_emitted_avg=", profile_window.native_face_emitted / frames);
                 LOG_INFO("PERF native_3do breakdown_us model_hook=",
                          (profile_window.native_model_hook_ns/1000)/frames,
+                         " model_prepare=",(profile_window.native_model_prepare_ns/1000)/frames,
+                         " direct_prepare=",(profile_window.native_direct_prepare_ns/1000)/frames,
                          " model_engine_inclusive=",
                          (profile_window.native_model_engine_ns/1000)/frames,
                          " model_engine_excluding_mesh=",
@@ -17211,6 +17213,8 @@ void main() {
                 profile_frame.native_mesh_ns += native.mesh_ns;
                 profile_frame.native_face_ns += native.face_ns;
                 profile_frame.native_model_hook_ns += native.model_hook_ns;
+                profile_frame.native_model_prepare_ns += native.model_prepare_ns;
+                profile_frame.native_direct_prepare_ns += native.direct_prepare_ns;
                 profile_frame.native_model_engine_ns += native.model_engine_ns;
                 profile_frame.native_model_engine_self_ns += native.model_engine_self_ns;
                 profile_frame.native_mesh_queue_ns += native.mesh_queue_ns;

@@ -1651,7 +1651,7 @@ namespace {
     }
     // Native pose generation remains authoritative; prepare only the draw state.
     struct direct_model_draw_state {
-        uint32_t rd=0;
+        uint32_t rd=0,model=0;
         jkgm::direct_model_modes modes;
         float ambient=1.0f;
         bool rejected=false;
@@ -1667,15 +1667,15 @@ namespace {
     }
     bool prepare_direct_model(direct_model_draw_state &a,void *thing,void *placement) {
         a.rd=static_cast<uint32_t>(reinterpret_cast<uintptr_t>(thing));
-        uint32_t flags=0,cam=0,model=0,options=0,frustum=0;
+        uint32_t flags=0,cam=0,options=0,frustum=0;
         int32_t cull=0;
         float radius=0,ambient=0;
         jkgm::direct_model_modes local{},global{};
-        if(!direct_model_read_value(a.rd+4,model) ||
+        if(!direct_model_read_value(a.rd+4,a.model) ||
            !direct_model_read_value(0x889e44U,flags) ||
            !direct_model_read_value(0x73a418U,cam) ||
            !direct_model_read_value(a.rd+0x40,cull) ||
-           !direct_model_read_value(model+0x5c,radius) ||
+           !direct_model_read_value(a.model+0x5c,radius) ||
            !std::isfinite(radius) || radius<0)return false;
         // Use the same verified native math helpers as rdModel3_Draw.
         // Calling these read-only helpers avoids float-rounding differences
@@ -1706,9 +1706,11 @@ namespace {
         if(cull<0 || cull>2)return false;
         a.rejected=cull==2;
         if(a.rejected)return true;
-        if(!direct_model_read_value(a.rd+0x34,local.geo) ||
-           !direct_model_read_value(a.rd+0x38,local.light) ||
-           !direct_model_read_value(a.rd+0x3c,local.tex) ||
+        static_assert(sizeof(jkgm::direct_model_modes)==12,"native mode layout");
+        if(!(direct_model_read(a.rd+0x34,&local,sizeof(local)) ||
+             (direct_model_read_value(a.rd+0x34,local.geo) &&
+              direct_model_read_value(a.rd+0x38,local.light) &&
+              direct_model_read_value(a.rd+0x3c,local.tex))) ||
            !direct_model_read_value(0x889de8U,global.geo) ||
            !direct_model_read_value(0x889de0U,global.light) ||
            !direct_model_read_value(0x889e3cU,global.tex) ||
@@ -1863,9 +1865,12 @@ namespace {
         jkgm::native_draw_scope<native_model_mesh_state> direct_scope(
             active_model_mesh_state,true);
         direct_model_draw_state state{};
-        if(!prepare_direct_model(state,thing,placement))return false;
-        uint32_t model=0;
-        if(!direct_model_read_value(state.rd+4,model))return false;
+        auto const prep_start=profiling?std::chrono::steady_clock::now():
+                                       std::chrono::steady_clock::time_point{};
+        bool const prepared=prepare_direct_model(state,thing,placement);
+        if(profiling)native_totals.direct_prepare_ns+=elapsed_native_ns(prep_start);
+        if(!prepared)return false;
+        uint32_t const model=state.model;
         if(state.rejected) {
             set_direct_model_global(0x73c320U,state.rd);
             set_direct_model_global(0x73c210U,model);
@@ -2095,15 +2100,16 @@ namespace {
             std::memcpy(&native_model_ptr,reinterpret_cast<void const *>(
                 native_rd+4U),sizeof(native_model_ptr));
         }
-        uint32_t hud_owner=0;
-        bool embedded_model_owner=false;
+        uint32_t hud_owner=0,native_type=0,owner_signature=0;
+        bool embedded_model_owner=false,owner_header_valid=false;
         if(gpu_span_readable(reinterpret_cast<void const *>(
                 native_rd+0x44U),4)) {
             std::memcpy(&hud_owner,reinterpret_cast<void const *>(
                 native_rd+0x44U),4);
             if(hud_owner>=0x10000U &&
                gpu_span_readable(reinterpret_cast<void const *>(hud_owner),0xc8U)) {
-                uint32_t native_type=0,native_render_type=0;
+                owner_header_valid=true;
+                uint32_t native_render_type=0;
                 std::memcpy(&native_type,reinterpret_cast<void const *>(
                     uintptr_t(hud_owner)+0x0cU),4);
                 std::memcpy(&native_render_type,reinterpret_cast<void const *>(
@@ -2112,14 +2118,8 @@ namespace {
                     native_type,native_render_type);
                 embedded_model_owner=native_render_type==1U &&
                     uintptr_t(hud_owner)+0xc4U==native_rd;
-                // A HUD with ThingFlag 0x20 uses world-depth occlusion
-                // even if sun and spotlight shadows are disabled. The
-                // owner memory was already validated above; do not add
-                // per-frame VirtualQuery work for ordinary model Things.
-                if(camera_hud &&
-                   uintptr_t(hud_owner)+0xc4U==native_rd)
-                    std::memcpy(&flags,reinterpret_cast<void const *>(
-                                    uintptr_t(hud_owner)),sizeof(flags));
+                std::memcpy(&owner_signature,reinterpret_cast<void const *>(
+                    uintptr_t(hud_owner)+0x74U),4);
             }
         }
         // Snapshot the linked SithThing's own sector while its rdModel3
@@ -2140,12 +2140,6 @@ namespace {
                 std::memcpy(out,reinterpret_cast<void const *>(addr),len);
                 return true;
             };
-            // Shaded impostors need only their owning sector's RGB, even
-            // with portal-aware sector crossing disabled.
-            if(the_config->enable_sector_crossing_lighting ||
-               (the_config->experimental_impostors && the_config->impostor_shading))
-                own_sector_tint_valid=jkgm::read_jk_thing_sector_tint(
-                    read,hud_owner,own_sector_tint);
             // Unlike rdMesh, the linked
             // SithThing position is WORLD-space and common to every node.
             // World position is shared by ALL animated hierarchy meshes.
@@ -2165,13 +2159,6 @@ namespace {
                             own_world_position_valid=false;break;
                         }
             }
-            // Sector crossing needs the authoritative native Thing-sector ID.
-            if(the_config->enable_sector_crossing_lighting) {
-                uint32_t sector=0;
-                if(read(uintptr_t(hud_owner)+0x5cU,&sector,4U) &&
-                   sector>=0x10000U && sector<0x7ff00000U)
-                    own_sector_id_valid=read(sector,&own_sector_id,4U);
-            }
         }
         bool moving=true; // Unverified owners cannot safely enter static cache.
         bool const shadow_enabled=the_config &&
@@ -2190,8 +2177,21 @@ namespace {
             return true;
         };
         uintptr_t const rd=reinterpret_cast<uintptr_t>(thing);
-        bool const have_thing_flags=
-            jkgm::read_native_model_thing_flags(read,rd,flags);
+        bool have_thing_flags=false;
+        // Reuse the validated owner span and identity read for HUD detection.
+        // Preserve the narrow-read fallback for unusual memory spans.
+        if(owner_header_valid) {
+            if(rd>=0x10000U && rd<=0x7ffff000U &&
+               hud_owner<=0x7ffff000U && uintptr_t(hud_owner)+0xc4U==rd &&
+               native_type>0U && native_type<=15U && owner_signature!=0U) {
+                std::memcpy(&flags,reinterpret_cast<void const *>(uintptr_t(hud_owner)),4);
+                have_thing_flags=true;
+            }
+        } else {
+            have_thing_flags=jkgm::read_native_model_thing_flags(read,rd,flags);
+            if(have_thing_flags)
+                read(uintptr_t(hud_owner)+0x74U,&owner_signature,4U);
+        }
         float own_lod_radius=0.0f;
         bool own_lod_radius_valid=false;
         if(the_config && the_config->use_gpu_cache &&
@@ -2230,8 +2230,16 @@ namespace {
            jkgm::render_distance_for_thing(render_distance,have_thing_flags,flags)>0.0f) {
             auto const camera=jkgm::read_active_render_camera();
             if(camera.valid && jkgm::reflection_probe_sphere_outside_range(
-                   own_world_position,own_lod_radius,camera.position,render_distance))
+                   own_world_position,own_lod_radius,camera.position,render_distance)) {
+                if(profiling) {
+                    auto const elapsed=elapsed_native_ns(start);
+                    ++native_totals.model_calls;
+                    native_totals.model_ns+=elapsed;
+                    native_totals.model_hook_ns+=elapsed;
+                    native_totals.model_prepare_ns+=elapsed;
+                }
                 return 0;
+            }
         }
         if(render_distance>0.0f || shadow_enabled || (the_config && the_config->enable_decals) ||
            (the_config && the_config->experimental_impostors) ||
@@ -2241,84 +2249,8 @@ namespace {
             the_config->enable_reflection_capture &&
             the_config->enable_reflection_probes)) {
             if(have_thing_flags) {
-                uint32_t owner=0,signature=0;
-                if(read(rd+0x44U,&owner,4) &&
-                   read(uintptr_t(owner)+0x74U,&signature,4)) {
-                    owner_key=(uint64_t(owner)<<32)|signature;
-                    if(the_config && the_config->enable_decals) {
-                        uint32_t model=0;
-                        // Every rendered 3DO may receive a decal: parked cars
-                        // and script-driven actors often have move_type=0.
-                        // Receiver identity is verified by owner + model,
-                        // not by collision mode or hard-coded model names.
-                        if(read(rd+4U,&model,4) &&
-                           model>=0x10000U && model<0x7ff00000U) {
-                            decal_model=model;
-                            decal_receiver=true;
-                        }
-                    }
-                    // Verified JK23 SithThing layout: orient +0x88, position
-                    // +0xb8, linked animation class +0x128, puppet +0x12c.
-                    // rdThing.puppet is +0x14 relative to embedded rdThing.
-                    std::array<uint8_t,0xa8> state{};
-                    // Moving-decal ownership only needs the native Thing
-                    // signature, movement/collision class and rdModel. Avoid
-                    // the expensive sun motion-history tracking when shadow
-                    // rendering is disabled.
-                    if(shadow_enabled &&
-                       read(uintptr_t(owner)+0x88U,
-                            state.data(),state.size())) {
-                        std::array<float,12> pose{};
-                        std::memcpy(pose.data(),state.data(),9*sizeof(float));
-                        std::memcpy(pose.data()+9,state.data()+0x30U,
-                                    3*sizeof(float));
-                        uint32_t animation_class=0,puppet=0,rd_puppet=0;
-                        std::memcpy(&animation_class,state.data()+0xa0U,4);
-                        std::memcpy(&puppet,state.data()+0xa4U,4);
-                        std::memcpy(&rd_puppet,state.data()+0x50U,4);
-                        bool finite=true;
-                        for(float v:pose)finite=finite && std::isfinite(v);
-                        if(finite) {
-                            auto const stamp=gpu_frame_serial;
-                            auto found=native_shadow_poses.find(owner_key);
-                            bool changed=false;
-                            if(found==native_shadow_poses.end()) {
-                                native_shadow_pose_state record{};
-                                record.pose=pose;
-                                record.last_seen=stamp;
-                                found=native_shadow_poses.emplace(
-                                    owner_key,std::move(record)).first;
-                            } else if(found->second.last_seen!=stamp) {
-                                for(size_t n=0;n<pose.size();++n)
-                                    if(std::fabs(found->second.pose[n]-pose[n])>
-                                       0.0001f) {
-                                        changed=true;
-                                        break;
-                                    }
-                                found->second.pose=pose;
-                                found->second.last_seen=stamp;
-                                if(changed)found->second.last_moved=stamp;
-                            }
-                            // A one-frame tail prevents rapidly changing
-                            // static/dynamic membership on tiny pose jitter.
-                            bool const recent_motion=changed ||
-                                (found->second.last_moved!=0 &&
-                                 stamp-found->second.last_moved<=1U);
-                            moving=animation_class!=0 || puppet!=0 ||
-                                   rd_puppet!=0 || recent_motion;
-                            // Bound long sessions with rapidly recycled Things.
-                            if((stamp%1024U)==0U &&
-                               native_shadow_poses.size()>4096) {
-                                for(auto it=native_shadow_poses.begin();
-                                    it!=native_shadow_poses.end();) {
-                                    if(stamp>it->second.last_seen+1024U)
-                                        it=native_shadow_poses.erase(it);
-                                    else ++it;
-                                }
-                            }
-                        }
-                    }
-                }
+                if(owner_signature)
+                    owner_key=(uint64_t(hud_owner)<<32)|owner_signature;
             }
         }
         // Native CPU occlusion: reuse CONFIRMED asynchronous GPU negatives.
@@ -2339,9 +2271,9 @@ namespace {
         if(native_occlusion_enabled && owner_key && have_thing_flags &&
            !camera_hud && !(flags&0x20U) &&
            own_world_position_valid && native_model_ptr>=0x10000U) {
-            uint32_t owner_type=0;
+            uint32_t owner_type=native_type;
             if(own_lod_radius_valid &&
-               read(uintptr_t(hud_owner)+0x0cU,&owner_type,4U) &&
+               (owner_header_valid || read(uintptr_t(hud_owner)+0x0cU,&owner_type,4U)) &&
                // Exclude player/HUD from this first experiment. The player
                // owns additional first-person and saber-specific callbacks.
                owner_type>1U && owner_type!=10U) {
@@ -2391,6 +2323,7 @@ namespace {
                                         auto const elapsed=elapsed_native_ns(start);
                                         native_totals.model_ns+=elapsed;
                                         native_totals.model_hook_ns+=elapsed;
+                                        native_totals.model_prepare_ns+=elapsed;
                                     }
                                     return 0;
                                 }
@@ -2404,6 +2337,91 @@ namespace {
             ++native_totals.model_occlusion_tests;
             native_totals.model_occlusion_ns+=
                 elapsed_native_ns(occlusion_test_start);
+        }
+        // Visibility rejection above needs bounds and identity, not
+        // sector lighting, decals or shadow motion history.
+        if(!camera_hud && the_config && the_config->use_gpu_cache &&
+           hud_owner>=0x10000U) {
+            bool const crossing=the_config->enable_sector_crossing_lighting;
+            bool const tint=crossing ||
+                (the_config->experimental_impostors && the_config->impostor_shading);
+            uint32_t sector=0;
+            if(tint && read(uintptr_t(hud_owner)+0x5cU,&sector,4U)) {
+                if(jkgm::jk_tint_native_ptr(sector)) {
+                    own_sector_tint_valid=jkgm::read_jk_sector_tint(
+                        read,sector,own_sector_tint);
+                    if(crossing)own_sector_id_valid=read(sector,&own_sector_id,4U);
+                }
+            }
+        }
+        if(owner_key) {
+            uint32_t const owner=hud_owner;
+            if(the_config && the_config->enable_decals &&
+               native_model_ptr>=0x10000U && native_model_ptr<0x7ff00000U) {
+                decal_model=native_model_ptr;
+                decal_receiver=true;
+            }
+            // Verified JK23 SithThing layout: orient +0x88, position
+            // +0xb8, linked animation class +0x128, puppet +0x12c.
+            // rdThing.puppet is +0x14 relative to embedded rdThing.
+            std::array<uint8_t,0xa8> state{};
+            // Moving-decal ownership only needs the native Thing
+            // signature, movement/collision class and rdModel. Avoid
+            // the expensive sun motion-history tracking when shadow
+            // rendering is disabled.
+            if(shadow_enabled &&
+               read(uintptr_t(owner)+0x88U,
+                    state.data(),state.size())) {
+                std::array<float,12> pose{};
+                std::memcpy(pose.data(),state.data(),9*sizeof(float));
+                std::memcpy(pose.data()+9,state.data()+0x30U,
+                            3*sizeof(float));
+                uint32_t animation_class=0,puppet=0,rd_puppet=0;
+                std::memcpy(&animation_class,state.data()+0xa0U,4);
+                std::memcpy(&puppet,state.data()+0xa4U,4);
+                std::memcpy(&rd_puppet,state.data()+0x50U,4);
+                bool finite=true;
+                for(float v:pose)finite=finite && std::isfinite(v);
+                if(finite) {
+                    auto const stamp=gpu_frame_serial;
+                    auto found=native_shadow_poses.find(owner_key);
+                    bool changed=false;
+                    if(found==native_shadow_poses.end()) {
+                        native_shadow_pose_state record{};
+                        record.pose=pose;
+                        record.last_seen=stamp;
+                        found=native_shadow_poses.emplace(
+                            owner_key,std::move(record)).first;
+                    } else if(found->second.last_seen!=stamp) {
+                        for(size_t n=0;n<pose.size();++n)
+                            if(std::fabs(found->second.pose[n]-pose[n])>
+                               0.0001f) {
+                                changed=true;
+                                break;
+                            }
+                        found->second.pose=pose;
+                        found->second.last_seen=stamp;
+                        if(changed)found->second.last_moved=stamp;
+                    }
+                    // A one-frame tail prevents rapidly changing
+                    // static/dynamic membership on tiny pose jitter.
+                    bool const recent_motion=changed ||
+                        (found->second.last_moved!=0 &&
+                         stamp-found->second.last_moved<=1U);
+                    moving=animation_class!=0 || puppet!=0 ||
+                           rd_puppet!=0 || recent_motion;
+                    // Bound long sessions with rapidly recycled Things.
+                    if((stamp%1024U)==0U &&
+                       native_shadow_poses.size()>4096) {
+                        for(auto it=native_shadow_poses.begin();
+                            it!=native_shadow_poses.end();) {
+                            if(stamp>it->second.last_seen+1024U)
+                                it=native_shadow_poses.erase(it);
+                            else ++it;
+                        }
+                    }
+                }
+            }
         }
         // A nominally static collide=3 Thing may still be moved/animated
         // by COG. When the sun pose tracker already detects that motion,
@@ -2463,6 +2481,8 @@ namespace {
         active_native_shadow_dynamic=moving;
         auto const engine_start=profiling ? std::chrono::steady_clock::now()
                                           : std::chrono::steady_clock::time_point{};
+        if(profiling)native_totals.model_prepare_ns+=uint64_t(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(engine_start-start).count());
         uint64_t const mesh_before=profiling?native_totals.mesh_ns:0;
         // Only the native fallback/audit needs a temporary GeoSet write.
         // The direct model topology selects source GeoSet 0 itself.
