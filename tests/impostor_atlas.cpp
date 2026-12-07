@@ -3,6 +3,13 @@
 #include <cmath>
 using namespace jkgm;
 int main() {
+    // The target direction, rather than current alpha, owns the hysteresis
+    // threshold throughout an unfinished transition. This is essential on
+    // the reverse (impostor->3DO) handoff.
+    assert(impostor_transition_size_limit(true)>1.0f);
+    assert(impostor_transition_size_limit(false)<1.0f);
+    assert(impostor_transition_size_limit(true)==1.10f);
+    assert(impostor_transition_size_limit(false)==0.90f);
     // A reversible, duration-based handoff does not snap on rapid camera
     // threshold crossings; zero duration restores the old immediate path.
     assert(impostor_advance_transition(0.0f,true,0.125f,0.5f)==0.25f);

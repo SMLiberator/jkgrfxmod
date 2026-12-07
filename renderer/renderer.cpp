@@ -5781,8 +5781,7 @@ void main() {
                 // animated Thing from reversing the transition at the
                 // exact screen-size cutoff every other frame.
                 bool const previously_wanted=state.wanted;
-                float const size_limit=(previously_wanted || state.blend>0.0f)
-                    ?1.10f:0.90f;
+                float const size_limit=impostor_transition_size_limit(previously_wanted);
                 state.wanted=queue_impostor_debug_draw(proxy,mv,true,tangent,
                                                       false,false,size_limit);
                 if(the_config->profile_renderer_verbose &&

@@ -427,6 +427,12 @@ inline impostor_instance_record impostor_instance_data(impostor_billboard const 
 // Equal-rate forward/reverse screen-door handoff; zero duration preserves
 // the original immediate model replacement. Wall time is measured once per
 // rendered frame, never once for each hierarchy node.
+// Hysteresis must depend on the latched target, not the current fade
+// fraction. During 2D->3D, a nonzero remaining impostor fraction must NOT
+// switch the threshold back to 110%, or the fade oscillates around 110%.
+inline float impostor_transition_size_limit(bool wanted) {
+    return wanted?1.10f:0.90f;
+}
 inline float impostor_advance_transition(float current,bool wanted,
                                         float seconds,float duration) {
     if(!(duration>0.0f) || !std::isfinite(duration))return wanted?1.0f:0.0f;
