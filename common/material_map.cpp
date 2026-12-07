@@ -1,4 +1,5 @@
 #include "material_map.hpp"
+#include "albedo_layer_metadata.hpp"
 #include "base/file_block.hpp"
 #include "base/log.hpp"
 #include "base/memory_block.hpp"
@@ -59,6 +60,9 @@ void jkgm::material_map::add_metadata(fs::path const &metadata_file)
         auto mat = std::make_unique<material>();
         mat->pack_root = data_dir;
         mat->source_name = em.value("name", std::string());
+        read_albedo_layer_metadata(em,*mat);
+        if(em.contains("albedo_map2"))
+            mat->albedo_map2=data_dir / std::string(em["albedo_map2"]);
 
         if(em.contains("albedo_map")) {
             mat->albedo_map = data_dir / std::string(em["albedo_map"]);

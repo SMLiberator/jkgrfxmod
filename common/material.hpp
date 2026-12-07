@@ -8,6 +8,9 @@
 
 namespace jkgm {
     enum class material_alpha_mode { blend, mask, dithered };
+    // Stable numeric identities shared with GLSL coordinate/blend helpers.
+    enum class material_albedo_mapping { uv=0, world_planar=1, local_planar=2 };
+    enum class material_albedo_blend { multiply=0, detail=1, add=2, mix=3 };
     // Distinct from alpha testing. Special modes always render in the
     // transparency pass, even when the original JK face was opaque.
     enum class material_blend_mode { normal, additive, multiply, fluid };
@@ -37,6 +40,18 @@ namespace jkgm {
 
         std::optional<fs::path> albedo_map;
         color albedo_factor = color::fill(1.0f);
+        material_albedo_mapping albedo_mapping = material_albedo_mapping::uv;
+        point<2,float> albedo_scale = make_point(1.0f,1.0f);
+        point<2,float> albedo_offset = point<2,float>::zero();
+
+        // Authored color layer, distinct from runtime primary image transitions.
+        std::optional<fs::path> albedo_map2;
+        color albedo_factor2 = color::fill(1.0f);
+        material_albedo_mapping albedo_mapping2 = material_albedo_mapping::uv;
+        point<2,float> albedo_scale2 = make_point(1.0f,1.0f);
+        point<2,float> albedo_offset2 = point<2,float>::zero();
+        point<2,float> albedo_scroll2 = point<2,float>::zero();
+        material_albedo_blend albedo_blend2 = material_albedo_blend::multiply;
 
         // Keep the game's own texture as the albedo instead of replacing it with an albedo map.
         // Lets a material add emissive, displacement or reflection maps, or change its alpha

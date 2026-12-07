@@ -2,6 +2,23 @@
 // Included verbatim into both GLSL 3.30 fragment shaders at load time.
 // Keep geometry-specific lighting, sky projection and transforms outside.
 // Texture inputs are normalized UV coordinates, independent of their source.
+// Authored mapping and color-layer operations. The secondary layer must not
+// change base alpha: shadow masks and opaque/transparent routing use it.
+vec2 gpu_albedo_coordinates(vec2 uv,vec3 world_pos,vec3 local_pos,
+                            int mapping,vec2 scale,vec2 offset)
+{
+    vec2 coords=mapping==1?world_pos.xy:(mapping==2?local_pos.xy:uv);
+    return coords*scale+offset;
+}
+vec3 gpu_albedo_layer_blend(vec3 base,vec4 layer,vec4 factor,int blend)
+{
+    vec3 pigment=layer.rgb*factor.rgb;
+    float weight=clamp(layer.a*factor.a,0.0,1.0);
+    if(blend==1)return base*mix(vec3(1.0),2.0*pigment,weight);
+    if(blend==2)return base+pigment*weight;
+    if(blend==3)return mix(base,pigment,weight);
+    return base*mix(vec3(1.0),pigment,weight);
+}
 vec4 gpu_material_sample_albedo(
     sampler2D base_image,sampler2D next_image,vec2 uv,vec2 scroll,
     int base_source,int next_source,float transition_weight)

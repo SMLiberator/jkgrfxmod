@@ -7,6 +7,7 @@
 #include "base/std_input_stream.hpp"
 #include "colormap.hpp"
 #include "common/image.hpp"
+#include "common/albedo_layer_metadata.hpp"
 #include "common/json_incl.hpp"
 #include "gob_virtual_container.hpp"
 #include "jk_virtual_file_system.hpp"
@@ -43,6 +44,8 @@ namespace jkgm {
         std::vector<md5> replaces_signatures;
 
         std::optional<std::string> albedo_map;
+        std::optional<std::string> albedo_map2;
+        json::json albedo_layer_properties=json::json::object();
         bool keep_albedo = false;
         std::optional<color> albedo_factor;
 
@@ -483,6 +486,15 @@ namespace jkgm {
                                    output_path/filename);
         };
         rv->matcap_map=import_matcap_image("matcap_map",".matcap.png",false);
+        // Use the same strict validator as the runtime metadata reader.
+        material albedo_layer_validation;
+        read_albedo_layer_metadata(doc,albedo_layer_validation);
+        rv->albedo_map2=import_matcap_image("albedo_map2",".albedo2.png",false);
+        for(auto key:{"albedo_mapping","albedo_scale","albedo_offset",
+                      "albedo_mapping2","albedo_scale2","albedo_offset2",
+                      "albedo_scroll2","albedo_factor2","albedo_blend2"}) {
+            if(doc.contains(key))rv->albedo_layer_properties[key]=doc[key];
+        }
         rv->matcap_surface_map=import_matcap_image(
             "matcap_surface_map",".matcap_surface.png",true);
         rv->clearcoat_surface_map=import_matcap_image(
@@ -791,6 +803,10 @@ namespace jkgm {
         if(mat.albedo_map.has_value()) {
             rv["albedo_map"] = *mat.albedo_map;
         }
+        if(mat.albedo_map2)rv["albedo_map2"]=*mat.albedo_map2;
+        for(auto it=mat.albedo_layer_properties.begin();
+            it!=mat.albedo_layer_properties.end();++it)
+            rv[it.key()]=it.value();
 
         if(mat.keep_albedo) {
             rv["keep_albedo"] = true;
