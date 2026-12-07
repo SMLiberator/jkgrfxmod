@@ -252,6 +252,9 @@ struct impostor_billboard {
     std::array<impostor_vec3,3> normal_basis{};
     impostor_vec3 light_cmp{{1,1,1}};
     float light_ambient=1.0f,light_mode=3.0f;
+    // Screen-door handoff coverage. Packed into the fractional light-mode
+    // float, preserving the existing 16-attribute instancing layout.
+    float transition=1.0f;
     unsigned layer=0;
     impostor_view_blend blend{};
     std::array<std::array<float,4>,3> uv_transforms{{
@@ -417,8 +420,18 @@ inline impostor_instance_record impostor_instance_data(impostor_billboard const 
         b.depth_shift01,b.depth_shift2,
         b.depth_ray[0],{{b.depth_ray[1][0],b.depth_ray[1][1],b.depth_ray[1][2],b.light_cmp[2]}},b.depth_ray[2],
         {{b.normal_basis[0][0],b.normal_basis[0][1],b.normal_basis[0][2],b.light_ambient}},
-        {{b.normal_basis[1][0],b.normal_basis[1][1],b.normal_basis[1][2],b.light_mode}}
+        {{b.normal_basis[1][0],b.normal_basis[1][1],b.normal_basis[1][2],
+          std::floor(b.light_mode)+0.25f*std::clamp(b.transition,0.0f,1.0f)}}
     }};
+}
+// Equal-rate forward/reverse screen-door handoff; zero duration preserves
+// the original immediate model replacement. Wall time is measured once per
+// rendered frame, never once for each hierarchy node.
+inline float impostor_advance_transition(float current,bool wanted,
+                                        float seconds,float duration) {
+    if(!(duration>0.0f) || !std::isfinite(duration))return wanted?1.0f:0.0f;
+    float const delta=std::clamp(seconds,0.0f,1.0f)/duration;
+    return std::clamp(current+(wanted?delta:-delta),0.0f,1.0f);
 }
 // Conservative screen diameter from all eight transformed AABB corners.
 inline float impostor_projected_diameter(gpu_3do_matrix34 const &mv,

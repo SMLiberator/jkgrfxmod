@@ -338,11 +338,19 @@
             std::array<float,3> lo{},hi{};
             if(!inst.geometry || !inst.geometry->cached_group_bounds(lo,hi) ||
                gpu_3do_batch_outside_frustum(camera.frustum,mv,lo,hi))return false;
+            auto const state=impostor_transitions.find(inst.shadow_owner);
+            // Keep ordinary mesh acquisition during both fade directions.
+            // Only a fully completed handoff may bypass native posing.
+            if(the_config->impostor_transition_time>0.0f &&
+               (state==impostor_transitions.end() ||
+                state->second.source!=inst.id ||
+                state->second.blend<0.999f))return false;
             return queue_impostor_debug_draw(inst,mv,true,
                 std::tan(camera.camera.fov*0.008726646259971648f),false);
         }
         bool queue_impostor_debug_draw(gpu_3do_instance const &inst,
-            gpu_3do_matrix34 const &modelview,bool perspective,float tangent,bool enqueue=true)
+            gpu_3do_matrix34 const &modelview,bool perspective,float tangent,
+            bool enqueue=true,bool transition_oversize=false)
         {
             if(!the_config->experimental_impostors ||
                the_config->experimental_auto_3do_lod || !perspective ||
@@ -369,7 +377,9 @@
                 float const px=impostor_projected_diameter(modelview,entry.bounds_min,
                     entry.bounds_max,get<x>(internal_scr_res_f)/(2.0f*tangent));
                 if(px<0.0f)return reject(4);
-                if(px>the_config->impostor_screen_size || px>float(entry.side))return reject(5);
+                float const limit=transition_oversize?2.0f:1.0f;
+                if(px>limit*the_config->impostor_screen_size ||
+                   px>limit*float(entry.side))return reject(5);
             }
             auto b=make_impostor_billboard(modelview,entry.bounds_min,
                 entry.bounds_max,entry.axis,entry.side,
@@ -395,6 +405,11 @@
                 b.light_cmp=inst.colormap_tint;
                 if(inst.sector_tint_valid)
                     b.depth_ray[2][3]=impostor_pack_sector_tint(inst.sector_tint);
+            }
+            if(enqueue && inst.shadow_owner) {
+                auto const state=impostor_transitions.find(inst.shadow_owner);
+                if(state!=impostor_transitions.end() && state->second.source==inst.id)
+                    b.transition=state->second.blend;
             }
             if(enqueue)impostor_draw_jobs.push_back({b,entry.target->color_texture(),
                 entry.target->depth_texture(),entry.target->surface_texture(),
@@ -599,6 +614,8 @@
                                               the_config->impostor_view_interpolation,
                          " fragment_depth=",shader.writes_fragment_depth,
                          " shading=",the_config->impostor_shading,
+                         " transition_active=",std::count_if(frame_impostor_blends.begin(),
+                             frame_impostor_blends.end(),[](float f){return f>0.0f && f<1.0f;}),
                          " whole_models=",std::count(frame_impostor_model_decisions.begin(),
                              frame_impostor_model_decisions.end(),uint8_t(1)),
                          " draw_calls=",draws," instanced=",instanced?1:0,

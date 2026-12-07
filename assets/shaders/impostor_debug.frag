@@ -6,6 +6,15 @@ uniform float alpha_threshold;
 uniform vec4 projection;
 flat in vec4 v_normal0,v_normal1;
 flat in vec3 v_normal2,v_light_cmp,v_sector_light_scale;
+flat in float v_transition;
+// Identical screen-door partition to gpu_material_dither_threshold().
+// Impostor keeps pixels where the outgoing 3DO discards, preserving depth.
+float impostor_transition_threshold() {
+    ivec2 p=ivec2(gl_FragCoord.xy)&ivec2(3);
+    int lo=(((p.x^p.y)&1)<<1)|(p.y&1);
+    int hi=((((p.x>>1)^(p.y>>1))&1)<<1)|((p.y>>1)&1);
+    return (float(4*lo+hi)+0.5)/16.0;
+}
 flat in vec3 v_atlas_layers,v_view_weights;
 flat in vec4 v_uv_map0,v_uv_map1,v_uv_map2,v_depth_shift01,v_depth_shift2;
 flat in vec3 v_depth_ray0,v_depth_ray1,v_depth_ray2;
@@ -205,6 +214,7 @@ void main() {
     bool fractional=fractional_coverage>0.5*texel.a;
     float threshold=fractional?ordered:alpha_threshold;
     if(texel.a<threshold)discard;
+    if(v_transition<1.0-impostor_transition_threshold())discard;
     // Premultiplied atlas coverage avoids dark filtering fringes.
     vec3 pigment=texel.rgb/max(texel.a,0.00001);
     vec3 w=weights;

@@ -3,6 +3,24 @@
 #include <cmath>
 using namespace jkgm;
 int main() {
+    // A reversible, duration-based handoff does not snap on rapid camera
+    // threshold crossings; zero duration restores the old immediate path.
+    assert(impostor_advance_transition(0.0f,true,0.125f,0.5f)==0.25f);
+    assert(impostor_advance_transition(0.25f,true,0.125f,0.5f)==0.5f);
+    assert(impostor_advance_transition(0.5f,false,0.125f,0.5f)==0.25f);
+    assert(impostor_advance_transition(0.1f,false,1.0f,0.5f)==0.0f);
+    assert(impostor_advance_transition(0.1f,true,1.0f,0.5f)==1.0f);
+    assert(impostor_advance_transition(0.1f,true,0.0f,0.0f)==1.0f);
+    assert(impostor_advance_transition(0.9f,false,0.0f,0.0f)==0.0f);
+    // The existing 16 vec4 instance attributes carry transition coverage
+    // in the spare 1/4 range of the integral JK light mode.
+    impostor_billboard fading{};
+    fading.light_mode=3.0f;
+    fading.transition=0.625f;
+    auto packed_fading=impostor_instance_data(fading);
+    assert(std::fabs(packed_fading[15][3]-3.15625f)<0.00001f);
+    assert(std::floor(packed_fading[15][3])==3.0f);
+    assert(std::fabs(std::fmod(packed_fading[15][3],1.0f)*4.0f-0.625f)<0.00001f);
     assert(impostor_view_resolution(0.125f,256,256)==32U);
     assert(impostor_view_resolution(0.25f,256,256)==64U);
     assert(impostor_view_resolution(0.5f,256,256)==128U);

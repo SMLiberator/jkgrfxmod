@@ -1243,6 +1243,17 @@ void main() {
         // Exact pointer + signature identities of native-skipped Things in this snapshot.
         std::unordered_set<uint64_t> frame_early_impostor_owners;
         std::vector<uint8_t> frame_impostor_model_decisions;
+        struct impostor_transition_state {
+            uint64_t source=0,last_seen=0;
+            float blend=0.0f;
+            bool wanted=false;
+            std::chrono::steady_clock::time_point updated{};
+        };
+        std::unordered_map<uint64_t,impostor_transition_state> impostor_transitions;
+        std::vector<float> frame_impostor_blends;
+        // Scoped to the main view. Reflections, shadows and decals retain
+        // their unmodified original GPU instance snapshot.
+        std::vector<gpu_3do_instance> frame_impostor_crossfade_instances;
         saber_light_rgb::snapshot frame_saber_light_colors{};
         // Level-static sector planes; opt-in only.
         sector_crossing_snapshot sector_crossing_world{};
@@ -1570,7 +1581,8 @@ void main() {
                     gl::set_uniform_vector(id,make_point(a[0],a[1],a[2],a[3]));
                 };
                 gl::set_uniform_vector(normal0_,make_point(b.normal_basis[0][0],b.normal_basis[0][1],b.normal_basis[0][2],b.light_ambient));
-                gl::set_uniform_vector(normal1_,make_point(b.normal_basis[1][0],b.normal_basis[1][1],b.normal_basis[1][2],b.light_mode));
+                gl::set_uniform_vector(normal1_,make_point(b.normal_basis[1][0],b.normal_basis[1][1],b.normal_basis[1][2],
+                    std::floor(b.light_mode)+0.25f*std::clamp(b.transition,0.0f,1.0f)));
                 gl::set_uniform_vector(normal2_,make_point(b.normal_basis[2][0],b.normal_basis[2][1],b.normal_basis[2][2]));
                 gl::set_uniform_vector(light_cmp_,make_point(b.light_cmp[0],b.light_cmp[1],b.light_cmp[2]));
                 upload(depth_shift01_,b.depth_shift01);
@@ -5732,19 +5744,80 @@ void main() {
                          " cpu_generation_us=",generated_cpu_ns/1000U);
         }
 
+        // Prepare the MAIN camera's per-Thing fade only once per frame.
+        // Cached originals remain unmodified for shadows and reflections.
+        void prepare_impostor_crossfades(gpu_preview_frame_camera const &camera)
+        {
+            frame_impostor_crossfade_instances.clear();
+            frame_impostor_blends.clear();
+            if(!the_config->experimental_impostors ||
+               !the_config->impostor_whole_model ||
+               !the_config->impostor_early_model ||
+               !(the_config->impostor_transition_time>0.0f) ||
+               frame_impostor_models.empty() || !camera.perspective) {
+                if(!(the_config->impostor_transition_time>0.0f) ||
+                   !the_config->experimental_impostors)
+                    impostor_transitions.clear();
+                return;
+            }
+            frame_impostor_blends.resize(frame_impostor_models.size(),0.0f);
+            bool active=false;
+            auto const now=std::chrono::steady_clock::now();
+            float const tangent=std::tan(camera.camera.fov*0.008726646259971648f);
+            for(size_t slot=0;slot<frame_impostor_models.size();++slot) {
+                auto const &proxy=frame_impostor_models[slot];
+                if(!proxy.shadow_owner || !proxy.geometry)continue;
+                auto &state=impostor_transitions[proxy.shadow_owner];
+                if(state.source!=proxy.id) {
+                    state=impostor_transition_state{};
+                    state.source=proxy.id;
+                }
+                float const elapsed=state.updated==std::chrono::steady_clock::time_point{}
+                    ?0.0f:std::chrono::duration<float>(now-state.updated).count();
+                state.updated=now;
+                state.last_seen=gpu_3do_present_serial;
+                auto const mv=gpu_3do_native_modelview(camera.native_view,proxy.transform);
+                state.wanted=queue_impostor_debug_draw(proxy,mv,true,tangent,false);
+                // On the way back to native geometry, keep the last valid
+                // atlas briefly past the normal screen-size boundary.
+                bool const available=state.wanted ||
+                    (state.blend>0.0f &&
+                     queue_impostor_debug_draw(proxy,mv,true,tangent,false,true));
+                state.blend=available
+                    ?impostor_advance_transition(state.blend,state.wanted,elapsed,
+                                                 the_config->impostor_transition_time)
+                    :0.0f;
+                frame_impostor_blends[slot]=state.blend;
+                if(state.blend>0.0f && state.blend<0.999f)active=true;
+            }
+            // No copy at steady state. The occasional transition uses the
+            // existing native GPU dither policy to fade out original nodes.
+            if(active) {
+                frame_impostor_crossfade_instances=frame_gpu_3do_instances;
+                for(auto &inst:frame_impostor_crossfade_instances) {
+                    if(!inst.impostor_model_slot || inst.camera_hud ||
+                       inst.is_projected_decal || inst.shadow_only ||
+                       inst.impostor_model_slot>frame_impostor_blends.size())continue;
+                    float const fade=frame_impostor_blends[inst.impostor_model_slot-1U];
+                    if(fade>0.0f && fade<1.0f) {
+                        inst.thing_opacity*=1.0f-fade;
+                        inst.thing_dither=true;
+                    }
+                }
+            }
+            if(gpu_3do_present_serial%256U==0U)
+                for(auto it=impostor_transitions.begin();it!=impostor_transitions.end();)
+                    if(gpu_3do_present_serial-it->second.last_seen>256U)
+                        it=impostor_transitions.erase(it);
+                    else ++it;
+        }
+
         // Separate opaque and alpha passes. Native JK no longer processes
         // individual faces in either path: only GPU indexed ranges remain.
         void draw_gpu_3do_preview(bool transparent,bool post_exempt=false,
                                   bool decals_only=false)
         {
-            auto const &instances=post_exempt ? deferred_gpu_3do_instances
-                                              : frame_gpu_3do_instances;
-            if(!ogs->gpu_3do_preview_program || instances.empty())
-                return;
-            if(decals_only &&
-               std::none_of(instances.begin(),instances.end(),
-                   [](gpu_3do_instance const &inst){return inst.is_projected_decal;}))
-                return;
+            if(!ogs->gpu_3do_preview_program)return;
             bool const gpu_profiling=the_config->profile_renderer;
             profile_scope gpu_profiler(gpu_profiling,
                                        profile_frame.gpu_preview_cpu_us);
@@ -5757,7 +5830,17 @@ void main() {
                 frame_gpu_3do_camera=capture_gpu_preview_camera();
             auto const &frame_camera=post_exempt
                 ? deferred_gpu_3do_camera : frame_gpu_3do_camera;
-            if(!frame_camera.valid) return;
+            if(!frame_camera.valid)return;
+            if(!transparent && !post_exempt && !decals_only)
+                prepare_impostor_crossfades(frame_camera);
+            auto const &instances=post_exempt ? deferred_gpu_3do_instances
+                : (!decals_only && !frame_impostor_crossfade_instances.empty()
+                    ?frame_impostor_crossfade_instances:frame_gpu_3do_instances);
+            if(instances.empty())return;
+            if(decals_only &&
+               std::none_of(instances.begin(),instances.end(),
+                   [](gpu_3do_instance const &inst){return inst.is_projected_decal;}))
+                return;
             // Projected SPR decals retain their receiver-preference offset;
             // authored per-material bias is applied in addition to it. The
             // decal shader still checks the original receiver-plane depth.
@@ -6345,13 +6428,22 @@ void main() {
                         bool const visible=proxy.geometry->cached_group_bounds(lo,hi) &&
                             (!have_perspective_frustum ||
                              !gpu_3do_batch_outside_frustum(native_frustum,mv,lo,hi));
-                        bool const accepted=visible && queue_impostor_debug_draw(proxy,mv,
-                            have_perspective_frustum,tan_half_fov);
+                        float const blend=slot<frame_impostor_blends.size()
+                            ?frame_impostor_blends[slot]:1.0f;
+                        auto const state=impostor_transitions.find(proxy.shadow_owner);
+                        bool const allow_oversize=the_config->impostor_transition_time>0.0f &&
+                            state!=impostor_transitions.end() && !state->second.wanted &&
+                            blend>0.0f;
+                        bool const accepted=visible && blend>0.0f &&
+                            queue_impostor_debug_draw(proxy,mv,
+                                have_perspective_frustum,tan_half_fov,true,allow_oversize);
                         if(gpu_profiling) {
                             ++impostor_queue_calls;
                             impostor_queue_ns+=elapsed_profile_ns(started,profile_clock::now());
                         }
-                        decision=accepted?1U:2U;
+                        // A transition queues the impostor but keeps every
+                        // native 3DO node. Only a completed fade skips them.
+                        decision=accepted?(blend>=0.999f?1U:3U):2U;
                     }
                     if(decision==1U)continue;
                 }
@@ -6663,7 +6755,14 @@ void main() {
                             continue;
                         }
                     }
-                    auto *layout=layout_ranges?&layout_ranges[group_index]:nullptr;
+                    // During a 3DO->impostor screen-door fade the material
+                    // policy becomes per-instance. Never reuse or overwrite
+                    // a source-wide opaque layout with this transient policy.
+                    bool const transition_dither=
+                        inst.impostor_model_slot && inst.thing_dither &&
+                        inst.thing_opacity<0.999f;
+                    auto *layout=!transition_dither && layout_ranges
+                        ?&layout_ranges[group_index]:nullptr;
                     bool const layout_hit=layout && layout->material!=0U;
                     if(layout_hit) {
                         if(gpu_profiling)++profile_frame.gpu_collection_layout_hits;
@@ -16589,6 +16688,8 @@ void main() {
             frame_gpu_3do_instances=consume_gpu_3do_instances();
             frame_impostor_models=consume_gpu_impostor_models();
             frame_early_impostor_owners.clear();
+            frame_impostor_crossfade_instances.clear();
+            frame_impostor_blends.clear();
             for(auto const &proxy:frame_impostor_models)
                 if(proxy.impostor_early_proxy && proxy.shadow_owner)
                     frame_early_impostor_owners.insert(proxy.shadow_owner);
