@@ -7,6 +7,8 @@ in float clip_side;
 in vec3 capture_view_position;
 in vec3 capture_local_normal;
 in float capture_static_light;
+in float capture_extra_light;
+in vec3 capture_vertex_rgb;
 flat in float capture_authored_mode;
 uniform sampler2D albedo_map;
 uniform sampler2D emissive_map;
@@ -102,7 +104,7 @@ void main() {
             (capture_thing_mode==5?clamp(source_alpha*capture_thing_opacity,0.0,1.0):
              min(floor(source_alpha*capture_thing_opacity*levels+0.5),levels-1.0)/levels);
         if(coverage<=0.0)discard;
-        out_color=vec4(albedo.rgb*material_tint.rgb*coverage,coverage);
+        out_color=vec4(albedo.rgb*material_tint.rgb*capture_vertex_rgb*coverage,coverage);
         vec3 emitted=emissive_factor.rgb;
         if(has_emissive!=0)
             emitted*=JKGM_MATERIAL_SAMPLE(emissive_map,tex_uv+emissive_scroll).rgb;
@@ -111,10 +113,21 @@ void main() {
             normalize(capture_local_normal):vec3(0,0,1);
         float mode=clamp(round(capture_authored_mode),0.0,3.0);
         float light=clamp(capture_static_light*0.5,0.0,1.0);
-        if((impostor_packing&2)!=0)
-            out_impostor_surface=vec4(gbuffer_oct_encode(n),
-                (floor(light*63.0+0.5)*4.0+mode)/255.0,1.0);
-        else out_impostor_surface=vec4(gbuffer_oct_encode(n),light,mode/3.0);
+        float extra=clamp(capture_extra_light*0.5,0.0,1.0);
+        vec2 oct=gbuffer_oct_encode(n);
+        if((impostor_packing&2)!=0) {
+            // RGB8: oct XY 6+6, combined light 5, extra-only light 5,
+            // authored mode 2.
+            uvec2 normal_code=uvec2(floor(clamp(oct,0.0,1.0)*63.0+0.5));
+            uint code=normal_code.x | (normal_code.y<<6u) |
+                (uint(floor(light*31.0+0.5))<<12u) |
+                (uint(floor(extra*31.0+0.5))<<17u) | (uint(mode)<<22u);
+            out_impostor_surface=vec4(vec3(float(code&255u),
+                float((code>>8u)&255u),float((code>>16u)&255u))/255.0,1.0);
+        } else {
+            out_impostor_surface=vec4(oct,light,
+                (floor(extra*63.0+0.5)*4.0+mode)/255.0);
+        }
         return;
     }
     // Emission is independent of albedo pigment/opacity, as in JK's

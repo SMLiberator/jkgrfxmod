@@ -3,9 +3,11 @@
 uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
 uniform int use_depth,use_surface,use_emission,atlas_packing,validate_parallax;
 uniform float alpha_threshold;
+uniform vec4 jk_color_filter,jk_color_tint,jk_color_add_fade;
+uniform float jk_light_limit;
 uniform vec4 projection;
 flat in vec4 v_normal0,v_normal1;
-flat in vec3 v_normal2,v_light_cmp,v_sector_light_scale;
+flat in vec3 v_normal2,v_light_cmp,v_sector_tint;
 flat in float v_transition;
 // Identical screen-door partition to gpu_material_dither_threshold().
 // Impostor keeps pixels where the outgoing 3DO discards, preserving depth.
@@ -167,6 +169,43 @@ float surface_weight(float z,bool valid,float other_z,bool other_valid,
     float conflict=valid?smoothstep(0.025,0.075,other_z-z):1.0;
     return 1.0-conflict*smoothstep(0.0,0.25,other_coverage);
 }
+vec3 impostor_light_cap(vec3 value) {
+    return jk_light_limit<=1.0?clamp(value,vec3(0.0),vec3(1.0)):max(value,vec3(0.0));
+}
+// Match cached 3DO ordering for neutral vertex RGB. Colored vertices
+// bake their RGB into pigment, so nonlinear palette effects approximate.
+vec3 impostor_light(float brightness,vec3 cmp,vec3 sector_tint) {
+    if(jk_light_limit<=1.0)brightness=min(brightness,1.0);
+    vec3 light=impostor_light_cap(vec3(pow(max(brightness,0.0),1.8))*cmp);
+    if(jk_color_filter.w>0.5 || any(greaterThan(abs(sector_tint),vec3(0.00001)))) {
+        vec3 v=pow(light,vec3(1.0/1.8));
+        if(any(greaterThan(jk_color_filter.xyz,vec3(0.5))))
+            v*=step(vec3(0.5),jk_color_filter.xyz);
+        vec3 t=clamp(jk_color_tint.xyz+sector_tint,vec3(-4.0, -4.0, -4.0),vec3(4.0));
+        v=impostor_light_cap(v*(vec3(1.0)+t-0.5*(t.yzx+t.zxy)));
+        v=impostor_light_cap(v+jk_color_add_fade.xyz);
+        v*=jk_color_add_fade.w;
+        light=pow(impostor_light_cap(v),vec3(1.8));
+    }
+    return light;
+}
+void impostor_decode_surface(vec4 packed_surface,out vec2 oct,out float authored,
+                             out float raw,out float extra) {
+    if((atlas_packing&2)!=0) {
+        uvec3 bytes=uvec3(floor(packed_surface.rgb*255.0+0.5));
+        uint code=bytes.x | (bytes.y<<8u) | (bytes.z<<16u);
+        oct=vec2(float(code&63u),float((code>>6u)&63u))/63.0;
+        raw=float((code>>12u)&31u)*(2.0/31.0);
+        extra=float((code>>17u)&31u)*(2.0/31.0);
+        authored=float((code>>22u)&3u);
+    } else {
+        oct=packed_surface.rg;
+        raw=packed_surface.b*2.0;
+        int code=int(round(packed_surface.a*255.0));
+        authored=float(code&3);
+        extra=float(code>>2)*(2.0/63.0);
+    }
+}
 void main() {
     vec3 cls=vec3(0.0),z=vec3(0.0);
     bvec3 valid=bvec3(false),rejected=bvec3(false);
@@ -240,9 +279,13 @@ void main() {
         if(weighted.a>0.00001)pigment=weighted.rgb/weighted.a;
         else w=weights;
     }
-    vec3 shaded=pigment;
+    // Unshaded impostors still receive global color effects.
+    vec3 fallback=use_surface!=0
+        ?impostor_light(v_normal1.w<0.5?1.0:v_normal0.w,v_light_cmp,v_sector_tint)
+        :impostor_light(1.0,vec3(1.0),vec3(0.0));
+    vec3 shaded=pigment*fallback;
     vec3 normal=vec3(0.0);
-    float receiver_light=1.0;
+    float receiver_light=dot(fallback,vec3(0.2126,0.7152,0.0722));
     if(use_surface!=0) {
         vec4 surfaces[3]=vec4[3](sa,sb,sc);
         vec4 colors[3]=vec4[3](a,b,c);
@@ -251,28 +294,22 @@ void main() {
         // The live ambient/CMP is independent of the shared capture.
         // Surface values retain authored mode and static + extra light.
         for(int k=0;k<3;++k) {
-            if(surfaces[k].a<0.0 || w[k]<=0.0)continue;
-            float authored=round(surfaces[k].a*3.0);
-            float mode=min(authored,v_normal1.w);
-            float raw=surfaces[k].b*2.0;
-            if((atlas_packing&2)!=0) {
-                int code=int(round(surfaces[k].b*255.0));
-                authored=float(code&3);
-                mode=min(authored,v_normal1.w);
-                raw=float(code>>2)*(2.0/63.0);
-            }
-            float bright=mode<0.5?1.0:max(raw,v_normal0.w);
-            // The ambient may be overbright; preserve authored 0..2
-            // data. Color cap follows the configured baked-light policy.
-            float limit=use_surface==2?2.0:1.0;
-            vec3 light=max(vec3(pow(clamp(bright,0.0,limit),1.8))*v_light_cmp,vec3(0.0));
-            if(use_surface==1)light=min(light,vec3(1.0));
-            light*=v_sector_light_scale;
-            if(use_surface==1)light=min(light,vec3(1.0));
+            if(w[k]<=0.0 || colors[k].a<=0.0)continue;
             float coverage=colors[k].a*w[k];
+            vec3 light=fallback;
+            if(surfaces[k].a>=0.0) {
+                vec2 oct;
+                float authored,raw,extra;
+                impostor_decode_surface(surfaces[k],oct,authored,raw,extra);
+                float mode=min(authored,v_normal1.w);
+                float bright=mode<0.5?1.0:max(mode>=2.5?raw:extra,v_normal0.w);
+                light=impostor_light(bright,v_light_cmp,v_sector_tint);
+                local_normal+=gbuffer_oct_decode(oct)*coverage;
+            }
+            // Missing nearest metadata must not become fullbright or
+            // exclude a valid filtered color from the lighting average.
             lit_sum+=colors[k].rgb*w[k]*light;
             light_sum+=dot(light,vec3(0.2126,0.7152,0.0722))*coverage;
-            local_normal+=gbuffer_oct_decode(surfaces[k].rg)*coverage;
             total+=coverage;
         }
         if(total>0.00001) {

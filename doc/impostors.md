@@ -126,7 +126,7 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   and is added separately after ambient, sun, SSAO and fog.
   Emissive-only and scrolling emissive materials retain original geometry;
   emission animation is not tracked after capture.
-  Does not yet reproduce vertex RGB, live native point lights, sector
+  Does not yet reproduce live native point lights, sector
   crossing, material normal maps, palette fullbright masks or
   specular/reflective layers.
   The stored combined static/extra light is approximate when the runtime
@@ -234,3 +234,18 @@ premultiplied pigment and emission to the final quantized alpha. Purely binary
 models keep the direct capture path. Persistent atlas sizes, draw instancing
 and the presentation shader are unchanged. Sorting intersecting faces and
 representing a composited pixel by one nearest depth/normal remain approximate.
+
+### Ambient lighting and native colour effects
+
+The surface atlas stores both the combined static+ExtraLight value and the
+non-Gouraud ExtraLight-only floor. Effective Thing LightMode selects the
+correct floor at presentation. Compact RGB8 uses 6+6 bits for octahedral
+normals, 5+5 bits for the two light values and 2 bits for mode. RGBA8 uses
+8+8-bit normals, 8-bit combined light and 6-bit extra plus 2-bit mode.
+Atlas sizes and instance layouts are unchanged. Vertex RGB is baked into
+pigment; the live ambient, CMP, native screen filter/tint/add/fade and owning
+sector tint are evaluated at presentation. Sector tint follows the native
+palette bridge's ownership rule; no sector-crossing lighting is performed.
+Missing nearest surface data falls back to ambient instead of fullbright.
+Nonlinear palette effects on colored vertices and per-vertex gamma interpolation
+remain approximate. Emission remains independent of baked-light attenuation.

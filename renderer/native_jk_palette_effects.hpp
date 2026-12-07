@@ -66,4 +66,18 @@ namespace jkgm {
         result.active=result.active || result.fade<1.0f;
         return result;
     }
+    // World surfaces already carry their own sector tint. If separation
+    // has not yet been verified, only the combined tint is ambiguous;
+    // filter, add and fade are independent and must remain live.
+    inline jk_palette_effect read_cached_world_color_effects(bool crossing_enabled) {
+        auto result=read_native_jk_hardware_color_effects();
+        if(crossing_enabled &&
+           native_sector_palette_mode().load(std::memory_order_relaxed)==0) {
+            result.tint={{0,0,0}};
+            result.active=result.filter[0] || result.filter[1] || result.filter[2] ||
+                result.add[0]!=0.f || result.add[1]!=0.f || result.add[2]!=0.f ||
+                result.fade<1.f;
+        }
+        return result;
+    }
 }

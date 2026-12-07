@@ -549,7 +549,10 @@
                 b.light_ambient=inst.ambient;
                 b.light_mode=inst.effective_light_mode;
                 b.light_cmp=inst.colormap_tint;
-                if(inst.sector_tint_valid)
+                // Same sector-tint ownership rule as cached 3DOs. This
+                // is owning-sector tint only, never crossing lighting.
+                if(inst.sector_tint_valid && the_config->enable_sector_crossing_lighting &&
+                   native_sector_palette_mode().load(std::memory_order_relaxed)==2)
                     b.depth_ray[2][3]=impostor_pack_sector_tint(inst.sector_tint);
             }
             if(enqueue && inst.shadow_owner) {
@@ -661,6 +664,8 @@
                 glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
                 shader.use_program();
                 shader.set_alpha_threshold(the_config->impostor_alpha_threshold);
+                shader.set_color_effects(read_native_jk_hardware_color_effects(),
+                                         the_config->enable_baked_overbright);
                 shader.set_parallax_validation(the_config->impostor_parallax_validation,
                                                the_config->impostor_parallax_refinement,
                                                the_config->impostor_parallax_coverage_recovery);

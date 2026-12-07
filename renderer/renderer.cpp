@@ -1544,7 +1544,7 @@ void main() {
                 depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_,
                 depth_ray0_,depth_ray1_,depth_ray2_,surface_sampler_,surface_enabled_,
                 normal0_,normal1_,normal2_,light_cmp_,emission_sampler_,emission_enabled_,packing_,parallax_validation_,
-                alpha_threshold_;
+                alpha_threshold_,jk_filter_,jk_tint_,jk_add_fade_,jk_limit_;
         public:
             gl::vertex_array vao;
             bool const writes_fragment_depth;
@@ -1583,6 +1583,10 @@ void main() {
                  packing_(gl::get_uniform_location(the_program,"atlas_packing")),
                  parallax_validation_(gl::get_uniform_location(the_program,"validate_parallax")),
                  alpha_threshold_(gl::get_uniform_location(the_program,"alpha_threshold")),
+                 jk_filter_(gl::get_uniform_location(the_program,"jk_color_filter")),
+                 jk_tint_(gl::get_uniform_location(the_program,"jk_color_tint")),
+                 jk_add_fade_(gl::get_uniform_location(the_program,"jk_color_add_fade")),
+                 jk_limit_(gl::get_uniform_location(the_program,"jk_light_limit")),
                  writes_fragment_depth(fragment_depth) {}
             void set_instanced(bool enabled) {
                 gl::set_uniform_integer(instanced_,enabled?1:0);
@@ -1613,6 +1617,14 @@ void main() {
             }
             void set_alpha_threshold(float value) {
                 gl::set_uniform_float(alpha_threshold_,value);
+            }
+            void set_color_effects(jk_palette_effect const &effect,bool overbright) {
+                gl::set_uniform_vector(jk_filter_,make_point(float(effect.filter[0]),
+                    float(effect.filter[1]),float(effect.filter[2]),effect.active?1.f:0.f));
+                gl::set_uniform_vector(jk_tint_,make_point(effect.tint[0],effect.tint[1],effect.tint[2],0.f));
+                gl::set_uniform_vector(jk_add_fade_,make_point(effect.add[0]/255.f,
+                    effect.add[1]/255.f,effect.add[2]/255.f,effect.fade));
+                gl::set_uniform_float(jk_limit_,authored_light_limit(overbright));
             }
             void set_billboard(impostor_billboard const &b) {
                 gl::set_uniform_vector(center_,make_point(b.center[0],b.center[1],b.center[2]));
@@ -14564,10 +14576,8 @@ void main() {
             // validated, do NOT copy the unseparated camera-sector tint
             // onto already locally tinted world faces. Preserve the
             // previously working world-cache behavior until bridge ready.
-            jk_palette_effect remaining_effect{};
-            if(!the_config->enable_sector_crossing_lighting ||
-               native_sector_palette_mode().load(std::memory_order_relaxed)!=0)
-                remaining_effect=read_native_jk_hardware_color_effects();
+            auto const remaining_effect=read_cached_world_color_effects(
+                the_config->enable_sector_crossing_lighting);
             bool const point_specular=the_config->enable_reflections &&
                 the_config->enable_dynamic_light_specular && camera_ready;
             static std::vector<world_cache_point_light> const no_lights;
@@ -15031,10 +15041,8 @@ void main() {
             // validated, do NOT copy the unseparated camera-sector tint
             // onto already locally tinted world faces. Preserve the
             // previously working world-cache behavior until bridge ready.
-            jk_palette_effect remaining_effect{};
-            if(!the_config->enable_sector_crossing_lighting ||
-               native_sector_palette_mode().load(std::memory_order_relaxed)!=0)
-                remaining_effect=read_native_jk_hardware_color_effects();
+            auto const remaining_effect=read_cached_world_color_effects(
+                the_config->enable_sector_crossing_lighting);
             auto initialize_world_alpha=[&](shaders::world_cache_preview_shader &shader) {
             shader.use_program();
             shader.set_surface_descriptors(cache.descriptor_mode);
@@ -16497,10 +16505,8 @@ void main() {
             shader.set_fog(make_point(fog_info[0],fog_info[1],
                 the_config->enable_fog?fog_info[2]:0.0f,fog_density(fog_info)),
                 make_point(fog_rgb[0],fog_rgb[1],fog_rgb[2]));
-            jk_palette_effect effect{};
-            if(!the_config->enable_sector_crossing_lighting ||
-               native_sector_palette_mode().load(std::memory_order_relaxed)!=0)
-                effect=read_native_jk_hardware_color_effects();
+            auto const effect=read_cached_world_color_effects(
+                the_config->enable_sector_crossing_lighting);
             shader.set_color_effects(
                 make_point(float(effect.filter[0]),float(effect.filter[1]),
                     float(effect.filter[2]),effect.active?1.0f:0.0f),
