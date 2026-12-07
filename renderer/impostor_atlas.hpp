@@ -317,7 +317,7 @@ inline impostor_billboard make_impostor_billboard(
     perspective_correction=perspective_correction && depth_parallax;
     fallback_limit=six_view?0U:(depth_parallax?(std::min)(fallback_limit,impostor_max_fallback_views):0U);
     depth_weighting=depth_weighting && interpolate;
-    expanded_ray_views=expanded_ray_views && depth_parallax;
+    expanded_ray_views=!six_view && expanded_ray_views && depth_parallax;
     impostor_billboard b{};
     impostor_vec3 center{},eye{};
     if(!impostor_local_eye(modelview,eye))return b;
