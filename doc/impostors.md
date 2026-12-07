@@ -58,6 +58,19 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   are not applied a second time. Ray marching and fallback searches remain
   disabled. Depth is always captured; `impostor_fragment_depth` remains
   optional, shading works unchanged, and the octahedral mode is unaffected.
+- `impostor_six_view_pixel_selection`: experimental A/B switch (default false,
+  requires `impostor_six_view`). False retains the original weighted
+  six-view blend. True selects one complete validated surface per fragment:
+  from the up-to-three camera-facing captures, use angular relevance and a
+  limited nearer-depth preference. Ignore uncovered/invalid samples and
+  implausible out-of-span depths; do not require top/side faces to agree in
+  depth. Near an equal-quality boundary, ordered 4×4 dithering chooses
+  between two complete samples instead of mixing incompatible pigment,
+  normals, emission and fragment depth. Fractional-material alpha retains
+  its existing coverage dither. No new atlas data, texture reads, geometry
+  or draw passes; single-step parallax, perspective and validation switches
+  remain independently selectable. At close range, transitions may look
+  stippled and hidden surfaces still cannot be reconstructed.
 - `impostor_view_interpolation`: blend three neighboring reprojected octahedral
   views (default false; nearest view). No extra atlas storage.
 - `impostor_depth_parallax`: opt-in R8 depth capture and single-step inverse

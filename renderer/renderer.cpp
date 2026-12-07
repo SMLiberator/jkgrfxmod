@@ -1487,7 +1487,7 @@ void main() {
                 depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_,
                 depth_ray0_,depth_ray1_,depth_ray2_,surface_sampler_,surface_enabled_,
                 normal0_,normal1_,normal2_,light_cmp_,emission_sampler_,emission_enabled_,packing_,parallax_validation_,
-                fallback_sampler_,fallback_base_,fallback_limit_,alpha_threshold_,parallax_steps_,ray_depth_blending_,atlas_upper_,six_view_mode_;
+                fallback_sampler_,fallback_base_,fallback_limit_,alpha_threshold_,parallax_steps_,ray_depth_blending_,atlas_upper_,six_view_mode_,six_view_pixel_selection_;
         public:
             gl::vertex_array vao;
             bool const writes_fragment_depth;
@@ -1533,6 +1533,7 @@ void main() {
                  ray_depth_blending_(gl::get_uniform_location(the_program,"ray_depth_blending")),
                  atlas_upper_(gl::get_uniform_location(the_program,"atlas_upper")),
                  six_view_mode_(gl::get_uniform_location(the_program,"six_view_mode")),
+                 six_view_pixel_selection_(gl::get_uniform_location(the_program,"six_view_pixel_selection")),
                  writes_fragment_depth(fragment_depth) {}
             void set_instanced(bool enabled) {
                 gl::set_uniform_integer(instanced_,enabled?1:0);
@@ -1562,8 +1563,9 @@ void main() {
                 gl::set_uniform_integer(parallax_validation_,
                     enabled?(1|(refine?2:0)|(recover?4:0)):0);
             }
-            void set_six_view(bool enabled) {
+            void set_six_view(bool enabled,bool per_pixel) {
                 gl::set_uniform_integer(six_view_mode_,enabled?1:0);
+                gl::set_uniform_integer(six_view_pixel_selection_,enabled && per_pixel?1:0);
             }
             void set_ray_search(int steps,bool depth_blending,bool upper) {
                 gl::set_uniform_integer(atlas_upper_,upper?1:0);

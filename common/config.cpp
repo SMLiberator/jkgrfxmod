@@ -531,6 +531,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("impostor_compact_surface").get_to(rv->impostor_compact_surface);
         if(j.contains("impostor_six_view"))
             j.at("impostor_six_view").get_to(rv->impostor_six_view);
+        if(j.contains("impostor_six_view_pixel_selection"))
+            j.at("impostor_six_view_pixel_selection").get_to(rv->impostor_six_view_pixel_selection);
         if(j.contains("impostor_upper_hemisphere"))
             j.at("impostor_upper_hemisphere").get_to(rv->impostor_upper_hemisphere);
         impostor_integer("impostor_cache_budget_mib",rv->impostor_cache_budget_mib,1,2048);

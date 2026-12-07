@@ -3,6 +3,7 @@
 uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
 uniform int use_depth,use_surface,use_emission,atlas_packing,validate_parallax;
 uniform int fallback_limit,parallax_steps,ray_depth_blending,atlas_upper,six_view_mode;
+uniform int six_view_pixel_selection;
 uniform float alpha_threshold;
 uniform samplerBuffer fallback_records;
 flat in int v_fallback_index;
@@ -342,6 +343,9 @@ void main() {
         c=view_sample(v_uv_map2,v_depth_shift2.xy,v_depth_ray2,
                       int(v_atlas_layers.z),cls.z,z.z,valid.z,sc,ec,rejected.z);
     vec3 weights=v_view_weights;
+    const float bayer[16]=float[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
+    ivec2 p=ivec2(gl_FragCoord.xy);
+    float ordered=(bayer[(p.y&3)*4+(p.x&3)]+0.5)/16.0;
 #ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
     // Each accepted sample must retain its own capture-plane ray, including
     // a replacement from the alternative-view buffer.
@@ -357,35 +361,81 @@ void main() {
     // The final depth has already been read in view_sample(); enabling
     // parallax validation only adds arithmetic unless refinement retries.
     if(six_view_mode!=0 && use_depth!=0) {
-        vec3 alpha=vec3(a.a,b.a,c.a);
-        vec3 available=vec3(valid.x && alpha.x>0.0?weights.x:0.0,
-                            valid.y && alpha.y>0.0?weights.y:0.0,
-                            valid.z && alpha.z>0.0?weights.z:0.0);
-        int primary=-1;
-        // Prefer sufficiently covered binary surfaces. If every candidate
-        // is fractional, retain the strongest available fractional view
-        // and leave the existing ordered dithering decision unchanged.
-        for(int k=0;k<3;++k)
-            if(primary<0 && available[k]>0.0 && alpha[k]>=alpha_threshold)
-                primary=k;
-        if(primary<0)for(int k=0;k<3;++k)
-            if(primary<0 && available[k]>0.0 && cls[k]>0.0)
-                primary=k;
-        if(primary<0)for(int k=0;k<3;++k)
-            if(primary<0 && available[k]>0.0)
-                primary=k;
-        if(primary>=0) {
-            float primary_depth=z[primary];
+        if(six_view_pixel_selection!=0) {
+            // Pick a single complete capture hit per pixel. No colors,
+            // normals, emission, or fragment depths from unrelated surfaces
+            // are ever blended. Validation has already rejected inconsistent
+            // reprojections inside view_sample().
+            vec3 alpha=vec3(a.a,b.a,c.a);
+            vec3 available=vec3(
+                valid.x && weights.x>0.0 && (alpha.x>=alpha_threshold || cls.x>0.0)
+                    && abs(z.x)<=0.55?weights.x:0.0,
+                valid.y && weights.y>0.0 && (alpha.y>=alpha_threshold || cls.y>0.0)
+                    && abs(z.y)<=0.55?weights.y:0.0,
+                valid.z && weights.z>0.0 && (alpha.z>=alpha_threshold || cls.z>0.0)
+                    && abs(z.z)<=0.55?weights.z:0.0);
+            float nearest=-2.0;
             for(int k=0;k<3;++k)
-                if(k!=primary)
-                    available[k]*=1.0-smoothstep(0.025,0.075,
-                                                abs(z[k]-primary_depth));
-            // Give the selected view priority without imposing a hard
-            // single-view cut at the angular boundary.
-            available[primary]*=2.0;
-            float total=available.x+available.y+available.z;
-            weights=total>0.0?available/total:vec3(0.0);
-        } else weights=vec3(0.0);
+                if(available[k]>0.0)nearest=max(nearest,z[k]);
+            int first=-1,second=-1;
+            float first_score=-1.0,second_score=-1.0;
+            for(int k=0;k<3;++k) {
+                if(available[k]<=0.0)continue;
+                // Angular relevance is the main criterion. A restrained
+                // depth preference helps plausible front surfaces win, but
+                // cannot veto a differently oriented side or roof.
+                float behind=max(0.0,nearest-z[k]);
+                float score=available[k]*
+                    (1.0-0.4*smoothstep(0.03,0.18,behind));
+                if(score>first_score) {
+                    second=first;second_score=first_score;
+                    first=k;first_score=score;
+                } else if(score>second_score) {
+                    second=k;second_score=score;
+                }
+            }
+            int chosen=first;
+            if(first>=0 && second>=0 &&
+               alpha[first]>=alpha_threshold &&
+               alpha[second]>=alpha_threshold) {
+                // Only a narrow angular/depth-score tie needs a transition.
+                // Dither WHICH complete surface is used, never its geometry
+                // or attributes. This costs no additional texture reads.
+                float total=first_score+second_score;
+                float gap=(first_score-second_score)/max(total,0.00001);
+                float transition=1.0-smoothstep(0.03,0.28,gap);
+                float alternate=transition*second_score/max(total,0.00001);
+                if(ordered<alternate)chosen=second;
+            }
+            weights=vec3(0.0);
+            if(chosen>=0)weights[chosen]=1.0;
+        } else {
+            // Original six-view depth-consistent weighted blending (A/B).
+            vec3 alpha=vec3(a.a,b.a,c.a);
+            vec3 available=vec3(valid.x && alpha.x>0.0?weights.x:0.0,
+                                valid.y && alpha.y>0.0?weights.y:0.0,
+                                valid.z && alpha.z>0.0?weights.z:0.0);
+            int primary=-1;
+            for(int k=0;k<3;++k)
+                if(primary<0 && available[k]>0.0 && alpha[k]>=alpha_threshold)
+                    primary=k;
+            if(primary<0)for(int k=0;k<3;++k)
+                if(primary<0 && available[k]>0.0 && cls[k]>0.0)
+                    primary=k;
+            if(primary<0)for(int k=0;k<3;++k)
+                if(primary<0 && available[k]>0.0)
+                    primary=k;
+            if(primary>=0) {
+                float primary_depth=z[primary];
+                for(int k=0;k<3;++k)
+                    if(k!=primary)
+                        available[k]*=1.0-smoothstep(0.025,0.075,
+                                                    abs(z[k]-primary_depth));
+                available[primary]*=2.0;
+                float total=available.x+available.y+available.z;
+                weights=total>0.0?available/total:vec3(0.0);
+            } else weights=vec3(0.0);
+        }
     }
     bool expanded=ray_depth_blending!=0 && parallax_steps>0 && use_depth!=0 &&
                   v_depth_shift2.z>0.0 && fallback_limit>0;
@@ -465,10 +515,8 @@ void main() {
     }
     vec4 texel=a*weights.x+b*weights.y+c*weights.z;
     float fractional_coverage=dot(cls,weights);
-    const float bayer[16]=float[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
-    ivec2 p=ivec2(gl_FragCoord.xy);
     bool fractional=fractional_coverage>0.5*texel.a;
-    float threshold=fractional?(bayer[(p.y&3)*4+(p.x&3)]+0.5)/16.0:alpha_threshold;
+    float threshold=fractional?ordered:alpha_threshold;
     // On a coverage failure, query additional nearby captures from the
     // optional per-instance texture buffer. Only a surviving, validated
     // sample with enough alpha replaces the complete primary result.
@@ -489,8 +537,7 @@ void main() {
             vec4 candidate=view_sample(map,info.xy,ray.xyz,int(info.z),
                                        fc,fz,fv,fs,fe,fr);
             bool fractional_fallback=fc>0.5*candidate.a;
-            float required=fractional_fallback?
-                (bayer[(p.y&3)*4+(p.x&3)]+0.5)/16.0:alpha_threshold;
+            float required=fractional_fallback?ordered:alpha_threshold;
             if(candidate.a<required)continue;
             // A fallback is a single surviving surface, not an extra
             // interpolated layer. Keep every downstream attachment aligned.

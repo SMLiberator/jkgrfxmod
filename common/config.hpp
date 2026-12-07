@@ -118,6 +118,7 @@ namespace jkgm {
         bool impostor_compact_albedo = false; // RGBA4 pigment/coverage
         bool impostor_compact_surface = false; // RGB8 normal + packed six-bit light/two-bit mode
         bool impostor_six_view = false; // six local-axis orthographic depth captures
+        bool impostor_six_view_pixel_selection = false; // one coherent six-view hit per fragment
         bool impostor_upper_hemisphere = false; // upper octahedral grid with exact horizon
         int impostor_cache_budget_mib = 64;
         int impostor_min_mesh_triangles = 12;

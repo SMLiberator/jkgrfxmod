@@ -494,7 +494,8 @@
                 glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
                 shader.use_program();
                 shader.set_alpha_threshold(the_config->impostor_alpha_threshold);
-                shader.set_six_view(the_config->impostor_six_view);
+                shader.set_six_view(the_config->impostor_six_view,
+                    the_config->impostor_six_view_pixel_selection);
                 shader.set_ray_search(the_config->impostor_six_view?0:the_config->impostor_parallax_steps,
                                       !the_config->impostor_six_view && the_config->impostor_ray_depth_blending,
                                       the_config->impostor_upper_hemisphere);
@@ -647,6 +648,8 @@
                          " interpolation=",the_config->impostor_view_interpolation,
                          " upper_hemisphere=",the_config->impostor_upper_hemisphere,
                          " six_view=",the_config->impostor_six_view,
+                         " six_view_pixel_selection=",the_config->impostor_six_view &&
+                             the_config->impostor_six_view_pixel_selection,
                          " depth_parallax=",the_config->impostor_depth_parallax,
                          " parallax_validation=",the_config->impostor_parallax_validation &&
                                                   the_config->impostor_depth_parallax,
