@@ -6445,9 +6445,12 @@ void main() {
                         float const blend=slot<frame_impostor_blends.size()
                             ?frame_impostor_blends[slot]:1.0f;
                         auto const state=impostor_transitions.find(proxy.shadow_owner);
+                        // Keep the billboard valid through BOTH sides of
+                        // the hysteresis band, including fully handed-off
+                        // objects. Native early bypass may already have
+                        // skipped their original hierarchy this frame.
                         bool const allow_oversize=the_config->impostor_transition_time>0.0f &&
-                            state!=impostor_transitions.end() && !state->second.wanted &&
-                            blend>0.0f;
+                            state!=impostor_transitions.end() && blend>0.0f;
                         bool const accepted=visible && blend>0.0f &&
                             queue_impostor_debug_draw(proxy,mv,
                                 have_perspective_frustum,tan_half_fov,true,allow_oversize);
