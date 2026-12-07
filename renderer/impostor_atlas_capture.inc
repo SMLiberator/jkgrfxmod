@@ -372,15 +372,18 @@
         bool queue_impostor_debug_draw(gpu_3do_instance const &inst,
             gpu_3do_matrix34 const &modelview,bool perspective,float tangent,
             bool enqueue=true,bool transition_oversize=false,
-            float screen_limit_multiplier=1.0f)
+            float screen_limit_multiplier=1.0f,bool transition_selection=false)
         {
-            if(!the_config->experimental_impostors ||
-               the_config->experimental_auto_3do_lod || !perspective ||
-               !impostor_debug_program || !(tangent>0.0f))return false;
+            bool const profile_selection=transition_selection && the_config->profile_renderer;
             auto reject=[&](size_t reason) {
-                if(enqueue && the_config->profile_renderer)++impostor_draw_rejects[reason];
+                if(enqueue && the_config->profile_renderer && reason<impostor_draw_rejects.size())
+                    ++impostor_draw_rejects[reason];
+                if(profile_selection)++impostor_transition_rejects[reason];
                 return false;
             };
+            if(!the_config->experimental_impostors ||
+               the_config->experimental_auto_3do_lod || !perspective ||
+               !impostor_debug_program || !(tangent>0.0f))return reject(6);
             auto const found=impostor_atlases.find(inst.id);
             if(found==impostor_atlases.end())return reject(0);
             auto const &entry=found->second;
@@ -392,16 +395,26 @@
                entry.target->compact_surface()!=(the_config->impostor_shading && the_config->impostor_compact_surface) ||
                entry.source.lock()!=inst.geometry ||
                entry.views.size()!=entry.axis*entry.axis)return reject(2);
-            if(impostor_mesh_rejection(inst))return false;
+            if(impostor_mesh_rejection(inst))return reject(7);
             // Reject oversized instances before computing directions,
             // interpolation transforms or billboard geometry.
             if(!the_config->impostor_debug_mode) {
                 float const px=impostor_projected_diameter(modelview,entry.bounds_min,
                     entry.bounds_max,get<x>(internal_scr_res_f)/(2.0f*tangent));
                 if(px<0.0f)return reject(4);
-                float const limit=transition_oversize?2.0f:screen_limit_multiplier;
-                if(px>limit*the_config->impostor_screen_size ||
-                   px>limit*float(entry.side))return reject(5);
+                float const multiplier=transition_oversize?2.0f:screen_limit_multiplier;
+                // Atlas resolution controls image quality and memory, not
+                // replacement distance. All selection paths use the same
+                // explicit projected screen-size policy.
+                if(!impostor_screen_size_accepts(px,the_config->impostor_screen_size,multiplier)) {
+                    if(profile_selection && px>impostor_transition_rejected_px) {
+                        impostor_transition_rejected_px=px;
+                        impostor_transition_rejected_limit=multiplier*the_config->impostor_screen_size;
+                        impostor_transition_rejected_side=entry.side;
+                        impostor_transition_rejected_source=inst.id;
+                    }
+                    return reject(5);
+                }
             }
             auto b=make_impostor_billboard(modelview,entry.bounds_min,
                 entry.bounds_max,entry.axis,entry.side,
@@ -411,6 +424,7 @@
                 entry.target->depth_texture()!=0 && the_config->impostor_fragment_depth,
                 the_config->impostor_perspective_correction);
             if(!b.valid)return reject(3);
+            if(profile_selection)++impostor_transition_accepted;
             if(enqueue && entry.target->surface_texture()) {
                 impostor_vec3 r{{modelview[0],modelview[1],modelview[2]}};
                 impostor_vec3 f{{modelview[3],modelview[4],modelview[5]}};
@@ -447,6 +461,23 @@
                     " incomplete=",x[1]," stale=",x[2]," unsafe_billboard=",x[3],
                     " near_plane=",x[4]," screen_size=",x[5]);
                 impostor_draw_rejects={};
+                auto const &s=impostor_transition_rejects;
+                if(impostor_transition_accepted || s[0] || s[1] || s[2] || s[3] ||
+                   s[4] || s[5] || s[6] || s[7]) {
+                    LOG_INFO("IMPOSTOR transition selection window accepted=",impostor_transition_accepted,
+                        " missing=",s[0]," incomplete=",s[1]," stale=",s[2],
+                        " unsafe_billboard=",s[3]," near_plane=",s[4],
+                        " screen_size=",s[5]," unavailable=",s[6]," mesh_rejected=",s[7],
+                        " max_rejected_px=",impostor_transition_rejected_px,
+                        " effective_limit_px=",impostor_transition_rejected_limit,
+                        " atlas_side=",impostor_transition_rejected_side,
+                        " source=",impostor_transition_rejected_source);
+                }
+                impostor_transition_rejects={};
+                impostor_transition_accepted=0;
+                impostor_transition_rejected_px=impostor_transition_rejected_limit=0.0f;
+                impostor_transition_rejected_side=0;
+                impostor_transition_rejected_source=0;
             }
             if(the_config->experimental_impostors && the_config->profile_renderer &&
                gpu_3do_present_serial%120U==0U) {

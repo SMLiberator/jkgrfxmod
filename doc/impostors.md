@@ -147,8 +147,10 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
 - `impostor_captures_per_frame`: maximum views of one atlas per frame (1–64, default 8).
 - `impostor_standard_resolution`: texels per JKU of mesh bounding diameter.
 - `impostor_max_resolution`: upper limit on the power-of-two view side.
-- `impostor_screen_size`: maximum projected diameter in internal pixels,
-  additionally limited by captured view resolution.
+- `impostor_screen_size`: maximum projected diameter in internal pixels.
+  Independent of captured view resolution; low-resolution views may be
+  deliberately enlarged on screen. Billboard safety and atlas readiness
+  still apply.
 - `impostor_transition_time`: duration in seconds for the main-view, whole-model 3DO↔impostor screen-door handoff (default 0.25; 0 restores instant switching). Requires `impostor_whole_model` and `impostor_early_model`. Transitions are tracked independently per owning Thing; a threshold reversal reverses the fade instead of restarting it. The screen-size decision uses 10% entry/exit hysteresis, latched by the current target direction rather than the remaining fade amount, to prevent the reverse transition from oscillating around the exit threshold. Original 3DO geometry is reacquired as the object enters the near-side hysteresis band, before any fading begins. When native distance LOD selects another GeoSet, the completed transition remains associated with the owning Thing: the previous ready atlas stays visible at the current pose until the new GeoSet's atlas is ready, so an LOD change cannot replay the 3D-to-2D fade. If neither atlas is usable, native geometry is rendered as a safe fallback. While transitioning, the original 3DOs and the impostor are both rendered with complementary stable 4×4 dither patterns for opaque coverage; fractional atlas pixels combine their material coverage and transition into one ordered test. Both continue writing normal depth/SSAO. Once the impostor reaches full coverage, native hierarchy acquisition and model submission are skipped again. A departing impostor may temporarily exceed the screen-size cutoff (up to 2×) to fade back to real geometry. Atlas allocation and capture are unchanged, and original 3DO snapshots remain intact for reflections/shadows. Fades temporarily render both representations; non-whole-model impostors still use immediate switching.
 
 Up to `impostor_captures_per_frame` views (all enabled atlas attachments)
@@ -178,6 +180,11 @@ With `profile_renderer`, `IMPOSTOR draw` includes draw calls, instanced mesh
 count, upload bytes and sampled CPU submission time. Inspect `IMPOSTOR begin`, `IMPOSTOR ready`,
 `IMPOSTOR draw`, `IMPOSTOR cache`, `IMPOSTOR reject` and
 `IMPOSTOR eligibility` for capture, budget and fallback diagnostics.
+The `IMPOSTOR transition selection window` reports primary transition
+decisions, including readiness, invalid projection and size rejections.
+For the largest size-rejected projection it reports its pixel diameter,
+effective hysteresis limit, atlas view side and source ID. Counts are
+selection checks, not unique Things; auxiliary probes are excluded.
 
 The `IMPOSTOR timing window` line reports total queue and capture CPU time
 for the profiling window, plus asynchronous GPU draw and capture timings.

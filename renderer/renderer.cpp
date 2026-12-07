@@ -1492,6 +1492,12 @@ void main() {
         // selecting the same unsupported high-priority mesh every frame.
         std::unordered_map<uint64_t,uint64_t> impostor_retry_after;
         std::array<uint64_t,6> impostor_draw_rejects{};
+        // Count the primary transition decision, not the auxiliary
+        // handoff, prewarm and departing-billboard probes.
+        std::array<uint64_t,8> impostor_transition_rejects{};
+        uint64_t impostor_transition_accepted=0,impostor_transition_rejected_source=0;
+        float impostor_transition_rejected_px=0.0f,impostor_transition_rejected_limit=0.0f;
+        unsigned impostor_transition_rejected_side=0;
         uint64_t impostor_discovery_resume=0;
         uint64_t impostor_queue_ns=0,impostor_queue_calls=0,impostor_capture_ns=0;
         basic_presentation_gpu_profile<1> impostor_gpu_queries,impostor_capture_gpu_queries;
@@ -5862,7 +5868,7 @@ void main() {
                 bool const previously_wanted=state.wanted;
                 float const size_limit=impostor_transition_size_limit(previously_wanted);
                 state.wanted=queue_impostor_debug_draw(displayed,display_mv,true,tangent,
-                                                      false,false,size_limit);
+                                                      false,false,size_limit,true);
                 if(the_config->profile_renderer_verbose &&
                    state.wanted!=previously_wanted)
                     LOG_INFO("IMPOSTOR transition owner=",proxy.shadow_owner,

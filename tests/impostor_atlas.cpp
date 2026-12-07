@@ -10,6 +10,17 @@ int main() {
     assert(impostor_transition_size_limit(false)<1.0f);
     assert(impostor_transition_size_limit(true)==1.10f);
     assert(impostor_transition_size_limit(false)==0.90f);
+    // A 16-texel view may be deliberately enlarged to 80 screen pixels.
+    // Density/max-resolution changes must not change the switch threshold.
+    assert(impostor_view_resolution(0.1f,16,16)==16U);
+    assert(impostor_view_resolution(0.1f,4096,512)==512U);
+    assert(impostor_screen_size_accepts(80.0f,100.0f));
+    assert(impostor_screen_size_accepts(80.0f,100.0f,0.90f));
+    assert(!impostor_screen_size_accepts(95.0f,100.0f,0.90f));
+    assert(impostor_screen_size_accepts(105.0f,100.0f,1.10f));
+    assert(!impostor_screen_size_accepts(111.0f,100.0f,1.10f));
+    assert(impostor_screen_size_accepts(199.0f,100.0f,2.0f));
+    assert(!impostor_screen_size_accepts(-1.0f,100.0f));
     // An authored native GeoSet LOD change must not replay the fade.
     // Retain the previous atlas until the next LOD's capture is ready.
     assert(impostor_choose_atlas_handoff(true,false)==impostor_atlas_handoff::next);

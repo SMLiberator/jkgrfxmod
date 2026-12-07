@@ -433,6 +433,13 @@ inline impostor_instance_record impostor_instance_data(impostor_billboard const 
 inline float impostor_transition_size_limit(bool wanted) {
     return wanted?1.10f:0.90f;
 }
+// Atlas resolution deliberately does not participate in this policy.
+inline bool impostor_screen_size_accepts(float projected_px,float threshold,float multiplier=1.0f) {
+    return std::isfinite(projected_px) && projected_px>=0.0f &&
+           std::isfinite(threshold) && threshold>0.0f &&
+           std::isfinite(multiplier) && multiplier>0.0f &&
+           projected_px<=threshold*multiplier;
+}
 // Choose a new LOD atlas only after it is ready; otherwise keep the
 // previous impostor instead of replaying a transition for the same Thing.
 enum class impostor_atlas_handoff { next, previous, native };
