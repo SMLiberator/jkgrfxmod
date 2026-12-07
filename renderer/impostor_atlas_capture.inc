@@ -345,12 +345,20 @@
                (state==impostor_transitions.end() ||
                 state->second.source!=inst.id ||
                 state->second.blend<0.999f))return false;
+            // The completed fade may remain active in the hysteresis band.
+            // Use the same extended validity check as the presentation path,
+            // otherwise the native early skip and the fade state disagree.
+            if(the_config->impostor_transition_time>0.0f &&
+               state!=impostor_transitions.end() && !state->second.wanted)
+                return false;
             return queue_impostor_debug_draw(inst,mv,true,
-                std::tan(camera.camera.fov*0.008726646259971648f),false);
+                std::tan(camera.camera.fov*0.008726646259971648f),false,
+                the_config->impostor_transition_time>0.0f);
         }
         bool queue_impostor_debug_draw(gpu_3do_instance const &inst,
             gpu_3do_matrix34 const &modelview,bool perspective,float tangent,
-            bool enqueue=true,bool transition_oversize=false)
+            bool enqueue=true,bool transition_oversize=false,
+            float screen_limit_multiplier=1.0f)
         {
             if(!the_config->experimental_impostors ||
                the_config->experimental_auto_3do_lod || !perspective ||
@@ -377,7 +385,7 @@
                 float const px=impostor_projected_diameter(modelview,entry.bounds_min,
                     entry.bounds_max,get<x>(internal_scr_res_f)/(2.0f*tangent));
                 if(px<0.0f)return reject(4);
-                float const limit=transition_oversize?2.0f:1.0f;
+                float const limit=transition_oversize?2.0f:screen_limit_multiplier;
                 if(px>limit*the_config->impostor_screen_size ||
                    px>limit*float(entry.side))return reject(5);
             }

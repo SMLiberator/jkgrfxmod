@@ -365,7 +365,9 @@ int main() {
     assert(lit_record[4][3]==0.2f && lit_record[5][3]==0.4f && lit_record[12][3]==0.6f);
     assert(lit_record[13][3]==float((128U<<8U)|(255U<<16U)));
     assert(lit_record[14][0]==1 && lit_record[14][3]==0.25f);
-    assert(lit_record[15][0]==4 && lit_record[15][3]==2.0f);
+    // A fully shown impostor packs 0.25 into the unused light-mode
+    // fraction; the vertex shader decodes it as 100% coverage.
+    assert(lit_record[15][0]==4 && lit_record[15][3]==2.25f);
     auto record=impostor_instance_data(interpolated);
     assert(record[0][1]==interpolated.center[1]);
     assert(record[3]==interpolated.uv_bounds);

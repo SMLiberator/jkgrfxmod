@@ -212,9 +212,15 @@ void main() {
     vec4 texel=a*weights.x+b*weights.y+c*weights.z;
     float fractional_coverage=dot(cls,weights);
     bool fractional=fractional_coverage>0.5*texel.a;
-    float threshold=fractional?ordered:alpha_threshold;
-    if(texel.a<threshold)discard;
-    if(v_transition<1.0-impostor_transition_threshold())discard;
+    if(fractional) {
+        // One coverage test, not two overlapping ordered screens.
+        // Combining source alpha and transition prevents a repeated
+        // sawtooth/checker pattern on fractional material pixels.
+        if(texel.a*v_transition<ordered)discard;
+    } else {
+        if(texel.a<alpha_threshold)discard;
+        if(v_transition<1.0-impostor_transition_threshold())discard;
+    }
     // Premultiplied atlas coverage avoids dark filtering fringes.
     vec3 pigment=texel.rgb/max(texel.a,0.00001);
     vec3 w=weights;

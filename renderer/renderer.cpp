@@ -5777,7 +5777,21 @@ void main() {
                 state.updated=now;
                 state.last_seen=gpu_3do_present_serial;
                 auto const mv=gpu_3do_native_modelview(camera.native_view,proxy.transform);
-                state.wanted=queue_impostor_debug_draw(proxy,mv,true,tangent,false);
+                // 10% entry/exit hysteresis prevents a slowly moving or
+                // animated Thing from reversing the transition at the
+                // exact screen-size cutoff every other frame.
+                bool const previously_wanted=state.wanted;
+                float const size_limit=(previously_wanted || state.blend>0.0f)
+                    ?1.10f:0.90f;
+                state.wanted=queue_impostor_debug_draw(proxy,mv,true,tangent,
+                                                      false,false,size_limit);
+                if(the_config->profile_renderer_verbose &&
+                   state.wanted!=previously_wanted)
+                    LOG_INFO("IMPOSTOR transition owner=",proxy.shadow_owner,
+                             " source=",proxy.id,
+                             " wanted=",state.wanted,
+                             " prior_blend=",state.blend,
+                             " screen_limit_multiplier=",size_limit);
                 // On the way back to native geometry, keep the last valid
                 // atlas briefly past the normal screen-size boundary.
                 bool const available=state.wanted ||
