@@ -351,9 +351,13 @@
             if(the_config->impostor_transition_time>0.0f &&
                state!=impostor_transitions.end() && !state->second.wanted)
                 return false;
+            // Native acquisition happens before the presentation-time
+            // transition update. Honor the exit threshold RIGHT HERE: if
+            // size has grown beyond the hysteresis band, acquire the real
+            // 3DO this frame rather than displaying a fading impostor alone.
             return queue_impostor_debug_draw(inst,mv,true,
                 std::tan(camera.camera.fov*0.008726646259971648f),false,
-                the_config->impostor_transition_time>0.0f);
+                false,the_config->impostor_transition_time>0.0f?1.10f:1.0f);
         }
         bool queue_impostor_debug_draw(gpu_3do_instance const &inst,
             gpu_3do_matrix34 const &modelview,bool perspective,float tangent,
