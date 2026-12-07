@@ -64,6 +64,29 @@ static gpu_3do_geometry fragment_groups(gpu_3do_geometry mesh,
     return mesh;
 }
 int main() {
+    assert(select_gpu_3do_auto_lod(120.f,0,90.f,28.f,0,2.0)==1U);
+    assert(select_gpu_3do_auto_lod(60.f,0,90.f,28.f,0,0.5)==0U);
+    assert(select_gpu_3do_auto_lod(0.f,2,90.f,28.f,3,0.0)==0U);
+    assert(select_gpu_3do_auto_lod(-1.f,0,90.f,28.f,0,2.0)==0U);
+    assert(effective_lod_bias(2.f,0.5f)==1.0);
+    assert(effective_lod_bias(0.f,4.f)==0.0);
+    float test_bias=1.f;
+    assert(parse_lod_bias("2.5",test_bias) && test_bias==2.5f);
+    assert(!parse_lod_bias("-1",test_bias) && !parse_lod_bias("nan",test_bias));
+    assert(!parse_lod_bias("2junk",test_bias));
+    thing_lod_bias_registry bias_registry;
+    bias_registry.prepare_world(0x10000U,true);
+    assert(bias_registry.set(0x20000U,0,2.f,true,true));
+    bias_registry.prepare_world(0x30000U);
+    assert(bias_registry.set(0x40000U,7,0.f));
+    assert(bias_registry.get_owner((uint64_t(0x40000U)<<32)|7)==0.f);
+    assert(bias_registry.get_owner((uint64_t(0x40000U)<<32)|8)==1.f);
+    bias_registry.prepare_world(0x50000U);
+    assert(bias_registry.get(0x20000U,0,test_bias) && test_bias==2.f);
+    assert(!bias_registry.get(0x40000U,7,test_bias) && test_bias==1.f);
+    assert(set_global_lod_bias(2.f) && get_global_lod_bias()==2.f);
+    assert(!set_global_lod_bias(-1.f) && get_global_lod_bias()==2.f);
+    assert(set_global_lod_bias(1.f));
     // Count actual range triangles and invalidate cached metadata on a
     // geometry copy (as generated LODs / moving decals do).
     {

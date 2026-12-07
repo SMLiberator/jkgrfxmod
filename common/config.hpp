@@ -123,6 +123,7 @@ namespace jkgm {
         int impostor_standard_resolution = 256; // texels per JKU
         int impostor_max_resolution = 256; // maximum side per view
         float impostor_screen_size = 48.0f; // projected diameter in internal pixels
+        float lod_bias = 1.0f; // initial global automatic/impostor LOD multiplier
         float impostor_transition_time = 0.25f; // seconds; reserved for replacement
         bool experimental_auto_3do_lod = false; // force native GeoSet 0; select automatically generated GPU mesh LODs
         float gpu_3do_auto_lod_lod1_radius_px = 90.0f; // enter generated LOD1 below this projected radius

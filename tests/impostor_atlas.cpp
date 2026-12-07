@@ -3,6 +3,11 @@
 #include <cmath>
 using namespace jkgm;
 int main() {
+    assert(jkgm::impostor_screen_size_accepts(80.f,48.f,1.f,2.0));
+    assert(!jkgm::impostor_screen_size_accepts(30.f,48.f,1.f,0.5));
+    assert(!jkgm::impostor_screen_size_accepts(0.f,48.f,1.f,0.0));
+    assert(jkgm::impostor_screen_size_accepts(52.f,48.f,1.1f,1.0));
+
     // The target direction, rather than current alpha, owns the hysteresis
     // threshold throughout an unfinished transition. This is essential on
     // the reverse (impostor->3DO) handoff.

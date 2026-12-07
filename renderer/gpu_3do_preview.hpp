@@ -515,6 +515,7 @@ namespace jkgm {
         // and inherited by every hierarchy mesh regardless of animation.
         float owning_thing_lod_radius=0.0f;
         bool owning_thing_lod_radius_valid=false;
+        float owning_thing_lod_bias=1.0f; // local multiplier, not part of geometry identity
         std::shared_ptr<gpu_3do_crossing_state const> crossing_lighting;
         unsigned num_lights=0;
         // Most cached meshes (including all independently acquired

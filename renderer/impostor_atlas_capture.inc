@@ -73,6 +73,7 @@
             bool const report=the_config->profile_renderer && gpu_3do_present_serial%120U==0U;
             auto consider=[&](gpu_3do_instance const &inst,bool whole) {
                 if(!inst.geometry || !inst.id)return;
+                if(effective_lod_bias(inst.owning_thing_lod_bias,get_global_lod_bias())==0.0)return;
                 auto const found=impostor_atlases.find(inst.id);
                 if(found!=impostor_atlases.end() &&
                    found->second.next_layer>=found->second.axis*found->second.axis)return;
@@ -396,6 +397,8 @@
                entry.source.lock()!=inst.geometry ||
                entry.views.size()!=entry.axis*entry.axis)return reject(2);
             if(impostor_mesh_rejection(inst))return reject(7);
+            double const bias=effective_lod_bias(inst.owning_thing_lod_bias,get_global_lod_bias());
+            if(bias==0.0)return reject(5);
             // Reject oversized instances before computing directions,
             // interpolation transforms or billboard geometry.
             if(!the_config->impostor_debug_mode) {
@@ -406,10 +409,10 @@
                 // Atlas resolution controls image quality and memory, not
                 // replacement distance. All selection paths use the same
                 // explicit projected screen-size policy.
-                if(!impostor_screen_size_accepts(px,the_config->impostor_screen_size,multiplier)) {
+                if(!impostor_screen_size_accepts(px,the_config->impostor_screen_size,multiplier,bias)) {
                     if(profile_selection && px>impostor_transition_rejected_px) {
                         impostor_transition_rejected_px=px;
-                        impostor_transition_rejected_limit=multiplier*the_config->impostor_screen_size;
+                        impostor_transition_rejected_limit=float(multiplier*the_config->impostor_screen_size*bias);
                         impostor_transition_rejected_side=entry.side;
                         impostor_transition_rejected_source=inst.id;
                     }

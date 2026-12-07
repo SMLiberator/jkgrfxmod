@@ -5620,7 +5620,8 @@ void main() {
                         0.0f,0U,
                         the_config->gpu_3do_auto_lod_lod1_radius_px,
                         the_config->gpu_3do_auto_lod_lod2_radius_px,
-                        debug_mode);
+                        debug_mode,effective_lod_bias(inst.owning_thing_lod_bias,
+                                                       get_global_lod_bias()));
                 } else if(budget &&
                           inst.owning_thing_world_position_valid &&
                           inst.owning_thing_lod_radius_valid) {
@@ -5641,7 +5642,9 @@ void main() {
                             decision.level=select_gpu_3do_auto_lod(
                                 decision.radius_px,previous,
                                 the_config->gpu_3do_auto_lod_lod1_radius_px,
-                                the_config->gpu_3do_auto_lod_lod2_radius_px);
+                                the_config->gpu_3do_auto_lod_lod2_radius_px,0,
+                                effective_lod_bias(inst.owning_thing_lod_bias,
+                                                   get_global_lod_bias()));
                             auto_3do_lod_history[inst.shadow_owner]={
                                 decision.level,gpu_3do_present_serial};
                         }

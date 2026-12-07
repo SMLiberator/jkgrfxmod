@@ -48,6 +48,7 @@
 #include "saber_light.hpp"
 #include "saber_light_rgb.hpp"
 #include "thing_light_rgb.hpp"
+#include "thing_lod_bias.hpp"
 #include "saved_static_template.hpp"
 #include "thing_attachment_normal.hpp"
 #include "native_thingface_friction.hpp"
@@ -192,6 +193,7 @@ namespace {
     jkgm::thing_opacity_state sample_3do_opacity(void const *thing);
     void clear_thing_opacity();
     thread_local uint64_t active_native_shadow_owner=0;
+    thread_local float active_native_lod_bias=1.0f;
     thread_local uint64_t active_native_spotlight_family=0;
     thread_local bool active_native_shadow_dynamic=false;
     thread_local uintptr_t active_native_decal_model=0;
@@ -569,6 +571,7 @@ namespace {
         gpu_3do_instance proxy{};
         proxy.id=found->second.id;proxy.geometry=found->second.geometry;
         proxy.transform=root;proxy.shadow_owner=seed.shadow_owner;
+        proxy.owning_thing_lod_bias=seed.owning_thing_lod_bias;
         proxy.ambient=seed.ambient;proxy.effective_light_mode=seed.effective_light_mode;
         proxy.colormap_tint=seed.colormap_tint;
         proxy.sector_tint=seed.sector_tint;
@@ -1835,6 +1838,7 @@ namespace {
             proxy.transform=gpu_3do_native_modelview(proxy.transform,
                                                     source->second.single_mesh_local);
         proxy.shadow_owner=active_native_shadow_owner;
+        proxy.owning_thing_lod_bias=active_native_lod_bias;
         proxy.spotlight_shadow_family=active_native_spotlight_family;
         proxy.impostor_owner_eligible=true;
         proxy.impostor_early_proxy=true;
@@ -2407,6 +2411,7 @@ namespace {
         bool const previous_lod_radius_valid=
             active_native_model_lod_radius_valid;
         uint64_t const previous_owner=active_native_shadow_owner;
+        float const previous_lod_bias=active_native_lod_bias;
         uint64_t const previous_family=active_native_spotlight_family;
         bool const previous_moving=active_native_shadow_dynamic;
         uintptr_t const previous_decal_model=active_native_decal_model;
@@ -2426,6 +2431,9 @@ namespace {
         active_native_model_lod_radius=own_lod_radius;
         active_native_model_lod_radius_valid=own_lod_radius_valid;
         active_native_shadow_owner=owner_key;
+        active_native_lod_bias=the_config &&
+            (the_config->experimental_auto_3do_lod || the_config->experimental_impostors)
+            ?jkgm::get_thing_lod_bias_registry().get_owner(owner_key):1.0f;
         active_native_spotlight_family=owner_key &&
             the_config && the_config->enable_spotlights &&
             the_config->enable_spotlight_shadows
@@ -2589,6 +2597,7 @@ namespace {
         active_native_rdthing_ptr=previous_rdthing_ptr;
         active_native_thing_opacity=previous_thing_opacity;
         active_native_shadow_owner=previous_owner;
+        active_native_lod_bias=previous_lod_bias;
         active_native_spotlight_family=previous_family;
         active_native_shadow_dynamic=previous_moving;
         active_native_decal_model=previous_decal_model;
@@ -3055,6 +3064,7 @@ bool submit_gpu_3do_instance(void const *mesh,native_mesh const &m,
     // SithThing flag 0x20 and Camera HUDs remain light-exempt.
     inst.world_lighting_exempt=!casts_sun_shadows;
     inst.shadow_owner=active_native_shadow_owner;
+    inst.owning_thing_lod_bias=active_native_lod_bias;
     inst.impostor_owner_eligible=active_native_impostor_owner;
     inst.spotlight_shadow_family=active_native_spotlight_family;
     inst.dynamic_sun_caster=active_native_shadow_dynamic;
@@ -4358,6 +4368,8 @@ namespace {
     struct pending_template_color {
         bool active=false;
         bool explicit_color=false;
+        bool explicit_lod_bias=false;
+        float lod_bias=1.0f;
         jkgm::thing_light_rgb::rgb color=jkgm::thing_light_rgb::white;
     };
     thread_local pending_template_color active_light_rgb_template{};
@@ -4430,8 +4442,42 @@ namespace {
         if(*cursor!='\0')return false;
         return jkgm::thing_light_rgb::normalize(channels,rgb);
     }
+    bool lod_bias_template_ancestor(uintptr_t thing,float &bias) {
+        auto &registry=jkgm::get_thing_lod_bias_registry();
+        uintptr_t cursor=thing;
+        for(unsigned depth=0;depth<32U;++depth) {
+            if(cursor<0x10000U ||
+               !gpu_span_readable(reinterpret_cast<void const *>(cursor),0x7cU))break;
+            uint32_t parent=0U;
+            std::memcpy(&parent,reinterpret_cast<void const *>(cursor+0x78U),4U);
+            if(parent<0x10000U || uintptr_t(parent)==cursor)break;
+            if(registry.get(parent,light_rgb_thing_signature(
+                reinterpret_cast<void const *>(uintptr_t(parent))),bias))return true;
+            cursor=parent;
+        }
+        return false;
+    }
     int __cdecl HookedThingParseArg(native_thing_parameter *arg,void *thing)
     {
+        if(arg && thing && gpu_span_readable(arg,sizeof(*arg)) &&
+           arg->key && gpu_span_readable(arg->key,8U) &&
+           _stricmp(arg->key,"lodbias")==0) {
+            float bias=1.0f;
+            if(!arg->value || !gpu_span_readable(arg->value,1U) ||
+               !jkgm::parse_lod_bias(arg->value,bias)) {
+                LOG_WARNING("JKGM lodbias rejected: expected finite nonnegative float");
+                return 0;
+            }
+            if(active_light_rgb_template.active) {
+                active_light_rgb_template.explicit_lod_bias=true;
+                active_light_rgb_template.lod_bias=bias;
+            } else {
+                jkgm::get_thing_lod_bias_registry().set(
+                    reinterpret_cast<uintptr_t>(thing),
+                    light_rgb_thing_signature(thing),bias);
+            }
+            return 1;
+        }
         if(arg && thing && gpu_span_readable(arg,sizeof(*arg)) &&
            arg->key && gpu_span_readable(arg->key,9U) &&
            _stricmp(arg->key,"lightrgb")==0) {
@@ -4485,6 +4531,13 @@ namespace {
         if(static_template)
             registry.prepare_static_world(reinterpret_cast<uintptr_t>(world));
         else registry.prepare_world(reinterpret_cast<uintptr_t>(world));
+        auto &lod_registry=jkgm::get_thing_lod_bias_registry();
+        lod_registry.prepare_world(reinterpret_cast<uintptr_t>(world),static_template);
+        float bias=pending.lod_bias;
+        if(pending.explicit_lod_bias ||
+           lod_bias_template_ancestor(reinterpret_cast<uintptr_t>(result),bias))
+            lod_registry.set(reinterpret_cast<uintptr_t>(result),0U,bias,true,static_template);
+        else lod_registry.erase(reinterpret_cast<uintptr_t>(result));
         jkgm::thing_light_rgb::rgb rgb{};
         bool have=pending.explicit_color;
         if(have)rgb=pending.color;
@@ -4511,6 +4564,14 @@ namespace {
     {
         void *result=RealSithThingClone(thing,source);
         if(thing && source && !active_light_rgb_template.active) {
+            auto &lod_registry=jkgm::get_thing_lod_bias_registry();
+            float bias=1.0f;
+            auto const source_address=reinterpret_cast<uintptr_t>(source);
+            if(lod_registry.get(source_address,light_rgb_thing_signature(source),bias) ||
+               lod_bias_template_ancestor(source_address,bias))
+                lod_registry.set(reinterpret_cast<uintptr_t>(thing),
+                    light_rgb_thing_signature(thing),bias);
+            else lod_registry.erase(reinterpret_cast<uintptr_t>(thing));
             auto &registry=jkgm::thing_light_rgb::get_registry();
             auto const now=light_rgb_clock_now();
             jkgm::thing_light_rgb::rgb color{};
@@ -10677,6 +10738,44 @@ namespace {
         cog_push_float(ctx,sample_3do_opacity(thing).opacity);
     }
 
+    // Renderer-only Thing and process-wide LOD multipliers.
+    bool lod_bias_cog_identity(void *thing,uint32_t &signature) {
+        if(!thing || !gpu_span_readable(thing,0x78U))return false;
+        uint32_t type=0;
+        std::memcpy(&type,static_cast<uint8_t const *>(thing)+0x0cU,4U);
+        signature=light_rgb_thing_signature(thing);
+        return type>=1U && type<=11U;
+    }
+    void __cdecl cog_set_thing_lod_bias(void *ctx) {
+        float const bias=cog_pop_float(ctx);
+        void *thing=cog_pop_thing(ctx);
+        uint32_t signature=0;
+        if(!lod_bias_cog_identity(thing,signature))return;
+        uint32_t world=0;
+        jkgm::engine_material_debug::read_object(
+            jkgm::engine_material_debug::current_world_global,world);
+        auto &registry=jkgm::get_thing_lod_bias_registry();
+        registry.prepare_world(world);
+        if(!registry.set(reinterpret_cast<uintptr_t>(thing),signature,bias))
+            LOG_WARNING("SetThingLODBias rejected: expected finite nonnegative float");
+    }
+    void __cdecl cog_get_thing_lod_bias(void *ctx) {
+        void *thing=cog_pop_thing(ctx);
+        uint32_t signature=0;
+        float bias=1.0f;
+        if(lod_bias_cog_identity(thing,signature))
+            jkgm::get_thing_lod_bias_registry().get(
+                reinterpret_cast<uintptr_t>(thing),signature,bias);
+        cog_push_float(ctx,bias);
+    }
+    void __cdecl cog_set_global_lod_bias(void *ctx) {
+        if(!jkgm::set_global_lod_bias(cog_pop_float(ctx)))
+            LOG_WARNING("SetGlobalLODBias rejected: expected finite nonnegative float");
+    }
+    void __cdecl cog_get_global_lod_bias(void *ctx) {
+        cog_push_float(ctx,jkgm::get_global_lod_bias());
+    }
+
     // SetRenderDistance(flex distance), in JKU; zero disables the cap.
     void __cdecl cog_set_render_distance(void *ctx)
     {
@@ -12016,6 +12115,10 @@ namespace {
         cog_verb_entry{"getammobin", cog_get_ammo_bin},
         cog_verb_entry{"setrenderdistance", cog_set_render_distance},
         cog_verb_entry{"getrenderdistance", cog_get_render_distance},
+        cog_verb_entry{"setthinglodbias", cog_set_thing_lod_bias},
+        cog_verb_entry{"getthinglodbias", cog_get_thing_lod_bias},
+        cog_verb_entry{"setgloballodbias", cog_set_global_lod_bias},
+        cog_verb_entry{"getgloballodbias", cog_get_global_lod_bias},
         cog_verb_entry{"setfogcolor", cog_set_fog_color},
         cog_verb_entry{"getfogcolor", cog_get_fog_color},
         cog_verb_entry{"setfoginfo", cog_set_fog_info},
@@ -12512,7 +12615,7 @@ bool native_compressed_sound_hook_active=false;
             }
             thing_light_clone_hook_active=true;
         }
-        LOG_INFO("Thing LightRGB native parameter/Thing-clone bridge enabled");
+        LOG_INFO("Thing LightRGB/LOD bias native parameter/Thing-clone bridge enabled");
         return true;
     }
 
@@ -12784,6 +12887,7 @@ bool detach_hooks()
         thing_light_clone_hook_active=false;
     }
     jkgm::thing_light_rgb::get_registry().clear();
+    jkgm::get_thing_lod_bias_registry().clear();
     if(native_screenshot_hook_active) {
         DetourDetach(&(PVOID &)RealJkGameScreenshot,
                      HookedJkGameScreenshot);
@@ -12923,6 +13027,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpRese
     if(ul_reason_for_call == DLL_PROCESS_ATTACH) {
         jkgm::setup_default_logging();
         the_config = jkgm::load_config_file();
+        jkgm::set_global_lod_bias(the_config->lod_bias);
 
         if(the_config->log_path.has_value()) {
             jkgm::add_file_logging(*the_config->log_path);

@@ -1,3 +1,4 @@
+#include <limits>
 #include "config.hpp"
 #include "base/file_stream.hpp"
 #include "base/log.hpp"
@@ -561,6 +562,7 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         impostor_integer("impostor_standard_resolution",rv->impostor_standard_resolution,1,4096);
         impostor_integer("impostor_max_resolution",rv->impostor_max_resolution,16,512);
         impostor_float("impostor_screen_size",rv->impostor_screen_size,1.0f,4096.0f);
+        impostor_float("lod_bias",rv->lod_bias,0.0f,(std::numeric_limits<float>::max)());
         impostor_float("impostor_transition_time",rv->impostor_transition_time,0.0f,10.0f);
         if(j.contains("experimental_auto_3do_lod")) {
             j.at("experimental_auto_3do_lod").get_to(

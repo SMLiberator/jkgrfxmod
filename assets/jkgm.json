@@ -80,6 +80,7 @@
     "impostor_standard_resolution": 256,
     "impostor_max_resolution": 256,
     "impostor_screen_size": 48.0,
+    "lod_bias": 1.0,
     "impostor_transition_time": 0.25,
     "experimental_auto_3do_lod": false,
     "gpu_3do_auto_lod_lod1_radius_px": 90.0,

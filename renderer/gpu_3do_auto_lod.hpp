@@ -3,6 +3,7 @@
 // retained; modified face-plane culling is deliberately disabled. The generator never mutates the
 // native rdModel3 or its authored GeoSets.
 #include "gpu_3do_preview.hpp"
+#include "thing_lod_bias.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -118,12 +119,14 @@ namespace auto_lod_detail {
 inline unsigned select_gpu_3do_auto_lod(
     float radius,unsigned previous=0,
     float lod1_radius_px=90.0f,float lod2_radius_px=28.0f,
-    int debug_mode=0)
+    int debug_mode=0,double bias=1.0)
 {
+    if(!(bias>0.0) || !std::isfinite(bias))return 0U;
     // Debug forcing ignores camera distance. Only an irreducible or entirely
     // collapsed source keeps its original triangles.
     if(debug_mode>=1 && debug_mode<=3)
         return static_cast<unsigned>(debug_mode-1);
+    radius=lod_biased_radius(radius,bias);
     if(!std::isfinite(radius) || radius<0.0f ||
        !std::isfinite(lod1_radius_px) ||
        !std::isfinite(lod2_radius_px) ||

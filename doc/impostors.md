@@ -148,6 +148,7 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
 - `impostor_standard_resolution`: texels per JKU of mesh bounding diameter.
 - `impostor_max_resolution`: upper limit on the power-of-two view side.
 - `impostor_screen_size`: maximum projected diameter in internal pixels.
+  The effective [LOD bias](lod_bias.md) scales this threshold and its hysteresis.
   Independent of captured view resolution; low-resolution views may be
   deliberately enlarged on screen. Billboard safety and atlas readiness
   still apply.
