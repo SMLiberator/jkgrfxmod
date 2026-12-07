@@ -33,6 +33,7 @@
 #include "reflection_debug_view_shader.hpp"
 #include "planar_receiver_visibility.hpp"
 #include "gpu_thing_occlusion.hpp"
+#include "hiz_thing_occlusion.hpp"
 #include "sprite_flare_projection.hpp"
 #include "saber_light_rgb.hpp"
 #include "thing_light_rgb.hpp"
@@ -1624,6 +1625,9 @@ void main() {
         // Opt-in Thing-sphere queries shared by GPU and native CPU skips.
         // Query draws only use the main-camera opaque depth buffer.
         std::unique_ptr<gpu_thing_occlusion_queries> thing_occlusion_queries;
+        modern_gl::hiz_thing_occlusion hiz_thing_tests;
+        bool hiz_thing_before_gun=false;
+        uint64_t hiz_thing_build_serial=0;
         std::unique_ptr<gpu_thing_occlusion_shader> thing_occlusion_program;
         GLuint thing_occlusion_proxy_vao=0;
         struct thing_occlusion_debug_proxy {
@@ -2753,6 +2757,7 @@ void main() {
             opaque_group_compute.release(hGLRC && wglGetCurrentContext()==hGLRC);
             reflection_group_compute.release(hGLRC && wglGetCurrentContext()==hGLRC);
             reflection_gpu_templates.clear();
+            hiz_thing_tests.release(hGLRC && wglGetCurrentContext()==hGLRC);
             hiz_depth.release(hGLRC && wglGetCurrentContext()==hGLRC);
             if(hGLRC && wglGetCurrentContext()==hGLRC) {
                 if(model_instance_texture)glDeleteTextures(1,&model_instance_texture);
@@ -3168,12 +3173,16 @@ void main() {
                 " reflection=",modern_gl::instance_ssbo_bytes?"ssbo":"uniform_array",
                 " max_block_bytes=",modern_gl::instance_ssbo_bytes);
 
-            if(the_config->experimental_hiz_mode) {
+            if(the_config->experimental_hiz_mode ||
+               (the_config->experimental_3do_occlusion_culling &&
+                the_config->experimental_3do_occlusion_backend==1)) {
                 LOG_INFO("GL_HIZ mode=",the_config->experimental_hiz_mode,
                     " main=",bool(the_config->experimental_hiz_mode&1),
                     " reflections=",bool(the_config->experimental_hiz_mode&2),
                     " main_divisor=",the_config->experimental_hiz_main_divisor);
                 hiz_depth.initialize();
+                if(the_config->experimental_3do_occlusion_backend==1 &&
+                   hiz_depth.ready())hiz_thing_tests.initialize();
             }
             if(the_config->experimental_gpu_visibility_audit) {
                 LOG_INFO("GL_GPU_VISIBILITY_AUDIT mode=",
@@ -6206,6 +6215,7 @@ void main() {
                 auto const poll_start=the_config->profile_renderer
                     ?std::chrono::steady_clock::now()
                     :std::chrono::steady_clock::time_point{};
+                hiz_thing_tests.poll(*thing_occlusion_queries);
                 auto const poll_stats=thing_occlusion_queries->poll();
                 if(the_config->profile_renderer) {
                     thing_occlusion_poll_checked_window+=poll_stats.checked;
@@ -8731,6 +8741,25 @@ void main() {
             }
             ogs->game_opaque_pass_program.use_program();
 
+            // Never use artificially projected gun depth as a world
+            // occluder. If a gun is present, capture world depth now.
+            hiz_thing_before_gun=false;
+            hiz_thing_build_serial=0;
+            if(use_hiz_thing_backend() && (gun_batch.size() || gun_transparent_batch.size())) {
+                hiz_thing_before_gun=true;
+                bool const candidates=!thing_occlusion_cost_history.empty() ||
+                    std::any_of(frame_gpu_3do_instances.begin(),frame_gpu_3do_instances.end(),
+                        [](gpu_3do_instance const &i) {
+                            return i.geometry && i.shadow_owner && !i.is_sprite_quad &&
+                                !i.camera_hud && !i.shadow_only && !i.skybox_vertex_lighting &&
+                                !i.is_projected_decal && !i.transient_procedural &&
+                                !i.saber_trail_active && i.owning_thing_world_position_valid &&
+                                i.geometry->cached_group_triangle_count()>=
+                                    size_t(the_config->gpu_3do_occlusion_min_triangles);
+                        });
+                if(candidates && hiz_thing_tests.available())build_hiz_thing_depth();
+            }
+
             // First-person gun rendering uses a separate depth transform:
             // never sample world shadow maps for its artificial placement.
             set_translucent_sun(ogs->game_opaque_pass_program,false);
@@ -8880,6 +8909,23 @@ void main() {
         // radii, never animated poses. Completed negatives optionally feed
         // the guarded native rdModel3_Draw early return next frame; shadows
         // and offscreen reflected acquisition retain their own work.
+        bool use_hiz_thing_backend()const {
+            return the_config->experimental_3do_occlusion_culling &&
+                   the_config->experimental_3do_occlusion_backend==1 &&
+                   hiz_depth.ready() && hiz_thing_tests.ready() &&
+                   frame_gpu_3do_camera.valid && frame_gpu_3do_camera.perspective &&
+                   frame_screen && frame_screen->hiz_depth_framebuffer()!=0;
+        }
+        bool build_hiz_thing_depth() {
+            auto const source=frame_screen->hiz_depth_framebuffer();
+            if(!source)return false;
+            if(!hiz_depth.build(modern_gl::hiz_depth_pyramid::main_view,source,
+                    get<x>(conf_scr_res),get<y>(conf_scr_res),gpu_3do_present_serial,
+                    the_config->profile_renderer,the_config->experimental_hiz_main_divisor))
+                return false;
+            hiz_thing_build_serial=gpu_3do_present_serial;
+            return true;
+        }
         void query_gpu_thing_occlusion()
         {
             thing_occlusion_debug_proxies.clear();
@@ -8917,6 +8963,7 @@ void main() {
             auto const poll_start=profiling
                 ?std::chrono::steady_clock::now()
                 :std::chrono::steady_clock::time_point{};
+            hiz_thing_tests.poll(queries);
             auto const poll_stats=queries.poll();
             queries.prune(gpu_3do_present_serial);
             if(profiling) {
@@ -9102,6 +9149,9 @@ void main() {
             if(gpu_timing)thing_occlusion_gpu_timers.timestamp(0U,true);
             // Include GL state restoration in the measured CPU query cost.
             size_t issued=0;
+            bool const use_hiz=use_hiz_thing_backend();
+            std::vector<modern_gl::hiz_thing_occlusion::test> hiz_candidates;
+            if(use_hiz)hiz_candidates.reserve(expensive.size());
             size_t submit_attempts=0,reject_identity=0,reject_bound=0;
             size_t reject_projection=0,reject_query_state=0;
             {
@@ -9188,13 +9238,40 @@ void main() {
                 // Ordinary sprites draw THEIR ACTUAL indexed, GPU-cached
                 // quad. It is already camera-facing (or fixed) and needs
                 // no second rectangle, sphere projection, or new upload.
-                int const draw_mode=item.sprite ? 3 : proxy_mode;
+                int const draw_mode=item.sprite ? 3 : (use_hiz?1:proxy_mode);
                 gpu_thing_occlusion_screen_rect rect{};
                 if(!item.sprite && draw_mode!=0 &&
                    !gpu_thing_occlusion_project_sphere_rect(
                        bound,camera.native_view,half_fov,aspect,rect)) {
                     ++reject_projection;
                     return; // unsafe/outside sphere projection
+                }
+                if(use_hiz && !item.sprite) {
+                    // Reject clipped/near-plane proxies, never hide them.
+                    if(rect.left<=-1.0f || rect.right>=1.0f ||
+                       rect.bottom<=-1.0f || rect.top>=1.0f ||
+                       rect.near_forward<=camera.frustum.near_plane ||
+                       !hiz_thing_tests.available()) {++reject_projection;return;}
+                    // Build only for an actual eligible model (unless a
+                    // first-person gun required an earlier world-only copy).
+                    if(hiz_thing_build_serial!=gpu_3do_present_serial &&
+                       (hiz_thing_before_gun || !build_hiz_thing_depth())) {
+                        ++reject_query_state;return;
+                    }
+                    if(!queries.begin_external(item.owner,bound,camera.camera,
+                                               gpu_3do_present_serial,model)) {
+                        ++reject_query_state;return;
+                    }
+                    thing_occlusion_cost_history[item.owner]={
+                        item.triangles,model,gpu_3do_present_serial};
+                    modern_gl::hiz_thing_occlusion::test test{};
+                    test.owner=item.owner;
+                    float const nearest=0.5f-0.5f/(camera.far_plane*rect.near_forward);
+                    test.data={rect.left,rect.right,rect.bottom,rect.top,nearest,0,0,0};
+                    hiz_candidates.push_back(test);
+                    if(item.early_impostor)++early_impostor_issued;
+                    ++issued;
+                    return;
                 }
                 gpu_3do_gl_mesh *sprite_mesh=nullptr;
                 if(item.sprite) {
@@ -9277,6 +9354,10 @@ void main() {
             for(size_t i=0;i<expensive.size() &&
                 issued<query_budget;++i)
                 submit(expensive[(start+i)%expensive.size()]);
+            if(!hiz_candidates.empty())
+                hiz_thing_tests.submit(hiz_candidates,
+                    hiz_depth.view(modern_gl::hiz_depth_pyramid::main_view),
+                    gpu_3do_present_serial,queries,profiling);
             if(gpu_timing) {
                 thing_occlusion_gpu_timers.timestamp(0U,false);
                 // The 3-stage profiler checks its LAST timestamp to
@@ -9297,7 +9378,9 @@ void main() {
                 ++thing_occlusion_cpu_calls_window;
                 thing_occlusion_issued_window+=issued;
                 if(gpu_3do_present_serial%120U==0U) {
+                    if(use_hiz)hiz_thing_tests.log_profile();
                     LOG_INFO("3DO OCCLUSION proxy_perf mode=",proxy_mode,
+                        " backend=",use_hiz?1:0,
                         " query_budget=",
                         the_config->gpu_3do_occlusion_query_budget,
                         " issued_avg=",thing_occlusion_cpu_calls_window
@@ -13428,7 +13511,8 @@ void main() {
             // all opaque draws. No current or previous Hi-Z result is used
             // to reject Things; gun depth and temporal safety are future work.
             bool main_hiz_built=false;
-            if((the_config->experimental_hiz_mode&1) && hiz_depth.ready()) {
+            if((the_config->experimental_hiz_mode&1) && hiz_depth.ready() &&
+               (!use_hiz_thing_backend() || the_config->experimental_gpu_visibility_audit==2)) {
                 auto const source=frame_screen->hiz_depth_framebuffer();
                 if(source)main_hiz_built=hiz_depth.build(modern_gl::hiz_depth_pyramid::main_view,
                     source,get<x>(conf_scr_res),get<y>(conf_scr_res),
@@ -17021,7 +17105,7 @@ void main() {
                 if(capture_timing)capture_gpu_queries.end();
                 if(scene_gpu_timing)scene_gpu_queries.timestamp(0U,true);
                 draw_game_gbuffer_pass(trimdl, posterize_lighting,lighting_timing);
-                if(the_config->experimental_hiz_mode && hiz_depth.ready() &&
+                if((the_config->experimental_hiz_mode || use_hiz_thing_backend()) && hiz_depth.ready() &&
                    profiling && gpu_3do_present_serial%120U==0U)
                     hiz_depth.log_profile();
                 if(the_config->experimental_gpu_visibility_audit && visibility_audit.ready() &&

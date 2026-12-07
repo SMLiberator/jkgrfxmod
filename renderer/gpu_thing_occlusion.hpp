@@ -98,6 +98,18 @@ class gpu_thing_occlusion_queries {
     unsigned proxy_mode_=0U;
     uint64_t submitted_=0,completed_=0,skipped_=0;
     bool invalidated_=false;
+    uint64_t epoch_=1;
+    void resolve(record &e,bool visible) {
+        e.pending=false;
+        if(e.issued_frame<e.result_frame)return;
+        e.visible=visible;e.result_frame=e.issued_frame;
+        e.result_camera=e.issued_camera;e.bound=e.issued_bound;
+        e.model=e.issued_model;e.native_model=e.issued_native_model;
+        e.has_sprite_pose=e.issued_has_sprite_pose;
+        if(e.has_sprite_pose)e.sprite_pose=e.issued_sprite_pose;
+        e.consecutive_hidden=visible?0U:std::min(3U,e.consecutive_hidden+1U);
+        ++completed_;
+    }
 public:
     gpu_thing_occlusion_queries()=default;
     gpu_thing_occlusion_queries(gpu_thing_occlusion_queries const &)=delete;
@@ -107,7 +119,7 @@ public:
     void clear() {
         for(auto &e:entries_)if(e.second.query)
             glDeleteQueries(1,&e.second.query);
-        entries_.clear();pending_owners_.clear();world_=0;
+        entries_.clear();pending_owners_.clear();world_=0;++epoch_;
     }
     void invalidate() { invalidated_=true; }
     void set_proxy_mode(unsigned mode) {
@@ -146,21 +158,9 @@ public:
             }
             GLuint visible=1;
             glGetQueryObjectuiv(e.query,GL_QUERY_RESULT,&visible);
-            e.pending=false;
             pending_owners_[i]=pending_owners_.back();
             pending_owners_.pop_back();
-            if(e.issued_frame<e.result_frame)continue;
-            e.visible=visible!=0;
-            e.result_frame=e.issued_frame;
-            e.result_camera=e.issued_camera;
-            e.bound=e.issued_bound;
-            e.model=e.issued_model;
-            e.native_model=e.issued_native_model;
-            e.has_sprite_pose=e.issued_has_sprite_pose;
-            if(e.has_sprite_pose)e.sprite_pose=e.issued_sprite_pose;
-            e.consecutive_hidden=e.visible?0U:
-                std::min(3U,e.consecutive_hidden+1U);
-            ++completed_;
+            resolve(e,visible!=0);
             ++stats.completed;
         }
         stats.pending_after=pending_owners_.size();
@@ -234,6 +234,30 @@ public:
         auto it=entries_.find(owner);
         return it!=entries_.end() && !it->second.pending &&
                it->second.consecutive_hidden>0U;
+    }
+    uint64_t epoch()const{return epoch_;}
+    // Reserve an ordinary history record without allocating a GL query.
+    bool begin_external(uint64_t owner,gpu_thing_occlusion_bound const &bound,
+                        engine_camera const &camera,uint64_t frame,uint32_t model) {
+        if(invalidated_ || !owner || !model || !gpu_thing_occlusion_bound_valid(bound) ||
+           gpu_thing_occlusion_camera_inside(bound,camera))return false;
+        auto &e=entries_[owner];
+        e.last_seen=frame;
+        if(e.pending || e.issued_frame==frame)return false;
+        if(e.result_frame && (!gpu_thing_occlusion_same_bound(bound,e.bound) ||
+                              e.model!=model || !e.native_model))
+            e.consecutive_hidden=0;
+        e.pending=true;e.issued_frame=frame;e.issued_camera=camera;
+        e.issued_bound=bound;e.issued_model=model;e.issued_native_model=true;
+        e.issued_has_sprite_pose=false;
+        ++submitted_;
+        return true;
+    }
+    void complete_external(uint64_t owner,uint64_t frame,uint64_t epoch,bool visible) {
+        if(epoch!=epoch_ || invalidated_)return;
+        auto it=entries_.find(owner);
+        if(it!=entries_.end() && it->second.pending && it->second.issued_frame==frame)
+            resolve(it->second,visible);
     }
     bool begin(uint64_t owner,gpu_thing_occlusion_bound const &bound,
                engine_camera const &camera,uint64_t frame,

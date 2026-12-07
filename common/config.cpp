@@ -437,6 +437,15 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("experimental_3do_occlusion_culling").get_to(
                 rv->experimental_3do_occlusion_culling);
         }
+        if(j.contains("experimental_3do_occlusion_backend")) {
+            auto const &v=j.at("experimental_3do_occlusion_backend");
+            if(!v.is_number_integer())
+                throw std::runtime_error("experimental_3do_occlusion_backend must be 0 or 1");
+            auto const n=v.get<int64_t>();
+            if(n<0 || n>1)
+                throw std::runtime_error("experimental_3do_occlusion_backend must be 0 or 1");
+            rv->experimental_3do_occlusion_backend=int(n);
+        }
         if(j.contains("gpu_3do_occlusion_proxy_mode")) {
             auto const &v=j.at("gpu_3do_occlusion_proxy_mode");
             if(!v.is_number_integer())
