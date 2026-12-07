@@ -388,7 +388,13 @@ inline impostor_billboard make_impostor_billboard(
             if(blend.weights[k]<=0.0f)continue;
             auto const capture=cached_views?cached_views[blend.layers[k]]:
                 make_impostor_capture_view(lo,hi,blend.layers[k],axis,side,upper,six_view);
-            auto const &normal=impostor_direction_grid(axis,upper)[blend.layers[k]];
+            // Reprojection must use the exact direction of this capture.
+            // In six-view mode the layers are cardinal axes, not entries
+            // in the octahedral direction grid. Read the capture matrix
+            // itself so both layouts remain consistent.
+            impostor_vec3 const normal{{-capture.matrix[1],
+                                        -capture.matrix[4],
+                                        -capture.matrix[7]}};
             float const denom=impostor_dot(normal,d);
             // Very coarse atlases can contain grazing/opposite neighbors.
             // Keep the previous nearest-view behavior in that case.

@@ -15,6 +15,42 @@ int main() {
         auto blend=impostor_interpolated_views(d,4,false,true);
         assert(blend.layers[0]==i && blend.weights[0]==1.0f);
     }
+    // Every cardinal capture must agree with the ray parameters that the
+    // billboard sends to the fragment shader. The original six-view
+    // implementation accidentally used OCTAHEDRAL normals for these layers:
+    // it lost interpolation and generated extreme projection shear.
+    std::array<impostor_capture_view,6> six_cached{};
+    for(unsigned layer=0;layer<6;++layer) {
+        six_cached[layer]=make_impostor_capture_view(
+            {{-1,-1,-1}},{{1,1,1}},layer,4,128,false,true);
+        auto const dir=impostor_view_direction(layer,4,false,true);
+        for(unsigned k=0;k<3;++k)
+            assert(std::fabs(-six_cached[layer].matrix[3*k+1]-dir[k])<0.00001f);
+    }
+    for(float tx:{-18.0f,-5.0f,0.0f,5.0f,18.0f})
+    for(float tz:{-18.0f,-5.0f,0.0f,5.0f,18.0f}) {
+        gpu_3do_matrix34 mv{{1,0,0,0,1,0,0,0,1,tx,12.0f,tz}};
+        auto billboard=make_impostor_billboard(
+            mv,{{-1,-1,-1}},{{1,1,1}},4,128,
+            true,six_cached.data(),true,false,false,true,true,0,false,true);
+        assert(billboard.valid && billboard.depth_shift2[2]==2.0f);
+        impostor_vec3 eye{{-tx,-12.0f,-tz}};
+        auto const d=impostor_normalize(eye);
+        float total=0.0f;
+        for(unsigned k=0;k<3;++k) {
+            float const weight=billboard.blend.weights[k];
+            if(weight<=0.0f)continue;
+            unsigned const layer=billboard.blend.layers[k];
+            assert(layer<6);
+            auto const n=impostor_view_direction(layer,4,false,true);
+            float const denom=impostor_dot(n,d);
+            assert(denom>0.1f);
+            assert(std::fabs(billboard.depth_ray[k][2]-1.0f/denom)<0.0001f);
+            for(float f:billboard.uv_transforms[k])assert(std::isfinite(f));
+            total+=weight;
+        }
+        assert(std::fabs(total-1.0f)<0.00001f);
+    }
     assert(impostor_atlas_bytes(128,4,true,true,false,true,true,true)==6ULL*128*128*6);
     auto oblique_six=impostor_interpolated_views({{0.4f,-0.35f,0.25f}},4,false,true);
     assert(oblique_six.layers[0]==0U && oblique_six.layers[1]==3U && oblique_six.layers[2]==4U);
