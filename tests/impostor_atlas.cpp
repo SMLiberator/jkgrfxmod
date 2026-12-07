@@ -3,80 +3,6 @@
 #include <cmath>
 using namespace jkgm;
 int main() {
-    // Six local-axis orthographic depth views share the atlas formats.
-    assert(impostor_view_count(4,true)==6U);
-    assert(impostor_view_count(4,false)==16U);
-    for(unsigned i=0;i<6;++i) {
-        auto d=impostor_view_direction(i,4,false,true);
-        assert(impostor_dot(d,d)==1.0f);
-        assert(impostor_nearest_view(d,4,false,true)==i);
-        auto capture=make_impostor_capture_view({{-1,-1,-1}},{{1,1,1}},i,4,64,false,true);
-        assert(capture.valid);
-        auto blend=impostor_interpolated_views(d,4,false,true);
-        assert(blend.layers[0]==i && blend.weights[0]==1.0f);
-    }
-    // Every cardinal capture must agree with the ray parameters that the
-    // billboard sends to the fragment shader. The original six-view
-    // implementation accidentally used OCTAHEDRAL normals for these layers:
-    // it lost interpolation and generated extreme projection shear.
-    std::array<impostor_capture_view,6> six_cached{};
-    for(unsigned layer=0;layer<6;++layer) {
-        six_cached[layer]=make_impostor_capture_view(
-            {{-1,-1,-1}},{{1,1,1}},layer,4,128,false,true);
-        auto const dir=impostor_view_direction(layer,4,false,true);
-        for(unsigned k=0;k<3;++k)
-            assert(std::fabs(-six_cached[layer].matrix[3*k+1]-dir[k])<0.00001f);
-    }
-    for(float tx:{-18.0f,-5.0f,0.0f,5.0f,18.0f})
-    for(float tz:{-18.0f,-5.0f,0.0f,5.0f,18.0f}) {
-        gpu_3do_matrix34 mv{{1,0,0,0,1,0,0,0,1,tx,12.0f,tz}};
-        auto billboard=make_impostor_billboard(
-            mv,{{-1,-1,-1}},{{1,1,1}},4,128,
-            true,six_cached.data(),true,false,false,true,true,0,false,true);
-        assert(billboard.valid && billboard.depth_shift2[2]==2.0f);
-        impostor_vec3 eye{{-tx,-12.0f,-tz}};
-        auto const d=impostor_normalize(eye);
-        float total=0.0f;
-        for(unsigned k=0;k<3;++k) {
-            float const weight=billboard.blend.weights[k];
-            if(weight<=0.0f)continue;
-            unsigned const layer=billboard.blend.layers[k];
-            assert(layer<6);
-            auto const n=impostor_view_direction(layer,4,false,true);
-            float const denom=impostor_dot(n,d);
-            assert(denom>0.1f);
-            assert(std::fabs(billboard.depth_ray[k][2]-1.0f/denom)<0.0001f);
-            for(float f:billboard.uv_transforms[k])assert(std::isfinite(f));
-            total+=weight;
-        }
-        assert(std::fabs(total-1.0f)<0.00001f);
-    }
-    // Perspective correction is a user-controlled option in six-view mode.
-    // Changing the projection does not change the selected capture layers.
-    // Optional validation/refinement are shader-side and reuse these
-    // correct per-capture reprojection matrices.
-    gpu_3do_matrix34 six_oblique{{1,0,0,0,1,0,0,0,1,3,12,4}};
-    auto six_parallel=make_impostor_billboard(
-        six_oblique,{{-1,-1,-1}},{{1,1,1}},4,128,
-        true,six_cached.data(),true,false,false,true,false,0,false,true);
-    auto six_perspective=make_impostor_billboard(
-        six_oblique,{{-1,-1,-1}},{{1,1,1}},4,128,
-        true,six_cached.data(),true,false,false,true,true,8,true,true);
-    assert(six_parallel.valid && six_perspective.valid);
-    assert(six_parallel.blend.layers==six_perspective.blend.layers);
-    assert(six_parallel.blend.weights==six_perspective.blend.weights);
-    assert(six_parallel.depth_shift2[2]==1.0f);
-    assert(six_perspective.depth_shift2[2]==2.0f);
-    assert(six_parallel.fallback_count==0U && six_perspective.fallback_count==0U);
-    for(unsigned i=0;i<3;++i)if(six_parallel.blend.weights[i]>0.0f) {
-        assert(six_parallel.depth_ray[i]==six_perspective.depth_ray[i]);
-        for(float v:six_parallel.uv_transforms[i])assert(std::isfinite(v));
-        for(float v:six_perspective.uv_transforms[i])assert(std::isfinite(v));
-    }
-    assert(impostor_atlas_bytes(128,4,true,true,false,true,true,true)==6ULL*128*128*6);
-    auto oblique_six=impostor_interpolated_views({{0.4f,-0.35f,0.25f}},4,false,true);
-    assert(oblique_six.layers[0]==0U && oblique_six.layers[1]==3U && oblique_six.layers[2]==4U);
-    assert(std::fabs(oblique_six.weights[0]+oblique_six.weights[1]+oblique_six.weights[2]-1.0f)<0.00001f);
     assert(impostor_view_resolution(0.125f,256,256)==32U);
     assert(impostor_view_resolution(0.25f,256,256)==64U);
     assert(impostor_view_resolution(0.5f,256,256)==128U);
@@ -224,51 +150,6 @@ int main() {
     assert(fast.blend.weights==interpolated.blend.weights);
     assert(fast.uv_bounds==interpolated.uv_bounds);
     assert(fast.uv_transforms==interpolated.uv_transforms);
-    // Fallback candidates are distinct from active views, ranked by
-    // direction, and serialize to the independent texture-buffer format.
-    auto fallback=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
-        8,64,true,cached.data(),true,false,true,true,true,4);
-    assert(fallback.valid && fallback.fallback_count==4U);
-    auto const &directions=impostor_direction_grid(8);
-    impostor_vec3 local_eye{};
-    assert(impostor_local_eye(oblique_view,local_eye));
-    auto const look=impostor_normalize(local_eye);
-    float last=2.0f;
-    for(unsigned k=0;k<fallback.fallback_count;++k) {
-        auto const &f=fallback.fallback[k];
-        assert(f.shift_layer[3]==1.0f);
-        unsigned const layer=unsigned(f.shift_layer[2]);
-        assert(layer<64U);
-        for(unsigned j=0;j<3;++j)
-            if(fallback.blend.weights[j]>0.0f)
-                assert(layer!=fallback.blend.layers[j]);
-        float const score=impostor_dot(look,directions[layer]);
-        assert(score<=last+0.00001f && score>0.1f);
-        last=score;
-        for(float v:f.map)assert(std::isfinite(v));
-        for(float v:f.ray)assert(std::isfinite(v));
-    }
-    auto fallback_off=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
-        8,64,true,cached.data(),true,false,true,true,true,0);
-    assert(fallback_off.valid && fallback_off.fallback_count==0U);
-    assert(impostor_instance_data(fallback)==impostor_instance_data(fallback_off));
-    // Expanded ray candidates remain unique, non-grazing and compatible
-    // with the existing instance ABI even on a coarse perspective atlas.
-    auto coarse=oblique_view;coarse[9]=1.0f;coarse[10]=4.0f;coarse[11]=-1.5f;
-    auto expanded=make_impostor_billboard(coarse,{{-1,-1,-1}},{{1,1,1}},
-        4,64,true,nullptr,true,false,true,true,true,8,true);
-    assert(expanded.valid && expanded.fallback_count>0U && expanded.fallback_count<=8U);
-    std::array<bool,16> seen{};
-    for(unsigned k=0;k<3;++k)if(expanded.blend.weights[k]>0.0f) {
-        assert(expanded.blend.layers[k]<16U);
-        seen[expanded.blend.layers[k]]=true;
-    }
-    for(unsigned k=0;k<expanded.fallback_count;++k) {
-        auto const &f=expanded.fallback[k];
-        unsigned const layer=unsigned(f.shift_layer[2]);
-        assert(layer<16U && !seen[layer] && f.ray[2]>0.0f && f.ray[2]<10.0f);
-        seen[layer]=true;
-    }
     auto depth=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
                                       8,64,true,cached.data(),true);
     assert(depth.valid && depth.blend.layers==interpolated.blend.layers);

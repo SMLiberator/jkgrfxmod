@@ -38,39 +38,6 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   out-of-range models, not merely an enabled render distance.
 - `impostor_instancing`: group billboards by atlas (default true; also requires
   `enable_gpu_instancing`). False selects individual draws for comparison.
-- `impostor_six_view`: opt-in six-cardinal orthographic capture layout
-  (default false). Captures model-local +R, -R, +F, -F, +U and -U in
-  six array layers, independently of `impostor_atlas_views` and
-  `impostor_upper_hemisphere`. Reuses existing color/alpha, R8 depth,
-  surface normal/light and emission formats. Three facing-axis views
-  are selected with absolute camera-direction weights; captures with
-  negligible grazing contribution are excluded. One inverse parallax
-  correction per sample, followed by depth-consistent selection.
-  The most angularly relevant valid capture owns coverage; other views may
-  fill missing pixels or blend at compatible depths. This avoids preferring
-  an unrelated near-depth hit over a valid dominant projection.
-  `impostor_perspective_correction` controls converging vs. parallel
-  reprojection (previously forced on). `impostor_parallax_validation` uses
-  the existing final-UV consistency check with the final depth already read
-  for selection. Optional `impostor_parallax_refinement` retries failed
-  samples with extra reads. Six-view coverage recovery is built in;
-  `impostor_parallax_coverage_recovery` and `impostor_depth_weighting`
-  are not applied a second time. Ray marching and fallback searches remain
-  disabled. Depth is always captured; `impostor_fragment_depth` remains
-  optional, shading works unchanged, and the octahedral mode is unaffected.
-- `impostor_six_view_pixel_selection`: experimental A/B switch (default false,
-  requires `impostor_six_view`). False retains the original weighted
-  six-view blend. True selects one complete validated surface per fragment:
-  from the up-to-three camera-facing captures, use angular relevance and a
-  limited nearer-depth preference. Ignore uncovered/invalid samples and
-  implausible out-of-span depths; do not require top/side faces to agree in
-  depth. Near an equal-quality boundary, ordered 4×4 dithering chooses
-  between two complete samples instead of mixing incompatible pigment,
-  normals, emission and fragment depth. Fractional-material alpha retains
-  its existing coverage dither. No new atlas data, texture reads, geometry
-  or draw passes; single-step parallax, perspective and validation switches
-  remain independently selectable. At close range, transitions may look
-  stippled and hidden surfaces still cannot be reconstructed.
 - `impostor_view_interpolation`: blend three neighboring reprojected octahedral
   views (default false; nearest view). No extra atlas storage.
 - `impostor_depth_parallax`: opt-in R8 depth capture and single-step inverse
@@ -102,51 +69,18 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   Uses the recovered weights for coverage, pigment, lighting, emission and
   depth. Does not add texture reads or atlas storage; cannot recover pixels
   missed by every view.
-- `impostor_parallax_fallback_views`: experimental integer (0..8, default
-  0). Requires depth parallax and either parallax validation or positive
-  ray traversal steps. Without ray-depth blending, additional angle-ranked
-  captures are tested only on coverage misses. With positive steps and
-  ray-depth blending, all available extra captures compete at each pixel,
-  even when primary coverage succeeds. Perspective mode ranks extra captures
-  over the object's viewing cone; per-pixel selection uses actual ray angle,
-  optional captured normal facing and agreement with the nearest depth cluster.
-  Up to three compatible hits contribute all attachments. Normal facing is
-  a preference, not an unconditional backface rejection (two-sided materials).
-  Uses the existing GL 3.3 texture-buffer stream and instance ABI, no new atlas
-  data. May be substantially more expensive than miss-only fallback.
 - `impostor_alpha_threshold`: experimental binary-coverage cutoff for the
   presented impostor (0.05–1.0, default 0.5). Lower values preserve pixels
   supported by a smaller fraction of the interpolated views, but can enlarge
-  silhouettes or reveal ghost surfaces. Applies to primary and fallback
-  binary samples, not fractional-material dithering or atlas capture. No new
-  atlas data, instance attributes or texture reads. Test 0.35 and 0.25
-  independently of fallback views.
-- `impostor_parallax_steps`: experimental bounded front-to-back depth-ray
-  traversal (0–128, default 0 = original inverse warp; requires depth
-  parallax). Visits each crossed source texel when the budget permits;
-  otherwise samples uniformly along the clipped ray. A depth is accepted
-  only when its reconstructed intersection lies within the sampled texel
-  (with limited R8 quantization tolerance), not simply behind its depth.
-  The ray converges toward the eye when perspective correction is enabled,
-  otherwise it is parallel. Misses remain transparent; validation/refinement
-  of the old warp are bypassed for this path. Alternative views do not
-  require legacy validation when ray traversal is active. No additional atlas or instance data.
-  Start with 16/32/64 steps; cost scales with the traversed texels and views.
-- `impostor_ray_depth_blending`: experimental (default false; requires
-  positive parallax steps, depth parallax and view interpolation). Normalize
-  angular weights over compatible depth-ray hits before alpha masking;
-  prefer the nearest surface cluster, suppress conflicting farther hits,
-  and use identical weights for color, normals, light, emission and depth.
-  Supersedes legacy depth weighting and coverage recovery for ray hits.
-  Fractional alpha remains fractional; isolated view hits can enlarge
-  silhouettes. Without fallback views this adds no texture reads or atlas data;
-  expanded selection also works with nearest-view primary selection.
+  silhouettes or reveal ghost surfaces. Applies to binary samples,
+  not fractional-material dithering or atlas capture. No additional atlas
+  data, instance attributes or texture reads.
 - `impostor_perspective_correction`: optional converging-ray UV reprojection
   (default false; requires depth parallax; works with or without interpolation). Uses the
   same R8 atlas and instance record; expands billboard bounds for near-side
   magnification and applies a single inverse warp, with a second depth seed
-  only when the first misses. Applies to both octahedral and six-cardinal
-  captures. Does not reveal hidden surfaces; close views may still stretch
+  only when the first misses. Does not reveal hidden surfaces; close
+  views may still stretch
   or have holes. Independent of fragment-depth writes.
 - `impostor_depth_weighting`: opt-in depth-aware pigment blending; requires
   view interpolation (ignored in nearest-view mode) but can be tested with or without parallax. Uses the

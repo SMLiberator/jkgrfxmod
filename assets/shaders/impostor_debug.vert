@@ -1,7 +1,7 @@
 #version 330 core
 uniform vec3 billboard_center,billboard_right,billboard_up;
 uniform vec4 uv_bounds,projection;
-uniform int use_instances,fallback_base;
+uniform int use_instances;
 uniform vec3 atlas_layers,view_weights;
 uniform vec4 uv_map0,uv_map1,uv_map2,depth_shift01,depth_shift2;
 uniform vec4 depth_ray0,depth_ray1,depth_ray2;
@@ -23,7 +23,6 @@ layout(location=12) in vec4 instance_depth_ray1;
 layout(location=13) in vec4 instance_depth_ray2;
 layout(location=14) in vec4 instance_normal0;
 layout(location=15) in vec4 instance_normal1;
-flat out int v_fallback_index;
 out vec2 atlas_uv;
 flat out vec3 v_atlas_layers,v_view_weights;
 flat out vec4 v_uv_map0,v_uv_map1,v_uv_map2,v_depth_shift01,v_depth_shift2;
@@ -35,7 +34,6 @@ void main() {
     const vec2 corners[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),
                                  vec2(0,0),vec2(1,1),vec2(0,1));
     bool instanced=use_instances!=0;
-    v_fallback_index=fallback_base+(instanced?gl_InstanceID:0);
     vec4 bounds=instanced?instance_bounds:uv_bounds;
     vec3 center=instanced?instance_center.xyz:billboard_center;
     vec3 right=instanced?instance_right.xyz:billboard_right;

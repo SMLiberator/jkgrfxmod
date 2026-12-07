@@ -107,9 +107,6 @@ namespace jkgm {
         bool impostor_parallax_validation = false; // reject inconsistent inverse-warp samples
         bool impostor_parallax_refinement = false; // retry failed validation once
         bool impostor_parallax_coverage_recovery = false; // redistribute rejected view coverage
-        int impostor_parallax_fallback_views = 0; // max additional atlas views on holes
-        int impostor_parallax_steps = 0; // bounded depth-ray traversal, zero = original warp
-        bool impostor_ray_depth_blending = false; // normalize compatible ray hits before coverage
         float impostor_alpha_threshold = 0.5f; // binary coverage cutoff, presentation only
         bool impostor_perspective_correction = false; // converging depth-parallax rays
         bool impostor_depth_weighting = false; // suppress inconsistent deeper view samples
@@ -117,8 +114,6 @@ namespace jkgm {
         bool impostor_shading = false; // local normal/static-light atlas and live ambient
         bool impostor_compact_albedo = false; // RGBA4 pigment/coverage
         bool impostor_compact_surface = false; // RGB8 normal + packed six-bit light/two-bit mode
-        bool impostor_six_view = false; // six local-axis orthographic depth captures
-        bool impostor_six_view_pixel_selection = false; // one coherent six-view hit per fragment
         bool impostor_upper_hemisphere = false; // upper octahedral grid with exact horizon
         int impostor_cache_budget_mib = 64;
         int impostor_min_mesh_triangles = 12;

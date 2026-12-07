@@ -2,11 +2,7 @@
 #include "gbuffer_normal_packed.glsl"
 uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
 uniform int use_depth,use_surface,use_emission,atlas_packing,validate_parallax;
-uniform int fallback_limit,parallax_steps,ray_depth_blending,atlas_upper,six_view_mode;
-uniform int six_view_pixel_selection;
 uniform float alpha_threshold;
-uniform samplerBuffer fallback_records;
-flat in int v_fallback_index;
 uniform vec4 projection;
 flat in vec4 v_normal0,v_normal1;
 flat in vec3 v_normal2,v_light_cmp,v_sector_light_scale;
@@ -34,92 +30,6 @@ vec2 parallax_expected_uv(vec2 mapped,vec2 depth_shift,vec3 ray,vec2 q,
     }
     return vec2(0.5)+mapped*scale+h*depth_shift;
 }
-// Intersect a current-view ray with the source's single-layer height field.
-// For signed current-view depth t, h(t) is capture-normal depth and UV(t)
-// is affine, including converging perspective rays. Visit the nearest
-// texels first. A foreground discontinuity is not itself a valid hit.
-bool march_capture(vec2 mapped,vec2 shift,vec3 ray,vec2 q,int layer,
-                   bool perspective,out vec2 hit_uv,out float hit_t) {
-    float plane=dot(ray.xy,q);
-    float ratio=perspective?v_depth_eye_ratio:0.0;
-    float denom=1.0-ratio*plane;
-    if(ray.z<=0.0 || denom<=0.1)return false;
-    vec2 origin=vec2(0.5)+mapped+shift*(plane/ray.z);
-    vec2 slope=shift*(denom/ray.z)-mapped*ratio;
-    float lo=-0.5,hi=0.5;
-    // Clip the ray to the capture image before spending any texture reads.
-    for(int k=0;k<2;++k) {
-        if(abs(slope[k])<1e-7) {
-            if(origin[k]<0.0 || origin[k]>1.0)return false;
-        } else {
-            float a=-origin[k]/slope[k],b=(1.0-origin[k])/slope[k];
-            lo=max(lo,min(a,b));hi=min(hi,max(a,b));
-        }
-    }
-    if(lo>hi)return false;
-    ivec2 size=textureSize(atlas_depth,0).xy;
-    vec2 dims=vec2(size);
-    vec2 start=(origin+slope*hi)*dims;
-    vec2 delta=slope*(lo-hi)*dims;
-    // Exact grid traversal for short rays. If the budget cannot cover
-    // every crossed cell, distribute the probes across the entire ray
-    // instead of blindly truncating the search at the near end.
-    int budget=clamp(parallax_steps,1,128);
-    bool exact=ceil(abs(delta.x))+ceil(abs(delta.y))+1.0<=float(budget);
-    ivec2 cell=clamp(ivec2(floor(start+sign(delta)*0.0001)),ivec2(0),size-1);
-    ivec2 step_dir=ivec2(sign(delta));
-    vec2 next_edge=vec2(cell)+vec2(delta.x>0.0?1.0:0.0,delta.y>0.0?1.0:0.0);
-    vec2 crossing=vec2(1e20),stride=vec2(1e20);
-    for(int k=0;k<2;++k)if(abs(delta[k])>1e-7) {
-        crossing[k]=max(0.0,(next_edge[k]-start[k])/delta[k]);
-        stride[k]=1.0/abs(delta[k]);
-    }
-    // R8 quantization can move a reconstructed point across a cell edge.
-    // Allow at most a quarter source texel, never a full neighboring cell.
-    vec2 tolerance=min(vec2(0.25),abs(slope*dims)*(0.5/254.0*ray.z/denom))+vec2(0.0001);
-    float depth_tolerance=0.5/254.0*ray.z/denom;
-    float entry=0.0;
-    for(int i=0;i<128;++i) {
-        if(i>=budget)break;
-        if(!exact) {
-            float s=budget==1?0.5:float(i)/float(budget-1);
-            cell=clamp(ivec2(floor(start+delta*s)),ivec2(0),size-1);
-        }
-        float exit_s=exact?min(1.0,min(crossing.x,crossing.y)):1.0;
-        float z=texelFetch(atlas_depth,ivec3(cell,layer),0).r;
-        if(z<1.0) {
-            float h=0.5-z*(255.0/254.0);
-            float t=(h*ray.z-plane)/denom;
-            vec2 p=(origin+slope*t)*dims;
-            vec2 lower=vec2(cell),upper=lower+vec2(1.0);
-            // Validate the intersection against its own texel. For exact
-            // traversal also check the ray interval through that cell.
-            bool interval_ok=!exact ||
-                (t<=mix(hi,lo,entry)+depth_tolerance &&
-                 t>=mix(hi,lo,exit_s)-depth_tolerance);
-            if(interval_ok && t>=lo-depth_tolerance && t<=hi+depth_tolerance &&
-               all(greaterThanEqual(p,lower-tolerance)) &&
-               all(lessThanEqual(p,upper+tolerance))) {
-                hit_t=clamp(t,lo,hi);
-                // Keep nearest depth/normal/alpha classification in the
-                // accepted cell even at an exact texel boundary.
-                hit_uv=clamp((origin+slope*hit_t)*dims,
-                    lower+vec2(0.001),upper-vec2(0.001))/dims;
-                return true;
-            }
-        }
-        if(exact) {
-            if(exit_s>=1.0)break;
-            bvec2 advance=lessThanEqual(crossing,vec2(exit_s+1e-7));
-            for(int k=0;k<2;++k)if(advance[k]) {
-                cell[k]+=step_dir[k];crossing[k]+=stride[k];
-            }
-            if(any(lessThan(cell,ivec2(0))) || any(greaterThanEqual(cell,size)))break;
-            entry=exit_s;
-        }
-    }
-    return false;
-}
 // Sample each source in its own projected coordinate frame, preserving
 // premultiplied pigment and binary/fractional alpha classification.
 vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
@@ -135,12 +45,7 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
     surface=vec4(0.0,0.0,0.0,-1.0);
     emission=vec3(0.0);
     bool perspective=use_depth!=0 && v_depth_shift2.z>1.5;
-    bool march=use_depth!=0 && v_depth_shift2.z>0.0 && parallax_steps>0;
-    if(march) {
-        if(!march_capture(mapped,depth_shift,ray,q,layer,perspective,uv,ray_depth))
-            return vec4(0.0);
-        valid_depth=true;
-    } else if(perspective) {
+    if(perspective) {
         // Inverse project the current pixel's converging ray, not a
         // parallel ray. P=Q*(1-r*t)+d*span*t; r=span/eye distance.
         float plane=dot(ray.xy,q);
@@ -178,15 +83,13 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         }
     }
     vec4 texel=texture(atlas_texture,vec3(uv,float(layer)));
-    bool need_ray_depth=v_depth_shift2.w>0.0 || six_view_mode!=0;
+    bool need_ray_depth=v_depth_shift2.w>0.0;
     bool validate=(validate_parallax&1)!=0 && use_depth!=0 && v_depth_shift2.z>0.0;
     bool refine=validate && (validate_parallax&2)!=0;
 #ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
     need_ray_depth=need_ray_depth || v_depth_eye_ratio>0.0;
 #endif
-    if(march) {
-        valid_depth=texel.a>0.0;
-    } else if(use_depth!=0 && (need_ray_depth || validate) && (texel.a>0.0 || refine)) {
+    if(use_depth!=0 && (need_ray_depth || validate) && (texel.a>0.0 || refine)) {
         // Read depth at the final (possibly parallax-corrected) UV, not
         // at the initial guess. Convert to distance along the common
         // current-view ray, in units of the capture span. Positive is near.
@@ -246,79 +149,6 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         emission=texture(atlas_emission,vec3(uv,float(layer))).rgb;
     return texel;
 }
-// Source directions use precisely the same atlas grid as the CPU capture.
-vec3 capture_direction(int layer) {
-    int n=int(round(sqrt(float(textureSize(atlas_depth,0).z))));
-    vec2 p=vec2(float(layer%n),float(layer/n));
-    if(atlas_upper!=0) {
-        p=2.0*p/float(max(n-1,1))-1.0;
-        return normalize(vec3(0.5*(p.x+p.y),0.5*(p.x-p.y),
-                              1.0-max(abs(p.x),abs(p.y))));
-    }
-    return gbuffer_oct_decode((p+vec2(0.5))/float(n));
-}
-struct ray_hit {
-    vec4 color,surface;
-    vec3 emission;
-    float cls,z,plane,quality,facing;
-};
-ray_hit make_ray_hit(vec4 color,vec4 surface,vec3 emission,float cls,float z,
-                     bool valid,vec4 mapping,vec2 shift,vec3 ray,int layer) {
-    ray_hit h;
-    h.color=color;h.surface=surface;h.emission=emission;
-    h.cls=cls;h.z=z;h.plane=0.0;h.quality=0.0;h.facing=1.0;
-    if(!valid || color.a<=0.0 || ray.z<=0.0)return h;
-    vec2 q=atlas_uv-vec2(0.5);
-    h.plane=dot(ray.xy,q);
-    float ratio=v_depth_shift2.z>1.5?v_depth_eye_ratio:0.0;
-    float dh=(1.0-ratio*h.plane)/ray.z;
-    if(dh<=0.0)return h;
-    vec2 mapped=vec2(dot(mapping.xy,q),dot(mapping.zw,q));
-    vec2 slope=shift*dh-mapped*ratio;
-    vec3 source=capture_direction(layer);
-    vec3 ref=abs(source.z)>0.98?vec3(0,1,0):vec3(0,0,1);
-    vec3 right=normalize(cross(-source,ref));
-    vec3 up=cross(right,-source);
-    vec3 current=normalize(right*slope.x+up*slope.y+source*dh);
-    float angle=max(0.01,dot(source,current));
-    h.quality=angle*angle;
-    if(use_surface!=0 && surface.a>=0.0) {
-        vec3 normal=gbuffer_oct_decode(surface.rg);
-        float source_facing=dot(normal,source);
-        // The stored normal may be smooth or belong to a two-sided face.
-        // Only use its sign when the source actually sees its front.
-        if(source_facing>0.15) {
-            h.facing=dot(normal,current);
-            h.quality*=mix(0.15,1.0,smoothstep(0.0,1.0,source_facing));
-            h.quality*=mix(0.05,1.0,smoothstep(-0.15,0.5,h.facing));
-        }
-    }
-    return h;
-}
-// Select the best three compatible surface hits from the entire per-instance
-// candidate set. All attachments retain the selected view and ray coordinate.
-void select_ray_hits(in ray_hit hits[11],int count,out ivec3 selected,out vec3 weights) {
-    bool front=false,strong=false;
-    for(int i=0;i<count;++i)if(hits[i].quality>0.0 && hits[i].facing>=-0.05)front=true;
-    for(int i=0;i<count;++i)if(hits[i].quality>0.0 &&
-        (!front || hits[i].facing>=-0.05) && hits[i].color.a>=0.5)strong=true;
-    float nearest=-2.0;
-    for(int i=0;i<count;++i)if(hits[i].quality>0.0 &&
-        (!front || hits[i].facing>=-0.05) && (!strong || hits[i].color.a>=0.5))
-        nearest=max(nearest,hits[i].z);
-    selected=ivec3(0);weights=vec3(0.0);
-    for(int i=0;i<count;++i) {
-        if(hits[i].quality<=0.0 || (front && hits[i].facing< -0.05))continue;
-        float score=hits[i].quality*(1.0-smoothstep(0.015,0.05,nearest-hits[i].z));
-        if(score<=0.0)continue;
-        for(int k=0;k<3;++k)if(score>weights[k]) {
-            for(int j=2;j>k;--j){weights[j]=weights[j-1];selected[j]=selected[j-1];}
-            weights[k]=score;selected[k]=i;break;
-        }
-    }
-    float sum=weights.x+weights.y+weights.z;
-    if(sum>0.0)weights/=sum;
-}
 // Soft pairwise occlusion: a nearer, well-supported surface suppresses
 // a conflicting farther one. A vanishing angular weight cannot cause a pop.
 // The tolerance is in object-local span units, not raw capture depth codes.
@@ -347,155 +177,12 @@ void main() {
     ivec2 p=ivec2(gl_FragCoord.xy);
     float ordered=(bayer[(p.y&3)*4+(p.x&3)]+0.5)/16.0;
 #ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
-    // Each accepted sample must retain its own capture-plane ray, including
-    // a replacement from the alternative-view buffer.
+    // Per-view plane offsets for reconstructed scene depth.
     vec2 depth_q=atlas_uv-vec2(0.5);
     vec3 depth_planes=vec3(dot(v_depth_ray0.xy,depth_q),
                            dot(v_depth_ray1.xy,depth_q),dot(v_depth_ray2.xy,depth_q));
 #endif
-    // Six cardinal views are already sorted by angular relevance on the
-    // CPU. Prefer the dominant valid projection instead of always choosing
-    // the largest reconstructed depth (which often belongs to an unrelated
-    // side surface). A weaker view fills a missing primary, or blends only
-    // where its projected surface agrees with the chosen one.
-    // The final depth has already been read in view_sample(); enabling
-    // parallax validation only adds arithmetic unless refinement retries.
-    if(six_view_mode!=0 && use_depth!=0) {
-        if(six_view_pixel_selection!=0) {
-            // Pick a single complete capture hit per pixel. No colors,
-            // normals, emission, or fragment depths from unrelated surfaces
-            // are ever blended. Validation has already rejected inconsistent
-            // reprojections inside view_sample().
-            vec3 alpha=vec3(a.a,b.a,c.a);
-            vec3 available=vec3(
-                valid.x && weights.x>0.0 && (alpha.x>=alpha_threshold || cls.x>0.0)
-                    && abs(z.x)<=0.55?weights.x:0.0,
-                valid.y && weights.y>0.0 && (alpha.y>=alpha_threshold || cls.y>0.0)
-                    && abs(z.y)<=0.55?weights.y:0.0,
-                valid.z && weights.z>0.0 && (alpha.z>=alpha_threshold || cls.z>0.0)
-                    && abs(z.z)<=0.55?weights.z:0.0);
-            float nearest=-2.0;
-            for(int k=0;k<3;++k)
-                if(available[k]>0.0)nearest=max(nearest,z[k]);
-            int first=-1,second=-1;
-            float first_score=-1.0,second_score=-1.0;
-            for(int k=0;k<3;++k) {
-                if(available[k]<=0.0)continue;
-                // Angular relevance is the main criterion. A restrained
-                // depth preference helps plausible front surfaces win, but
-                // cannot veto a differently oriented side or roof.
-                float behind=max(0.0,nearest-z[k]);
-                float score=available[k]*
-                    (1.0-0.4*smoothstep(0.03,0.18,behind));
-                if(score>first_score) {
-                    second=first;second_score=first_score;
-                    first=k;first_score=score;
-                } else if(score>second_score) {
-                    second=k;second_score=score;
-                }
-            }
-            int chosen=first;
-            if(first>=0 && second>=0 &&
-               alpha[first]>=alpha_threshold &&
-               alpha[second]>=alpha_threshold) {
-                // Only a narrow angular/depth-score tie needs a transition.
-                // Dither WHICH complete surface is used, never its geometry
-                // or attributes. This costs no additional texture reads.
-                float total=first_score+second_score;
-                float gap=(first_score-second_score)/max(total,0.00001);
-                float transition=1.0-smoothstep(0.03,0.28,gap);
-                float alternate=transition*second_score/max(total,0.00001);
-                if(ordered<alternate)chosen=second;
-            }
-            weights=vec3(0.0);
-            if(chosen>=0)weights[chosen]=1.0;
-        } else {
-            // Original six-view depth-consistent weighted blending (A/B).
-            vec3 alpha=vec3(a.a,b.a,c.a);
-            vec3 available=vec3(valid.x && alpha.x>0.0?weights.x:0.0,
-                                valid.y && alpha.y>0.0?weights.y:0.0,
-                                valid.z && alpha.z>0.0?weights.z:0.0);
-            int primary=-1;
-            for(int k=0;k<3;++k)
-                if(primary<0 && available[k]>0.0 && alpha[k]>=alpha_threshold)
-                    primary=k;
-            if(primary<0)for(int k=0;k<3;++k)
-                if(primary<0 && available[k]>0.0 && cls[k]>0.0)
-                    primary=k;
-            if(primary<0)for(int k=0;k<3;++k)
-                if(primary<0 && available[k]>0.0)
-                    primary=k;
-            if(primary>=0) {
-                float primary_depth=z[primary];
-                for(int k=0;k<3;++k)
-                    if(k!=primary)
-                        available[k]*=1.0-smoothstep(0.025,0.075,
-                                                    abs(z[k]-primary_depth));
-                available[primary]*=2.0;
-                float total=available.x+available.y+available.z;
-                weights=total>0.0?available/total:vec3(0.0);
-            } else weights=vec3(0.0);
-        }
-    }
-    bool expanded=ray_depth_blending!=0 && parallax_steps>0 && use_depth!=0 &&
-                  v_depth_shift2.z>0.0 && fallback_limit>0;
-    if(expanded) {
-        ray_hit hits[11];
-        hits[0]=make_ray_hit(a,sa,ea,cls.x,z.x,valid.x && weights.x>0.0,
-                            v_uv_map0,v_depth_shift01.xy,v_depth_ray0,int(v_atlas_layers.x));
-        hits[1]=make_ray_hit(b,sb,eb,cls.y,z.y,valid.y && weights.y>0.0,
-                            v_uv_map1,v_depth_shift01.zw,v_depth_ray1,int(v_atlas_layers.y));
-        hits[2]=make_ray_hit(c,sc,ec,cls.z,z.z,valid.z && weights.z>0.0,
-                            v_uv_map2,v_depth_shift2.xy,v_depth_ray2,int(v_atlas_layers.z));
-        int count=3;
-        for(int i=0;i<8;++i) {
-            if(i>=fallback_limit)break;
-            int offset=(v_fallback_index*8+i)*3;
-            vec4 info=texelFetch(fallback_records,offset+1);
-            if(info.w<0.5)break;
-            vec4 mapping=texelFetch(fallback_records,offset);
-            vec3 ray=texelFetch(fallback_records,offset+2).xyz;
-            float fc,fz;bool fv,fr;vec4 fs;vec3 fe;
-            vec4 color=view_sample(mapping,info.xy,ray,int(info.z),fc,fz,fv,fs,fe,fr);
-            hits[count++]=make_ray_hit(color,fs,fe,fc,fz,fv,mapping,info.xy,ray,int(info.z));
-        }
-        // If the CPU has no usable extra capture, keep the ordinary blend.
-        if(count>3) {
-            ivec3 chosen;vec3 selected_weights;
-            select_ray_hits(hits,count,chosen,selected_weights);
-            if(dot(selected_weights,vec3(1.0))>0.0) {
-                ray_hit h0=hits[chosen.x],h1=hits[chosen.y],h2=hits[chosen.z];
-                a=h0.color;b=h1.color;c=h2.color;
-                sa=h0.surface;sb=h1.surface;sc=h2.surface;
-                ea=h0.emission;eb=h1.emission;ec=h2.emission;
-                cls=vec3(h0.cls,h1.cls,h2.cls);z=vec3(h0.z,h1.z,h2.z);
-                weights=selected_weights;valid=greaterThan(weights,vec3(0.0));
-#ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
-                depth_planes=vec3(h0.plane,h1.plane,h2.plane);
-#endif
-            } else {
-                a=vec4(0.0);b=a;c=a;weights=vec3(0.0);valid=bvec3(false);
-            }
-        } else expanded=false;
-    }
-    bool ray_blend=expanded || (ray_depth_blending!=0 && parallax_steps>0 && use_depth!=0 &&
-                   v_depth_shift2.z>0.0 && (v_view_weights.y>0.0 || v_view_weights.z>0.0));
-    if(expanded) {
-        // Selected hit weights already include depth and angular agreement.
-    } else if(ray_blend) {
-        // A ray miss is not evidence of transparency in other captures.
-        // Normalize over valid intersections, retaining their actual alpha.
-        // Select a nearest well-covered cluster (or any hit if all are faint).
-        vec3 alpha=vec3(a.a,b.a,c.a);
-        vec3 hits=vec3(valid.x?weights.x:0.0,valid.y?weights.y:0.0,valid.z?weights.z:0.0);
-        float nearest=-2.0;
-        for(int k=0;k<3;++k)if(hits[k]>0.0 && alpha[k]>=0.5)nearest=max(nearest,z[k]);
-        if(nearest< -1.0)
-            for(int k=0;k<3;++k)if(hits[k]>0.0)nearest=max(nearest,z[k]);
-        for(int k=0;k<3;++k)hits[k]*=1.0-smoothstep(0.015,0.05,nearest-z[k]);
-        float total=hits.x+hits.y+hits.z;
-        if(total>0.0)weights=hits/total;
-    } else if(six_view_mode==0 && (validate_parallax&4)!=0 && v_view_weights.y>0.0 &&
+    if((validate_parallax&4)!=0 && v_view_weights.y>0.0 &&
        (rejected.x || rejected.y || rejected.z)) {
         // Transfer only the weight of failed covered reprojections. Keep
         // true background weight intact; do not manufacture any coverage
@@ -517,52 +204,11 @@ void main() {
     float fractional_coverage=dot(cls,weights);
     bool fractional=fractional_coverage>0.5*texel.a;
     float threshold=fractional?ordered:alpha_threshold;
-    // On a coverage failure, query additional nearby captures from the
-    // optional per-instance texture buffer. Only a surviving, validated
-    // sample with enough alpha replaces the complete primary result.
-    // Existing valid pixels incur no additional atlas texture reads.
-    if(!expanded && texel.a<threshold && fallback_limit>0 && use_depth!=0 &&
-       v_depth_shift2.z>0.0 && ((validate_parallax&1)!=0 || parallax_steps>0)) {
-        for(int i=0;i<8;++i) {
-            if(i>=fallback_limit)break;
-            int offset=(v_fallback_index*8+i)*3;
-            vec4 info=texelFetch(fallback_records,offset+1);
-            if(info.w<0.5)break;
-            vec4 map=texelFetch(fallback_records,offset);
-            vec4 ray=texelFetch(fallback_records,offset+2);
-            float fc=0.0,fz=0.0;
-            bool fv=false,fr=false;
-            vec4 fs=vec4(0.0,0.0,0.0,-1.0);
-            vec3 fe=vec3(0.0);
-            vec4 candidate=view_sample(map,info.xy,ray.xyz,int(info.z),
-                                       fc,fz,fv,fs,fe,fr);
-            bool fractional_fallback=fc>0.5*candidate.a;
-            float required=fractional_fallback?ordered:alpha_threshold;
-            if(candidate.a<required)continue;
-            // A fallback is a single surviving surface, not an extra
-            // interpolated layer. Keep every downstream attachment aligned.
-            a=candidate;b=vec4(0.0);c=vec4(0.0);
-            cls=vec3(fc,0.0,0.0);
-            z=vec3(fz,0.0,0.0);
-            valid=bvec3(fv,false,false);
-#ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
-            depth_planes.x=dot(ray.xy,depth_q);
-#endif
-            sa=fs;sb=vec4(0.0,0.0,0.0,-1.0);sc=sb;
-            ea=fe;eb=vec3(0.0);ec=vec3(0.0);
-            weights=vec3(1.0,0.0,0.0);
-            texel=candidate;
-            fractional_coverage=fc;
-            threshold=required;
-            break;
-        }
-    }
     if(texel.a<threshold)discard;
     // Premultiplied atlas coverage avoids dark filtering fringes.
     vec3 pigment=texel.rgb/max(texel.a,0.00001);
     vec3 w=weights;
-    if(six_view_mode==0 && !ray_blend && use_depth!=0 &&
-       v_depth_shift2.w>0.0 && v_view_weights.y>0.0) {
+    if(use_depth!=0 && v_depth_shift2.w>0.0 && v_view_weights.y>0.0) {
         vec3 coverage=vec3(a.a,b.a,c.a)*weights;
         w.x*=surface_weight(z.x,valid.x,z.y,valid.y,coverage.y)
             *surface_weight(z.x,valid.x,z.z,valid.z,coverage.z);
