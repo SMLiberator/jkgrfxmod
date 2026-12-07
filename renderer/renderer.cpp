@@ -8749,7 +8749,7 @@ void main() {
                 hiz_thing_before_gun=true;
                 bool const candidates=!thing_occlusion_cost_history.empty() ||
                     std::any_of(frame_gpu_3do_instances.begin(),frame_gpu_3do_instances.end(),
-                        [](gpu_3do_instance const &i) {
+                        [this](gpu_3do_instance const &i) {
                             return i.geometry && i.shadow_owner && !i.is_sprite_quad &&
                                 !i.camera_hud && !i.shadow_only && !i.skybox_vertex_lighting &&
                                 !i.is_projected_decal && !i.transient_procedural &&
@@ -9252,14 +9252,18 @@ void main() {
                        rect.bottom<=-1.0f || rect.top>=1.0f ||
                        rect.near_forward<=camera.frustum.near_plane ||
                        !hiz_thing_tests.available()) {++reject_projection;return;}
-                    // Build only for an actual eligible model (unless a
-                    // first-person gun required an earlier world-only copy).
-                    if(hiz_thing_build_serial!=gpu_3do_present_serial &&
-                       (hiz_thing_before_gun || !build_hiz_thing_depth())) {
-                        ++reject_query_state;return;
-                    }
                     if(!queries.begin_external(item.owner,bound,camera.camera,
                                                gpu_3do_present_serial,model)) {
+                        ++reject_query_state;return;
+                    }
+                    // Build only for a successfully reserved candidate
+                    // unless a gun required an earlier world-only copy.
+                    // Do not retry a failed depth allocation for each Thing.
+                    if(hiz_thing_build_serial!=gpu_3do_present_serial &&
+                       (hiz_thing_before_gun || !build_hiz_thing_depth())) {
+                        hiz_thing_before_gun=true;
+                        queries.complete_external(item.owner,gpu_3do_present_serial,
+                                                  queries.epoch(),true);
                         ++reject_query_state;return;
                     }
                     thing_occlusion_cost_history[item.owner]={
