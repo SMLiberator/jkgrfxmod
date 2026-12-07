@@ -213,10 +213,12 @@ void main() {
     float fractional_coverage=dot(cls,weights);
     bool fractional=fractional_coverage>0.5*texel.a;
     if(fractional) {
-        // One coverage test, not two overlapping ordered screens.
-        // Combining source alpha and transition prevents a repeated
-        // sawtooth/checker pattern on fractional material pixels.
-        if(texel.a*v_transition<ordered)discard;
+        // Complement the outgoing 3DO's alpha*(1-transition) interval.
+        // With matching coverage, exactly one representation owns every
+        // originally covered screen-door pixel throughout the handoff.
+        float coverage=clamp(texel.a,0.0,1.0);
+        float split=coverage*(1.0-v_transition);
+        if(ordered<split || ordered>=coverage)discard;
     } else {
         if(texel.a<alpha_threshold)discard;
         if(v_transition<1.0-impostor_transition_threshold())discard;
