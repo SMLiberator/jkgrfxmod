@@ -17,6 +17,7 @@
     <ClInclude Include="json.hpp" />
     <ClInclude Include="json_incl.hpp" />
     <ClInclude Include="material.hpp" />
+    <ClInclude Include="albedo_layer_metadata.hpp" />
     <ClInclude Include="material_map.hpp" />
     <ClInclude Include="stb_image.h" />
     <ClInclude Include="stb_image_write.h" />

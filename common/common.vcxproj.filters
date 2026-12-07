@@ -36,6 +36,9 @@
     <ClInclude Include="material.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="albedo_layer_metadata.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="material_map.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
