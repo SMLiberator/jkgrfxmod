@@ -10,9 +10,14 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   eligible meshes at safe distances. Old integer 1 maps to true; 0/2 to false.
 - `impostor_whole_model`: experimental full-model atlas (default false).
   Captures the first complete active hierarchy pose for each source/node
-  combination, including animated models. Frozen pose at impostor distances;
-  only original geometry remains as fallback for incomplete native mesh
-  submissions, unsupported materials, or unready atlases. This mode neither
+  combination, including animated models. Frozen pose at impostor distances.
+  Eligible whole models use GeoSet 0 for atlas capture and original 3D
+  geometry, including while an atlas is being prepared. Authored distance
+  LODs are retained for excluded owners, incomplete submissions and
+  rejected sources (capture failures are retried after their normal
+  backoff). This is a main-view override; native model state, collision
+  and independent offscreen GeoSet selection are unchanged.
+  Automatic GPU mesh simplification remains mutually exclusive. This mode neither
   generates nor draws individual mesh impostors. A complete single-mesh
   model reuses its mesh geometry and ID without a redundant merged atlas.
 - `impostor_early_model`: opt-in native hierarchy bypass (default false).

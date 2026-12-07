@@ -1737,7 +1737,8 @@ namespace {
     bool try_early_whole_impostor(jkgm::direct_model_plan const &plan,
                                   uint32_t const *cuts,uint32_t model,
                                   void const *placement,uint32_t &last_mesh,
-                                  uint64_t &mesh_count,float ambient,int light_mode) {
+                                  uint64_t &mesh_count,float ambient,int light_mode,
+                                  bool &source_rejected) {
         using namespace jkgm;
         if(!the_config->impostor_early_model)return false;
         auto blocked=[](early_impostor_block reason) {
@@ -1833,6 +1834,10 @@ namespace {
         proxy.owning_sector_valid=active_native_model_sector_id_valid;
         proxy.sector_tint=active_native_model_sector_tint;
         proxy.sector_tint_valid=active_native_model_sector_tint_valid;
+        if(the_renderer->impostor_source_rejected(proxy)) {
+            source_rejected=true;
+            return false;
+        }
         if(!the_renderer->can_use_early_impostor(proxy))return false;
         // Keep a merged representative-geometry instance as a fail-open
         // draw if presentation-time validation fails after native traversal.
@@ -1850,7 +1855,9 @@ namespace {
         }
         return true;
     }
-    bool try_direct_model_draw(void *thing,void *placement,int &result) {
+    bool try_direct_model_draw(void *thing,void *placement,int &result,
+                               bool allow_whole,bool &retry_authored) {
+        retry_authored=false;
         bool const profiling=the_config->profile_renderer;
         if(profiling)++native_totals.direct_attempts;
         jkgm::native_draw_scope<native_model_mesh_state> direct_scope(
@@ -1870,7 +1877,21 @@ namespace {
         direct_model_topologies.prepare(mesh_revision::current(),gpu_frame_serial,
                                          mesh_revision::active());
         bool hit=false;
-        bool const force_lod0=the_config->experimental_auto_3do_lod;
+        bool const auto_lod=the_config->experimental_auto_3do_lod;
+        bool const whole=allow_whole && the_renderer &&
+            the_config->experimental_impostors &&
+            the_config->impostor_whole_model && !auto_lod &&
+            active_native_impostor_owner && active_native_thing_opacity.opacity>=0.999f &&
+            !active_native_model_camera_hud && state.modes.geo==4;
+        // Use one stable source for the whole-model atlas and its 3D
+        // counterpart, without changing native model state or enabling QEM.
+        bool const force_lod0=auto_lod || whole;
+        retry_authored=whole;
+        auto const authored_lod0=[&] {
+            jkgm::direct_model_identity identity{};
+            return jkgm::read_direct_model_identity(
+                direct_model_read,state.rd,identity) && identity.geo==0U;
+        };
         auto const *cached=direct_model_topologies.get(
             direct_model_read,state.rd,hit,force_lod0);
         if(!cached)return false;
@@ -1884,14 +1905,12 @@ namespace {
         if(!direct_model_read_value(state.rd+0x28,cuts_ptr) ||
            !direct_model_read(cuts_ptr,cuts.data(),size_t(plan.node_count)*4) ||
            !gpu_span_readable(placement,48))return false;
-        bool const whole=the_config->experimental_impostors &&
-            the_config->impostor_whole_model && !force_lod0 &&
-            active_native_impostor_owner && active_native_thing_opacity.opacity>=0.999f &&
-            !active_native_model_camera_hud && state.modes.geo==4;
         uint32_t early_last_mesh=0;
         uint64_t early_mesh_count=0;
+        bool source_rejected=false;
         if(whole && try_early_whole_impostor(plan,cuts.data(),model,placement,
-                                              early_last_mesh,early_mesh_count,state.ambient,state.modes.light)) {
+                                              early_last_mesh,early_mesh_count,state.ambient,
+                                              state.modes.light,source_rejected)) {
             set_direct_model_global(0x73c320U,state.rd);
             set_direct_model_global(0x73c210U,model);
             set_direct_model_global(0x73c1ecU,1U);
@@ -1904,9 +1923,14 @@ namespace {
             if(direct_model_read_value(0x73c32cU,drawn))
                 set_direct_model_global(0x73c32cU,drawn+1U);
             result=1;
-            if(profiling)++native_totals.direct_drawn;
+            if(profiling) {
+                ++native_totals.direct_drawn;
+                if(force_lod0)++native_totals.model_lod0_forced;
+            }
             return true;
         }
+        // A rejected source does not need another GeoSet 0 submission.
+        if(source_rejected && !authored_lod0())return false;
         if(!direct_model_read_value(state.rd+0x20,matrices) ||
            !jkgm::direct_model_span(matrices,uint64_t(plan.node_count)*48) ||
            !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(matrices)),
@@ -1973,7 +1997,7 @@ namespace {
                 return true;
             });
         if(profiling)native_totals.direct_queue_ns+=elapsed_native_ns(queue_start);
-        if(!queued) {
+        auto rollback=[&] {
             for(size_t i=pending_gpu_instances.size();i>first;--i) {
                 auto const &inst=pending_gpu_instances[i-1];
                 if(!inst.receiver_state().decal_receiver_occurrence)continue;
@@ -1984,12 +2008,31 @@ namespace {
             }
             pending_gpu_instances.resize(first);
             if(profiling)++native_totals.direct_rollbacks;
+        };
+        if(!queued) {
+            rollback();
             return false;
         }
         // A representative pose must contain every active drawable node.
         // A native mesh-frustum rejection is not an empty hierarchy node.
-        if(whole && !direct_scope.state.impostor_incomplete)
-            prepare_whole_impostor(first,whole_key,placement);
+        if(whole) {
+            size_t const before=pending_impostor_models.size();
+            if(!direct_scope.state.impostor_incomplete && !source_rejected)
+                prepare_whole_impostor(first,whole_key,placement);
+            bool const eligible=pending_impostor_models.size()>before &&
+                !the_renderer->impostor_source_rejected(pending_impostor_models.back());
+            if(!eligible) {
+                // Retry authored distance LOD if the candidate is rejected.
+                // Incomplete but eligible atlases retain GeoSet 0.
+                pending_impostor_models.resize(before);
+                for(size_t k=first;k<pending_gpu_instances.size();++k)
+                    pending_gpu_instances[k].impostor_model_slot=0;
+                if(!authored_lod0()) {
+                    rollback();
+                    return false;
+                }
+            }
+        }
         // Commit static captures only after the whole model succeeded.
         // Static receiver eligibility belongs to the Thing, not the node.
         // For other Things (or disabled decals), avoid the second DFS and
@@ -2454,7 +2497,11 @@ namespace {
             jkgm::native_draw_scope<native_model_mesh_state> scope(
                 active_model_mesh_state,the_config!=nullptr);
             if(the_config && the_config->use_gpu_cache) {
-                if(!try_direct_model_draw(thing,placement,result)) {
+                bool retry_authored=false;
+                bool drawn=try_direct_model_draw(thing,placement,result,true,retry_authored);
+                if(!drawn && retry_authored)
+                    drawn=try_direct_model_draw(thing,placement,result,false,retry_authored);
+                if(!drawn) {
                     if(profiling)++native_totals.direct_fallbacks;
                     result=draw_native();
                 }

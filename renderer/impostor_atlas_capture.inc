@@ -328,6 +328,14 @@
                              entry.target->emission_texture()!=0,compact_color,compact_surface));
         }
 
+        bool impostor_source_rejected(gpu_3do_instance const &inst) override
+        {
+            if(impostor_mesh_rejection(inst))return true;
+            auto const retry=impostor_retry_after.find(inst.id);
+            return retry!=impostor_retry_after.end() &&
+                   retry->second>gpu_3do_present_serial;
+        }
+
         bool can_use_early_impostor(gpu_3do_instance const &inst) override
         {
             if(mode!=renderer_mode::ingame || !the_config->impostor_early_model ||
