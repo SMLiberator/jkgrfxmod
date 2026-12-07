@@ -3182,7 +3182,9 @@ void main() {
                     " main_divisor=",the_config->experimental_hiz_main_divisor);
                 hiz_depth.initialize();
                 if(the_config->experimental_3do_occlusion_backend==1 &&
-                   hiz_depth.ready())hiz_thing_tests.initialize();
+                   hiz_depth.ready())hiz_thing_tests.initialize(
+                       the_config->experimental_hiz_thing_persistent_readback,
+                       the_config->experimental_hiz_thing_timestamps);
             }
             if(the_config->experimental_gpu_visibility_audit) {
                 LOG_INFO("GL_GPU_VISIBILITY_AUDIT mode=",
@@ -6215,7 +6217,7 @@ void main() {
                 auto const poll_start=the_config->profile_renderer
                     ?std::chrono::steady_clock::now()
                     :std::chrono::steady_clock::time_point{};
-                hiz_thing_tests.poll(*thing_occlusion_queries);
+                hiz_thing_tests.poll(*thing_occlusion_queries,the_config->profile_renderer);
                 auto const poll_stats=thing_occlusion_queries->poll();
                 if(the_config->profile_renderer) {
                     thing_occlusion_poll_checked_window+=poll_stats.checked;
@@ -8963,7 +8965,7 @@ void main() {
             auto const poll_start=profiling
                 ?std::chrono::steady_clock::now()
                 :std::chrono::steady_clock::time_point{};
-            hiz_thing_tests.poll(queries);
+            hiz_thing_tests.poll(queries,profiling);
             auto const poll_stats=queries.poll();
             queries.prune(gpu_3do_present_serial);
             if(profiling) {

@@ -50,7 +50,8 @@ private:
         GLuint input=0,output=0;
         GLsync fence=nullptr;
         GLuint timers[2]{};
-        bool disabled=false;
+        bool disabled=false,timed=false,map_attempted=false;
+        uint32_t const *mapped=nullptr;
         uint64_t frame=0,epoch=0;
         std::vector<uint64_t> owners;
     };
@@ -61,9 +62,50 @@ private:
     uint64_t batches_=0,submitted_=0,completed_=0,hidden_=0,busy_=0,failed_=0,gpu_ns_=0,gpu_samples_=0;
     std::vector<std::array<float,8>> upload_;
     std::vector<uint32_t> results_;
-    bool ready_=false;
+    bool ready_=false,persistent_=false,timestamps_=true;
+    uint64_t mapped_batches_=0,mutable_batches_=0,map_failures_=0,timestamp_skips_=0;
+    uint64_t poll_calls_=0,fence_checks_=0,readbacks_=0,timestamp_checks_=0;
+    uint64_t fence_ns_=0,readback_ns_=0,timestamp_ns_=0,history_ns_=0,retire_ns_=0;
+    using clock=std::chrono::steady_clock;
+    static clock::time_point start(bool profile) {
+        return profile?clock::now():clock::time_point{};
+    }
+    static void elapsed(bool profile,clock::time_point t,uint64_t &total) {
+        if(profile)total+=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            clock::now()-t).count());
+    }
+    // Three fixed-capacity result allocations (256 KiB each). The CPU
+    // never reads a slot until its producer fence has signalled, and the
+    // GPU never writes a slot while it is pending. Coherent persistent
+    // read mapping makes server writes visible after that fence without
+    // a second driver-mediated transfer. No per-frame map or allocation.
+    bool ensure_output(slot &s) {
+        if(s.output)return true;
+        if(persistent_ && !s.map_attempted) {
+            s.map_attempted=true;
+            glGenBuffers(1,&s.output);
+            if(s.output) {
+                glBindBuffer(shader_storage_buffer,s.output);
+                GLbitfield const flags=GL_MAP_READ_BIT|map_persistent_bit|map_coherent_bit;
+                constexpr GLsizeiptr bytes=65536U*sizeof(uint32_t);
+                api.buffer_storage(shader_storage_buffer,bytes,nullptr,flags);
+                if(glGetError()==GL_NO_ERROR) {
+                    s.mapped=static_cast<uint32_t const*>(glMapBufferRange(
+                        shader_storage_buffer,0,bytes,flags));
+                    if(s.mapped && glGetError()==GL_NO_ERROR)return true;
+                }
+                glDeleteBuffers(1,&s.output);
+                s.output=0;s.mapped=nullptr;
+            }
+            ++map_failures_;
+            instance_stream::clear_errors();
+            LOG_WARNING("GL_HIZ_THING persistent result mapping failed; using mutable readback for slot");
+        }
+        glGenBuffers(1,&s.output);
+        return s.output!=0;
+    }
 public:
-    bool initialize() {
+    bool initialize(bool persistent,bool timestamps) {
         if(!api.caps.compute || !api.caps.image_load_store || !glFenceSync ||
            !glClientWaitSync || !glDeleteSync || !glGetBufferSubData ||
            !glGetIntegeri_v || !glGetInteger64i_v || !glBindBufferRange)return false;
@@ -77,7 +119,10 @@ public:
         count_=glGetUniformLocation(program_.id(),"count");
         levels_=glGetUniformLocation(program_.id(),"levels");
         ready_=count_>=0 && levels_>=0;
-        LOG_INFO("GL_HIZ_THING ready=",ready_);
+        persistent_=persistent && api.caps.buffer_storage && api.buffer_storage && glMapBufferRange;
+        timestamps_=timestamps;
+        LOG_INFO("GL_HIZ_THING ready=",ready_," persistent_requested=",persistent,
+                 " persistent_supported=",persistent_," timestamps=",timestamps_);
         return ready_;
     }
     bool ready()const{return ready_;}
@@ -85,35 +130,65 @@ public:
         for(auto const &s:slots_)if(!s.disabled && !s.fence)return ready_;
         return false;
     }
-    void poll(gpu_thing_occlusion_queries &history) {
+    void poll(gpu_thing_occlusion_queries &history,bool profile) {
+        if(profile)++poll_calls_;
         for(auto &s:slots_) {
             if(s.disabled || !s.fence)continue;
+            auto t=start(profile);
             GLenum const status=glClientWaitSync(s.fence,0,0);
+            elapsed(profile,t,fence_ns_);
+            if(profile)++fence_checks_;
             if(status==GL_TIMEOUT_EXPIRED)continue;
             bool ok=status==GL_ALREADY_SIGNALED || status==GL_CONDITION_SATISFIED;
+            uint32_t const *values=nullptr;
             if(ok) {
-                GLint prior=0;glGetIntegerv(0x90D3,&prior);
-                glBindBuffer(shader_storage_buffer,s.output);
-                results_.resize(s.owners.size());
-                instance_stream::clear_errors();
-                glGetBufferSubData(shader_storage_buffer,0,
-                    GLsizeiptr(results_.size()*sizeof(uint32_t)),results_.data());
-                ok=glGetError()==GL_NO_ERROR;
-                glBindBuffer(shader_storage_buffer,GLuint(prior));
-                if(s.timers[0] && s.timers[1]) {
-                    GLuint64 a=0,b=0;
-                    glGetQueryObjectui64v(s.timers[0],GL_QUERY_RESULT,&a);
-                    glGetQueryObjectui64v(s.timers[1],GL_QUERY_RESULT,&b);
-                    if(b>=a){gpu_ns_+=b-a;++gpu_samples_;}
+                t=start(profile);
+                if(s.mapped) {
+                    // Coherent mapping plus the completed producer fence
+                    // provides CPU visibility; copy only the live payload.
+                    results_.resize(s.owners.size());
+                    std::copy_n(s.mapped,s.owners.size(),results_.data());
+                    values=results_.data();
+                } else {
+                    GLint prior=0;glGetIntegerv(0x90D3,&prior);
+                    glBindBuffer(shader_storage_buffer,s.output);
+                    results_.resize(s.owners.size());
+                    instance_stream::clear_errors();
+                    glGetBufferSubData(shader_storage_buffer,0,
+                        GLsizeiptr(results_.size()*sizeof(uint32_t)),results_.data());
+                    ok=glGetError()==GL_NO_ERROR;
+                    glBindBuffer(shader_storage_buffer,GLuint(prior));
+                    values=results_.data();
+                }
+                elapsed(profile,t,readback_ns_);
+                if(profile)++readbacks_;
+                if(s.timed) {
+                    t=start(profile);
+                    // Never wait for a diagnostic timer. A driver may
+                    // expose timestamp readiness later than the fence.
+                    GLuint available=0;
+                    glGetQueryObjectuiv(s.timers[1],GL_QUERY_RESULT_AVAILABLE,&available);
+                    if(available) {
+                        GLuint64 a=0,b=0;
+                        glGetQueryObjectui64v(s.timers[0],GL_QUERY_RESULT,&a);
+                        glGetQueryObjectui64v(s.timers[1],GL_QUERY_RESULT,&b);
+                        if(b>=a){gpu_ns_+=b-a;++gpu_samples_;}
+                    } else ++timestamp_skips_;
+                    elapsed(profile,t,timestamp_ns_);
+                    if(profile)++timestamp_checks_;
                 }
             } else s.disabled=true;
+            t=start(profile);
             for(size_t i=0;i<s.owners.size();++i) {
-                bool const visible=!ok || results_[i]!=0U;
+                bool const visible=!ok || !values || values[i]!=0U;
                 history.complete_external(s.owners[i],s.frame,s.epoch,visible);
                 if(ok){++completed_;if(!visible)++hidden_;}
             }
             if(!ok)++failed_;
-            glDeleteSync(s.fence);s.fence=nullptr;s.owners.clear();
+            elapsed(profile,t,history_ns_);
+            t=start(profile);
+            glDeleteSync(s.fence);s.fence=nullptr;s.owners.clear();s.timed=false;
+            elapsed(profile,t,retire_ns_);
         }
     }
     bool submit(std::vector<test> const &tests,hiz_image const &depth,
@@ -149,26 +224,32 @@ public:
         }
         instance_stream::clear_errors();
         if(!s->input)glGenBuffers(1,&s->input);
-        if(!s->output)glGenBuffers(1,&s->output);
+        bool const output_ready=ensure_output(*s);
         bool ok=false;
-        if(s->input && s->output) {
+        s->timed=false;
+        if(s->input && output_ready) {
             glBindBuffer(shader_storage_buffer,s->input);
             glBufferData(shader_storage_buffer,GLsizeiptr(upload_.size()*sizeof(upload_[0])),
                          upload_.data(),GL_STREAM_DRAW);
             glBindBufferBase(shader_storage_buffer,0,s->input);
             glBindBuffer(shader_storage_buffer,s->output);
-            glBufferData(shader_storage_buffer,GLsizeiptr(tests.size()*sizeof(uint32_t)),nullptr,GL_STREAM_READ);
+            if(!s->mapped)
+                glBufferData(shader_storage_buffer,GLsizeiptr(tests.size()*sizeof(uint32_t)),nullptr,GL_STREAM_READ);
             glBindBufferBase(shader_storage_buffer,1,s->output);
             glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D,depth.texture);
             glUseProgram(program_.id());
             glUniform1ui(count_,GLuint(tests.size()));glUniform1i(levels_,depth.levels);
-            if(profile && !s->timers[0] && glQueryCounter && glGetQueryObjectui64v)
+            if(profile && timestamps_ && !s->timers[0] && glQueryCounter && glGetQueryObjectui64v)
                 glGenQueries(2,s->timers);
+            s->timed=profile && timestamps_ && s->timers[0] && s->timers[1];
             if(glGetError()==GL_NO_ERROR) {
-                if(s->timers[0])glQueryCounter(s->timers[0],GL_TIMESTAMP);
+                if(s->timed)glQueryCounter(s->timers[0],GL_TIMESTAMP);
+                // Coherent GPU-to-client writes need a completion fence;
+                // the legacy transfer instead needs the buffer-update barrier.
                 ok=dispatch_groups({GLuint((tests.size()+63)/64),1,1},limits_,
+                                   s->mapped?shader_storage_barrier_bit:
                                    shader_storage_barrier_bit|buffer_update_barrier_bit);
-                if(s->timers[1])glQueryCounter(s->timers[1],GL_TIMESTAMP);
+                if(s->timed)glQueryCounter(s->timers[1],GL_TIMESTAMP);
                 s->fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
                 if(!s->fence){s->disabled=true;ok=false;}
                 if(glGetError()!=GL_NO_ERROR)ok=false;
@@ -188,13 +269,27 @@ public:
             if(s->fence)s->disabled=true;
             s->owners.clear();return fail();
         }
-        ++batches_;submitted_+=tests.size();return true;
+        ++batches_;submitted_+=tests.size();
+        if(s->mapped)++mapped_batches_;else ++mutable_batches_;
+        return true;
     }
     void log_profile()const {
         LOG_INFO("PERF hiz_thing_occlusion batches=",batches_," submitted=",submitted_,
                  " completed=",completed_," hidden=",hidden_," busy=",busy_," failures=",failed_,
                  " gpu_us_avg=",gpu_samples_?gpu_ns_/gpu_samples_/1000U:0U,
-                 " gpu_samples=",gpu_samples_," NOTE=cumulative;dispatch_only");
+                 " gpu_samples=",gpu_samples_," mapped_batches=",mapped_batches_,
+                 " mutable_batches=",mutable_batches_," map_failures=",map_failures_,
+                 " timestamp_skips=",timestamp_skips_," NOTE=cumulative;dispatch_only");
+        auto avg=[](uint64_t ns,uint64_t n){return n?ns/n/1000U:0U;};
+        LOG_INFO("PERF hiz_thing_poll calls=",poll_calls_," fence_checks=",fence_checks_,
+                 " readbacks=",readbacks_," timestamp_checks=",timestamp_checks_,
+                 " fence_us_per_check=",avg(fence_ns_,fence_checks_),
+                 " readback_us_per_batch=",avg(readback_ns_,readbacks_),
+                 " timestamp_us_per_check=",avg(timestamp_ns_,timestamp_checks_),
+                 " history_us_per_batch=",avg(history_ns_,readbacks_),
+                 " retire_us_per_batch=",avg(retire_ns_,readbacks_),
+                 " total_us_per_poll=",avg(fence_ns_+readback_ns_+timestamp_ns_+history_ns_+retire_ns_,poll_calls_),
+                 " NOTE=cumulative;CPU_wall_clock;history_and_retire_include_failed_fences");
     }
     void release(bool current) {
         for(auto &s:slots_) {

@@ -446,6 +446,10 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                 throw std::runtime_error("experimental_3do_occlusion_backend must be 0 or 1");
             rv->experimental_3do_occlusion_backend=int(n);
         }
+        if(j.contains("experimental_hiz_thing_persistent_readback"))
+            j.at("experimental_hiz_thing_persistent_readback").get_to(rv->experimental_hiz_thing_persistent_readback);
+        if(j.contains("experimental_hiz_thing_timestamps"))
+            j.at("experimental_hiz_thing_timestamps").get_to(rv->experimental_hiz_thing_timestamps);
         if(j.contains("gpu_3do_occlusion_proxy_mode")) {
             auto const &v=j.at("gpu_3do_occlusion_proxy_mode");
             if(!v.is_number_integer())

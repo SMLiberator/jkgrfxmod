@@ -131,6 +131,8 @@ namespace jkgm {
         int gpu_3do_auto_lod_generation_budget = 1; // 0 = unlimited CPU generation attempts per frame
         int gpu_3do_auto_lod_min_object_triangles = 12; // total visible hierarchy triangles per Thing; 0=disabled
         int experimental_3do_occlusion_backend = 0; // 0 hardware queries, 1 batched Hi-Z models
+        bool experimental_hiz_thing_persistent_readback = true; // coherent mapped SSBO result ring
+        bool experimental_hiz_thing_timestamps = true; // optional per-batch GPU timing
         bool experimental_3do_occlusion_culling = false; // async main camera GPU Thing submission
         int gpu_3do_occlusion_proxy_mode = 0; // 0=box; 1=nearest sphere depth; 2=center sphere depth (self-occlusion experiment)
         int gpu_3do_occlusion_query_budget = 128; // 0=unlimited stress test; 1..256 budgeted queries/frame
