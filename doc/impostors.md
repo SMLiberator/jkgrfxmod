@@ -38,6 +38,21 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   out-of-range models, not merely an enabled render distance.
 - `impostor_instancing`: group billboards by atlas (default true; also requires
   `enable_gpu_instancing`). False selects individual draws for comparison.
+- `impostor_six_view`: opt-in six-cardinal orthographic capture layout
+  (default false). Captures model-local +R, -R, +F, -F, +U and -U in
+  six array layers, independently of `impostor_atlas_views` and
+  `impostor_upper_hemisphere`. Reuses existing color/alpha, R8 depth,
+  surface normal/light and emission formats. Three facing-axis views
+  are selected with absolute camera-direction weights; captures with
+  negligible grazing contribution are excluded. One inverse parallax
+  correction per sample (perspective-corrected), followed by a nearest
+  compatible depth/coverage selection so a roof is not erased by angular
+  alpha blending. No additional draws or ray marching in presentation;
+  legacy fallback/validation, iterative ray traversal, and their large
+  texture-buffer uploads are bypassed. Depth atlas is always captured in
+  this mode. `impostor_fragment_depth` remains optional; enable it for
+  corrected scene depth. Shading works unchanged. Switching modes
+  invalidates cached atlases. The original octahedral mode is unchanged.
 - `impostor_view_interpolation`: blend three neighboring reprojected octahedral
   views (default false; nearest view). No extra atlas storage.
 - `impostor_depth_parallax`: opt-in R8 depth capture and single-step inverse

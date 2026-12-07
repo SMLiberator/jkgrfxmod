@@ -3,6 +3,22 @@
 #include <cmath>
 using namespace jkgm;
 int main() {
+    // Six local-axis orthographic depth views share the atlas formats.
+    assert(impostor_view_count(4,true)==6U);
+    assert(impostor_view_count(4,false)==16U);
+    for(unsigned i=0;i<6;++i) {
+        auto d=impostor_view_direction(i,4,false,true);
+        assert(impostor_dot(d,d)==1.0f);
+        assert(impostor_nearest_view(d,4,false,true)==i);
+        auto capture=make_impostor_capture_view({{-1,-1,-1}},{{1,1,1}},i,4,64,false,true);
+        assert(capture.valid);
+        auto blend=impostor_interpolated_views(d,4,false,true);
+        assert(blend.layers[0]==i && blend.weights[0]==1.0f);
+    }
+    assert(impostor_atlas_bytes(128,4,true,true,false,true,true,true)==6ULL*128*128*6);
+    auto oblique_six=impostor_interpolated_views({{0.4f,-0.35f,0.25f}},4,false,true);
+    assert(oblique_six.layers[0]==0U && oblique_six.layers[1]==3U && oblique_six.layers[2]==4U);
+    assert(std::fabs(oblique_six.weights[0]+oblique_six.weights[1]+oblique_six.weights[2]-1.0f)<0.00001f);
     assert(impostor_view_resolution(0.125f,256,256)==32U);
     assert(impostor_view_resolution(0.25f,256,256)==64U);
     assert(impostor_view_resolution(0.5f,256,256)==128U);

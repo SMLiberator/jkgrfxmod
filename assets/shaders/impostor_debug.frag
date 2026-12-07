@@ -2,7 +2,7 @@
 #include "gbuffer_normal_packed.glsl"
 uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
 uniform int use_depth,use_surface,use_emission,atlas_packing,validate_parallax;
-uniform int fallback_limit,parallax_steps,ray_depth_blending,atlas_upper;
+uniform int fallback_limit,parallax_steps,ray_depth_blending,atlas_upper,six_view_mode;
 uniform float alpha_threshold;
 uniform samplerBuffer fallback_records;
 flat in int v_fallback_index;
@@ -177,7 +177,7 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         }
     }
     vec4 texel=texture(atlas_texture,vec3(uv,float(layer)));
-    bool need_ray_depth=v_depth_shift2.w>0.0;
+    bool need_ray_depth=v_depth_shift2.w>0.0 || six_view_mode!=0;
     bool validate=(validate_parallax&1)!=0 && use_depth!=0 && v_depth_shift2.z>0.0;
     bool refine=validate && (validate_parallax&2)!=0;
 #ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
@@ -349,6 +349,23 @@ void main() {
     vec3 depth_planes=vec3(dot(v_depth_ray0.xy,depth_q),
                            dot(v_depth_ray1.xy,depth_q),dot(v_depth_ray2.xy,depth_q));
 #endif
+    // Six cardinal captures use the same three-slot ABI. For solid objects,
+    // visibility (depth/coverage) must not be lost to angular alpha weights.
+    if(six_view_mode!=0 && use_depth!=0) {
+        vec3 alpha=vec3(a.a,b.a,c.a);
+        vec3 candidate=vec3(valid.x && alpha.x>0.0?weights.x:0.0,
+                            valid.y && alpha.y>0.0?weights.y:0.0,
+                            valid.z && alpha.z>0.0?weights.z:0.0);
+        float nearest=-2.0;
+        for(int k=0;k<3;++k)if(candidate[k]>0.0)nearest=max(nearest,z[k]);
+        // Only combine surfaces in the same approximate depth layer.
+        // Unlike conventional interpolation, a single valid face keeps
+        // its complete opacity instead of disappearing near a grid seam.
+        for(int k=0;k<3;++k)candidate[k]*=
+            1.0-smoothstep(0.025,0.075,nearest-z[k]);
+        float total=candidate.x+candidate.y+candidate.z;
+        if(total>0.0)weights=candidate/total;
+    }
     bool expanded=ray_depth_blending!=0 && parallax_steps>0 && use_depth!=0 &&
                   v_depth_shift2.z>0.0 && fallback_limit>0;
     if(expanded) {

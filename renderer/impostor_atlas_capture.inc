@@ -29,13 +29,15 @@
                mode!=renderer_mode::ingame || the_config->experimental_auto_3do_lod ||
                !engine_material_debug::matches_tested_executable())return;
             unsigned const axis=unsigned(the_config->impostor_atlas_views);
-            bool const upper=the_config->impostor_upper_hemisphere;
+            bool const six_view=the_config->impostor_six_view;
+            unsigned const layers=impostor_view_count(axis,six_view);
+            bool const upper=!six_view && the_config->impostor_upper_hemisphere;
             bool const whole_model=the_config->impostor_whole_model;
             bool const surface=the_config->impostor_shading;
             bool const compact_color=the_config->impostor_compact_albedo;
             bool const compact_surface=surface && the_config->impostor_compact_surface;
             uint64_t const budget=uint64_t(the_config->impostor_cache_budget_mib)*1024ULL*1024ULL;
-            bool const depth=the_config->impostor_depth_parallax ||
+            bool const depth=six_view || the_config->impostor_depth_parallax ||
                              the_config->impostor_fragment_depth ||
                              (the_config->impostor_depth_weighting &&
                               the_config->impostor_view_interpolation);
@@ -44,6 +46,7 @@
                 if(it->second.source.expired() ||
                    it->second.runtime_revision!=last_runtime_revision ||
                    it->second.upper!=upper || it->second.axis!=axis ||
+                   it->second.six_view!=six_view ||
                    it->second.whole_model!=whole_model ||
                    (it->second.target->depth_texture()!=0)!=depth ||
                    (it->second.target->surface_texture()!=0)!=surface ||
@@ -51,7 +54,7 @@
                    it->second.target->compact_surface()!=compact_surface)
                     it=impostor_atlases.erase(it);
                 else {used+=impostor_atlas_bytes(it->second.side,it->second.axis,depth,surface,
-                           it->second.target->emission_texture()!=0,compact_color,compact_surface);++it;}
+                           it->second.target->emission_texture()!=0,compact_color,compact_surface,six_view);++it;}
             }
             // No useful candidate last scan: avoid continuously searching
             // an unchanged fully baked or over-budget scene. Active capture
@@ -74,7 +77,7 @@
                 if(!inst.geometry || !inst.id)return;
                 auto const found=impostor_atlases.find(inst.id);
                 if(found!=impostor_atlases.end() &&
-                   found->second.next_layer>=found->second.axis*found->second.axis)return;
+                   found->second.next_layer>=impostor_view_count(found->second.axis,found->second.six_view))return;
                 auto const retry=impostor_retry_after.find(inst.id);
                 if(retry!=impostor_retry_after.end() && retry->second>gpu_3do_present_serial)return;
                 auto const reason=impostor_mesh_rejection(inst);
@@ -113,7 +116,7 @@
                 unsigned const s=impostor_view_resolution(d,
                     the_config->impostor_standard_resolution,the_config->impostor_max_resolution);
                 if(!s){impostor_capture_reject(inst.id,"resolution");continue;}
-                uint64_t const bytes=impostor_atlas_bytes(s,axis,depth,surface,false,compact_color,compact_surface);
+                uint64_t const bytes=impostor_atlas_bytes(s,axis,depth,surface,false,compact_color,compact_surface,six_view);
                 bool const partial=impostor_atlases.find(inst.id)!=impostor_atlases.end();
                 if(!partial && (bytes>budget || used>budget-bytes)) {
                     if(report)++rejected["memory_budget"];
@@ -177,32 +180,33 @@
             }
             auto found=impostor_atlases.find(inst.id);
             if(found==impostor_atlases.end()) {
-                uint64_t const bytes=impostor_atlas_bytes(side,axis,depth,surface,emission,compact_color,compact_surface);
+                uint64_t const bytes=impostor_atlas_bytes(side,axis,depth,surface,emission,compact_color,compact_surface,six_view);
                 if(bytes>budget || used>budget-bytes) {
                     impostor_capture_reject(inst.id,"emission_memory_budget");return;
                 }
                 impostor_atlas_entry entry{};
                 entry.source=inst.geometry;entry.side=side;entry.axis=axis;entry.upper=upper;
+                entry.six_view=six_view;
                 entry.whole_model=whole_model;
                 entry.bounds_min=lo;entry.bounds_max=hi;
                 entry.runtime_revision=last_runtime_revision;
                 entry.target=std::make_unique<reflection_probe_capture_target>();
-                if(!entry.target->ensure(int(side),int(axis*axis),true,
+                if(!entry.target->ensure(int(side),int(layers),true,
                                          the_config->enable_texture_filtering,depth,surface,emission,
                                          compact_color,compact_surface)) {
                     impostor_capture_reject(inst.id,"allocation");return;
                 }
-                entry.views.reserve(axis*axis);
+                entry.views.reserve(layers);
                 found=impostor_atlases.emplace(inst.id,std::move(entry)).first;
                 if(the_config->profile_renderer)
                     LOG_INFO("IMPOSTOR begin id=",inst.id," diameter=",diameter,
-                             " side=",side," views=",axis*axis," albedo_bytes=",uint64_t(side)*side*axis*axis*(compact_color?2U:4U),
+                             " side=",side," views=",layers," albedo_bytes=",uint64_t(side)*side*layers*(compact_color?2U:4U),
                              " compact_albedo=",compact_color," compact_surface=",compact_surface,
-                             " depth_bytes=",depth?uint64_t(side)*side*axis*axis:0ULL,
-                             " surface_bytes=",surface?uint64_t(side)*side*axis*axis*(compact_surface?3U:4U):0ULL,
-                             " emission_bytes=",emission?impostor_rgba8_bytes(side,axis):0ULL," atlas_bytes=",bytes,
+                             " depth_bytes=",depth?uint64_t(side)*side*layers:0ULL,
+                             " surface_bytes=",surface?uint64_t(side)*side*layers*(compact_surface?3U:4U):0ULL,
+                             " emission_bytes=",emission?impostor_rgba8_bytes(side,axis,six_view):0ULL," atlas_bytes=",bytes,
                              " instances=",chosen_count," source_triangles=",inst.geometry->indices.size()/3U,
-                             " whole_model=",best_whole," upper_hemisphere=",upper);
+                             " whole_model=",best_whole," six_view=",six_view," upper_hemisphere=",upper);
             }
             auto &entry=found->second;
             // An emissive factor may change while baking. Keep allocation
@@ -211,9 +215,9 @@
                 impostor_atlases.erase(found);return;
             }
             if(entry.side!=side || entry.axis!=axis ||
-               entry.next_layer>=axis*axis)return;
+               entry.next_layer>=layers)return;
             unsigned const count=(std::min)(unsigned(the_config->impostor_captures_per_frame),
-                                           axis*axis-entry.next_layer);
+                                           layers-entry.next_layer);
             auto const begin=std::chrono::steady_clock::now();
             {
                 offscreen_capture_gl_scope restore;
@@ -257,7 +261,7 @@
                 std::unordered_map<unsigned int,bool> source_filters;
                 for(unsigned view=0;view<count;++view) {
                     auto const capture=make_impostor_capture_view(
-                        lo,hi,entry.next_layer,axis,side,entry.upper);
+                        lo,hi,entry.next_layer,axis,side,entry.upper,entry.six_view);
                     if(!capture.valid)break;
                     auto const projection=make_offscreen_capture_projection(int(side),int(side),
                         0.0f,capture.span,capture.far_plane);
@@ -319,12 +323,12 @@
             }
             entry.cpu_us+=uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now()-begin).count());
-            if(entry.next_layer==axis*axis && the_config->profile_renderer)
+            if(entry.next_layer==layers && the_config->profile_renderer)
                 LOG_INFO("IMPOSTOR ready id=",inst.id," side=",side,
                          " views=",entry.next_layer," cpu_us=",entry.cpu_us,
-                         " albedo_bytes=",uint64_t(side)*side*axis*axis*(compact_color?2U:4U),
+                         " albedo_bytes=",uint64_t(side)*side*layers*(compact_color?2U:4U),
                          " atlas_bytes=",impostor_atlas_bytes(side,axis,depth,surface,
-                             entry.target->emission_texture()!=0,compact_color,compact_surface));
+                             entry.target->emission_texture()!=0,compact_color,compact_surface,six_view));
         }
 
         bool can_use_early_impostor(gpu_3do_instance const &inst) override
@@ -353,14 +357,15 @@
             auto const found=impostor_atlases.find(inst.id);
             if(found==impostor_atlases.end())return reject(0);
             auto const &entry=found->second;
-            if(entry.next_layer!=entry.axis*entry.axis)return reject(1);
+            if(entry.next_layer!=impostor_view_count(entry.axis,entry.six_view))return reject(1);
             if(entry.runtime_revision!=last_runtime_revision ||
                entry.whole_model!=the_config->impostor_whole_model ||
+               entry.six_view!=the_config->impostor_six_view ||
                !entry.target || !entry.target->ready() ||
                entry.target->compact_color()!=the_config->impostor_compact_albedo ||
                entry.target->compact_surface()!=(the_config->impostor_shading && the_config->impostor_compact_surface) ||
                entry.source.lock()!=inst.geometry ||
-               entry.views.size()!=entry.axis*entry.axis)return reject(2);
+               entry.views.size()!=impostor_view_count(entry.axis,entry.six_view))return reject(2);
             if(impostor_mesh_rejection(inst))return false;
             // Reject oversized instances before computing directions,
             // interpolation transforms or billboard geometry.
@@ -372,17 +377,18 @@
             }
             auto b=make_impostor_billboard(modelview,entry.bounds_min,
                 entry.bounds_max,entry.axis,entry.side,
-                the_config->impostor_view_interpolation,entry.views.data(),
-                entry.target->depth_texture()!=0 && the_config->impostor_depth_parallax,
+                (entry.six_view || the_config->impostor_view_interpolation),entry.views.data(),
+                entry.target->depth_texture()!=0 && (entry.six_view || the_config->impostor_depth_parallax),
                 entry.upper,entry.target->depth_texture()!=0 &&
                     the_config->impostor_depth_weighting,
                 entry.target->depth_texture()!=0 && the_config->impostor_fragment_depth,
-                the_config->impostor_perspective_correction,
-                enqueue && (the_config->impostor_parallax_validation ||
+                (entry.six_view || the_config->impostor_perspective_correction),
+                !entry.six_view && enqueue && (the_config->impostor_parallax_validation ||
                             the_config->impostor_parallax_steps>0) ?
                     unsigned(the_config->impostor_parallax_fallback_views):0U,
-                the_config->impostor_parallax_steps>0 && the_config->impostor_ray_depth_blending &&
-                    the_config->impostor_parallax_fallback_views>0);
+                !entry.six_view && the_config->impostor_parallax_steps>0 && the_config->impostor_ray_depth_blending &&
+                    the_config->impostor_parallax_fallback_views>0,
+                entry.six_view);
             if(!b.valid)return reject(3);
             if(enqueue && entry.target->surface_texture()) {
                 impostor_vec3 r{{modelview[0],modelview[1],modelview[2]}};
@@ -488,10 +494,11 @@
                 glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
                 shader.use_program();
                 shader.set_alpha_threshold(the_config->impostor_alpha_threshold);
-                shader.set_ray_search(the_config->impostor_parallax_steps,
-                                      the_config->impostor_ray_depth_blending,
+                shader.set_six_view(the_config->impostor_six_view);
+                shader.set_ray_search(the_config->impostor_six_view?0:the_config->impostor_parallax_steps,
+                                      !the_config->impostor_six_view && the_config->impostor_ray_depth_blending,
                                       the_config->impostor_upper_hemisphere);
-                shader.set_parallax_validation(the_config->impostor_parallax_validation,
+                shader.set_parallax_validation(!the_config->impostor_six_view && the_config->impostor_parallax_validation,
                                                the_config->impostor_parallax_refinement,
                                                the_config->impostor_parallax_coverage_recovery);
                 shader.setup(std::tan(camera.camera.fov*0.008726646259971648f),
@@ -507,7 +514,8 @@
                 gl::set_active_texture_unit(4);
                 glGetIntegerv(GL_TEXTURE_BINDING_BUFFER,&previous_fallback_texture);
                 gl::set_active_texture_unit(0);
-                bool const fallback_requested=the_config->impostor_parallax_fallback_views>0 &&
+                bool const fallback_requested=!the_config->impostor_six_view &&
+                    the_config->impostor_parallax_fallback_views>0 &&
                     (the_config->impostor_parallax_validation || the_config->impostor_parallax_steps>0) &&
                     the_config->impostor_depth_parallax;
                 bool fallback_ready=false;
@@ -638,6 +646,7 @@
                          " mode=",the_config->impostor_debug_mode,
                          " interpolation=",the_config->impostor_view_interpolation,
                          " upper_hemisphere=",the_config->impostor_upper_hemisphere,
+                         " six_view=",the_config->impostor_six_view,
                          " depth_parallax=",the_config->impostor_depth_parallax,
                          " parallax_validation=",the_config->impostor_parallax_validation &&
                                                   the_config->impostor_depth_parallax,
