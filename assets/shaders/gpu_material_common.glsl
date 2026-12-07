@@ -19,6 +19,45 @@ vec3 gpu_albedo_layer_blend(vec3 base,vec4 layer,vec4 factor,int blend)
     if(blend==3)return mix(base,pigment,weight);
     return base*mix(vec3(1.0),pigment,weight);
 }
+// Mapping mode zero keeps the legacy UV path. The secondary sampler is
+// optional on GPUs without a free fragment texture unit.
+uniform int authored_albedo_primary_mode;
+uniform vec4 authored_albedo_primary_transform;
+#ifdef JKGM_AUTHORED_ALBEDO_LAYER
+uniform sampler2D authored_albedo_map;
+uniform int authored_albedo_secondary_mode,authored_albedo_secondary_blend;
+uniform vec4 authored_albedo_secondary_transform,authored_albedo_secondary_factor;
+#endif
+bool gpu_authored_needs_world()
+{
+    if(authored_albedo_primary_mode==2)return true;
+#ifdef JKGM_AUTHORED_ALBEDO_LAYER
+    return authored_albedo_secondary_mode==2;
+#else
+    return false;
+#endif
+}
+vec2 gpu_authored_primary_uv(vec2 uv,vec3 world_pos,vec3 local_pos)
+{
+    if(authored_albedo_primary_mode==0)return uv;
+    return gpu_albedo_coordinates(uv,world_pos,local_pos,
+        authored_albedo_primary_mode-1,authored_albedo_primary_transform.xy,
+        authored_albedo_primary_transform.zw);
+}
+vec3 gpu_authored_secondary_rgb(vec3 base,vec2 uv,vec3 world_pos,vec3 local_pos)
+{
+#ifdef JKGM_AUTHORED_ALBEDO_LAYER
+    if(authored_albedo_secondary_mode!=0) {
+        vec2 coords=gpu_albedo_coordinates(uv,world_pos,local_pos,
+            authored_albedo_secondary_mode-1,authored_albedo_secondary_transform.xy,
+            authored_albedo_secondary_transform.zw);
+        return gpu_albedo_layer_blend(base,JKGM_MATERIAL_SAMPLE(authored_albedo_map,coords),
+                                     authored_albedo_secondary_factor,authored_albedo_secondary_blend);
+    }
+#endif
+    return base;
+}
+
 vec4 gpu_material_sample_albedo(
     sampler2D base_image,sampler2D next_image,vec2 uv,vec2 scroll,
     int base_source,int next_source,float transition_weight)

@@ -230,6 +230,8 @@ namespace jkgm {
                     if(mat->albedo_map.has_value()) {
                         get_srgb_texture_from_filename(*mat->albedo_map);
                     }
+                    if(mat->albedo_map2 && get<3>(mat->albedo_factor2)>0.0f)
+                        get_srgb_texture_from_filename(*mat->albedo_map2);
 
                     if(mat->emissive_map.has_value()) {
                         get_srgb_texture_from_filename(*mat->emissive_map);

@@ -153,6 +153,8 @@
                 else if(mat.emissive_only)material_rejection="emissive_only";
                 else if(!std::isfinite(mat.opacity))material_rejection="invalid_opacity";
                 else if(mat.albedo_transition!=0.0f)material_rejection="albedo_transition";
+                else if(mat.authored_primary_mode || mat.authored_secondary_mode)
+                    material_rejection="authored_albedo_mapping";
                 else if(get<0>(mat.albedo_scroll)!=0.0f || get<1>(mat.albedo_scroll)!=0.0f)
                     material_rejection="scrolling_albedo";
                 else if(mat.albedo_source!=2 && !(mat.albedo_source==1 && mat.has_image))

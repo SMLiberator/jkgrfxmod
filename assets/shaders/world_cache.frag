@@ -427,7 +427,11 @@ void main() {
         }
         uv+=sky_offset+sky_face_offset;
     }
-    vec2 material_texcoord=uv*uv_scale;
+    vec2 original_uv=uv*uv_scale;
+    // World vertices have no separate object-local coordinate system.
+    vec2 material_texcoord=sky_mode==0
+        ?gpu_authored_primary_uv(original_uv,cached_world_position,cached_world_position)
+        :original_uv;
     vec4 texel=gpu_material_sample_albedo(
         albedo_map,albedo_map2,material_texcoord,uv_scroll,
         solid_color!=0?2:albedo_source,albedo_source2,albedo_transition);
@@ -452,6 +456,9 @@ void main() {
     // Downstream presentation still owns the final display-range clamp.
     vec3 albedo=solid_color!=0 ? material_tint.rgb :
         texel.rgb*material_tint.rgb;
+    if(sky_mode==0)
+        albedo=gpu_authored_secondary_rgb(albedo,original_uv,
+                                          cached_world_position,cached_world_position);
     if(sky_mode!=0) {
         // Occupancy is normal.A, not geometric normal. A sky pixel
         // covers the HOM background but receives no AO, sun or spotlights.

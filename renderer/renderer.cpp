@@ -1025,6 +1025,12 @@ void main() {
             // texture_view handles: D3D MAT reloads can recycle freed images
             // before the deferred HUD pass is presented.
             std::optional<srgb_texture_id> albedo2_id;
+            std::optional<srgb_texture_id> authored_albedo2_id;
+            gl::texture_view authored_albedo2=gl::default_texture;
+            int authored_primary_mode=0,authored_secondary_mode=0,authored_secondary_blend=0;
+            point<4,float> authored_primary_uv=make_point(1.f,1.f,0.f,0.f);
+            point<4,float> authored_secondary_uv=make_point(1.f,1.f,0.f,0.f);
+            point<4,float> authored_secondary_factor=make_point(1.f,1.f,1.f,1.f);
             std::optional<srgb_texture_id> emission_id;
             gl::texture_view texture = gl::default_texture;
             gl::texture_view texture2 = gl::default_texture;
@@ -3491,6 +3497,7 @@ void main() {
             if(!texture_cache)return;
             if(m.albedo_id)texture_cache->retain_srgb_texture(*m.albedo_id);
             if(m.albedo2_id)texture_cache->retain_srgb_texture(*m.albedo2_id);
+            if(m.authored_albedo2_id)texture_cache->retain_srgb_texture(*m.authored_albedo2_id);
             if(m.emission_id)texture_cache->retain_srgb_texture(*m.emission_id);
         }
         void clear_deferred_gpu_hud_materials()
@@ -3500,6 +3507,7 @@ void main() {
                     auto const &m=entry.second;
                     if(m.albedo_id)texture_cache->release_srgb_texture(*m.albedo_id);
                     if(m.albedo2_id)texture_cache->release_srgb_texture(*m.albedo2_id);
+                    if(m.authored_albedo2_id)texture_cache->release_srgb_texture(*m.authored_albedo2_id);
                     if(m.emission_id)texture_cache->release_srgb_texture(*m.emission_id);
                 }
             // Actual map clear (not the wrapper, to avoid recursion).
@@ -5065,6 +5073,14 @@ void main() {
             return fragment_units>=26;
         }
 
+        bool authored_albedo_available() const
+        {
+            static GLint fragment_units=0;
+            if(fragment_units==0)
+                glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS,&fragment_units);
+            return fragment_units>texture_units::authored_albedo_layer;
+        }
+
         bool clearcoat_available() const
         {
             static GLint fragment_units=0;
@@ -5207,6 +5223,37 @@ void main() {
             }
             out.opacity=get<3>(tint);
             out.albedo_scroll=scroll_offset(surface->albedo_scroll);
+            if(auto const *authored=surface->replacement_material) {
+                // Until shadow/capture alpha coverage uses the same projection,
+                // preserve primary UVs for masked or potentially fractional MATs.
+                bool const primary_safe=!out.alpha && !out.masked && !out.dithered &&
+                    !out.special && out.opacity>=0.999f &&
+                    !out.solid_fullbright && !out.has_palette_fullbright;
+                auto const &scale=authored->albedo_scale;
+                auto const &offset=authored->albedo_offset;
+                if(primary_safe &&
+                   (authored->albedo_mapping!=material_albedo_mapping::uv ||
+                    get<0>(scale)!=1.f || get<1>(scale)!=1.f ||
+                    get<0>(offset)!=0.f || get<1>(offset)!=0.f)) {
+                    out.authored_primary_mode=int(authored->albedo_mapping)+1;
+                    out.authored_primary_uv=make_point(get<0>(scale),get<1>(scale),
+                                                      get<0>(offset),get<1>(offset));
+                }
+                if(surface->authored_albedo2_map && authored_albedo_available()) {
+                    out.authored_albedo2_id=surface->authored_albedo2_map;
+                    out.authored_albedo2=texture_cache->get_texture_handle(*out.authored_albedo2_id);
+                    auto const &s=authored->albedo_scale2;
+                    auto const &o=authored->albedo_offset2;
+                    auto const scroll=scroll_offset(authored->albedo_scroll2);
+                    auto const &factor=authored->albedo_factor2;
+                    out.authored_secondary_mode=int(authored->albedo_mapping2)+1;
+                    out.authored_secondary_uv=make_point(get<0>(s),get<1>(s),
+                        get<0>(o)+get<0>(scroll),get<1>(o)+get<1>(scroll));
+                    out.authored_secondary_factor=make_point(get<0>(factor),get<1>(factor),
+                                                             get<2>(factor),get<3>(factor));
+                    out.authored_secondary_blend=int(authored->albedo_blend2);
+                }
+            }
             out.emissive_scroll=scroll_offset(surface->emissive_scroll);
             if(surface->emissive_map) {
                 out.emission_id=surface->emissive_map;
@@ -5409,6 +5456,7 @@ void main() {
                         out.palette_fullbright_mask=
                             texture_cache->get_texture_handle(*it->second);
                         out.has_palette_fullbright=true;
+                        out.authored_primary_mode=0; // source-indexed mask uses native UV
                     }
                 }
             }
@@ -6065,8 +6113,9 @@ void main() {
                 gl::bind_texture_raw(GL_TEXTURE_BUFFER,sector_crossing_plane_texture);
                 gl::set_active_texture_unit_raw(0);
             }
-            if(crossing_buffer_ready)
-                prog.set_sector_crossing_camera_origin(cam.position);
+            // World-projected material layers also need the camera origin
+            // in single-sector scenes and when sector crossing is disabled.
+            prog.set_sector_crossing_camera_origin(cam.position);
             set_translucent_spotlights(prog,transparent && !post_exempt &&
                                       !decals_only);
             // Mask directional GGX in both opaque and translucent passes.
@@ -8066,6 +8115,15 @@ void main() {
                 }
                 bind_preview_color(material.texture,0,material.filtered);
                 bind_preview_color(material.emission,1,material.filtered);
+                bool const layer_allowed=!inst.camera_hud && !inst.is_sprite_quad &&
+                    !inst.is_projected_decal && !inst.skybox_vertex_lighting;
+                int const secondary=layer_allowed?material.authored_secondary_mode:0;
+                if(secondary)
+                    bind_preview_color(material.authored_albedo2,
+                                       texture_units::authored_albedo_layer,material.filtered);
+                prog.set_authored_albedo(layer_allowed?material.authored_primary_mode:0,
+                    material.authored_primary_uv,secondary,material.authored_secondary_uv,
+                    material.authored_secondary_factor,material.authored_secondary_blend);
                 // Unit 11 is the AO receiver on the projected-decal pass.
                 bool const indexed_fullbright=
                     the_config->restore_cmp_lights &&
@@ -13617,6 +13675,21 @@ void main() {
                                 material.emissive_scroll);
             shader.set_albedo_transition(material.albedo_source2,
                                           material.albedo_transition);
+            if(material.authored_secondary_mode) {
+                gl::set_active_texture_unit(texture_units::authored_albedo_layer);
+                gl::bind_texture(gl::texture_bind_target::texture_2d,material.authored_albedo2);
+                gl::set_texture_mag_filter(gl::texture_bind_target::texture_2d,
+                    material.filtered?gl::mag_filter::linear:gl::mag_filter::nearest);
+                gl::set_texture_min_filter(gl::texture_bind_target::texture_2d,
+                    material.filtered?gl::min_filter::linear_mipmap_linear:
+                                      gl::min_filter::nearest_mipmap_nearest);
+                gl::set_texture_max_anisotropy(gl::texture_bind_target::texture_2d,
+                    material.filtered?std::max(1.0f,the_config->max_anisotropy):1.0f);
+            }
+            shader.set_authored_albedo(geometry_mode==4U?material.authored_primary_mode:0,
+                material.authored_primary_uv,geometry_mode==4U?material.authored_secondary_mode:0,
+                material.authored_secondary_uv,material.authored_secondary_factor,
+                material.authored_secondary_blend);
             if(material.albedo_transition>0.0f) {
                 gl::set_active_texture_unit(6);
                 gl::bind_texture(gl::texture_bind_target::texture_2d,
@@ -14498,6 +14571,8 @@ void main() {
             // emission/transition is bound only on ordinary world faces.
             shader.set_alpha_policy(false,0,0.5f,1.0f);
             shader.set_albedo_transition(2,0.0f);
+            shader.set_authored_albedo(0,make_point(1.f,1.f,0.f,0.f),0,
+                make_point(1.f,1.f,0.f,0.f),make_point(1.f,1.f,1.f,1.f),0);
             shader.set_emissive(false,make_point(0.0f,0.0f,0.0f,0.0f),
                                 make_point(0.0f,0.0f));
             shader.set_reflection(make_point(0.0f,0.0f,0.0f,0.0f),

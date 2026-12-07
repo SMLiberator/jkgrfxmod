@@ -48,6 +48,7 @@ namespace jkgm {
 
         // Vidmem textures embody a material instance:
         std::optional<srgb_texture_id> albedo_map;
+        std::optional<srgb_texture_id> authored_albedo2_map;
         color albedo_factor = color::fill(1.0f);
 
         // Fullbright maps live with a native D3D texture generation.

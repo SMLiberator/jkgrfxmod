@@ -62,6 +62,9 @@ HRESULT WINAPI jkgm::vidmem_texture::Load(LPDIRECT3DTEXTURE a)
 
     if(repl_map.has_value()) {
         surf->replacement_material = *repl_map;
+        if((*repl_map)->albedo_map2 && get<3>((*repl_map)->albedo_factor2)>0.0f)
+            surf->authored_albedo2_map=surf->r->texture_cache->
+                get_srgb_texture_from_filename(*(*repl_map)->albedo_map2);
         if((*repl_map)->albedo_map.has_value()) {
             surf->albedo_map =
                 surf->r->texture_cache->get_srgb_texture_from_filename(*(*repl_map)->albedo_map);
@@ -228,6 +231,10 @@ jkgm::vidmem_texture_surface::vidmem_texture_surface(renderer *r, material_insta
 void jkgm::vidmem_texture_surface::clear()
 {
     replacement_material = nullptr;
+    if(authored_albedo2_map) {
+        r->texture_cache->release_srgb_texture(*authored_albedo2_map);
+        authored_albedo2_map.reset();
+    }
     if(albedo_map.has_value()) {
         r->texture_cache->release_srgb_texture(*albedo_map);
         albedo_map.reset();

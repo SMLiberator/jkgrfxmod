@@ -48,6 +48,18 @@ namespace jkgm {
     };
 
     namespace shaders {
+        // The second authored layer is independent of runtime albedo fades.
+        // Mode zero disables coordinate transforms/sampling; 1..3 are
+        // UV, world XY, and local XY respectively.
+        struct authored_albedo_uniforms {
+            gl::uniform_location_id primary_mode,primary_transform,
+                secondary_mode,secondary_transform,secondary_factor,secondary_blend;
+            explicit authored_albedo_uniforms(gl::program_view program);
+            void set(int primary,point<4,float> primary_uv,
+                     int secondary,point<4,float> secondary_uv,
+                     point<4,float> factor,int blend);
+        };
+
 
         // Shared forward-sun state for native transparent triangles and
         // GPU-cached 3DO translucency. Row vectors map world XYZ to shadow UV.
@@ -93,6 +105,7 @@ namespace jkgm {
             gl::uniform_location_id world_sector_descriptor_sampler;
             gl::uniform_location_id albedo_sampler,uv_scale,uv_scroll,material_tint,solid_color;
             gl::uniform_location_id albedo2_sampler,albedo_source,albedo_source2,albedo_transition;
+            authored_albedo_uniforms authored_albedo;
             gl::uniform_location_id emissive_sampler,emissive_factor,emissive_scroll,has_emissive;
             gl::uniform_location_id emissive_only;
             gl::uniform_location_id solid_fullbright; // palette-indexed GeoMode 3
@@ -142,6 +155,11 @@ namespace jkgm {
                              point<4,float> tint,point<2,float> scroll,
                              int source=1);
             void set_albedo_transition(int source2,float weight);
+            void set_authored_albedo(int primary,point<4,float> primary_uv,
+                                     int secondary,point<4,float> secondary_uv,
+                                     point<4,float> factor,int blend) {
+                authored_albedo.set(primary,primary_uv,secondary,secondary_uv,factor,blend);
+            }
             void set_emissive(bool textured,point<4,float> intensity,
                               point<2,float> scroll);
             void set_solid_color(point<4,float> tint);
@@ -364,6 +382,7 @@ namespace jkgm {
             gl::uniform_location_id specular_normal2_sampler,specular_environment_sampler;
             gl::uniform_location_id specular_environment2_sampler;
             gl::uniform_location_id albedo2_sampler,albedo_transition_info;
+            authored_albedo_uniforms authored_albedo;
             gl::uniform_location_id scene_depth_sampler,advanced_material_params;
             gl::uniform_location_id smoke_half_resolution;
             gl::uniform_location_id post_exempt_pass;
@@ -462,6 +481,11 @@ namespace jkgm {
                                bool has_surface,bool has_normal);
             void set_probe_reflection(bool ready,int capture_mode);
             void set_albedo_transition(int source2,float weight);
+            void set_authored_albedo(int primary,point<4,float> primary_uv,
+                                     int secondary,point<4,float> secondary_uv,
+                                     point<4,float> factor,int blend) {
+                authored_albedo.set(primary,primary_uv,secondary,secondary_uv,factor,blend);
+            }
             void set_scene_depth(int sampler);
             void set_smoke_half_resolution(bool enabled);
             void set_translucent_spotlight_count(int count);

@@ -717,8 +717,8 @@ vec2 gpu_parallax_uv(vec2 tc)
     vec3 N=normalize(local_fragment_normal);
     vec3 dp1=dFdx(local_fragment_position);
     vec3 dp2=dFdy(local_fragment_position);
-    vec2 du1=dFdx(pixel_uv*uv_scale);
-    vec2 du2=dFdy(pixel_uv*uv_scale);
+    vec2 du1=dFdx(tc);
+    vec2 du2=dFdy(tc);
     vec3 T=cross(dp2,N)*du1.x+cross(N,dp1)*du2.x;
     vec3 B=cross(dp2,N)*du1.y+cross(N,dp1)*du2.y;
     float basis=max(dot(T,T),dot(B,B));
@@ -894,7 +894,7 @@ float dither_threshold()
     return gpu_material_dither_threshold();
 }
 
-void prepare_fragment_surface(vec2 uv)
+void prepare_fragment_surface(vec2 uv,vec2 base_uv)
 {
     bool base_spec=specular_params.x>0.0;
     bool base_mapped=normal_specular_params.x>0.5 ||
@@ -927,8 +927,8 @@ void prepare_fragment_surface(vec2 uv)
         vec3 n=surface_geometric_normal;
         vec3 dp1=dFdx(local_fragment_position);
         vec3 dp2=dFdy(local_fragment_position);
-        vec2 du1=dFdx(pixel_uv*uv_scale);
-        vec2 du2=dFdy(pixel_uv*uv_scale);
+        vec2 du1=dFdx(base_uv);
+        vec2 du2=dFdy(base_uv);
         vec3 t=cross(dp2,n)*du1.x+cross(n,dp1)*du2.x;
         vec3 b=cross(dp2,n)*du1.y+cross(n,dp1)*du2.y;
         float basis=max(dot(t,t),dot(b,b));
@@ -998,7 +998,15 @@ void main() {
     }
     if(transparent_pass!=0 && advanced_material_params.x>0.5 &&
        depth_clip_rejected(effective_depth)) discard;
-    vec2 uv=gpu_parallax_uv(pixel_uv*uv_scale);
+    vec2 original_uv=pixel_uv*uv_scale;
+    vec3 authored_world=vec3(0.0);
+    if(gpu_authored_needs_world()) {
+        vec3 vp=fragment_native_view_position;
+        authored_world=sector_crossing_camera_origin+
+            camera_right_axis*vp.x+camera_forward_axis*vp.y+camera_up_axis*vp.z;
+    }
+    vec2 base_uv=gpu_authored_primary_uv(original_uv,authored_world,local_fragment_position);
+    vec2 uv=gpu_parallax_uv(base_uv);
 #ifdef JKGM_EMISSION_ONLY
     // Eligible materials have exactly zero base opacity and no specular
     // or additional layers; base RGB cannot contribute to this pass.
@@ -1009,6 +1017,8 @@ void main() {
         albedo_transition.x>0.5?1:2,
         albedo_transition.z>0.5?albedo_transition.y:0.0);
     vec4 albedo=texel*albedo_factor;
+    albedo.rgb=gpu_authored_secondary_rgb(albedo.rgb,original_uv,
+                                           authored_world,local_fragment_position);
 #endif
     albedo.a*=native_face_opacity;
     if(decal_receiver_lighting!=0) {
@@ -1095,7 +1105,7 @@ void main() {
     // interpolated geometry normal for G-buffer/forward light receivers.
     vec3 diffuse_view_normal=view_normal;
 #else
-    prepare_fragment_surface(uv);
+    prepare_fragment_surface(uv,base_uv);
     vec3 diffuse_local_normal=local_fragment_normal;
     vec3 diffuse_view_normal=view_normal;
     bool const_normal_mapped_diffuse=

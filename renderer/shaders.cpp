@@ -243,6 +243,10 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
                     auto const newline=source.find('\n');
                     source.insert(newline+1U,"#define JKGM_CLEARCOAT_LAYER 1\n");
                 }
+                if(units>texture_units::authored_albedo_layer) {
+                    auto const newline=source.find('\n');
+                    source.insert(newline+1U,"#define JKGM_AUTHORED_ALBEDO_LAYER 1\n");
+                }
             }
             bool const specialize_vertex=
                 variant==material_shader_variant::diffuse_opaque ||
@@ -448,6 +452,28 @@ void jkgm::shaders::menu_shader::set_menu_sampler(int sampler)
     gl::set_uniform_integer(tex, sampler);
 }
 
+jkgm::shaders::authored_albedo_uniforms::authored_albedo_uniforms(gl::program_view program)
+    : primary_mode(gl::get_uniform_location(program,"authored_albedo_primary_mode"))
+    , primary_transform(gl::get_uniform_location(program,"authored_albedo_primary_transform"))
+    , secondary_mode(gl::get_uniform_location(program,"authored_albedo_secondary_mode"))
+    , secondary_transform(gl::get_uniform_location(program,"authored_albedo_secondary_transform"))
+    , secondary_factor(gl::get_uniform_location(program,"authored_albedo_secondary_factor"))
+    , secondary_blend(gl::get_uniform_location(program,"authored_albedo_secondary_blend"))
+{}
+void jkgm::shaders::authored_albedo_uniforms::set(
+    int primary,point<4,float> primary_uv,int secondary,
+    point<4,float> secondary_uv,point<4,float> factor,int blend)
+{
+    gl::set_uniform_integer(primary_mode,primary);
+    if(primary)gl::set_uniform_vector(primary_transform,primary_uv);
+    gl::set_uniform_integer(secondary_mode,secondary);
+    if(secondary) {
+        gl::set_uniform_vector(secondary_transform,secondary_uv);
+        gl::set_uniform_vector(secondary_factor,factor);
+        gl::set_uniform_integer(secondary_blend,blend);
+    }
+}
+
 jkgm::shaders::world_cache_preview_shader::world_cache_preview_shader(
     fs::path const &root,material_shader_variant variant)
     : opengl_shader("world_cache_preview",
@@ -470,6 +496,7 @@ jkgm::shaders::world_cache_preview_shader::world_cache_preview_shader(
     , albedo_source(gl::get_uniform_location(the_program,"albedo_source"))
     , albedo_source2(gl::get_uniform_location(the_program,"albedo_source2"))
     , albedo_transition(gl::get_uniform_location(the_program,"albedo_transition"))
+    , authored_albedo(the_program)
     , emissive_sampler(gl::get_uniform_location(the_program,"emissive_map"))
     , emissive_factor(gl::get_uniform_location(the_program,"emissive_factor"))
     , emissive_scroll(gl::get_uniform_location(the_program,"emissive_scroll"))
@@ -998,6 +1025,7 @@ jkgm::shaders::gpu_3do_preview_shader::gpu_3do_preview_shader(
     , specular_environment2_sampler(gl::get_uniform_location(the_program,"env_map2"))
     , albedo2_sampler(gl::get_uniform_location(the_program,"albedo_map2"))
     , albedo_transition_info(gl::get_uniform_location(the_program,"albedo_transition"))
+    , authored_albedo(the_program)
     , scene_depth_sampler(gl::get_uniform_location(the_program,"scene_depth"))
     , advanced_material_params(gl::get_uniform_location(the_program,"advanced_material_params"))
     , smoke_half_resolution(gl::get_uniform_location(the_program,"smoke_half_resolution"))

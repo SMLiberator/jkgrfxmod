@@ -15,6 +15,7 @@ constexpr int forward_model_instance_data=29; // 3DO program only
 constexpr int forward_world_surface_descriptors=29; // cached world vertex-stage samplerBuffer
 constexpr int forward_world_sector_descriptors=30; // shared SithSector tint/CMP samplerBuffer
 constexpr int opaque_sky_aperture=16;
+constexpr int authored_albedo_layer=28; // independent of primary transition sampler
 constexpr int forward_next_extended_unit=20; // never use sector's samplerBuffer
 constexpr int forward_next_extended_required_units=21; // GL fragment unit count
 // GLSL gpu_3do_preview.frag (including #include fragments)
@@ -22,6 +23,7 @@ constexpr binding gpu_3do_preview[]={
     {"translucent_sun_sky_aperture_map",20,sampler_kind::texture_array},
     {"albedo_map",0,sampler_kind::tex2d},
     {"albedo_map2",6,sampler_kind::tex2d},
+    {"authored_albedo_map",28,sampler_kind::tex2d},
     {"emissive_map",1,sampler_kind::tex2d},
     {"scene_depth",8,sampler_kind::tex2d},
     {"displacement_map",9,sampler_kind::tex2d},
@@ -57,6 +59,7 @@ constexpr binding world_cache[]={
     {"translucent_sun_sky_aperture_map",20,sampler_kind::texture_array},
     {"albedo_map",0,sampler_kind::tex2d},
     {"albedo_map2",6,sampler_kind::tex2d},
+    {"authored_albedo_map",28,sampler_kind::tex2d},
     {"emissive_map",1,sampler_kind::tex2d},
     {"surface_map",2,sampler_kind::tex2d},
     {"normal_map",3,sampler_kind::tex2d},
