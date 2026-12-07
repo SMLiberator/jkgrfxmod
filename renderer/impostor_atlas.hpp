@@ -156,6 +156,12 @@ struct impostor_capture_view {
     std::array<float,4> uv_bounds{};
     bool valid=false;
 };
+inline float impostor_capture_sort_depth(gpu_3do_matrix34 const &m,
+    std::array<float,3> const &centroid) {
+    // Native view-space Y is forward. The centroid is already root-local
+    // for merged whole-model geometry.
+    return centroid[0]*m[1]+centroid[1]*m[4]+centroid[2]*m[7]+m[10];
+}
 inline impostor_capture_view make_impostor_capture_view(impostor_vec3 const &lo,
     impostor_vec3 const &hi,unsigned layer,unsigned axis,unsigned side,bool upper=false) {
     impostor_capture_view v{};

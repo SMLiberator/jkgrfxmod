@@ -249,6 +249,94 @@ public:
     bool ready()const{return fbo_!=0 && color_!=0 && depth_!=0;}
 };
 
+// One reusable, single-view bake target. Floating point accumulation avoids
+// repeated RGBA4/RGBA8 quantization. Binary marker and nearest-surface
+// metadata are written separately, never blended.
+class impostor_composite_target {
+    GLuint fbo_=0,depth_=0;
+    GLuint textures_[5]{}; // color, encoded depth, surface, emission, binary marker
+    int side_=0;
+public:
+    impostor_composite_target()=default;
+    impostor_composite_target(impostor_composite_target const &)=delete;
+    impostor_composite_target &operator=(impostor_composite_target const &)=delete;
+    ~impostor_composite_target(){release();}
+    void release() {
+        offscreen_capture_state_invalidator invalidate;
+        if(fbo_)glDeleteFramebuffers(1,&fbo_);
+        if(depth_)glDeleteRenderbuffers(1,&depth_);
+        glDeleteTextures(5,textures_);
+        for(auto &t:textures_)t=0;
+        fbo_=depth_=0;side_=0;
+    }
+    bool ensure(int side) {
+        if(side_==side && fbo_)return true;
+        if(side<=0 || side>512)return false;
+        release();
+        offscreen_capture_state_invalidator invalidate;
+        GLint old_rb=0;
+        glGetIntegerv(GL_RENDERBUFFER_BINDING,&old_rb);
+        glGenFramebuffers(1,&fbo_);
+        glGenRenderbuffers(1,&depth_);
+        glGenTextures(5,textures_);
+        glBindFramebuffer(GL_FRAMEBUFFER,fbo_);
+        glActiveTexture(GL_TEXTURE0);
+        GLenum const formats[5]={GL_RGBA16F,GL_R8,GL_RGBA8,GL_RGBA16F,GL_R8};
+        for(unsigned i=0;i<5;++i) {
+            glBindTexture(GL_TEXTURE_2D,textures_[i]);
+            bool const red=i==1 || i==4;
+            glTexImage2D(GL_TEXTURE_2D,0,formats[i],side,side,0,
+                red?GL_RED:GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0+i,
+                                   GL_TEXTURE_2D,textures_[i],0);
+        }
+        glBindRenderbuffer(GL_RENDERBUFFER,depth_);
+        glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,side,side);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,
+                                  GL_RENDERBUFFER,depth_);
+        glBindRenderbuffer(GL_RENDERBUFFER,GLuint(old_rb));
+        GLenum const draws[4]={GL_COLOR_ATTACHMENT0,GL_COLOR_ATTACHMENT1,
+                              GL_COLOR_ATTACHMENT2,GL_COLOR_ATTACHMENT3};
+        glDrawBuffers(4,draws);
+        if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE) {
+            release();return false;
+        }
+        side_=side;return true;
+    }
+    GLuint framebuffer()const{return fbo_;}
+    GLuint texture(unsigned i)const{return textures_[i];}
+};
+
+// Additional state touched only by the atlas composite/resolve path.
+// Ordinary reflection captures retain their existing state scope.
+class impostor_composite_gl_scope {
+    GLint textures_[3]{},active_=0,equation_rgb_=GL_FUNC_ADD,equation_alpha_=GL_FUNC_ADD;
+public:
+    impostor_composite_gl_scope() {
+        glGetIntegerv(GL_ACTIVE_TEXTURE,&active_);
+        for(unsigned i=0;i<3;++i) {
+            glActiveTexture(GL_TEXTURE2+i);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D,&textures_[i]);
+        }
+        glActiveTexture(GLenum(active_));
+        glGetIntegerv(GL_BLEND_EQUATION_RGB,&equation_rgb_);
+        glGetIntegerv(GL_BLEND_EQUATION_ALPHA,&equation_alpha_);
+    }
+    ~impostor_composite_gl_scope() {
+        for(unsigned i=0;i<3;++i) {
+            glActiveTexture(GL_TEXTURE2+i);
+            glBindTexture(GL_TEXTURE_2D,GLuint(textures_[i]));
+        }
+        glActiveTexture(GLenum(active_));
+        glBlendEquationSeparate(GLenum(equation_rgb_),GLenum(equation_alpha_));
+        gl::invalidate_cached_state();
+    }
+};
+
 // Scoped GL state for the experimental pass. The legacy renderer expects
 // very particular program/texture/VAO/blend/depth state after its draws.
 class offscreen_capture_gl_scope {

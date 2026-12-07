@@ -133,8 +133,10 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   lighting cap changes. Independent of interpolation and depth switches.
 - `impostor_compact_albedo`: optional RGBA4 premultiplied albedo/coverage
   instead of RGBA8. Alpha code 15 is binary coverage, 1–14 fractional,
-  and 0 empty. Capture quantizes alpha before premultiplying pigment and
-  emission. Faint fractional surfaces may disappear and colors may band.
+  and 0 empty. Capture composites fractional pigment and emission at floating
+  point precision, then quantizes the resolved coverage once and adjusts
+  premultiplied pigment and emission accordingly. Faint fractional surfaces
+  may disappear and colors may band.
   Default false, independent of shading and depth options.
 - `impostor_compact_surface`: optional RGB8 instead of RGBA8 surface
   storage (requires shading). Two normal bytes remain unchanged; the
@@ -217,3 +219,18 @@ The `3DO OCCLUSION candidates` log includes early_impostor_owners,
 early_impostor_queried and before_impostors. The opaque cached-3DO GPU
 timing includes the query pass when it runs before queued impostors;
 the separate occlusion and impostor GPU timers remain available.
+
+### Fractional coverage during atlas baking
+
+Opaque and masked ranges first establish binary coverage and hardware depth.
+Fractional ranges (including dithered surfaces) then composite back-to-front
+by capture-view face centroid using premultiplied alpha and no depth writes.
+This retains background geometry inside a model and combines overlapping
+coverage. A reusable single-view floating-point scratch target avoids repeated
+quantization; a separate nearest-surface pass supplies the original packed
+lighting/normal and depth fields. The resolve preserves binary alpha only
+where the binary pass had coverage, reserves zero for empty pixels and scales
+premultiplied pigment and emission to the final quantized alpha. Purely binary
+models keep the direct capture path. Persistent atlas sizes, draw instancing
+and the presentation shader are unchanged. Sorting intersecting faces and
+representing a composited pixel by one nearest depth/normal remain approximate.

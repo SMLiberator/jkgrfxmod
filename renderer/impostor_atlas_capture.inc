@@ -139,7 +139,11 @@
             auto const &inst=*candidate;
             // Validate all ranges before allocating or drawing, avoiding
             // partial/diagnostic-magenta captures. No live monitor feedback.
-            struct range {gpu_3do_group const *group;gpu_3do_texture material;};
+            struct range {
+                gpu_3do_group const *group;
+                gpu_3do_texture material;
+                bool fractional=false;
+            };
             std::vector<range> ranges;
             camera_to_mat_drawing=true;
             char const *material_rejection=nullptr;
@@ -171,7 +175,9 @@
                     }
                     emission=true;
                 }
-                ranges.push_back({&group,std::move(mat)});
+                bool const fractional=mat.dithered || (!mat.masked && mat.alpha) ||
+                    mat.opacity<0.999f || (group.face_type&2U)!=0U;
+                ranges.push_back({&group,std::move(mat),fractional});
             }
             camera_to_mat_drawing=false;
             if(material_rejection || ranges.empty()) {
@@ -218,9 +224,28 @@
                entry.next_layer>=layers)return;
             unsigned const count=(std::min)(unsigned(the_config->impostor_captures_per_frame),
                                            layers-entry.next_layer);
+            std::vector<size_t> binary_ranges,fractional_ranges;
+            for(size_t i=0;i<ranges.size();++i)
+                (ranges[i].fractional?fractional_ranges:binary_ranges).push_back(i);
+            bool const composite=!fractional_ranges.empty();
             auto const begin=std::chrono::steady_clock::now();
             {
+
                 offscreen_capture_gl_scope restore;
+                // Preserve additional resolve units and blend equation.
+                std::optional<impostor_composite_gl_scope> composite_restore;
+                if(composite) {
+                    composite_restore.emplace();
+                    if(!impostor_composite_scratch)
+                        impostor_composite_scratch=std::make_unique<impostor_composite_target>();
+                    if(!impostor_composite_scratch->ensure(int(side))) {
+                        impostor_atlases.erase(inst.id);
+                        impostor_capture_reject(inst.id,"composite_allocation");return;
+                    }
+                    if(!impostor_composite_program)
+                        impostor_composite_program=std::make_unique<impostor_composite_resolve_shader>(
+                            the_config->data_path);
+                }
                 if(!planar_capture_program)
                     planar_capture_program=std::make_unique<planar_reflection_capture_shader>(
                         the_config->data_path);
@@ -259,23 +284,7 @@
                 gl::set_face_cull_mode(gl::face_mode::back);
                 gl::set_front_face_raw(GL_CCW);
                 std::unordered_map<unsigned int,bool> source_filters;
-                for(unsigned view=0;view<count;++view) {
-                    auto const capture=make_impostor_capture_view(
-                        lo,hi,entry.next_layer,axis,side,entry.upper);
-                    if(!capture.valid)break;
-                    auto const projection=make_offscreen_capture_projection(int(side),int(side),
-                        0.0f,capture.span,capture.far_plane);
-                    if(!projection.valid || !entry.target->select_layer(int(entry.next_layer)))break;
-                    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-                    if(depth) {
-                        GLfloat const background[4]={1.0f,1.0f,1.0f,1.0f};
-                        glClearBufferfv(GL_COLOR,1,background);
-                    }
-                    shader.set_projection(projection);
-                    if(depth)shader.set_impostor_depth_encoding(capture.far_plane/capture.span,
-                        0.5f-capture.center_distance/capture.span);
-                    shader.set_modelview(capture.matrix,true,mesh->second->vertex_format);
-                    for(auto const &range:ranges) {
+                auto draw_range=[&](range const &range,int mode) {
                         auto const &g=*range.group;auto const &mat=range.material;
                         bool const textured=!g.solid_color && mat.albedo_source==1 && mat.has_image;
                         gl::set_active_texture_unit(0);
@@ -302,23 +311,119 @@
                                                 mat.emissive_scroll,false);
                             gl::set_active_texture_unit(0);
                         }
-                        // Preserve source material coverage; opaque/masked
-                        // surfaces have binary coverage in the baked atlas.
-                        bool const fractional=mat.dithered || (!mat.masked && mat.alpha) ||
-                            mat.opacity<0.999f || (g.face_type&2U)!=0U;
                         shader.set_material(mat.width,mat.height,mat.tint,
                             mat.albedo_scroll,textured,mat.masked?mat.alpha_cutoff:0.0f);
                         // Material opacity is already in material_tint.a.
-                        shader.set_thing_fade((g.face_type&2U)?90.0f/255.0f:1.0f,fractional?3:4);
+                        shader.set_thing_fade((g.face_type&2U)?90.0f/255.0f:1.0f,mode);
                         gl::set_cull_face_enabled(!(g.nonplanar || (g.face_type&1U)));
                         gl::draw_elements(gl::element_type::triangles,GLsizei(g.count),
                             mesh->second->gl_index_type(),
                             static_cast<ptrdiff_t>(mesh->second->index_offset(g.offset)));
+                };
+                GLfloat const background[4]={1.0f,1.0f,1.0f,1.0f};
+                GLenum const atlas_draws[4]={GL_COLOR_ATTACHMENT0,
+                    depth?GL_COLOR_ATTACHMENT1:GL_NONE,
+                    surface?GL_COLOR_ATTACHMENT2:GL_NONE,
+                    entry.target->emission_texture()?GL_COLOR_ATTACHMENT3:GL_NONE};
+                GLenum const scratch_clear[5]={GL_COLOR_ATTACHMENT0,GL_COLOR_ATTACHMENT1,
+                    GL_COLOR_ATTACHMENT2,GL_COLOR_ATTACHMENT3,GL_COLOR_ATTACHMENT4};
+                GLenum const binary_draws[4]={GL_COLOR_ATTACHMENT0,GL_COLOR_ATTACHMENT4,
+                    GL_NONE,GL_COLOR_ATTACHMENT3};
+                GLenum const fractional_draws[4]={GL_COLOR_ATTACHMENT0,GL_NONE,
+                    GL_NONE,GL_COLOR_ATTACHMENT3};
+                GLenum const metadata_draws[3]={GL_NONE,GL_COLOR_ATTACHMENT1,GL_COLOR_ATTACHMENT2};
+                std::vector<float> sort_depths(ranges.size());
+                for(unsigned view=0;view<count;++view) {
+                    auto const capture=make_impostor_capture_view(
+                        lo,hi,entry.next_layer,axis,side,entry.upper);
+                    if(!capture.valid)break;
+                    auto const projection=make_offscreen_capture_projection(int(side),int(side),
+                        0.0f,capture.span,capture.far_plane);
+                    glBindFramebuffer(GL_FRAMEBUFFER,entry.target->framebuffer());
+                    if(!projection.valid || !entry.target->select_layer(int(entry.next_layer)))break;
+                    shader.use_program();
+                    gl::bind_vertex_array(mesh->second->vao);
+                    // Resolve leaves scratch textures on units 0..4. In
+                    // particular, never leave an attached scratch image
+                    // bound to the capture emission sampler.
+                    if(composite) {
+                        gl::set_active_texture_unit(1);
+                        gl::bind_texture(gl::texture_bind_target::texture_2d,gl::default_texture);
+                    }
+                    glDisable(GL_BLEND);
+                    glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);
+                    // Projection resets the shared capture shader's optional
+                    // impostor state, so restore those flags AFTER projection.
+                    shader.set_projection(projection);
+                    shader.set_capture_unlit(true);
+                    shader.set_impostor_packing(compact_color,compact_surface);
+                    shader.set_modelview(capture.matrix,true,mesh->second->vertex_format);
+                    if(depth)shader.set_impostor_depth_encoding(capture.far_plane/capture.span,
+                        0.5f-capture.center_distance/capture.span);
+                    if(!composite) {
+                        glDrawBuffers(4,atlas_draws);
+                        glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+                        if(depth)glClearBufferfv(GL_COLOR,1,background);
+                        for(auto const &r:ranges)draw_range(r,4);
+                    } else {
+                        // Opaque depth and a marker for binary coverage.
+                        auto &scratch=*impostor_composite_scratch;
+                        glBindFramebuffer(GL_FRAMEBUFFER,scratch.framebuffer());
+                        glDrawBuffers(5,scratch_clear);
+                        glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+                        glClearBufferfv(GL_COLOR,1,background);
+                        glClearBufferfv(GL_COLOR,4,background);
+                        glDrawBuffers(4,binary_draws);
+                        for(size_t i:binary_ranges)draw_range(ranges[i],4);
+
+                        // Blend premultiplied pigment AND emission against
+                        // opaque depth without writing fractional depth.
+                        for(size_t i:fractional_ranges) {
+                            float const z=impostor_capture_sort_depth(capture.matrix,
+                                ranges[i].group->centroid);
+                            sort_depths[i]=std::isfinite(z)?z:0.0f;
+                        }
+                        std::sort(fractional_ranges.begin(),fractional_ranges.end(),
+                            [&](size_t a,size_t b) {
+                                if(sort_depths[a]==sort_depths[b])return a<b;
+                                return sort_depths[a]>sort_depths[b];
+                            });
+                        glDrawBuffers(4,fractional_draws);
+                        glEnable(GL_BLEND);glDepthMask(GL_FALSE);
+                        glBlendEquation(GL_FUNC_ADD);
+                        glBlendFuncSeparate(GL_ONE,GL_ONE_MINUS_SRC_ALPHA,
+                                            GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+                        for(size_t i:fractional_ranges)draw_range(ranges[i],5);
+
+                        // Keep one nearest surface/depth. Never blend the
+                        // encoded normals, light mode or depth.
+                        if(depth || surface) {
+                            glDisable(GL_BLEND);glDepthMask(GL_TRUE);
+                            glDrawBuffers(3,metadata_draws);
+                            glClear(GL_DEPTH_BUFFER_BIT);
+                            for(size_t i:binary_ranges)draw_range(ranges[i],4);
+                            for(size_t i:fractional_ranges)draw_range(ranges[i],5);
+                        }
+
+                        // Quantize once; preserve reserved alpha codes.
+                        glBindFramebuffer(GL_FRAMEBUFFER,entry.target->framebuffer());
+                        glDrawBuffers(4,atlas_draws);
+                        glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);
+                        glDisable(GL_CULL_FACE);glDepthMask(GL_FALSE);
+                        auto &resolve=*impostor_composite_program;
+                        resolve.use_program();resolve.setup(compact_color);
+                        for(unsigned i=0;i<5;++i) {
+                            glActiveTexture(GL_TEXTURE0+i);
+                            glBindTexture(GL_TEXTURE_2D,scratch.texture(i));
+                        }
+                        glDrawArrays(GL_TRIANGLES,0,3);
+                        gl::invalidate_cached_state();
                     }
                     entry.views.push_back(capture);
                     ++entry.next_layer;
                     ++impostor_capture_views;
                 }
+                shader.use_program();
                 shader.set_thing_fade(1.0f,0);
             }
             entry.cpu_us+=uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(

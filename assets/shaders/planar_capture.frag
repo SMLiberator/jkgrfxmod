@@ -19,7 +19,7 @@ uniform vec3 fog_color;
 uniform vec4 clip_plane_view;
 uniform int clip_enabled,orthographic_mode;
 uniform float capture_thing_opacity;
-uniform int capture_thing_mode; // 0 full, 1 premultiplied alpha, 2 dither, 3 impostor fractional, 4 impostor mask
+uniform int capture_thing_mode; // 0 full, 1 premultiplied alpha, 2 dither, 3 impostor fractional, 4 impostor mask, 5 unquantized compositing
 uniform int capture_sky_mode; // 0=world, 1=JK horizon, 2=JK ceiling
 uniform vec4 capture_sky_horizon; // x=distance*tanHalfFOV,y=pixelsPerRevolution,z=tanHalfFOV
 uniform vec3 capture_sky_angles;
@@ -30,7 +30,7 @@ uniform vec2 capture_sky_offset,capture_sky_face_offset,capture_sky_viewport;
 layout(location=0) out vec4 out_color;
 layout(location=1) out float out_impostor_depth;
 layout(location=2) out vec4 out_impostor_surface;
-layout(location=3) out vec3 out_impostor_emission;
+layout(location=3) out vec4 out_impostor_emission;
 uniform vec2 impostor_depth_encoding;
 uniform int impostor_packing; // bit 0 RGBA4, bit 1 RGB8 packed light/mode
 
@@ -40,7 +40,7 @@ float capture_fog_fraction(float depth) {
 
 void main() {
     out_impostor_surface=vec4(0.0);
-    out_impostor_emission=vec3(0.0);
+    out_impostor_emission=vec4(0.0);
     // R8 code 255 is reserved for uncovered texels. The normal capture
     // depth attachment still resolves the visible surface at full precision.
     out_impostor_depth=clamp(gl_FragCoord.z*impostor_depth_encoding.x+
@@ -90,7 +90,7 @@ void main() {
         ?JKGM_MATERIAL_SAMPLE(albedo_map,tex_uv+uv_scroll):vec4(1.0);
     // Impostor bake: retain fractional coverage for translucent/dithered
     // material instead of freezing a capture-pixel Bayer pattern.
-    if(capture_thing_mode==3 || capture_thing_mode==4) {
+    if(capture_thing_mode==3 || capture_thing_mode==4 || capture_thing_mode==5) {
         float source_alpha=clamp(albedo.a*material_tint.a,0.0,1.0);
         if(source_alpha<=0.0 || source_alpha<alpha_cutoff)discard;
         // Alpha 255 identifies binary coverage. Fractional coverage reserves
@@ -99,13 +99,14 @@ void main() {
         // Quantize coverage explicitly before premultiplying color/emission.
         // The maximum code is reserved for binary coverage in both formats.
         float coverage=capture_thing_mode==4?1.0:
-            min(floor(source_alpha*capture_thing_opacity*levels+0.5),levels-1.0)/levels;
+            (capture_thing_mode==5?clamp(source_alpha*capture_thing_opacity,0.0,1.0):
+             min(floor(source_alpha*capture_thing_opacity*levels+0.5),levels-1.0)/levels);
         if(coverage<=0.0)discard;
         out_color=vec4(albedo.rgb*material_tint.rgb*coverage,coverage);
         vec3 emitted=emissive_factor.rgb;
         if(has_emissive!=0)
             emitted*=JKGM_MATERIAL_SAMPLE(emissive_map,tex_uv+emissive_scroll).rgb;
-        out_impostor_emission=max(emitted,vec3(0.0))*coverage;
+        out_impostor_emission=vec4(max(emitted,vec3(0.0))*coverage,coverage);
         vec3 n=dot(capture_local_normal,capture_local_normal)>1e-8?
             normalize(capture_local_normal):vec3(0,0,1);
         float mode=clamp(round(capture_authored_mode),0.0,3.0);

@@ -3,6 +3,12 @@
 #include <cmath>
 using namespace jkgm;
 int main() {
+    // Face sorting uses capture-view forward (Y), not radial distance.
+    gpu_3do_matrix34 sort_view{{1,0,0,0,1,0,0,0,1,0,10,0}};
+    assert(impostor_capture_sort_depth(sort_view,{{100,2,100}})==12.f);
+    assert(impostor_capture_sort_depth(sort_view,{{0,5,0}})==15.f);
+    sort_view[4]=-1.f;
+    assert(impostor_capture_sort_depth(sort_view,{{0,5,0}})==5.f);
     assert(jkgm::impostor_screen_size_accepts(80.f,48.f,1.f,2.0));
     assert(!jkgm::impostor_screen_size_accepts(30.f,48.f,1.f,0.5));
     assert(!jkgm::impostor_screen_size_accepts(0.f,48.f,1.f,0.0));

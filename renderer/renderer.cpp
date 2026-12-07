@@ -1485,6 +1485,30 @@ void main() {
         }
         // Transparent world screen-mode ray tracing only, allocated lazily.
         std::unique_ptr<planar_reflection_capture_shader> planar_capture_program;
+        class impostor_composite_resolve_shader : public opengl_shader {
+            gl::uniform_location_id color_,depth_,surface_,emission_,binary_,levels_;
+        public:
+            explicit impostor_composite_resolve_shader(fs::path const &root)
+                :opengl_shader("impostor_composite_resolve",
+                    root/"shaders/impostor_composite_resolve.vert",
+                    root/"shaders/impostor_composite_resolve.frag"),
+                 color_(gl::get_uniform_location(the_program,"source_color")),
+                 depth_(gl::get_uniform_location(the_program,"source_depth")),
+                 surface_(gl::get_uniform_location(the_program,"source_surface")),
+                 emission_(gl::get_uniform_location(the_program,"source_emission")),
+                 binary_(gl::get_uniform_location(the_program,"source_binary")),
+                 levels_(gl::get_uniform_location(the_program,"alpha_levels")) {}
+            void setup(bool compact) {
+                gl::set_uniform_integer(color_,0);
+                gl::set_uniform_integer(depth_,1);
+                gl::set_uniform_integer(surface_,2);
+                gl::set_uniform_integer(emission_,3);
+                gl::set_uniform_integer(binary_,4);
+                gl::set_uniform_float(levels_,compact?15.0f:255.0f);
+            }
+        };
+        std::unique_ptr<impostor_composite_target> impostor_composite_scratch;
+        std::unique_ptr<impostor_composite_resolve_shader> impostor_composite_program;
         struct impostor_atlas_entry {
             std::weak_ptr<gpu_3do_geometry const> source;
             unsigned side=0,axis=0,next_layer=0;
@@ -2785,6 +2809,8 @@ void main() {
                 impostor_capture_gpu_queries.release();
                 impostor_capture_query_views.fill(0U);
                 impostor_debug_program.reset();
+                impostor_composite_program.reset();
+                impostor_composite_scratch.reset();
                 impostor_atlases.clear();
                 impostor_retry_after.clear();
                     impostor_discovery_resume=0;
