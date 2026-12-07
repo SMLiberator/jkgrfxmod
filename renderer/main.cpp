@@ -223,6 +223,12 @@ namespace {
         jkgm::native_draw_memo<std::optional<int32_t>> geo_mode,light_mode;
         jkgm::native_draw_memo<uint32_t> decal_geoset;
         jkgm::native_draw_memo<native_static_receiver_state> static_receiver;
+        jkgm::native_draw_memo<native_camera_light_header> light_header;
+        jkgm::native_draw_list_memo<native_camera_light_record> light_records;
+        jkgm::native_draw_memo<std::array<float,3>> colormap;
+        // Only direct multi-node submission shares live lighting records.
+        // Native mesh callbacks keep their original live acquisition.
+        bool share_direct_lighting=false;
         bool impostor_incomplete=false;
     };
     thread_local native_model_mesh_state *active_model_mesh_state=nullptr;
@@ -891,7 +897,10 @@ namespace {
             std::memcpy(&h.attenuation,reinterpret_cast<void const *>(camera+0x45c),4);
             return h;
         };
-        auto const header=read_header();
+        bool const share=active_model_mesh_state &&
+            active_model_mesh_state->share_direct_lighting;
+        auto const header=share
+            ?active_model_mesh_state->light_header.get(read_header):read_header();
         uintptr_t const camera=header.camera;
         if(!camera)return false;
         float ambient=header.ambient,attenuation=header.attenuation;
@@ -974,8 +983,10 @@ namespace {
             record.state=R::status::active;
             return record;
         };
+        auto const *records=share
+            ?&active_model_mesh_state->light_records.get(size_t(count),read_light):nullptr;
         for(int i=0;i<count;++i) {
-            auto const record=read_light(size_t(i));
+            auto const record=records?(*records)[size_t(i)]:read_light(size_t(i));
             if(record.state==native_camera_light_record::status::malformed) {
                 ++skipped;continue;
             }
@@ -1984,6 +1995,9 @@ namespace {
         direct_scope.state.geo_mode={true,std::optional<int32_t>(state.modes.geo)};
         direct_scope.state.light_mode={true,std::optional<int32_t>(state.modes.light)};
         direct_scope.state.decal_geoset={true,plan.geoset};
+        // Direct nodes share the same native camera/sector context.
+        // Reuse raw light records, not the per-mesh transformed results.
+        direct_scope.state.share_direct_lighting=plan.nodes.size()>1U;
         // Submit with the existing cache/material/lighting logic. Roll back
         // both pending draws AND their occurrence counters if any mesh needs
         // native warmup or cannot be represented. Cache warmup is retained.
@@ -3039,7 +3053,10 @@ bool submit_gpu_3do_instance(void const *mesh,native_mesh const &m,
         // never inherits the owning sector's CMP/sector color effects.
         // Keep the instance's neutral colormap/tint/sector defaults.
         if(!inst.skybox_vertex_lighting) {
-            inst.colormap_tint=read_gpu_3do_colormap_tint();
+            inst.colormap_tint=active_model_mesh_state &&
+                active_model_mesh_state->share_direct_lighting
+                ?active_model_mesh_state->colormap.get(read_gpu_3do_colormap_tint)
+                :read_gpu_3do_colormap_tint();
             inst.sector_tint=active_native_model_sector_tint;
             inst.sector_tint_valid=active_native_model_sector_tint_valid;
             inst.owning_sector_id=active_native_model_sector_id;

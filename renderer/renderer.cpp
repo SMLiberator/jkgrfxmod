@@ -5425,10 +5425,10 @@ void main() {
         gpu_preview_frame_camera capture_gpu_preview_camera()
         {
             gpu_preview_frame_camera frame{};
-            frame.camera=read_active_render_camera();
-            if(!frame.camera.valid ||
-               !read_active_rd_camera_view(frame.native_view))
-                return frame;
+            // One live camera snapshot supplies both validated world axes
+            // and the exact native view matrix. No duplicate native read.
+            frame.camera=read_active_render_camera(&frame.native_view);
+            if(!frame.camera.valid)return frame;
 
             constexpr uintptr_t current_camera=0x0073A418U;
             if(engine_camera_detail::readable(current_camera,sizeof(uintptr_t))) {

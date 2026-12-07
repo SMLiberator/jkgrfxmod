@@ -154,4 +154,32 @@ namespace jkgm {
         return out;
     }
 
+    // Memoize only the pure parsing/validation work, never the native
+    // address or an assumed frame lifetime. Each caller reads live bytes;
+    // in-place changes, temporary cameras and camera swaps are safe.
+    struct active_rd_camera_memo {
+        static constexpr size_t raw_size=0x3c;
+        std::array<uint8_t,raw_size> previous{};
+        engine_camera camera{};
+        std::array<float,12> view{};
+        bool ready=false,view_valid=false;
+
+        bool update(uint8_t const *raw) {
+            if(ready && std::memcmp(previous.data(),raw,raw_size)==0)
+                return false;
+            std::memcpy(previous.data(),raw,raw_size);
+            camera=parse_active_rd_camera(raw);
+            std::memcpy(view.data(),raw+8,sizeof(float)*view.size());
+            view_valid=true;
+            for(float v:view)if(!std::isfinite(v))view_valid=false;
+            for(int axis=0;axis<3;++axis) {
+                float const x=view[axis*3],y=view[axis*3+1],z=view[axis*3+2];
+                float const len=std::sqrt(x*x+y*y+z*z);
+                if(len<0.98f || len>1.02f)view_valid=false;
+            }
+            ready=true;
+            return true;
+        }
+    };
+
 }

@@ -8,6 +8,22 @@ static bool near(float x,float y) { return std::abs(x-y)<1e-4f; }
 int main()
 {
     using namespace jkgm;
+    // Camera memo compares live bytes, not frame or camera pointer.
+    active_rd_camera_memo memo{};
+    std::array<uint8_t,active_rd_camera_memo::raw_size> raw{};
+    auto write=[&](size_t at,float v) {std::memcpy(raw.data()+at,&v,4);};
+    write(8,1.0f);write(24,1.0f);write(40,1.0f);write(0x38,90.0f);
+    assert(memo.update(raw.data()) && memo.camera.valid && memo.view_valid);
+    assert(!memo.update(raw.data()));
+    write(44,3.0f);
+    assert(memo.update(raw.data()) && near(memo.camera.position[0],-3.0f) &&
+           near(memo.view[9],3.0f));
+    write(0x38,60.0f);
+    assert(memo.update(raw.data()) && near(memo.camera.fov,60.0f));
+    write(8,0.0f);
+    assert(memo.update(raw.data()) && !memo.camera.valid && !memo.view_valid);
+    write(8,1.0f);
+    assert(memo.update(raw.data()) && memo.camera.valid && memo.view_valid);
     engine_camera source{};
     source.valid=true;
     source.position={{4.0f,8.0f,3.0f}};

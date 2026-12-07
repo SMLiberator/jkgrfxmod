@@ -151,7 +151,7 @@ namespace jkgm {
     // The current native rdCamera pointer at 0x73A418 is the renderer's
     // source of truth. SithCamera's indexed logical camera may differ during
     // JK's automatic idle-orbit camera (the eighth/temporary camera).
-    inline engine_camera read_active_render_camera()
+    inline engine_camera read_active_render_camera(gpu_3do_matrix34 *native_view=nullptr)
     {
         using namespace engine_camera_detail;
         constexpr uintptr_t active_camera_address=0x0073A418U;
@@ -161,12 +161,18 @@ namespace jkgm {
         uintptr_t address=0;
         std::memcpy(&address,reinterpret_cast<void const *>(active_camera_address),
                     sizeof(address));
-        constexpr size_t raw_size=0x3C;
+        constexpr size_t raw_size=active_rd_camera_memo::raw_size;
         if(address<0x10000 || !readable(address,raw_size))
             return engine_camera{};
-        uint8_t raw[raw_size]{};
+        uint8_t raw[raw_size];
         std::memcpy(raw,reinterpret_cast<void const *>(address),sizeof(raw));
-        return parse_active_rd_camera(raw);
+        static thread_local active_rd_camera_memo memo;
+        memo.update(raw);
+        if(native_view) {
+            if(!memo.view_valid)return engine_camera{};
+            *native_view=memo.view;
+        }
+        return memo.camera;
     }
 
     // Preserve the engine's actual world-to-view rdMatrix34 bit-for-bit.
