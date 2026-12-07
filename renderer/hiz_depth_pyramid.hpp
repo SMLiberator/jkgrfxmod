@@ -166,10 +166,14 @@ class hiz_depth_pyramid {
     std::array<counters,3> stats_{};
     std::array<basic_presentation_gpu_profile<1>,8> timers_{};
     static constexpr size_t group(size_t view){return view<2?view:2U;}
-    bool generate(GLuint source,hiz_image& target,int w,int h) {
-        if(!target.ensure(w,h))return false;
+    bool generate(GLuint source,hiz_image& target,int w,int h,int divisor=1) {
+        if(divisor!=1 && divisor!=2 && divisor!=4)return false;
+        // Reduce directly from the full-resolution depth copy into the
+        // smaller base. The shader's overlapping footprints cover ALL
+        // input texels, even for odd dimensions; never subsample depth.
+        int x=(std::max)(1,w/divisor),y=(std::max)(1,h/divisor);
+        if(!target.ensure(x,y))return false;
         glUseProgram(program_.id());
-        int x=w,y=h;
         for(int level=0;level<target.levels;++level) {
             glBindTexture(GL_TEXTURE_2D,level?target.texture:source);
             glUniform1i(source_level_,level?level-1:0);
@@ -226,28 +230,36 @@ class hiz_depth_pyramid {
         std::vector<float> expected{.1f,.2f,.3f,.4f,.5f,
             .6f,.2f,.1f,.2f,.3f,.1f,.2f,.7f,.8f,1.f};
         glTexImage2D(GL_TEXTURE_2D,0,GL_R32F,5,3,0,GL_RED,GL_FLOAT,expected.data());
-        hiz_image output;
-        bool ok=glGetError()==GL_NO_ERROR && generate(source,output,5,3);
-        if(ok) {
-            api.memory_barrier(0x00000100); // GL_TEXTURE_UPDATE_BARRIER_BIT (readback)
-            glBindTexture(GL_TEXTURE_2D,output.texture);
-            int w=5,h=3;
-            for(int level=0;level<output.levels && ok;++level) {
-                std::vector<float> actual(size_t(w)*size_t(h));
-                glGetTexImage(GL_TEXTURE_2D,level,GL_RED,GL_FLOAT,actual.data());
-                if(glGetError()!=GL_NO_ERROR || actual!=expected){ok=false;break;}
-                int nw=hiz_next_size(w),nh=hiz_next_size(h);
-                std::vector<float> next(size_t(nw)*size_t(nh),0.f);
-                for(int y=0;y<nh;++y)for(int x=0;x<nw;++x) {
-                    auto a=hiz_footprint(x,w,nw),b=hiz_footprint(y,h,nh);
-                    for(int j=b[0];j<b[1];++j)for(int i=a[0];i<a[1];++i)
-                        next[size_t(y)*nw+x]=(std::max)(next[size_t(y)*nw+x],
-                            expected[size_t(j)*w+i]);
+        bool ok=glGetError()==GL_NO_ERROR;
+        // Verify all base-resolution choices against independent CPU
+        // reductions. Restore the original source between the tests.
+        for(int divisor:{1,2,4}) {
+            if(!ok)break;
+            hiz_image output;
+            ok=generate(source,output,5,3,divisor);
+            if(ok) {
+                api.memory_barrier(0x00000100); // GL_TEXTURE_UPDATE_BARRIER_BIT (readback)
+                glBindTexture(GL_TEXTURE_2D,output.texture);
+                int w=5,h=3;
+                auto reference=expected;
+                for(int level=0;level<output.levels && ok;++level) {
+                    int nw=level?hiz_next_size(w):(std::max)(1,w/divisor);
+                    int nh=level?hiz_next_size(h):(std::max)(1,h/divisor);
+                    std::vector<float> next(size_t(nw)*size_t(nh),0.f);
+                    for(int y=0;y<nh;++y)for(int x=0;x<nw;++x) {
+                        auto a=hiz_footprint(x,w,nw),b=hiz_footprint(y,h,nh);
+                        for(int j=b[0];j<b[1];++j)for(int i=a[0];i<a[1];++i)
+                            next[size_t(y)*nw+x]=(std::max)(next[size_t(y)*nw+x],
+                                reference[size_t(j)*w+i]);
+                    }
+                    std::vector<float> actual(next.size());
+                    glGetTexImage(GL_TEXTURE_2D,level,GL_RED,GL_FLOAT,actual.data());
+                    if(glGetError()!=GL_NO_ERROR || actual!=next){ok=false;break;}
+                    reference.swap(next);w=nw;h=nh;
                 }
-                expected.swap(next);w=nw;h=nh;
             }
+            output.release();
         }
-        output.release();
         glDeleteTextures(1,&source);
         return ok;
     }
@@ -273,7 +285,7 @@ public:
             LOG_WARNING("GL_HIZ failed: odd-size reduction probe");return false;
         }
         ready_=true;
-        LOG_INFO("GL_HIZ passed: 5x3 -> 2x1 -> 1x1; all 18 values verified; max depth");
+        LOG_INFO("GL_HIZ passed: 5x3 source; divisors 1/2/4; all levels verified; max depth");
         return true;
     }
     bool ready() const {return ready_;}
@@ -286,7 +298,8 @@ public:
         if(current)for(auto& t:timers_)t.release();
         program_.release(current);
     }
-    bool build(size_t view_index,GLuint source,int w,int h,uint64_t serial,bool profile) {
+    bool build(size_t view_index,GLuint source,int w,int h,uint64_t serial,bool profile,
+               int divisor=1) {
         if(!ready_ || view_index>=views_.size())return false;
         auto& target=views_[view_index];
         target.valid=false;
@@ -312,7 +325,7 @@ public:
                 glBlitFramebuffer(0,0,w,h,0,0,w,h,GL_DEPTH_BUFFER_BIT,GL_NEAREST);
                 scope.restore_framebuffers();
                 if(glGetError()==GL_NO_ERROR)
-                    ok=generate(scratch.texture,target,w,h);
+                    ok=generate(scratch.texture,target,w,h,divisor);
             }
         }
         if(timing){timer.timestamp(0,false);timer.end();}

@@ -71,6 +71,7 @@ namespace jkgm {
         bool experimental_gpu_opaque_group_mdi = false; // GL 4.6 exact-state consecutive indirect commands
         int experimental_gpu_visibility_audit = 0; // 1 mesh parity, 2 mesh + Hi-Z, 3 mesh GPU-only, 4 group parity, 5 group GPU-only, 6 group write-only
         int experimental_hiz_mode = 0; // bit 0 main, bit 1 realtime reflection captures
+        int experimental_hiz_main_divisor = 1; // conservative initial reduction, 1/2/4
         bool experimental_ssbo_instance_buffer = false; // GL 4.3+, main and shared capture instancing
         bool experimental_reflection_ssbo_large_batches = false; // lift uniform chunk limit after successful capture SSBO upload
         bool experimental_gpu_reflection_groups = false; // GL 4.6 shared capture group compute

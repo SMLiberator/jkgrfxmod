@@ -3171,7 +3171,8 @@ void main() {
             if(the_config->experimental_hiz_mode) {
                 LOG_INFO("GL_HIZ mode=",the_config->experimental_hiz_mode,
                     " main=",bool(the_config->experimental_hiz_mode&1),
-                    " reflections=",bool(the_config->experimental_hiz_mode&2));
+                    " reflections=",bool(the_config->experimental_hiz_mode&2),
+                    " main_divisor=",the_config->experimental_hiz_main_divisor);
                 hiz_depth.initialize();
             }
             if(the_config->experimental_gpu_visibility_audit) {
@@ -13431,7 +13432,8 @@ void main() {
                 auto const source=frame_screen->hiz_depth_framebuffer();
                 if(source)main_hiz_built=hiz_depth.build(modern_gl::hiz_depth_pyramid::main_view,
                     source,get<x>(conf_scr_res),get<y>(conf_scr_res),
-                    gpu_3do_present_serial,the_config->profile_renderer);
+                    gpu_3do_present_serial,the_config->profile_renderer,
+                    the_config->experimental_hiz_main_divisor);
                 else {
                     static bool warned=false;
                     if(!warned) {

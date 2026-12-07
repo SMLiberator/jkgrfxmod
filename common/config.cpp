@@ -322,6 +322,15 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                 throw std::runtime_error("experimental_hiz_mode must be 0, 1, 2 or 3");
             rv->experimental_hiz_mode=int(n);
         }
+        if(j.contains("experimental_hiz_main_divisor")) {
+            auto const &v=j.at("experimental_hiz_main_divisor");
+            if(!v.is_number_integer())
+                throw std::runtime_error("experimental_hiz_main_divisor must be 1, 2 or 4");
+            auto const n=v.get<int64_t>();
+            if(n!=1 && n!=2 && n!=4)
+                throw std::runtime_error("experimental_hiz_main_divisor must be 1, 2 or 4");
+            rv->experimental_hiz_main_divisor=int(n);
+        }
         if(j.contains("experimental_gpu_reflection_groups")) {
             j.at("experimental_gpu_reflection_groups").get_to(rv->experimental_gpu_reflection_groups);
         }
