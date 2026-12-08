@@ -519,10 +519,10 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         };
         if(j.contains("impostor_debug_mode")) {
             auto const &v=j.at("impostor_debug_mode");
-            if(v.is_boolean())rv->impostor_debug_mode=v.get<bool>();
+            if(v.is_boolean())rv->impostor_debug_mode=v.get<bool>()?1:0;
             else if(v.is_number_integer() && v.get<int>()>=0 && v.get<int>()<=2)
-                rv->impostor_debug_mode=v.get<int>()==1; // old experimental configs
-            else throw std::runtime_error("impostor_debug_mode must be a boolean");
+                rv->impostor_debug_mode=v.get<int>();
+            else throw std::runtime_error("impostor_debug_mode must be 0, 1 or 2 (or a legacy boolean)");
         }
         if(j.contains("impostor_whole_model"))
             j.at("impostor_whole_model").get_to(rv->impostor_whole_model);

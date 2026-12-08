@@ -6,8 +6,12 @@ the selected mode, regardless of owning Thing motion, scale or shear.
 Invalid/singular billboard transforms,
 procedural, faded, HUD, sky and unsupported materials retain original geometry.
 
-- `impostor_debug_mode`: false = screen-size selection; true = force ready
-  eligible meshes at safe distances. Old integer 1 maps to true; 0/2 to false.
+- `impostor_debug_mode`: 0 = screen-size selection (default); 1 = force ready
+  eligible meshes at safe distances; 2 = force and overlay a thin green outline
+  of the actual submitted billboard quad. The outline bypasses atlas alpha,
+  parallax validation and transition coverage, uses the billboard plane depth
+  and remains depth-tested against the scene. The interior renders normally.
+  Legacy booleans false/true map to 0/1.
 - `impostor_whole_model`: experimental full-model atlas (default false).
   Captures the first complete active hierarchy pose for each source/node
   combination, including animated models. Frozen pose at impostor distances.

@@ -99,7 +99,7 @@ namespace jkgm {
         bool profile_audio = false; // read-only A3D/DirectSound DLL diagnostics
         bool use_gpu_cache = true; // unified GPU 3DO, sprite, and SithWorld rendering
         bool experimental_impostors = false;
-        bool impostor_debug_mode = false; // force ready meshes regardless of projected size
+        int impostor_debug_mode = 0; // 0 normal, 1 force, 2 force + billboard perimeter
         bool impostor_whole_model = false; // representative full hierarchy pose
         bool impostor_early_model = false; // opt-in native hierarchy bypass
         bool impostor_instancing = true; // batch billboards sharing an atlas

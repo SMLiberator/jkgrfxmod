@@ -3,6 +3,7 @@
 uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
 uniform int use_depth,use_surface,use_emission,atlas_packing,validate_parallax;
 uniform float alpha_threshold;
+uniform int show_billboard_outline;
 uniform vec4 jk_color_filter,jk_color_tint,jk_color_add_fade;
 uniform float jk_light_limit;
 uniform vec4 projection;
@@ -22,6 +23,7 @@ flat in vec4 v_uv_map0,v_uv_map1,v_uv_map2,v_depth_shift01,v_depth_shift2;
 flat in vec3 v_depth_ray0,v_depth_ray1,v_depth_ray2;
 flat in float v_depth_eye_ratio;
 in vec2 atlas_uv;
+noperspective in vec2 billboard_corner;
 layout(location=0) out vec4 out_color;
 layout(location=1) out vec4 out_emissive;
 layout(location=2) out vec4 out_normal;
@@ -207,6 +209,26 @@ void impostor_decode_surface(vec4 packed_surface,out vec2 oct,out float authored
     }
 }
 void main() {
+    if(show_billboard_outline!=0) {
+        // Real submitted quad perimeter, not atlas UV [0,1] or alpha
+        // coverage. Draw before sampling, validation and transition
+        // discards, so missing texels cannot hide the diagnostic border.
+        vec2 edge=min(billboard_corner,vec2(1.0)-billboard_corner);
+        vec2 pixel=edge/max(fwidth(billboard_corner),vec2(0.000001));
+        if(min(pixel.x,pixel.y)<1.5) {
+            // Emissive green and normal-exempt G-buffer class keep the
+            // border readable in dark sectors. Use the actual plane depth.
+            out_color=vec4(0.0,0.0,0.0,1.0);
+            out_emissive=vec4(0.05,1.0,0.05,0.0);
+            out_normal=gbuffer_pack_normal(vec3(0.0),1.0,0.0);
+            out_depth=vec4(32.0/max(gl_FragCoord.w,0.00000001),0.0,0.0,0.0);
+            out_pigment=vec4(0.0,0.0,0.0,1.0);
+#ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
+            gl_FragDepth=gl_FragCoord.z;
+#endif
+            return;
+        }
+    }
     vec3 cls=vec3(0.0),z=vec3(0.0);
     bvec3 valid=bvec3(false),rejected=bvec3(false);
     vec4 sa=vec4(0,0,0,-1),sb=sa,sc=sa;

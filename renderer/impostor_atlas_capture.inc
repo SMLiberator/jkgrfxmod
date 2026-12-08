@@ -669,6 +669,7 @@
                 shader.set_packing(the_config->impostor_compact_albedo,
                     the_config->impostor_shading && the_config->impostor_compact_surface);
                 shader.set_alpha_threshold(the_config->impostor_alpha_threshold);
+                shader.set_outline(the_config->impostor_debug_mode==2);
                 shader.set_color_effects(read_native_jk_hardware_color_effects(),
                                          the_config->enable_baked_overbright);
                 shader.set_parallax_validation(the_config->impostor_parallax_validation,

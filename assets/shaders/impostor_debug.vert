@@ -24,6 +24,7 @@ layout(location=13) in vec4 instance_depth_ray2;
 layout(location=14) in vec4 instance_normal0;
 layout(location=15) in vec4 instance_normal1;
 out vec2 atlas_uv;
+noperspective out vec2 billboard_corner;
 flat out vec3 v_atlas_layers,v_view_weights;
 flat out vec4 v_uv_map0,v_uv_map1,v_uv_map2,v_depth_shift01,v_depth_shift2;
 flat out vec3 v_depth_ray0,v_depth_ray1,v_depth_ray2;
@@ -66,7 +67,8 @@ void main() {
     v_normal1.w=floor(v_normal1.w+0.00001);
     v_normal2=instanced?vec3(instance_center.w,instance_right.w,instance_up.w):normal_basis2;
     v_light_cmp=instanced?vec3(instance_layers.w,instance_weights.w,instance_depth_ray1.w):light_cmp;
-    atlas_uv=mix(bounds.xy,bounds.zw,corners[gl_VertexID]);
+    billboard_corner=corners[gl_VertexID];
+    atlas_uv=mix(bounds.xy,bounds.zw,billboard_corner);
     vec2 q=atlas_uv-vec2(0.5);
     vec3 p=center+q.x*right+q.y*up;
     float h=max(projection.x,0.0001);
