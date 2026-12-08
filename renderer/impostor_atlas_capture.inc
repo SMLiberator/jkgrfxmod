@@ -501,6 +501,8 @@
             if(entry.next_layer!=entry.axis*entry.axis)return reject(1);
             if(entry.runtime_revision!=last_runtime_revision ||
                entry.whole_model!=the_config->impostor_whole_model ||
+               entry.axis!=unsigned(the_config->impostor_atlas_views) ||
+               entry.upper!=the_config->impostor_upper_hemisphere ||
                !entry.target || !entry.target->ready() ||
                entry.target->compact_color()!=the_config->impostor_compact_albedo ||
                entry.target->compact_surface()!=(the_config->impostor_shading && the_config->impostor_compact_surface) ||
@@ -672,6 +674,10 @@
                 shader.set_debug_mode(the_config->impostor_debug_mode);
                 shader.set_color_effects(read_native_jk_hardware_color_effects(),
                                          the_config->enable_baked_overbright);
+                shader.set_normal_reprojection(the_config->impostor_atlas_views,
+                    the_config->impostor_upper_hemisphere,
+                    the_config->impostor_normal_reprojection && the_config->impostor_depth_parallax &&
+                    the_config->impostor_shading);
                 shader.set_parallax_validation(the_config->impostor_parallax_validation,
                                                the_config->impostor_parallax_refinement,
                                                the_config->impostor_parallax_coverage_recovery);
@@ -772,6 +778,9 @@
                          " interpolation=",the_config->impostor_view_interpolation,
                          " upper_hemisphere=",the_config->impostor_upper_hemisphere,
                          " depth_parallax=",the_config->impostor_depth_parallax,
+                         " normal_reprojection=",the_config->impostor_normal_reprojection &&
+                                                  the_config->impostor_depth_parallax &&
+                                                  the_config->impostor_shading,
                          " parallax_validation=",the_config->impostor_parallax_validation &&
                                                   the_config->impostor_depth_parallax,
                          " parallax_refinement=",the_config->impostor_parallax_refinement &&

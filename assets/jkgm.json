@@ -63,6 +63,7 @@
     "impostor_view_interpolation": false,
     "impostor_depth_parallax": false,
     "impostor_depth_interpolation": false,
+    "impostor_normal_reprojection": false,
     "impostor_parallax_validation": false,
     "impostor_parallax_refinement": false,
     "impostor_parallax_coverage_recovery": false,

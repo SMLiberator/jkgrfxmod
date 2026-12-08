@@ -69,6 +69,16 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   depth buffer, reserves code 255 for background, and stores 255 linear
   depth levels over the padded object span (25% additional atlas payload).
   Main-view depth, alpha masking and lighting remain unchanged.
+- `impostor_normal_reprojection`: optional experimental tangent-plane ray
+  intersection (default false; requires depth parallax and impostor shading).
+  Works with full/upper hemisphere layouts, both surface packing formats,
+  and parallel/perspective reprojection. Uses paired nearest depth and
+  stored model-local surface normal at the initial seed, and checks the
+  predicted intersection against real destination depth. Unsafe/grazing
+  intersections or discontinuities retain the original depth-only warp.
+  Independent of the validation/refinement switches; no new atlas data,
+  instance attributes or draw calls. Adds up to three depth/normal texel
+  reads per contributing view and cannot reconstruct hidden surfaces.
 - `impostor_parallax_validation`: experimental A/B switch (default false;
   requires depth parallax). Rechecks the final sampled depth against the
   inverse warp and rejects inconsistent source samples before blending.

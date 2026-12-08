@@ -310,6 +310,42 @@ int main() {
     assert(perspective.depth_ray[0][3]==ratio);
     assert(perspective.uv_bounds[0]<depth.uv_bounds[0] &&
            perspective.uv_bounds[2]>depth.uv_bounds[2]);
+    // Normal-assisted warp: a known sloping plane in capture coordinates
+    // intersects the parallel or converging viewing ray at the same point.
+    // Verify against the model-local plane and the capture's right/up/front.
+    for(bool converging: {false,true}) {
+        auto const &bill=converging?perspective:depth;
+        for(unsigned k=0;k<3;++k) {
+            auto const &cap=cached[bill.blend.layers[k]];
+            auto const &ray=bill.depth_ray[k];
+            auto const &map=bill.uv_transforms[k];
+            auto const &sh=k<2U?bill.depth_shift01:bill.depth_shift2;
+            unsigned const offset=k<2U?2U*k:0U;
+            float const r=converging?ratio:0.0f;
+            float const plane=ray[0]*qx+ray[1]*qy;
+            float const denom=1.0f-r*plane;
+            float const mx=map[0]*qx+map[1]*qy,my=map[2]*qx+map[3]*qy;
+            float const bx=mx/denom,by=my/denom;
+            float const sx=sh[offset]-mx*r*ray[2]/denom;
+            float const sy=sh[offset+1]-my*r*ray[2]/denom;
+            impostor_vec3 target{};
+            for(unsigned a=0;a<3;++a)
+                target[a]=(qx*bill.right[a]+qy*bill.up[a])*(1.0f-r*t)
+                          +t*span*direction[a];
+            auto const projected=gpu_3do_native_transform_point(cap.matrix,target);
+            float const expected_h=(cap.center_distance-projected[1])/span;
+            // Construct a seed on the same plane, displaced along it.
+            impostor_vec3 normal{{0.3f,-0.2f,1.0f}};
+            float const dx=0.07f,dy=-0.04f;
+            float const hx=projected[0]/span+dx,hy=projected[2]/span+dy;
+            float const h0=expected_h-normal[0]*dx-normal[1]*dy;
+            float const hit=(normal[0]*(hx-bx)+normal[1]*(hy-by)+normal[2]*h0)/
+                            (normal[0]*sx+normal[1]*sy+normal[2]);
+            assert(std::fabs(hit-expected_h)<0.0001f);
+            assert(std::fabs(bx+sx*hit-projected[0]/span)<0.0001f);
+            assert(std::fabs(by+sy*hit-projected[2]/span)<0.0001f);
+        }
+    }
     auto no_parallax=make_impostor_billboard(oblique_view,{{-1,-1,-1}},
         {{1,1,1}},8,64,true,cached.data(),false,false,false,false,true);
     assert(no_parallax.depth_shift2[2]==0.0f && no_parallax.depth_ray[0][3]==0.0f);

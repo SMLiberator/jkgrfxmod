@@ -4,6 +4,7 @@ uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
 uniform int use_depth,use_surface,use_emission,atlas_packing,validate_parallax;
 uniform float alpha_threshold;
 uniform int impostor_debug_mode;
+uniform int normal_reprojection_grid; // signed atlas axis, zero = off
 uniform vec4 jk_color_filter,jk_color_tint,jk_color_add_fade;
 uniform float jk_light_limit;
 uniform vec4 projection;
@@ -43,6 +44,86 @@ vec2 parallax_expected_uv(vec2 mapped,vec2 depth_shift,vec3 ray,vec2 q,
     }
     return vec2(0.5)+mapped*scale+h*depth_shift;
 }
+// Reconstruct the same model-local capture basis as make_impostor_capture_view.
+// Stored surface normals are model-local, not capture-space normals.
+mat3 normal_capture_basis(int layer) {
+    int axis=abs(normal_reprojection_grid);
+    vec2 index=vec2(layer%axis,layer/axis);
+    vec3 front;
+    if(normal_reprojection_grid<0) {
+        vec2 p=2.0*index/float(axis-1)-1.0;
+        front=normalize(vec3(0.5*(p.x+p.y),0.5*(p.x-p.y),
+                             1.0-max(abs(p.x),abs(p.y))));
+    } else {
+        vec2 p=2.0*(index+0.5)/float(axis)-1.0;
+        front=gbuffer_oct_decode(p*0.5+0.5);
+    }
+    vec3 forward=-front;
+    vec3 ref=abs(forward.z)>0.98?vec3(0,1,0):vec3(0,0,1);
+    vec3 right=normalize(cross(forward,ref));
+    vec3 up=cross(right,forward);
+    return mat3(right,up,front);
+}
+vec3 decode_local_normal(vec4 packed_surface) {
+    vec2 oct=packed_surface.rg;
+    if((atlas_packing&2)!=0) {
+        uvec3 bytes=uvec3(floor(packed_surface.rgb*255.0+0.5));
+        uint code=bytes.x | (bytes.y<<8u) | (bytes.z<<16u);
+        oct=vec2(float(code&63u),float((code>>6u)&63u))/63.0;
+    }
+    return gbuffer_oct_decode(oct);
+}
+// The current ray in normalized capture coordinates is (base+slope*h,h).
+// Intersect it with the plane through the seed texel's measured position.
+// Nearest depth/normal are paired even when optional bilinear depth is on.
+// A measured destination depth must agree before accepting the prediction.
+bool normal_reproject(vec2 seed,vec2 mapped,vec2 shift,vec3 ray,vec2 q,
+                      int layer,bool perspective,out vec2 corrected) {
+    if(normal_reprojection_grid==0 || use_surface==0)return false;
+    if(any(lessThan(seed,vec2(0.0))) || any(greaterThan(seed,vec2(1.0))))return false;
+    ivec2 size=textureSize(atlas_depth,0).xy;
+    ivec2 at=clamp(ivec2(seed*vec2(size)),ivec2(0),size-1);
+    ivec3 texel=ivec3(at,layer);
+    float z=texelFetch(atlas_depth,texel,0).r;
+    if(z>=1.0)return false;
+    vec3 local=decode_local_normal(texelFetch(atlas_surface,texel,0));
+    vec3 n=transpose(normal_capture_basis(layer))*local;
+    vec2 seed_center=(vec2(at)+0.5)/vec2(size);
+    float h0=0.5-z*(255.0/254.0);
+    vec2 base=vec2(0.5)+mapped,slope=shift;
+    float denom=1.0,plane=0.0;
+    if(perspective) {
+        plane=dot(ray.xy,q);
+        denom=1.0-v_depth_eye_ratio*plane;
+        if(denom<=0.1)return false;
+        base=vec2(0.5)+mapped/denom;
+        slope-=mapped*(v_depth_eye_ratio*ray.z/denom);
+    }
+    float incidence=dot(n,vec3(slope,1.0));
+    // Avoid unstable intersections near a tangent ray.
+    if(abs(incidence)<=0.15*length(vec3(slope,1.0)))return false;
+    float h=(dot(n.xy,seed_center-base)+n.z*h0)/incidence;
+    if(abs(h)>0.5)return false;
+    if(perspective && abs((h*ray.z-plane)/denom)>0.5)return false;
+    vec2 uv=base+slope*h;
+    if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0))))return false;
+    // No extrapolation across empty space or large depth discontinuities.
+    // Compare the predicted plane to the actual destination texel center,
+    // allowing R8 quantization and a small texel-scale positional error.
+    ivec2 dst=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
+    float measured=texelFetch(atlas_depth,ivec3(dst,layer),0).r;
+    if(measured>=1.0)return false;
+    vec2 dst_center=(vec2(dst)+0.5)/vec2(size);
+    float actual_h=0.5-measured*(255.0/254.0);
+    float residual=abs(dot(n,vec3(dst_center-seed_center,actual_h-h0)));
+    float tolerance=2.0/254.0+dot(abs(n.xy),1.0/vec2(size));
+    if(residual>tolerance)return false;
+    vec2 expected=parallax_expected_uv(mapped,shift,ray,q,measured,perspective);
+    vec2 uv_tolerance=1.5/vec2(size)+(abs(slope)+abs(shift))/254.0;
+    if(any(greaterThan(abs(expected-uv),uv_tolerance)))return false;
+    corrected=uv;
+    return true;
+}
 // Per-view diagnostic codes. Only presentation modes 3..5 consume these;
 // none of the return conditions or recovery decisions depend on the codes.
 const int SAMPLE_OK=0, SAMPLE_SEED=1, SAMPLE_BOUNDS=2,
@@ -72,6 +153,7 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         float denom=1.0-v_depth_eye_ratio*plane;
         if(denom<=0.1){status=SAMPLE_GRAZING;return vec4(0.0);}
         float z=1.0;
+        vec2 seed_uv=uv;
         if(all(greaterThanEqual(uv,vec2(0.0))) && all(lessThanEqual(uv,vec2(1.0))))
             z=texture(atlas_depth,vec3(uv,float(layer))).r;
         if(z>=1.0) {
@@ -80,13 +162,19 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
             float near_scale=1.0-0.5*v_depth_eye_ratio;
             float near_h=(0.5+near_scale*plane)/ray.z;
             vec2 seed=vec2(0.5)+mapped*near_scale+depth_shift*near_h;
-            if(all(greaterThanEqual(seed,vec2(0.0))) && all(lessThanEqual(seed,vec2(1.0))))
+            if(all(greaterThanEqual(seed,vec2(0.0))) && all(lessThanEqual(seed,vec2(1.0)))) {
                 z=texture(atlas_depth,vec3(seed,float(layer))).r;
+                seed_uv=seed;
+            }
         }
         if(z>=1.0){status=SAMPLE_SEED;return vec4(0.0);}
         float h=0.5-z*(255.0/254.0);
         float t=clamp((h*ray.z-plane)/denom,-0.5,0.5);
         uv=vec2(0.5)+mapped*(1.0-v_depth_eye_ratio*t)+h*depth_shift;
+        vec2 corrected;
+        if(normal_reprojection_grid!=0 &&
+           normal_reproject(seed_uv,mapped,depth_shift,ray,q,layer,true,corrected))
+            uv=corrected;
         if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0)))) {
             status=SAMPLE_BOUNDS;return vec4(0.0);
         }
@@ -98,7 +186,12 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
             // Original parallel-ray inverse warp.
             float z=texture(atlas_depth,vec3(uv,float(layer))).r;
             if(z<1.0) {
+                vec2 seed_uv=uv;
                 uv+=(0.5-z*(255.0/254.0))*depth_shift;
+                vec2 corrected;
+                if(normal_reprojection_grid!=0 &&
+                   normal_reproject(seed_uv,mapped,depth_shift,ray,q,layer,false,corrected))
+                    uv=corrected;
                 if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0)))) {
                     status=SAMPLE_BOUNDS;return vec4(0.0);
                 }
