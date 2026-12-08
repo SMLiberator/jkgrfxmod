@@ -40,6 +40,7 @@
                              the_config->impostor_fragment_depth ||
                              (the_config->impostor_depth_weighting &&
                               the_config->impostor_view_interpolation);
+            bool const depth_filtered=depth && the_config->impostor_depth_interpolation;
             uint64_t used=0;
             for(auto it=impostor_atlases.begin();it!=impostor_atlases.end();) {
                 if(it->second.source.expired() ||
@@ -49,7 +50,8 @@
                    (it->second.target->depth_texture()!=0)!=depth ||
                    (it->second.target->surface_texture()!=0)!=surface ||
                    it->second.target->compact_color()!=compact_color ||
-                   it->second.target->compact_surface()!=compact_surface)
+                   it->second.target->compact_surface()!=compact_surface ||
+                   it->second.target->depth_filtered()!=depth_filtered)
                     it=impostor_atlases.erase(it);
                 else {used+=impostor_atlas_bytes(it->second.side,it->second.axis,depth,surface,
                            it->second.target->emission_texture()!=0,compact_color,compact_surface);++it;}
@@ -199,7 +201,7 @@
                 entry.target=std::make_unique<reflection_probe_capture_target>();
                 if(!entry.target->ensure(int(side),int(layers),true,
                                          the_config->enable_texture_filtering,depth,surface,emission,
-                                         compact_color,compact_surface)) {
+                                         compact_color,compact_surface,depth_filtered)) {
                     impostor_capture_reject(inst.id,"allocation");return;
                 }
                 entry.views.reserve(layers);
@@ -209,6 +211,7 @@
                              " side=",side," views=",layers," albedo_bytes=",uint64_t(side)*side*layers*(compact_color?2U:4U),
                              " compact_albedo=",compact_color," compact_surface=",compact_surface,
                              " depth_bytes=",depth?uint64_t(side)*side*layers:0ULL,
+                             " depth_interpolation=",depth_filtered,
                              " surface_bytes=",surface?uint64_t(side)*side*layers*(compact_surface?3U:4U):0ULL,
                              " emission_bytes=",emission?impostor_rgba8_bytes(side,axis):0ULL," atlas_bytes=",bytes,
                              " instances=",chosen_count," source_triangles=",inst.geometry->indices.size()/3U,

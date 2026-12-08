@@ -80,6 +80,13 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   silhouettes or reveal ghost surfaces. Applies to binary samples,
   not fractional-material dithering or atlas capture. No additional atlas
   data, instance attributes or texture reads.
+- `impostor_depth_interpolation`: experimental hardware bilinear sampling of
+  the existing R8 depth atlas (default false). Applies to all impostor depth
+  lookups when a depth atlas is present, independently of albedo filtering.
+  No extra shader lookups or atlas memory; does not change depth precision.
+  Raw filtering can interpolate across real depth discontinuities and the
+  reserved background code, so compare silhouettes and vegetation as well
+  as smooth façades. Restart the game for configuration A/B tests.
 - `impostor_perspective_correction`: optional converging-ray UV reprojection
   (default false; requires depth parallax; works with or without interpolation). Uses the
   same R8 atlas and instance record; expands billboard bounds for near-side

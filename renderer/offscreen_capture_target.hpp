@@ -109,6 +109,7 @@ class reflection_probe_capture_target {
     GLuint fbo_=0,color_=0,depth_=0,depth_array_=0,surface_array_=0,emission_array_=0;
     int side_=0,layers_=0;
     bool impostor_=false,compact_color_=false,compact_surface_=false;
+    bool depth_filtered_=false;
 public:
     reflection_probe_capture_target()=default;
     reflection_probe_capture_target(reflection_probe_capture_target const &)=delete;
@@ -127,10 +128,12 @@ public:
     }
     bool ensure(int side,int layers,bool impostor=false,bool filtered=true,
                 bool retain_depth=false,bool retain_surface=false,bool retain_emission=false,
-                bool compact_color=false,bool compact_surface=false) {
+                bool compact_color=false,bool compact_surface=false,
+                bool depth_filtered=false) {
         offscreen_capture_state_invalidator invalidate_on_return;
         if(side<1 || layers<1 || layers>(impostor?256:6))return false;
         retain_depth=impostor && retain_depth;
+        depth_filtered=retain_depth && depth_filtered;
         retain_surface=impostor && retain_surface;
         retain_emission=impostor && retain_emission;
         compact_color=impostor && compact_color;
@@ -139,7 +142,8 @@ public:
            (depth_array_!=0)==retain_depth &&
            (surface_array_!=0)==retain_surface &&
            (emission_array_!=0)==retain_emission &&
-           compact_color_==compact_color && compact_surface_==compact_surface)return true;
+           compact_color_==compact_color && compact_surface_==compact_surface &&
+           depth_filtered_==depth_filtered)return true;
         GLint max_size=0,max_layers=0;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE,&max_size);
         glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&max_layers);
@@ -178,8 +182,10 @@ public:
             glBindTexture(GL_TEXTURE_2D_ARRAY,depth_array_);
             glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_R8,side,side,layers,0,
                          GL_RED,GL_UNSIGNED_BYTE,nullptr);
-            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
-            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+            // Experimental raw depth interpolation. Surface metadata and
+            // scratch resolve remain nearest; no atlas format changes.
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,depth_filtered?GL_LINEAR:GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,depth_filtered?GL_LINEAR:GL_NEAREST);
             glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
             glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT1,depth_array_,0,0);
@@ -221,6 +227,7 @@ public:
         if(status!=GL_FRAMEBUFFER_COMPLETE) {release();return false;}
         side_=side;layers_=layers;impostor_=impostor;
         compact_color_=compact_color;compact_surface_=compact_surface;
+        depth_filtered_=depth_filtered;
         return true;
     }
     // Call with this framebuffer already bound; depth is cleared by caller.
@@ -243,6 +250,7 @@ public:
     GLuint emission_texture()const{return emission_array_;}
     bool compact_color()const{return compact_color_;}
     bool compact_surface()const{return compact_surface_;}
+    bool depth_filtered()const{return depth_filtered_;}
     int width()const{return side_;}
     int height()const{return side_;}
     int layers()const{return layers_;}

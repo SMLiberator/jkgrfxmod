@@ -105,6 +105,7 @@ namespace jkgm {
         bool impostor_instancing = true; // batch billboards sharing an atlas
         bool impostor_view_interpolation = false; // three reprojected octahedral views
         bool impostor_depth_parallax = false; // R8 depth atlas and corrected view sampling
+        bool impostor_depth_interpolation = false; // experimental hardware bilinear R8 sampling
         bool impostor_parallax_validation = false; // reject inconsistent inverse-warp samples
         bool impostor_parallax_refinement = false; // retry failed validation once
         bool impostor_parallax_coverage_recovery = false; // redistribute rejected view coverage
