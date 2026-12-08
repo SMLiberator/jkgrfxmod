@@ -611,7 +611,7 @@ void main() {
     float fractional_coverage=dot(cls,weights);
     bool fractional=fractional_coverage>0.5*texel.a;
     // Other debug modes intentionally retain the pre-hole-filling results.
-    if(impostor_debug_mode<=2 || impostor_debug_mode==7) {
+    if((hole_filling!=0 && impostor_debug_mode<=2) || impostor_debug_mode==7) {
         bool original_pass=diagnostic_coverage_pass(texel.a,fractional_coverage,ordered);
         int filled=0;
         if(!original_pass && hole_filling!=0 && use_depth!=0 && v_depth_shift2.z>0.0) {
