@@ -520,9 +520,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("impostor_debug_mode")) {
             auto const &v=j.at("impostor_debug_mode");
             if(v.is_boolean())rv->impostor_debug_mode=v.get<bool>()?1:0;
-            else if(v.is_number_integer() && v.get<int>()>=0 && v.get<int>()<=6)
+            else if(v.is_number_integer() && v.get<int>()>=0 && v.get<int>()<=7)
                 rv->impostor_debug_mode=v.get<int>();
-            else throw std::runtime_error("impostor_debug_mode must be an integer from 0 to 6 (or a legacy boolean)");
+            else throw std::runtime_error("impostor_debug_mode must be an integer from 0 to 7 (or a legacy boolean)");
         }
         if(j.contains("impostor_whole_model"))
             j.at("impostor_whole_model").get_to(rv->impostor_whole_model);
@@ -542,6 +542,12 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("impostor_parallax_validation").get_to(rv->impostor_parallax_validation);
         if(j.contains("impostor_parallax_refinement"))
             j.at("impostor_parallax_refinement").get_to(rv->impostor_parallax_refinement);
+        if(j.contains("impostor_parallax_hole_filling")) {
+            auto const &v=j.at("impostor_parallax_hole_filling");
+            if(!v.is_number_integer() || v.get<int>()<0 || v.get<int>()>4)
+                throw std::runtime_error("impostor_parallax_hole_filling must be an integer from 0 to 4");
+            rv->impostor_parallax_hole_filling=v.get<int>();
+        }
         if(j.contains("impostor_parallax_coverage_recovery"))
             j.at("impostor_parallax_coverage_recovery").get_to(rv->impostor_parallax_coverage_recovery);
         if(j.contains("impostor_perspective_correction"))

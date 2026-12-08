@@ -99,7 +99,7 @@ namespace jkgm {
         bool profile_audio = false; // read-only A3D/DirectSound DLL diagnostics
         bool use_gpu_cache = true; // unified GPU 3DO, sprite, and SithWorld rendering
         bool experimental_impostors = false;
-        int impostor_debug_mode = 0; // 0 normal, 1 force, 2 perimeter, 3 alpha, 4 failures, 5 view count, 6 refinement impact
+        int impostor_debug_mode = 0; // 0 normal, 1 force, 2 perimeter, 3 alpha, 4 failures, 5 view count, 6 refinement impact, 7 hole filling
         bool impostor_whole_model = false; // representative full hierarchy pose
         bool impostor_early_model = false; // opt-in native hierarchy bypass
         bool impostor_instancing = true; // batch billboards sharing an atlas
@@ -109,6 +109,7 @@ namespace jkgm {
         bool impostor_normal_reprojection = false; // intersect the ray with a captured local tangent plane
         bool impostor_parallax_validation = false; // reject inconsistent inverse-warp samples
         bool impostor_parallax_refinement = false; // retry failed validation once
+        int impostor_parallax_hole_filling = 0; // 0 off, 1 raw, 2 rejected, 3 atlas neighbors, 4 reprojected neighbors
         bool impostor_parallax_coverage_recovery = false; // redistribute rejected view coverage
         float impostor_alpha_threshold = 0.5f; // binary coverage cutoff, presentation only
         bool impostor_perspective_correction = false; // converging depth-parallax rays

@@ -4,6 +4,7 @@ uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
 uniform int use_depth,use_surface,use_emission,atlas_packing,validate_parallax;
 uniform float alpha_threshold;
 uniform int impostor_debug_mode;
+uniform int hole_filling;
 uniform int normal_reprojection_grid; // signed atlas axis, zero = off
 uniform vec4 jk_color_filter,jk_color_tint,jk_color_add_fade;
 uniform float jk_light_limit;
@@ -131,11 +132,12 @@ const int SAMPLE_OK=0, SAMPLE_SEED=1, SAMPLE_BOUNDS=2,
           SAMPLE_FINAL_DEPTH=6;
 // Sample each source in its own projected coordinate frame, preserving
 // premultiplied pigment and binary/fractional alpha classification.
-vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
+vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
                  out float fractional,out float ray_depth,out bool valid_depth,
                  out vec4 surface,out vec3 emission,out bool rejected,out int status,
-                 out int retry) {
-    vec2 q=atlas_uv-vec2(0.5);
+                 out int retry,out vec4 rejected_color,out vec3 rejected_uvz) {
+    rejected_color=vec4(0.0);
+    rejected_uvz=vec3(-1.0);
     vec2 mapped=vec2(dot(mapping.xy,q),dot(mapping.zw,q));
     vec2 uv=mapped+vec2(0.5);
     fractional=0.0;
@@ -159,7 +161,7 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         float z=1.0;
         vec2 seed_uv=uv;
         if(all(greaterThanEqual(uv,vec2(0.0))) && all(lessThanEqual(uv,vec2(1.0))))
-            z=texture(atlas_depth,vec3(uv,float(layer))).r;
+            z=textureLod(atlas_depth,vec3(uv,float(layer)),0.0).r;
         if(z>=1.0) {
             // A magnified near silhouette may extend beyond the original
             // footprint. Try a near-plane seed only when the first misses.
@@ -167,7 +169,7 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
             float near_h=(0.5+near_scale*plane)/ray.z;
             vec2 seed=vec2(0.5)+mapped*near_scale+depth_shift*near_h;
             if(all(greaterThanEqual(seed,vec2(0.0))) && all(lessThanEqual(seed,vec2(1.0)))) {
-                z=texture(atlas_depth,vec3(seed,float(layer))).r;
+                z=textureLod(atlas_depth,vec3(seed,float(layer)),0.0).r;
                 seed_uv=seed;
             }
         }
@@ -188,7 +190,7 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         }
         if(use_depth!=0 && v_depth_shift2.z>0.0) {
             // Original parallel-ray inverse warp.
-            float z=texture(atlas_depth,vec3(uv,float(layer))).r;
+            float z=textureLod(atlas_depth,vec3(uv,float(layer)),0.0).r;
             if(z<1.0) {
                 vec2 seed_uv=uv;
                 uv+=(0.5-z*(255.0/254.0))*depth_shift;
@@ -202,7 +204,7 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
             } else seed_missing=true;
         }
     }
-    vec4 texel=texture(atlas_texture,vec3(uv,float(layer)));
+    vec4 texel=textureLod(atlas_texture,vec3(uv,float(layer)),0.0);
     bool need_ray_depth=v_depth_shift2.w>0.0;
     bool validate=(validate_parallax&1)!=0 && use_depth!=0 && v_depth_shift2.z>0.0;
     bool refine=validate && (validate_parallax&2)!=0;
@@ -213,13 +215,18 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         // Read depth at the final (possibly parallax-corrected) UV, not
         // at the initial guess. Convert to distance along the common
         // current-view ray, in units of the capture span. Positive is near.
-        float z=texture(atlas_depth,vec3(uv,float(layer))).r;
+        float z=textureLod(atlas_depth,vec3(uv,float(layer)),0.0).r;
         if(validate) {
             // A color sample must agree with its own depth, not only
             // with the depth at the seed UV. Re-evaluate the same inverse
             // mapping with the destination depth and measure the residual
             // in source texels. Reject this VIEW, before alpha blending.
-            if(z>=1.0){status=SAMPLE_FINAL_DEPTH;return vec4(0.0);}
+            if(z>=1.0){
+                if(hole_filling==2 && texel.a>0.0) {
+                    rejected_color=texel;rejected_uvz=vec3(uv,z);
+                }
+                status=SAMPLE_FINAL_DEPTH;return vec4(0.0);
+            }
             vec2 expected=parallax_expected_uv(mapped,depth_shift,ray,q,z,perspective);
             vec2 slope=depth_shift;
             if(perspective) {
@@ -236,6 +243,9 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
                 // consistency is recoverable. Initial misses, background
                 // and out-of-bounds samples never set this flag.
                 rejected=texel.a>0.0;
+                if(hole_filling==2 && rejected) {
+                    rejected_color=texel;rejected_uvz=vec3(uv,z);
+                }
                 if(!refine){status=SAMPLE_VALIDATE;return vec4(0.0);}
                 retry=1|(rejected?2:0);
                 // One extra fixed-point iteration, only on failed samples.
@@ -246,13 +256,13 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
                     status=SAMPLE_BOUNDS;return vec4(0.0);
                 }
                 uv=expected;
-                z=texture(atlas_depth,vec3(uv,float(layer))).r;
+                z=textureLod(atlas_depth,vec3(uv,float(layer)),0.0).r;
                 if(z>=1.0){status=SAMPLE_FINAL_DEPTH;return vec4(0.0);}
                 expected=parallax_expected_uv(mapped,depth_shift,ray,q,z,perspective);
                 if(any(greaterThan(abs(expected-uv),tolerance))) {
                     status=SAMPLE_VALIDATE;return vec4(0.0);
                 }
-                texel=texture(atlas_texture,vec3(uv,float(layer)));
+                texel=textureLod(atlas_texture,vec3(uv,float(layer)),0.0);
                 retry|=4;
                 rejected=false;
             }
@@ -272,7 +282,7 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
     if(use_surface!=0 && alpha_code>0.0)
         surface=texelFetch(atlas_surface,ivec3(at,layer),0);
     if(use_emission!=0 && texel.a>0.0)
-        emission=texture(atlas_emission,vec3(uv,float(layer))).rgb;
+        emission=textureLod(atlas_emission,vec3(uv,float(layer)),0.0).rgb;
     if(texel.a<=0.0)status=seed_missing?SAMPLE_SEED:SAMPLE_ALPHA;
     return texel;
 }
@@ -371,6 +381,190 @@ bool diagnostic_coverage_pass(float alpha,float fractional_coverage,float ordere
     }
     return alpha>=alpha_threshold && v_transition>=1.0-impostor_transition_threshold();
 }
+// Fallback samples carry premultiplied color, emission and alpha
+// classification. Encoded surface metadata is selected, never averaged.
+struct hole_sample {
+    vec4 color;
+    float cls;
+    float z;
+    bool valid;
+    vec4 surface;
+    vec3 emission;
+};
+hole_sample empty_hole_sample() {
+    return hole_sample(vec4(0.0),0.0,0.0,false,vec4(0,0,0,-1),vec3(0.0));
+}
+bool hole_uv_valid(vec2 uv) {
+    return all(greaterThanEqual(uv,vec2(0.0))) && all(lessThanEqual(uv,vec2(1.0)));
+}
+vec2 hole_uv(vec4 mapping,vec2 q) {
+    return vec2(0.5)+vec2(dot(mapping.xy,q),dot(mapping.zw,q));
+}
+vec4 hole_color(vec2 uv,int layer) {
+    if(!hole_uv_valid(uv))return vec4(0.0);
+    return textureLod(atlas_texture,vec3(uv,float(layer)),0.0);
+}
+float hole_fraction(vec2 uv,int layer,float alpha) {
+    if(alpha<=0.0 || !hole_uv_valid(uv))return 0.0;
+    ivec2 size=textureSize(atlas_texture,0).xy;
+    ivec2 at=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
+    float code=texelFetch(atlas_texture,ivec3(at,layer),0).a;
+    float levels=(atlas_packing&1)!=0?15.0:255.0;
+    return code>0.0 && code<(levels-0.5)/levels?alpha:0.0;
+}
+hole_sample hole_read(vec2 uv,vec4 color,float depth_code,vec3 ray,vec2 q,int layer) {
+    hole_sample result=empty_hole_sample();
+    if(color.a<=0.0 || !hole_uv_valid(uv))return result;
+    result.color=color;
+    result.cls=hole_fraction(uv,layer,color.a);
+    ivec2 size=textureSize(atlas_texture,0).xy;
+    ivec3 at=ivec3(clamp(ivec2(uv*vec2(size)),ivec2(0),size-1),layer);
+    if(use_surface!=0 && texelFetch(atlas_texture,at,0).a>0.0)
+        result.surface=texelFetch(atlas_surface,at,0);
+    if(use_emission!=0)
+        result.emission=textureLod(atlas_emission,vec3(uv,float(layer)),0.0).rgb;
+    if(use_depth!=0 && (v_depth_shift2.w>0.0
+#ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
+        || v_depth_eye_ratio>0.0
+#endif
+        )) {
+        float d=depth_code>=0.0?depth_code:texelFetch(atlas_depth,at,0).r;
+        float plane=dot(ray.xy,q);
+        float denom=v_depth_shift2.z>1.5?1.0-v_depth_eye_ratio*plane:1.0;
+        if(d<1.0 && denom>0.1) {
+            result.z=((0.5-d*(255.0/254.0))*ray.z-plane)/denom;
+            result.valid=true;
+        }
+    }
+    return result;
+}
+// A reference mask is not ground truth. Demand unwarped coverage at the
+// center and on at least one opposing pair of neighbors before repairing.
+bool hole_confidence(vec2 q,vec2 step_uv,vec4 maps[3],vec4 raw[3],
+                     vec3 raw_cls,float ordered,out bool candidate) {
+    float alpha=dot(v_view_weights,vec3(raw[0].a,raw[1].a,raw[2].a));
+    candidate=alpha>0.0;
+    if(alpha<0.25 || !diagnostic_coverage_pass(alpha,dot(raw_cls,v_view_weights),ordered))
+        return false;
+    const vec2 directions[4]=vec2[4](vec2(-1,0),vec2(1,0),vec2(0,-1),vec2(0,1));
+    vec4 support=vec4(0.0);
+    for(int k=0;k<3;++k) {
+        if(v_view_weights[k]<=0.0)continue;
+        for(int n=0;n<4;++n)
+            support[n]+=v_view_weights[k]*hole_color(
+                hole_uv(maps[k],q+directions[n]*step_uv),int(v_atlas_layers[k])).a;
+    }
+    float threshold=max(0.20,alpha*0.5);
+    return max(min(support.x,support.y),min(support.z,support.w))>=threshold;
+}
+hole_sample hole_neighbors(int method,vec2 q,vec2 step_uv,vec4 mapping,
+                           vec2 shift,vec3 ray,int layer) {
+    hole_sample result=empty_hole_sample();
+    float best=0.0;
+    const vec2 directions[4]=vec2[4](vec2(-1,0),vec2(1,0),vec2(0,-1),vec2(0,1));
+    for(int n=0;n<4;++n) {
+        hole_sample sample_value;
+        if(method==3) {
+            vec2 uv=hole_uv(mapping,q)+directions[n]*step_uv;
+            sample_value=hole_read(uv,hole_color(uv,layer),-1.0,ray,q,layer);
+        } else {
+            vec2 neighbor=q+directions[n]*step_uv;
+            sample_value=empty_hole_sample();
+            bool rejected;int status,retry;vec4 unused_color;vec3 unused_uvz;
+            sample_value.color=view_sample(neighbor,mapping,shift,ray,layer,
+                sample_value.cls,sample_value.z,sample_value.valid,
+                sample_value.surface,sample_value.emission,rejected,status,retry,
+                unused_color,unused_uvz);
+            // Express the neighbor depth along the center ray approximately.
+            if(sample_value.valid) {
+                float old_plane=dot(ray.xy,neighbor),new_plane=dot(ray.xy,q);
+                float old_denom=v_depth_shift2.z>1.5?1.0-v_depth_eye_ratio*old_plane:1.0;
+                float new_denom=v_depth_shift2.z>1.5?1.0-v_depth_eye_ratio*new_plane:1.0;
+                if(new_denom>0.1)
+                    sample_value.z=(sample_value.z*old_denom+old_plane-new_plane)/new_denom;
+                else sample_value.valid=false;
+            }
+        }
+        result.color+=sample_value.color*0.25;
+        result.cls+=sample_value.cls*0.25;
+        result.emission+=sample_value.emission*0.25;
+        if(sample_value.color.a>best) {
+            best=sample_value.color.a;
+            result.surface=sample_value.surface;
+            result.z=sample_value.z;
+            result.valid=sample_value.valid;
+        }
+    }
+    return result;
+}
+// Try only missing views of a pixel which would otherwise be discarded.
+// Do not overwrite a successful view or a pixel which already survives.
+int fill_hole(vec2 q,float ordered,inout vec4 a,inout vec4 b,inout vec4 c,
+              inout vec3 cls,inout vec3 z,inout bvec3 valid,
+              inout vec4 sa,inout vec4 sb,inout vec4 sc,
+              inout vec3 ea,inout vec3 eb,inout vec3 ec,
+              inout vec3 weights,bvec3 rejected,
+              vec4 rejected_colors[3],vec3 rejected_uvz[3]) {
+    if(hole_filling==0 || use_depth==0 || v_depth_shift2.z<=0.0 ||
+       v_transition<0.99999)return 0;
+    vec4 maps[3]=vec4[3](v_uv_map0,v_uv_map1,v_uv_map2);
+    vec2 shifts[3]=vec2[3](v_depth_shift01.xy,v_depth_shift01.zw,v_depth_shift2.xy);
+    vec3 rays[3]=vec3[3](v_depth_ray0,v_depth_ray1,v_depth_ray2);
+    vec2 step_uv=1.0/vec2(textureSize(atlas_texture,0).xy);
+    vec4 raw[3];vec3 raw_cls=vec3(0.0);
+    for(int k=0;k<3;++k) {
+        raw[k]=vec4(0.0);
+        if(v_view_weights[k]<=0.0)continue;
+        vec2 uv=hole_uv(maps[k],q);
+        raw[k]=hole_color(uv,int(v_atlas_layers[k]));
+        raw_cls[k]=hole_fraction(uv,int(v_atlas_layers[k]),raw[k].a);
+    }
+    bool candidate=false;
+    if(!hole_confidence(q,step_uv,maps,raw,raw_cls,ordered,candidate))
+        return candidate?3:0;
+    hole_sample samples[3]=hole_sample[3](
+        hole_sample(a,cls.x,z.x,valid.x,sa,ea),
+        hole_sample(b,cls.y,z.y,valid.y,sb,eb),
+        hole_sample(c,cls.z,z.z,valid.z,sc,ec));
+    bvec3 remaining=rejected;
+    bool repaired=false;
+    for(int k=0;k<3;++k) {
+        if(v_view_weights[k]<=0.0 || samples[k].color.a>0.0 || raw[k].a<=0.0)continue;
+        int layer=int(v_atlas_layers[k]);
+        hole_sample replacement=empty_hole_sample();
+        if(hole_filling==1)
+            replacement=hole_read(hole_uv(maps[k],q),raw[k],-1.0,rays[k],q,layer);
+        else if(hole_filling==2)
+            replacement=hole_read(rejected_uvz[k].xy,rejected_colors[k],
+                                  rejected_uvz[k].z,rays[k],q,layer);
+        else
+            replacement=hole_neighbors(hole_filling,q,step_uv,maps[k],shifts[k],rays[k],layer);
+        if(replacement.color.a<=0.0)continue;
+        // The unwarped coverage is an upper bound, not a request to make
+        // a fractional leaf or translucent surface opaque.
+        float scale=min(1.0,raw[k].a/replacement.color.a);
+        replacement.color*=scale;
+        replacement.emission*=scale;
+        replacement.cls*=scale;
+        if(raw_cls[k]>0.0)replacement.cls=replacement.color.a;
+        samples[k]=replacement;
+        remaining[k]=false;
+        repaired=true;
+    }
+    if(!repaired)return 2;
+    vec3 alpha=vec3(samples[0].color.a,samples[1].color.a,samples[2].color.a);
+    vec3 new_cls=vec3(samples[0].cls,samples[1].cls,samples[2].cls);
+    vec3 new_weights=recover_coverage(v_view_weights,alpha,remaining);
+    float coverage=alpha.x*new_weights.x+alpha.y*new_weights.y+alpha.z*new_weights.z;
+    if(!diagnostic_coverage_pass(coverage,dot(new_cls,new_weights),ordered))return 2;
+    a=samples[0].color;b=samples[1].color;c=samples[2].color;
+    sa=samples[0].surface;sb=samples[1].surface;sc=samples[2].surface;
+    ea=samples[0].emission;eb=samples[1].emission;ec=samples[2].emission;
+    cls=new_cls;z=vec3(samples[0].z,samples[1].z,samples[2].z);
+    valid=bvec3(samples[0].valid,samples[1].valid,samples[2].valid);
+    weights=new_weights;
+    return 1;
+}
 void main() {
     if(impostor_debug_mode==2) {
         // Real submitted quad perimeter, not atlas UV [0,1] or alpha
@@ -390,15 +584,18 @@ void main() {
     ivec3 status=ivec3(SAMPLE_OK),retry=ivec3(0);
     vec4 sa=vec4(0,0,0,-1),sb=sa,sc=sa;
     vec3 ea=vec3(0.0),eb=ea,ec=ea;
-    vec4 a=view_sample(v_uv_map0,v_depth_shift01.xy,v_depth_ray0,
-                       int(v_atlas_layers.x),cls.x,z.x,valid.x,sa,ea,rejected.x,status.x,retry.x);
+    vec4 rejected_a,rejected_b=vec4(0.0),rejected_c=vec4(0.0);
+    vec3 rejected_uv_a,rejected_uv_b=vec3(-1.0),rejected_uv_c=vec3(-1.0);
+    vec2 q=atlas_uv-vec2(0.5);
+    vec4 a=view_sample(q,v_uv_map0,v_depth_shift01.xy,v_depth_ray0,
+                       int(v_atlas_layers.x),cls.x,z.x,valid.x,sa,ea,rejected.x,status.x,retry.x,rejected_a,rejected_uv_a);
     vec4 b=vec4(0.0),c=vec4(0.0);
     if(v_view_weights.y>0.0)
-        b=view_sample(v_uv_map1,v_depth_shift01.zw,v_depth_ray1,
-                      int(v_atlas_layers.y),cls.y,z.y,valid.y,sb,eb,rejected.y,status.y,retry.y);
+        b=view_sample(q,v_uv_map1,v_depth_shift01.zw,v_depth_ray1,
+                      int(v_atlas_layers.y),cls.y,z.y,valid.y,sb,eb,rejected.y,status.y,retry.y,rejected_b,rejected_uv_b);
     if(v_view_weights.z>0.0)
-        c=view_sample(v_uv_map2,v_depth_shift2.xy,v_depth_ray2,
-                      int(v_atlas_layers.z),cls.z,z.z,valid.z,sc,ec,rejected.z,status.z,retry.z);
+        c=view_sample(q,v_uv_map2,v_depth_shift2.xy,v_depth_ray2,
+                      int(v_atlas_layers.z),cls.z,z.z,valid.z,sc,ec,rejected.z,status.z,retry.z,rejected_c,rejected_uv_c);
     vec3 weights=v_view_weights;
     const float bayer[16]=float[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
     ivec2 p=ivec2(gl_FragCoord.xy);
@@ -413,6 +610,28 @@ void main() {
     vec4 texel=a*weights.x+b*weights.y+c*weights.z;
     float fractional_coverage=dot(cls,weights);
     bool fractional=fractional_coverage>0.5*texel.a;
+    // Other debug modes intentionally retain the pre-hole-filling results.
+    if(impostor_debug_mode<=2 || impostor_debug_mode==7) {
+        bool original_pass=diagnostic_coverage_pass(texel.a,fractional_coverage,ordered);
+        int filled=0;
+        if(!original_pass && hole_filling!=0 && use_depth!=0 && v_depth_shift2.z>0.0) {
+            vec4 rejected_colors[3]=vec4[3](rejected_a,rejected_b,rejected_c);
+            vec3 rejected_uvz[3]=vec3[3](rejected_uv_a,rejected_uv_b,rejected_uv_c);
+            filled=fill_hole(q,ordered,a,b,c,cls,z,valid,sa,sb,sc,ea,eb,ec,
+                             weights,rejected,rejected_colors,rejected_uvz);
+            if(filled==1) {
+                texel=a*weights.x+b*weights.y+c*weights.z;
+                fractional_coverage=dot(cls,weights);
+                fractional=fractional_coverage>0.5*texel.a;
+            }
+        }
+        if(impostor_debug_mode==7) {
+            vec3 color=original_pass?vec3(0.22):filled==1?vec3(0.05,1.0,0.05):
+                filled==2?vec3(1.0,1.0,0.0):filled==3?vec3(1.0,0.0,1.0):vec3(0.015);
+            diagnostic_pixel(color);
+            return;
+        }
+    }
     if(impostor_debug_mode>=3) {
         // Use the very same alpha and recovered weights as normal coverage.
         // Diagnostic modes keep rejected/background pixels visible.

@@ -1544,7 +1544,7 @@ void main() {
             gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_,instanced_,
                 depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_,
                 depth_ray0_,depth_ray1_,depth_ray2_,surface_sampler_,surface_enabled_,
-                normal0_,normal1_,normal2_,light_cmp_,emission_sampler_,emission_enabled_,packing_,parallax_validation_,normal_reprojection_grid_,
+                normal0_,normal1_,normal2_,light_cmp_,emission_sampler_,emission_enabled_,packing_,parallax_validation_,normal_reprojection_grid_,hole_filling_,
                 alpha_threshold_,debug_mode_,jk_filter_,jk_tint_,jk_add_fade_,jk_limit_;
         public:
             gl::vertex_array vao;
@@ -1584,6 +1584,7 @@ void main() {
                  packing_(gl::get_uniform_location(the_program,"atlas_packing")),
                  parallax_validation_(gl::get_uniform_location(the_program,"validate_parallax")),
                  normal_reprojection_grid_(gl::get_uniform_location(the_program,"normal_reprojection_grid")),
+                 hole_filling_(gl::get_uniform_location(the_program,"hole_filling")),
                  alpha_threshold_(gl::get_uniform_location(the_program,"alpha_threshold")),
                  debug_mode_(gl::get_uniform_location(the_program,"impostor_debug_mode")),
                  jk_filter_(gl::get_uniform_location(the_program,"jk_color_filter")),
@@ -1616,6 +1617,9 @@ void main() {
             void set_normal_reprojection(int axis,bool upper,bool enabled) {
                 // Sign selects the atlas layout; zero disables the experiment.
                 gl::set_uniform_integer(normal_reprojection_grid_,enabled?(upper?-axis:axis):0);
+            }
+            void set_hole_filling(int mode) {
+                gl::set_uniform_integer(hole_filling_,mode);
             }
             void set_parallax_validation(bool enabled,bool refine,bool recover) {
                 // Bit flags: validation, optional retry, optional coverage recovery.

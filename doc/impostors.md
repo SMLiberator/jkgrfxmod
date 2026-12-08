@@ -11,7 +11,7 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   of the actual submitted billboard quad. The outline bypasses atlas alpha,
   parallax validation and transition coverage, uses the billboard plane depth
   and remains depth-tested against the scene. The interior renders normally.
-  Modes 3–6 also force ready eligible impostors, but display diagnostic
+  Modes 3–7 also force ready eligible impostors, but display diagnostic
   colors over the entire submitted quad, including otherwise discarded
   pixels, at billboard plane depth (not reconstructed fragment depth).
   - 3: blended alpha after optional coverage recovery and before cutoff:
@@ -36,6 +36,11 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
     coverage decision including optional coverage recovery, without extra
     texture reads. Does not assess actual silhouette correctness, changes
     in reconstructed fragment depth or final pigment.
+  - 7: hole-filling diagnostic (enable a nonzero hole-filling method):
+    gray = original pixel passes; green = filled pixel passes; yellow =
+    confidence passed but recovery failed; magenta = unwarped coverage
+    present but confidence failed; black = absent/unchanged. Other
+    diagnostic modes show results before hole filling.
   Legacy booleans false/true map to 0/1.
 - `impostor_whole_model`: experimental full-model atlas (default false).
   Captures the first complete active hierarchy pose for each source/node
@@ -105,6 +110,21 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   and lighting. Adds a depth read and, on success, a replacement pigment
   read only on the retry path. Background and genuinely hidden surfaces
   can still leave holes. No distance threshold or extra atlas storage.
+- `impostor_parallax_hole_filling`: optional integer experiment (default 0,
+  requires depth parallax). Runs after ordinary coverage recovery, only on
+  discarded pixels after the model handoff. A shared confidence check uses
+  weighted unwarped coverage at the center and opposing neighbors one atlas
+  texel apart. Only missing views are replaced, and their alpha cannot
+  exceed the unwarped reference; fractional coverage is preserved. The
+  proposed blend is accepted only if it passes the original coverage test.
+  1 = unwarped atlas sample; 2 = retained rejected warped sample (requires
+  validation to produce rejected samples); 3 = average four neighboring
+  atlas samples; 4 = average four neighboring fully reprojected samples.
+  Neighbor color and emission are averaged premultiplied, while packed
+  surface metadata and approximate depth come from the strongest neighbor.
+  No new atlas data or draw calls. All modes add conditional confidence
+  sampling; mode 4 can be expensive. The mask is heuristic and may still
+  fill real openings or miss reconstruction holes. Use debug mode 7.
 - `impostor_parallax_coverage_recovery`: experimental A/B switch (default
   false; requires depth parallax, validation and view interpolation).
   Redistributes the weight of covered samples that fail validation (including

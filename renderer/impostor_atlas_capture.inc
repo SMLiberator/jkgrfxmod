@@ -704,6 +704,8 @@
                     the_config->impostor_upper_hemisphere,
                     the_config->impostor_normal_reprojection && the_config->impostor_depth_parallax &&
                     the_config->impostor_shading);
+                shader.set_hole_filling(the_config->impostor_depth_parallax
+                    ?the_config->impostor_parallax_hole_filling:0);
                 shader.set_parallax_validation(the_config->impostor_parallax_validation,
                                                the_config->impostor_parallax_refinement,
                                                the_config->impostor_parallax_coverage_recovery);
@@ -812,6 +814,8 @@
                          " parallax_refinement=",the_config->impostor_parallax_refinement &&
                                                   the_config->impostor_parallax_validation &&
                                                   the_config->impostor_depth_parallax,
+                         " hole_filling=",the_config->impostor_depth_parallax
+                                                  ?the_config->impostor_parallax_hole_filling:0,
                          " parallax_coverage_recovery=",the_config->impostor_parallax_coverage_recovery &&
                                                   the_config->impostor_parallax_validation &&
                                                   the_config->impostor_depth_parallax &&
