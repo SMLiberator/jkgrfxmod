@@ -318,20 +318,31 @@ inline impostor_billboard make_impostor_billboard(
         auto blend=interpolate?impostor_interpolated_views(d,axis,upper):b.blend;
         std::array<std::array<float,4>,3> transforms{};
         std::array<float,4> bounds{{1,1,0,0}};
-        bool usable=true;
+        impostor_view_blend usable{};
+        usable.weights={{0,0,0}};
+        unsigned count=0;
+        float total_weight=0.0f;
         std::array<float,4> shift01{},shift2{};
         std::array<std::array<float,4>,3> depth_ray{};
-        for(unsigned k=0;k<3;++k) {
-            if(blend.weights[k]<=0.0f)continue;
-            auto const capture=cached_views?cached_views[blend.layers[k]]:
-                make_impostor_capture_view(lo,hi,blend.layers[k],axis,side,upper);
+        for(unsigned source=0;source<3;++source) {
+            if(blend.weights[source]<=0.0f)continue;
+            auto const capture=cached_views?cached_views[blend.layers[source]]:
+                make_impostor_capture_view(lo,hi,blend.layers[source],axis,side,upper);
             impostor_vec3 const normal{{-capture.matrix[1],
                                         -capture.matrix[4],
                                         -capture.matrix[7]}};
             float const denom=impostor_dot(normal,d);
-            // Very coarse atlases can contain grazing/opposite neighbors.
-            // Keep the previous nearest-view behavior in that case.
-            if(!capture.valid || denom<=0.1f){usable=false;break;}
+            // A grazing/opposite neighbor must not disable correction for
+            // the entire billboard. Fade its contribution before reaching
+            // the unsafe denominator, then compact the surviving views.
+            if(!capture.valid || !(denom>0.1f))continue;
+            float const fade=std::clamp((denom-0.1f)*10.0f,0.0f,1.0f);
+            float const weight=blend.weights[source]*fade;
+            if(!(weight>0.0f))continue;
+            unsigned const k=count++;
+            usable.layers[k]=blend.layers[source];
+            usable.weights[k]=weight;
+            total_weight+=weight;
             impostor_vec3 cr{{capture.matrix[0],capture.matrix[3],capture.matrix[6]}};
             impostor_vec3 cu{{capture.matrix[2],capture.matrix[5],capture.matrix[8]}};
             // Project rays parallel to the local eye direction onto the
@@ -366,8 +377,20 @@ inline impostor_billboard make_impostor_billboard(
                 bounds[2]=(std::max)(bounds[2],u);bounds[3]=(std::max)(bounds[3],w);
             }
         }
-        if(usable) {
-            b.blend=blend;b.uv_transforms=transforms;b.uv_bounds=bounds;
+        // Never silently draw an uncorrected capture when correction
+        // was requested. In particular an upper-only atlas has no usable
+        // view when the eye is almost directly underneath the model.
+        if(!(total_weight>0.0f))return {};
+        // Preserve the original exact weights and unused slots on the
+        // common path; normalize only when a contribution actually changed.
+        bool const unchanged=usable.weights==blend.weights;
+        if(unchanged)usable=blend;
+        else {
+            for(unsigned k=0;k<count;++k)usable.weights[k]/=total_weight;
+            for(unsigned k=count;k<3;++k)usable.layers[k]=usable.layers[0];
+        }
+        {
+            b.blend=usable;b.uv_transforms=transforms;b.uv_bounds=bounds;
             if(depth_parallax || depth_weighting || fragment_depth || perspective_correction) {
                 b.depth_ray=depth_ray;
                 b.depth_shift2[3]=depth_weighting?1.0f:0.0f;

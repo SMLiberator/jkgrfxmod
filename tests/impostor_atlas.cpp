@@ -204,6 +204,22 @@ int main() {
     assert(fast.blend.weights==interpolated.blend.weights);
     assert(fast.uv_bounds==interpolated.uv_bounds);
     assert(fast.uv_transforms==interpolated.uv_transforms);
+    // One unusable secondary capture must not reset all depth transforms.
+    // Inject an invalid capture while leaving the nearest view unchanged.
+    auto damaged=cached;
+    unsigned const bad_layer=interpolated.blend.layers[1];
+    assert(interpolated.blend.weights[1]>0.0f && bad_layer!=interpolated.layer);
+    damaged[bad_layer].valid=false;
+    auto retained=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
+        8,64,true,damaged.data(),true,false,true,false,true);
+    assert(retained.valid && retained.depth_shift2[2]==2.0f);
+    float retained_sum=0.0f;
+    for(unsigned k=0;k<3;++k) {
+        retained_sum+=retained.blend.weights[k];
+        if(retained.blend.weights[k]>0.0f)
+            assert(retained.blend.layers[k]!=bad_layer);
+    }
+    assert(std::fabs(retained_sum-1.0f)<0.00001f);
     auto depth=make_impostor_billboard(oblique_view,{{-1,-1,-1}},{{1,1,1}},
                                       8,64,true,cached.data(),true);
     assert(depth.valid && depth.blend.layers==interpolated.blend.layers);
@@ -382,10 +398,19 @@ int main() {
         below[11]=elevation;
         auto underside=make_impostor_billboard(below,{{-1,-1,-1}},{{1,1,1}},
                                       8,64,true,nullptr,true,true,true,true,true);
-        assert(underside.valid);
-        for(unsigned k=0;k<3;++k)
-            if(underside.blend.weights[k]>0.0f)
-                assert(impostor_view_direction(underside.blend.layers[k],8,true)[2]==0.0f);
+        if(elevation==300.0f) {
+            // All upper-only horizon views are grazing. Fail open to the
+            // original geometry instead of flashing an uncorrected atlas.
+            assert(!underside.valid);
+        } else {
+            assert(underside.valid && underside.depth_shift2[2]==2.0f);
+            for(unsigned k=0;k<3;++k)
+                if(underside.blend.weights[k]>0.0f)
+                    assert(impostor_view_direction(underside.blend.layers[k],8,true)[2]==0.0f);
+        }
+        auto full=make_impostor_billboard(below,{{-1,-1,-1}},{{1,1,1}},
+                                      6,64,true,nullptr,true,false,true,true,true);
+        assert(full.valid && full.depth_shift2[2]==2.0f);
     }
     assert(impostor_view_direction(impostor_nearest_view({{0,0,-1}},8,true),8,true)[2]==0.0f);
     auto lit=interpolated;

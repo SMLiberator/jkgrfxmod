@@ -257,3 +257,9 @@ palette bridge's ownership rule; no sector-crossing lighting is performed.
 Missing nearest surface data falls back to ambient instead of fullbright.
 Nonlinear palette effects on colored vertices and per-vertex gamma interpolation
 remain approximate. Emission remains independent of baked-light attenuation.
+
+When reprojection is enabled, grazing capture contributions fade out before the
+projection denominator becomes unsafe. Remaining views are renormalized;
+if no safe capture remains (for example almost directly below an upper-only
+atlas), the original model is retained rather than displaying an uncorrected
+billboard. Full-sphere atlases are recommended for objects viewed from below.
