@@ -645,8 +645,6 @@
                 GLint previous_emission_array=0;
                 glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY,&previous_emission_array);
                 gl::set_active_texture_unit(0);
-                shader.set_packing(the_config->impostor_compact_albedo,
-                    the_config->impostor_shading && the_config->impostor_compact_surface);
                 auto bind_atlas=[&](GLuint color,GLuint depth_texture,GLuint surface_texture,GLuint emission_texture) {
                     gl::set_active_texture_unit(3);
                     gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,emission_texture);
@@ -666,6 +664,10 @@
                 glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);
                 glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
                 shader.use_program();
+                // Uniforms are scoped to the currently bound program. In particular,
+                // decoding packed surface metadata must match the atlas bake format.
+                shader.set_packing(the_config->impostor_compact_albedo,
+                    the_config->impostor_shading && the_config->impostor_compact_surface);
                 shader.set_alpha_threshold(the_config->impostor_alpha_threshold);
                 shader.set_color_effects(read_native_jk_hardware_color_effects(),
                                          the_config->enable_baked_overbright);
