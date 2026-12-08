@@ -374,6 +374,12 @@ vec3 recover_coverage(vec3 weights,vec3 alpha,bvec3 rejected) {
     }
     return weights;
 }
+// Reconstruct material coverage as if the impostor were fully visible.
+// Transition dithering is applied only after the recovered blend is chosen.
+bool material_coverage_pass(float alpha,float fractional_coverage,float ordered) {
+    return fractional_coverage>0.5*alpha
+        ?ordered<clamp(alpha,0.0,1.0):alpha>=alpha_threshold;
+}
 bool diagnostic_coverage_pass(float alpha,float fractional_coverage,float ordered) {
     if(fractional_coverage>0.5*alpha) {
         float coverage=clamp(alpha,0.0,1.0);
@@ -444,7 +450,7 @@ bool hole_confidence(vec2 q,vec2 step_uv,vec4 maps[3],vec4 raw[3],
                      vec3 raw_cls,float ordered,out bool candidate) {
     float alpha=dot(v_view_weights,vec3(raw[0].a,raw[1].a,raw[2].a));
     candidate=alpha>0.0;
-    if(alpha<0.25 || !diagnostic_coverage_pass(alpha,dot(raw_cls,v_view_weights),ordered))
+    if(alpha<0.25 || !material_coverage_pass(alpha,dot(raw_cls,v_view_weights),ordered))
         return false;
     const vec2 directions[4]=vec2[4](vec2(-1,0),vec2(1,0),vec2(0,-1),vec2(0,1));
     vec4 support=vec4(0.0);
@@ -505,8 +511,7 @@ int fill_hole(vec2 q,float ordered,inout vec4 a,inout vec4 b,inout vec4 c,
               inout vec3 ea,inout vec3 eb,inout vec3 ec,
               inout vec3 weights,bvec3 rejected,
               vec4 rejected_colors[3],vec3 rejected_uvz[3]) {
-    if(hole_filling==0 || use_depth==0 || v_depth_shift2.z<=0.0 ||
-       v_transition<0.99999)return 0;
+    if(hole_filling==0 || use_depth==0 || v_depth_shift2.z<=0.0)return 0;
     vec4 maps[3]=vec4[3](v_uv_map0,v_uv_map1,v_uv_map2);
     vec2 shifts[3]=vec2[3](v_depth_shift01.xy,v_depth_shift01.zw,v_depth_shift2.xy);
     vec3 rays[3]=vec3[3](v_depth_ray0,v_depth_ray1,v_depth_ray2);
@@ -556,7 +561,7 @@ int fill_hole(vec2 q,float ordered,inout vec4 a,inout vec4 b,inout vec4 c,
     vec3 new_cls=vec3(samples[0].cls,samples[1].cls,samples[2].cls);
     vec3 new_weights=recover_coverage(v_view_weights,alpha,remaining);
     float coverage=alpha.x*new_weights.x+alpha.y*new_weights.y+alpha.z*new_weights.z;
-    if(!diagnostic_coverage_pass(coverage,dot(new_cls,new_weights),ordered))return 2;
+    if(!material_coverage_pass(coverage,dot(new_cls,new_weights),ordered))return 2;
     a=samples[0].color;b=samples[1].color;c=samples[2].color;
     sa=samples[0].surface;sb=samples[1].surface;sc=samples[2].surface;
     ea=samples[0].emission;eb=samples[1].emission;ec=samples[2].emission;
@@ -612,7 +617,8 @@ void main() {
     bool fractional=fractional_coverage>0.5*texel.a;
     // Other debug modes intentionally retain the pre-hole-filling results.
     if((hole_filling!=0 && impostor_debug_mode<=2) || impostor_debug_mode==7) {
-        bool original_pass=diagnostic_coverage_pass(texel.a,fractional_coverage,ordered);
+        // Intentionally discarded transition pixels are not reconstruction holes.
+        bool original_pass=material_coverage_pass(texel.a,fractional_coverage,ordered);
         int filled=0;
         if(!original_pass && hole_filling!=0 && use_depth!=0 && v_depth_shift2.z>0.0) {
             vec4 rejected_colors[3]=vec4[3](rejected_a,rejected_b,rejected_c);

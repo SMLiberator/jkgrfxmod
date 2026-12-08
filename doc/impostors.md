@@ -37,7 +37,8 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
     texture reads. Does not assess actual silhouette correctness, changes
     in reconstructed fragment depth or final pigment.
   - 7: hole-filling diagnostic (enable a nonzero hole-filling method):
-    gray = original pixel passes; green = filled pixel passes; yellow =
+    gray = original material coverage passes; green = filled material coverage
+    passes (before transition dithering in both cases); yellow =
     confidence passed but recovery failed; magenta = unwarped coverage
     present but confidence failed; black = absent/unchanged. Other
     diagnostic modes show results before hole filling.
@@ -112,11 +113,14 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   can still leave holes. No distance threshold or extra atlas storage.
 - `impostor_parallax_hole_filling`: optional integer experiment (default 0,
   requires depth parallax). Runs after ordinary coverage recovery, only on
-  discarded pixels after the model handoff. A shared confidence check uses
+  pixels missing from full material coverage, independently of model handoff.
+  Complementary transition dithering is applied to the repaired result, so
+  intentionally faded-out pixels do not trigger recovery. A shared confidence check uses
   weighted unwarped coverage at the center and opposing neighbors one atlas
   texel apart. Only missing views are replaced, and their alpha cannot
   exceed the unwarped reference; fractional coverage is preserved. The
-  proposed blend is accepted only if it passes the original coverage test.
+  proposed blend is accepted only if it passes the original material coverage
+  test without transition dithering.
   1 = unwarped atlas sample; 2 = retained rejected warped sample (requires
   validation to produce rejected samples); 3 = average four neighboring
   atlas samples; 4 = average four neighboring fully reprojected samples.
