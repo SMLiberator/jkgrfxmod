@@ -11,6 +11,21 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   of the actual submitted billboard quad. The outline bypasses atlas alpha,
   parallax validation and transition coverage, uses the billboard plane depth
   and remains depth-tested against the scene. The interior renders normally.
+  Modes 3–5 also force ready eligible impostors, but display diagnostic
+  colors over the entire submitted quad, including otherwise discarded
+  pixels, at billboard plane depth (not reconstructed fragment depth).
+  - 3: blended alpha after optional coverage recovery and before cutoff:
+    black = zero, white = full coverage.
+  - 4: green = would pass alpha/transition; gray = transition rejection;
+    yellow = nonzero coverage rejected by cutoff/dither. When no sample
+    contributes, the highest-weight failed source determines the color:
+    blue = missing seed depth, cyan = out-of-bounds UV, magenta = failed
+    reprojection validation, orange = zero final alpha, red = unsafe ray
+    denominator, violet = missing final depth. Empty space naturally
+    displays failure colors too; they do not necessarily indicate a bug.
+  - 5: number of active views with nonzero weighted alpha before cutoff
+    and pigment-only depth weighting: dark gray = zero, orange = one,
+    cyan-blue = two, green = three.
   Legacy booleans false/true map to 0/1.
 - `impostor_whole_model`: experimental full-model atlas (default false).
   Captures the first complete active hierarchy pose for each source/node

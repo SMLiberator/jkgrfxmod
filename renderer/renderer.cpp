@@ -1544,7 +1544,7 @@ void main() {
                 depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_,
                 depth_ray0_,depth_ray1_,depth_ray2_,surface_sampler_,surface_enabled_,
                 normal0_,normal1_,normal2_,light_cmp_,emission_sampler_,emission_enabled_,packing_,parallax_validation_,
-                alpha_threshold_,outline_,jk_filter_,jk_tint_,jk_add_fade_,jk_limit_;
+                alpha_threshold_,debug_mode_,jk_filter_,jk_tint_,jk_add_fade_,jk_limit_;
         public:
             gl::vertex_array vao;
             bool const writes_fragment_depth;
@@ -1583,7 +1583,7 @@ void main() {
                  packing_(gl::get_uniform_location(the_program,"atlas_packing")),
                  parallax_validation_(gl::get_uniform_location(the_program,"validate_parallax")),
                  alpha_threshold_(gl::get_uniform_location(the_program,"alpha_threshold")),
-                 outline_(gl::get_uniform_location(the_program,"show_billboard_outline")),
+                 debug_mode_(gl::get_uniform_location(the_program,"impostor_debug_mode")),
                  jk_filter_(gl::get_uniform_location(the_program,"jk_color_filter")),
                  jk_tint_(gl::get_uniform_location(the_program,"jk_color_tint")),
                  jk_add_fade_(gl::get_uniform_location(the_program,"jk_color_add_fade")),
@@ -1619,8 +1619,8 @@ void main() {
             void set_alpha_threshold(float value) {
                 gl::set_uniform_float(alpha_threshold_,value);
             }
-            void set_outline(bool enabled) {
-                gl::set_uniform_integer(outline_,enabled?1:0);
+            void set_debug_mode(int mode) {
+                gl::set_uniform_integer(debug_mode_,mode);
             }
             void set_color_effects(jk_palette_effect const &effect,bool overbright) {
                 gl::set_uniform_vector(jk_filter_,make_point(float(effect.filter[0]),
