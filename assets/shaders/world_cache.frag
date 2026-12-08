@@ -30,6 +30,13 @@ uniform sampler2D albedo_map2;
 uniform int albedo_source,albedo_source2;
 uniform float albedo_transition;
 uniform sampler2D emissive_map;
+#ifndef JKGM_WORLD_SIMPLE
+uniform sampler2D displacement_map;
+uniform float displacement_factor;
+#endif
+// Keep normal-map orientation tied to the original material projection,
+// rather than to the discontinuous UVs returned by the parallax march.
+vec2 world_surface_base_uv;
 uniform int has_emissive,emissive_only;
 uniform vec3 emissive_factor;
 uniform vec2 emissive_scroll;
@@ -130,6 +137,59 @@ vec3 world_jk_effect(vec3 raw,vec3 local_sector_tint)
     v*=jk_color_add_fade.w;
     return pow(jk_light_color_cap(v),vec3(1.8));
 }
+#ifndef JKGM_WORLD_SIMPLE
+// Explicit gradients remain well-defined throughout the divergent march,
+// and respect the existing material mip policy.
+float world_displacement_height(vec2 uv,vec2 dx,vec2 dy)
+{
+#ifdef JKGM_MATERIAL_NO_MIPS
+    return textureLod(displacement_map,uv,0.0).r;
+#else
+#ifdef JKGM_MATERIAL_MIP_BIAS
+    float bias_scale=exp2(float(JKGM_MATERIAL_MIP_BIAS));
+    dx*=bias_scale;
+    dy*=bias_scale;
+#endif
+    return textureGrad(displacement_map,uv,dx,dy).r;
+#endif
+}
+
+// Same height convention and 32-128 layer budget as cached 3DOs.
+vec2 world_parallax_uv(vec2 tc)
+{
+    if(displacement_factor==0.0 || sky_mode!=0 || solid_color!=0)
+        return tc;
+    vec3 N=normalize(cached_world_normal);
+    vec3 dp1=dFdx(cached_world_position),dp2=dFdy(cached_world_position);
+    vec2 du1=dFdx(tc),du2=dFdy(tc);
+    vec3 T=cross(dp2,N)*du1.x+cross(N,dp1)*du2.x;
+    vec3 B=cross(dp2,N)*du1.y+cross(N,dp1)*du2.y;
+    float basis=max(dot(T,T),dot(B,B));
+    if(basis<1e-16)return tc;
+    mat3 tbn=mat3(T/sqrt(basis),B/sqrt(basis),N);
+    vec3 view_dir=normalize(transpose(tbn)*
+                            (camera_world_origin-cached_world_position));
+    if(view_dir.z<=0.05)return tc;
+    float steps=mix(128.0,32.0,abs(view_dir.z));
+    float step_depth=1.0/steps;
+    vec2 uv_step=(view_dir.xy/view_dir.z)*displacement_factor/steps;
+    vec2 current=tc;
+    float layer=0.0;
+    float h=world_displacement_height(current,du1,du2);
+    for(int i=0;i<128 && layer<h;i++) {
+        current-=uv_step;
+        layer+=step_depth;
+        h=world_displacement_height(current,du1,du2);
+    }
+    vec2 previous=current+uv_step;
+    float after=h-layer;
+    float before=world_displacement_height(previous,du1,du2)-layer+step_depth;
+    float denom=after-before;
+    if(abs(denom)<1e-6)return current;
+    return mix(current,previous,clamp(after/denom,0.0,1.0));
+}
+#endif
+
 // Reconstruct world-space tangent basis from the native UVs and geometry.
 // Reflection normals deliberately exclude the FOV scaling used for SSAO.
 vec3 world_mapped_normal(vec2 uv)
@@ -147,7 +207,7 @@ vec3 world_mapped_normal(vec2 uv)
         slope+=texn2.xy/max(texn2.z,0.05)*normal_specular_params.w;
     }
     vec3 dp1=dFdx(cached_world_position),dp2=dFdy(cached_world_position);
-    vec2 du1=dFdx(uv),du2=dFdy(uv);
+    vec2 du1=dFdx(world_surface_base_uv),du2=dFdy(world_surface_base_uv);
     vec3 t=cross(dp2,n)*du1.x+cross(n,dp1)*du2.x;
     vec3 b=cross(dp2,n)*du1.y+cross(n,dp1)*du2.y;
     float basis=max(dot(t,t),dot(b,b));
@@ -190,7 +250,7 @@ vec3 world_clearcoat_normal(vec2 uv)
     vec3 texn=JKGM_NORMAL_SAMPLE(clearcoat_normal_map,uv).xyz*2.0-1.0;
     vec2 slope=texn.xy/max(texn.z,0.05);
     vec3 dp1=dFdx(cached_world_position),dp2=dFdy(cached_world_position);
-    vec2 du1=dFdx(uv),du2=dFdy(uv);
+    vec2 du1=dFdx(world_surface_base_uv),du2=dFdy(world_surface_base_uv);
     vec3 t=cross(dp2,n)*du1.x+cross(n,dp1)*du2.x;
     vec3 b=cross(dp2,n)*du1.y+cross(n,dp1)*du2.y;
     float basis=max(dot(t,t),dot(b,b));
@@ -432,6 +492,10 @@ void main() {
     vec2 material_texcoord=sky_mode==0
         ?gpu_authored_primary_uv(original_uv,cached_world_position,cached_world_position)
         :original_uv;
+    world_surface_base_uv=material_texcoord;
+#ifndef JKGM_WORLD_SIMPLE
+    material_texcoord=world_parallax_uv(material_texcoord);
+#endif
     vec4 texel=gpu_material_sample_albedo(
         albedo_map,albedo_map2,material_texcoord,uv_scroll,
         solid_color!=0?2:albedo_source,albedo_source2,albedo_transition);

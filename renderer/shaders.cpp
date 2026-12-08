@@ -501,6 +501,8 @@ jkgm::shaders::world_cache_preview_shader::world_cache_preview_shader(
     , emissive_factor(gl::get_uniform_location(the_program,"emissive_factor"))
     , emissive_scroll(gl::get_uniform_location(the_program,"emissive_scroll"))
     , has_emissive(gl::get_uniform_location(the_program,"has_emissive"))
+    , displacement_sampler(gl::get_uniform_location(the_program,"displacement_map"))
+    , displacement_factor(gl::get_uniform_location(the_program,"displacement_factor"))
     , emissive_only(gl::get_uniform_location(the_program,"emissive_only"))
     , solid_fullbright(gl::get_uniform_location(the_program,"solid_fullbright"))
     , palette_fullbright_sampler(gl::get_uniform_location(the_program,"palette_fullbright_mask"))
@@ -661,6 +663,11 @@ void jkgm::shaders::world_cache_preview_shader::set_emissive(
         make_point(get<0>(intensity),get<1>(intensity),
                    get<2>(intensity)));
     gl::set_uniform_vector(emissive_scroll,scroll);
+}
+void jkgm::shaders::world_cache_preview_shader::set_parallax(float factor)
+{
+    gl::set_uniform_integer(displacement_sampler,texture_units::world_displacement);
+    gl::set_uniform_float(displacement_factor,factor);
 }
 void jkgm::shaders::world_cache_preview_shader::set_normal_mapped_diffuse(
     bool enabled)

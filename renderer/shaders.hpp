@@ -107,6 +107,7 @@ namespace jkgm {
             gl::uniform_location_id albedo2_sampler,albedo_source,albedo_source2,albedo_transition;
             authored_albedo_uniforms authored_albedo;
             gl::uniform_location_id emissive_sampler,emissive_factor,emissive_scroll,has_emissive;
+            gl::uniform_location_id displacement_sampler,displacement_factor;
             gl::uniform_location_id emissive_only;
             gl::uniform_location_id solid_fullbright; // palette-indexed GeoMode 3
             gl::uniform_location_id palette_fullbright_sampler,has_palette_fullbright;
@@ -162,6 +163,7 @@ namespace jkgm {
             }
             void set_emissive(bool textured,point<4,float> intensity,
                               point<2,float> scroll);
+            void set_parallax(float factor);
             void set_solid_color(point<4,float> tint);
             void set_solid_fullbright(bool enabled);
             void set_palette_fullbright(bool enabled);

@@ -13733,6 +13733,16 @@ void main() {
                 gl::bind_texture(gl::texture_bind_target::texture_2d,
                                  material.texture2);
             }
+            // The material resolver has already applied enable_parallax.
+            // Reset the factor on every MAT, including textureless faces.
+            bool const parallax=geometry_mode==4U &&
+                material.displacement_factor!=0.0f;
+            if(parallax) {
+                gl::set_active_texture_unit(texture_units::world_displacement);
+                gl::bind_texture(gl::texture_bind_target::texture_2d,
+                                 material.displacement);
+            }
+            shader.set_parallax(parallax?material.displacement_factor:0.0f);
             // Like GPU 3DOs, direct sunlight and opt-in dynamic Thing
             // lights produce GGX without requiring an EnvMap. Preserve the
             // material's own strength, roughness, metalness and normal maps.
@@ -14603,6 +14613,7 @@ void main() {
                 half_fov,aspect,1.0f/cam.far_plane,0.0f));
             shader.set_reflection_camera(cam.camera.position,cam.camera.right,
                                          cam.camera.forward,cam.camera.up);
+            shader.set_parallax(0.0f);
             // Reset MAT state for sky aperture rendering; custom material
             // emission/transition is bound only on ordinary world faces.
             shader.set_alpha_policy(false,0,0.5f,1.0f);

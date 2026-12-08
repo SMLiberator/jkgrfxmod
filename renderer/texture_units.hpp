@@ -6,6 +6,7 @@
 namespace jkgm { namespace texture_units {
 enum class sampler_kind { tex2d, shadow, buffer, texture_array };
 struct binding { char const *uniform_name; int unit; sampler_kind kind; };
+constexpr int world_displacement=9; // cached world only
 constexpr int forward_decal_light=9; // displacement disabled on decal-only pass
 constexpr int forward_decal_occlusion=11;
 constexpr int forward_spotlight_shadow=10;
@@ -68,6 +69,7 @@ constexpr binding world_cache[]={
     {"env_map2",7,sampler_kind::tex2d},
     {"palette_fullbright_mask",11,sampler_kind::tex2d},
     {"scene_depth",8,sampler_kind::tex2d},
+    {"displacement_map",world_displacement,sampler_kind::tex2d},
     {"planar_reflection_map",15,sampler_kind::tex2d},
     {"shared_reflection_map",23,sampler_kind::texture_array},
     {"matcap_map",24,sampler_kind::tex2d},
