@@ -133,7 +133,8 @@ const int SAMPLE_OK=0, SAMPLE_SEED=1, SAMPLE_BOUNDS=2,
 // premultiplied pigment and binary/fractional alpha classification.
 vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
                  out float fractional,out float ray_depth,out bool valid_depth,
-                 out vec4 surface,out vec3 emission,out bool rejected,out int status) {
+                 out vec4 surface,out vec3 emission,out bool rejected,out int status,
+                 out int retry) {
     vec2 q=atlas_uv-vec2(0.5);
     vec2 mapped=vec2(dot(mapping.xy,q),dot(mapping.zw,q));
     vec2 uv=mapped+vec2(0.5);
@@ -142,6 +143,9 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
     valid_depth=false;
     rejected=false;
     status=SAMPLE_OK;
+    // Bit 0: retry attempted; bit 1: original covered rejection;
+    // bit 2: retry passed validation (not necessarily nonzero alpha).
+    retry=0;
     bool seed_missing=false;
     surface=vec4(0.0,0.0,0.0,-1.0);
     emission=vec3(0.0);
@@ -233,6 +237,7 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
                 // and out-of-bounds samples never set this flag.
                 rejected=texel.a>0.0;
                 if(!refine){status=SAMPLE_VALIDATE;return vec4(0.0);}
+                retry=1|(rejected?2:0);
                 // One extra fixed-point iteration, only on failed samples.
                 // Reuse the depth just read; sample the new UV's own depth
                 // before accepting its pigment, normals or emission.
@@ -248,6 +253,7 @@ vec4 view_sample(vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
                     status=SAMPLE_VALIDATE;return vec4(0.0);
                 }
                 texel=texture(atlas_texture,vec3(uv,float(layer)));
+                retry|=4;
                 rejected=false;
             }
         }
@@ -338,6 +344,33 @@ vec3 diagnostic_failure(int status) {
     if(status==SAMPLE_FINAL_DEPTH)return vec3(0.45,0.0,0.8); // violet
     return vec3(0.03);
 }
+vec3 recover_coverage(vec3 weights,vec3 alpha,bvec3 rejected) {
+    if((validate_parallax&4)!=0 && v_view_weights.y>0.0 &&
+       (rejected.x || rejected.y || rejected.z)) {
+        // Transfer only the weight of failed covered reprojections. Keep
+        // true background weight intact; do not manufacture any coverage
+        // if every view misses, or only weak fractional samples survive.
+        vec3 lost=vec3(rejected.x?weights.x:0.0,
+                       rejected.y?weights.y:0.0,
+                       rejected.z?weights.z:0.0);
+        vec3 surviving=vec3(alpha.x>0.0?weights.x:0.0,
+                            alpha.y>0.0?weights.y:0.0,
+                            alpha.z>0.0?weights.z:0.0);
+        float total=surviving.x+surviving.y+surviving.z;
+        if(total>0.00001 && max(alpha.x,max(alpha.y,alpha.z))>=0.5) {
+            float recover=lost.x+lost.y+lost.z;
+            weights=weights-lost+surviving*(recover/total);
+        }
+    }
+    return weights;
+}
+bool diagnostic_coverage_pass(float alpha,float fractional_coverage,float ordered) {
+    if(fractional_coverage>0.5*alpha) {
+        float coverage=clamp(alpha,0.0,1.0);
+        return ordered>=coverage*(1.0-v_transition) && ordered<coverage;
+    }
+    return alpha>=alpha_threshold && v_transition>=1.0-impostor_transition_threshold();
+}
 void main() {
     if(impostor_debug_mode==2) {
         // Real submitted quad perimeter, not atlas UV [0,1] or alpha
@@ -354,18 +387,18 @@ void main() {
     }
     vec3 cls=vec3(0.0),z=vec3(0.0);
     bvec3 valid=bvec3(false),rejected=bvec3(false);
-    ivec3 status=ivec3(SAMPLE_OK);
+    ivec3 status=ivec3(SAMPLE_OK),retry=ivec3(0);
     vec4 sa=vec4(0,0,0,-1),sb=sa,sc=sa;
     vec3 ea=vec3(0.0),eb=ea,ec=ea;
     vec4 a=view_sample(v_uv_map0,v_depth_shift01.xy,v_depth_ray0,
-                       int(v_atlas_layers.x),cls.x,z.x,valid.x,sa,ea,rejected.x,status.x);
+                       int(v_atlas_layers.x),cls.x,z.x,valid.x,sa,ea,rejected.x,status.x,retry.x);
     vec4 b=vec4(0.0),c=vec4(0.0);
     if(v_view_weights.y>0.0)
         b=view_sample(v_uv_map1,v_depth_shift01.zw,v_depth_ray1,
-                      int(v_atlas_layers.y),cls.y,z.y,valid.y,sb,eb,rejected.y,status.y);
+                      int(v_atlas_layers.y),cls.y,z.y,valid.y,sb,eb,rejected.y,status.y,retry.y);
     if(v_view_weights.z>0.0)
         c=view_sample(v_uv_map2,v_depth_shift2.xy,v_depth_ray2,
-                      int(v_atlas_layers.z),cls.z,z.z,valid.z,sc,ec,rejected.z,status.z);
+                      int(v_atlas_layers.z),cls.z,z.z,valid.z,sc,ec,rejected.z,status.z,retry.z);
     vec3 weights=v_view_weights;
     const float bayer[16]=float[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
     ivec2 p=ivec2(gl_FragCoord.xy);
@@ -376,36 +409,49 @@ void main() {
     vec3 depth_planes=vec3(dot(v_depth_ray0.xy,depth_q),
                            dot(v_depth_ray1.xy,depth_q),dot(v_depth_ray2.xy,depth_q));
 #endif
-    if((validate_parallax&4)!=0 && v_view_weights.y>0.0 &&
-       (rejected.x || rejected.y || rejected.z)) {
-        // Transfer only the weight of failed covered reprojections. Keep
-        // true background weight intact; do not manufacture any coverage
-        // if every view misses, or only weak fractional samples survive.
-        vec3 alpha=vec3(a.a,b.a,c.a);
-        vec3 lost=vec3(rejected.x?weights.x:0.0,
-                       rejected.y?weights.y:0.0,
-                       rejected.z?weights.z:0.0);
-        vec3 surviving=vec3(alpha.x>0.0?weights.x:0.0,
-                            alpha.y>0.0?weights.y:0.0,
-                            alpha.z>0.0?weights.z:0.0);
-        float total=surviving.x+surviving.y+surviving.z;
-        if(total>0.00001 && max(alpha.x,max(alpha.y,alpha.z))>=0.5) {
-            float recover=lost.x+lost.y+lost.z;
-            weights=weights-lost+surviving*(recover/total);
-        }
-    }
+    weights=recover_coverage(weights,vec3(a.a,b.a,c.a),rejected);
     vec4 texel=a*weights.x+b*weights.y+c*weights.z;
     float fractional_coverage=dot(cls,weights);
     bool fractional=fractional_coverage>0.5*texel.a;
     if(impostor_debug_mode>=3) {
         // Use the very same alpha and recovered weights as normal coverage.
-        // All three modes keep rejected/background pixels visible.
+        // Diagnostic modes keep rejected/background pixels visible.
         float coverage=clamp(texel.a,0.0,1.0);
         vec3 contribution=weights*vec3(a.a,b.a,c.a);
         int count=0;
         for(int k=0;k<3;++k)if(contribution[k]>0.0)++count;
         if(impostor_debug_mode==3) {
             diagnostic_pixel(vec3(coverage));
+        } else if(impostor_debug_mode==6) {
+            // Reconstruct the exact pre-cutoff coverage decision without
+            // the optional retry. A successful retry would otherwise
+            // have returned zero; restore its original rejection flag so
+            // optional coverage recovery also matches the no-retry path.
+            vec3 before_alpha=vec3(a.a,b.a,c.a),before_cls=cls;
+            bvec3 before_rejected=rejected;
+            bool attempted=false,repaired=false;
+            for(int k=0;k<3;++k) {
+                if(v_view_weights[k]<=0.0 || (retry[k]&1)==0)continue;
+                attempted=true;
+                if((retry[k]&4)!=0) {
+                    repaired=repaired || contribution[k]>0.0;
+                    before_alpha[k]=0.0;
+                    before_cls[k]=0.0;
+                    before_rejected[k]=(retry[k]&2)!=0;
+                }
+            }
+            vec3 before_weights=recover_coverage(v_view_weights,before_alpha,before_rejected);
+            float before=before_alpha.x*before_weights.x+
+                         before_alpha.y*before_weights.y+before_alpha.z*before_weights.z;
+            bool was=diagnostic_coverage_pass(before,dot(before_cls,before_weights),ordered);
+            bool now=diagnostic_coverage_pass(texel.a,fractional_coverage,ordered);
+            vec3 color=vec3(0.015);
+            if(now && !was)color=vec3(0.05,1.0,0.05); // saved pixel
+            else if(was && !now)color=vec3(1.0,0.0,0.0); // newly lost
+            else if(repaired)color=now?vec3(0.0,0.8,1.0):vec3(1.0,1.0,0.0);
+            else if(attempted)color=vec3(1.0,0.0,1.0);
+            else if(now)color=vec3(0.22);
+            diagnostic_pixel(color);
         } else if(impostor_debug_mode==5) {
             // Coverage contributors before the optional pigment-only depth weighting.
             vec3 color=count==0?vec3(0.03):count==1?vec3(1.0,0.3,0.0):

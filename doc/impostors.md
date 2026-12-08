@@ -11,7 +11,7 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   of the actual submitted billboard quad. The outline bypasses atlas alpha,
   parallax validation and transition coverage, uses the billboard plane depth
   and remains depth-tested against the scene. The interior renders normally.
-  Modes 3–5 also force ready eligible impostors, but display diagnostic
+  Modes 3–6 also force ready eligible impostors, but display diagnostic
   colors over the entire submitted quad, including otherwise discarded
   pixels, at billboard plane depth (not reconstructed fragment depth).
   - 3: blended alpha after optional coverage recovery and before cutoff:
@@ -26,6 +26,16 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   - 5: number of active views with nonzero weighted alpha before cutoff
     and pigment-only depth weighting: dark gray = zero, orange = one,
     cyan-blue = two, green = three.
+  - 6: impact of validation refinement, with depth parallax, validation
+    and refinement enabled. Green = pixel passes alpha/transition only with
+    refinement; cyan = a repaired view contributes to an already surviving
+    pixel; yellow = a repaired view contributes but pixel still fails;
+    red = pixel passes only without refinement; magenta = retry attempted
+    but no repaired view contributes; gray = unchanged passing pixel;
+    black = unchanged absent pixel. Compares against the no-refinement
+    coverage decision including optional coverage recovery, without extra
+    texture reads. Does not assess actual silhouette correctness, changes
+    in reconstructed fragment depth or final pigment.
   Legacy booleans false/true map to 0/1.
 - `impostor_whole_model`: experimental full-model atlas (default false).
   Captures the first complete active hierarchy pose for each source/node
