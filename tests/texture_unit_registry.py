@@ -5,6 +5,12 @@ import re
 R=Path(__file__).resolve().parents[1]
 read=lambda p:(R/p).read_text(encoding="utf-8")
 header=read("renderer/texture_units.hpp")
+unit_constants={name:int(slot) for name,slot in re.findall(
+    r"\b(\w+)\s*=\s*(\d+)\s*[,;]",header)}
+def registry_entries(block):
+    entries=re.findall(r'\{"(\w+)",(\w+),sampler_kind::(\w+)\}',block)
+    return [(name,int(slot) if slot.isdigit() else unit_constants[slot],kind)
+            for name,slot,kind in entries]
 programs=("gpu_3do_preview","world_cache","game_opaque_pass",
           "game_trns_pass","post_opaque_composite")
 kinds={"tex2d":{"sampler2D"},"shadow":{"sampler2DShadow"},
@@ -44,7 +50,7 @@ def validate(name,mapping,source):
 for prog in programs:
     m=re.search(r"constexpr binding "+prog+r"\[\]=\{(.*?)\n\};",header,re.S)
     assert m,prog
-    entries=re.findall(r'\{"(\w+)",(\d+),sampler_kind::(\w+)\}',m.group(1))
+    entries=registry_entries(m.group(1))
     mapping={n:(int(slot),kind) for n,slot,kind in entries}
     assert len(mapping)==len(entries),("duplicate",prog)
     source=expand(prog+".frag")
@@ -54,7 +60,7 @@ for prog in programs:
 # Ensure new, unregistered sampler declarations are rejected.
 # Test that introducing an unregistered sampler fails source validation.
 m=re.search(r"constexpr binding gpu_3do_preview\[\]=\{(.*?)\n\};",header,re.S)
-entries=re.findall(r'\{"(\w+)",(\d+),sampler_kind::(\w+)\}',m.group(1))
+entries=registry_entries(m.group(1))
 mapping={n:(int(slot),kind) for n,slot,kind in entries}
 try:
     validate("gpu_3do_preview",mapping,
