@@ -162,9 +162,14 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   and is added separately after ambient, sun, SSAO and fog.
   Emissive-only and scrolling emissive materials retain original geometry;
   emission animation is not tracked after capture.
-  Does not yet reproduce live native point lights, sector
-  crossing, material normal maps, palette fullbright masks or
-  specular/reflective layers.
+  Does not reproduce live native point lights, sector crossing, material
+  normal maps, palette fullbright masks or live specular/reflective layers.
+  Metallic reflective materials instead bake a lighting-relative neutral
+  reflection approximation into the existing pigment atlas, respecting the
+  reflection strength and surface-map red/blue channels. Disabled reflections
+  leave pigment unchanged. Realtime probe availability is approximated from
+  the configured mode rather than individual probe readiness. This is not
+  an environment capture and adds no presentation shader work or atlas data.
   The stored combined static/extra light is approximate when the runtime
   lighting cap changes. Independent of interpolation and depth switches.
 - `impostor_compact_albedo`: optional RGBA4 premultiplied albedo/coverage

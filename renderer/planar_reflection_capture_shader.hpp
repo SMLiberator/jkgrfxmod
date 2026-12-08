@@ -26,6 +26,7 @@ class planar_reflection_capture_shader : public opengl_shader {
     gl::uniform_location_id world_sector_descriptors_;
     gl::uniform_location_id emission_sampler_,emission_factor_,emission_scroll_;
     gl::uniform_location_id emission_enabled_,emission_only_;
+    gl::uniform_location_id impostor_metal_sampler_,impostor_metal_params_;
     gl::uniform_location_id thing_opacity_,thing_mode_;
     gl::uniform_location_id sky_mode_,sky_horizon_,sky_angles_;
     gl::uniform_location_id sky_origin_,sky_right_,sky_forward_,sky_up_;
@@ -76,6 +77,8 @@ public:
          emission_scroll_(gl::get_uniform_location(the_program,"emissive_scroll")),
          emission_enabled_(gl::get_uniform_location(the_program,"has_emissive")),
          emission_only_(gl::get_uniform_location(the_program,"emissive_only")),
+         impostor_metal_sampler_(gl::get_uniform_location(the_program,"impostor_metal_surface")),
+         impostor_metal_params_(gl::get_uniform_location(the_program,"impostor_metal_params")),
          thing_opacity_(gl::get_uniform_location(the_program,"capture_thing_opacity")),
          thing_mode_(gl::get_uniform_location(the_program,"capture_thing_mode")),
          sky_mode_(gl::get_uniform_location(the_program,"capture_sky_mode")),
@@ -132,7 +135,13 @@ public:
     void set_impostor_packing(bool color,bool surface) {
         gl::set_uniform_integer(impostor_packing_,(color?1:0)|(surface?2:0));
     }
+    void set_impostor_metal(float metal,float strength,bool mapped) {
+        gl::set_uniform_integer(impostor_metal_sampler_,2);
+        gl::set_uniform_vector(impostor_metal_params_,
+            make_point(metal,strength,mapped?1.0f:0.0f));
+    }
     void set_projection(offscreen_capture_projection const &p) {
+        set_impostor_metal(0.0f,0.0f,false);
         set_impostor_packing(false,false);
         set_impostor_depth_encoding(0.0f,0.0f);
         gl::set_uniform_vector(projection_,make_point(

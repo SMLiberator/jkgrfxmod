@@ -1513,6 +1513,7 @@ void main() {
             std::weak_ptr<gpu_3do_geometry const> source;
             unsigned side=0,axis=0,next_layer=0;
             bool upper=false,whole_model=false;
+            bool metallic=false,realtime_metallic=false;
             uint64_t cpu_us=0,runtime_revision=0;
             std::array<float,3> bounds_min{},bounds_max{};
             std::unique_ptr<reflection_probe_capture_target> target;

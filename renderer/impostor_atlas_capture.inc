@@ -33,6 +33,8 @@
             bool const upper=the_config->impostor_upper_hemisphere;
             bool const whole_model=the_config->impostor_whole_model;
             bool const surface=the_config->impostor_shading;
+            bool const metallic=the_config->enable_reflections;
+            bool const realtime_metallic=metallic && the_config->enable_reflection_capture;
             bool const compact_color=the_config->impostor_compact_albedo;
             bool const compact_surface=surface && the_config->impostor_compact_surface;
             uint64_t const budget=uint64_t(the_config->impostor_cache_budget_mib)*1024ULL*1024ULL;
@@ -47,6 +49,8 @@
                    it->second.runtime_revision!=last_runtime_revision ||
                    it->second.upper!=upper || it->second.axis!=axis ||
                    it->second.whole_model!=whole_model ||
+                   it->second.metallic!=metallic ||
+                   it->second.realtime_metallic!=realtime_metallic ||
                    (it->second.target->depth_texture()!=0)!=depth ||
                    (it->second.target->surface_texture()!=0)!=surface ||
                    it->second.target->compact_color()!=compact_color ||
@@ -196,6 +200,8 @@
                 impostor_atlas_entry entry{};
                 entry.source=inst.geometry;entry.side=side;entry.axis=axis;entry.upper=upper;
                 entry.whole_model=whole_model;
+                entry.metallic=metallic;
+                entry.realtime_metallic=realtime_metallic;
                 entry.bounds_min=lo;entry.bounds_max=hi;
                 entry.runtime_revision=last_runtime_revision;
                 entry.target=std::make_unique<reflection_probe_capture_target>();
@@ -235,10 +241,10 @@
             {
 
                 offscreen_capture_gl_scope restore;
-                // Preserve additional resolve units and blend equation.
-                std::optional<impostor_composite_gl_scope> composite_restore;
+                // Preserve units 2..4 (metallic surface map and resolve)
+                // even when the atlas has only opaque/binary ranges.
+                impostor_composite_gl_scope composite_restore;
                 if(composite) {
-                    composite_restore.emplace();
                     if(!impostor_composite_scratch)
                         impostor_composite_scratch=std::make_unique<impostor_composite_target>();
                     if(!impostor_composite_scratch->ensure(int(side))) {
@@ -314,6 +320,23 @@
                                                 mat.emissive_scroll,false);
                             gl::set_active_texture_unit(0);
                         }
+                        // Respect the same reflection enable/strength gates
+                        // as the real material. For a shared atlas, configured
+                        // realtime capture availability is approximated, not
+                        // tied to a particular Thing's transient probe.
+                        int const reflection=effective_capture_reflection_mode(mat.reflection_mode);
+                        bool const realtime=reflection==6 || reflection==7;
+                        float const env_weight=realtime?1.0f:std::clamp(
+                            (mat.has_environment?1.0f:0.0f)*(1.0f-mat.environment_transition)+
+                            (mat.has_environment2?1.0f:0.0f)*mat.environment_transition,0.0f,1.0f);
+                        float const metal=metallic && mat.reflection_strength>0.0f &&
+                            !mat.solid_fullbright?std::clamp(mat.metalness,0.0f,1.0f)*env_weight:0.0f;
+                        bool const mapped=metal>0.0f && mat.has_surface;
+                        gl::set_active_texture_unit(2);
+                        gl::bind_texture(gl::texture_bind_target::texture_2d,
+                            mapped?mat.surface:gl::default_texture);
+                        gl::set_active_texture_unit(0);
+                        shader.set_impostor_metal(metal,mat.reflection_strength,mapped);
                         shader.set_material(mat.width,mat.height,mat.tint,
                             mat.albedo_scroll,textured,mat.masked?mat.alpha_cutoff:0.0f);
                         // Material opacity is already in material_tint.a.
@@ -428,6 +451,7 @@
                 }
                 shader.use_program();
                 shader.set_thing_fade(1.0f,0);
+                shader.set_impostor_metal(0.0f,0.0f,false);
             }
             entry.cpu_us+=uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now()-begin).count());
@@ -501,6 +525,8 @@
             if(entry.next_layer!=entry.axis*entry.axis)return reject(1);
             if(entry.runtime_revision!=last_runtime_revision ||
                entry.whole_model!=the_config->impostor_whole_model ||
+               entry.metallic!=the_config->enable_reflections ||
+               entry.realtime_metallic!=(the_config->enable_reflections && the_config->enable_reflection_capture) ||
                entry.axis!=unsigned(the_config->impostor_atlas_views) ||
                entry.upper!=the_config->impostor_upper_hemisphere ||
                !entry.target || !entry.target->ready() ||

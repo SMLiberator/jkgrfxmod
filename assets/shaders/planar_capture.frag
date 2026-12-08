@@ -12,6 +12,8 @@ in vec3 capture_vertex_rgb;
 flat in float capture_authored_mode;
 uniform sampler2D albedo_map;
 uniform sampler2D emissive_map;
+uniform sampler2D impostor_metal_surface;
+uniform vec3 impostor_metal_params; // effective metalness, reflection strength, has surface map
 uniform vec2 uv_scale,uv_scroll,emissive_scroll;
 uniform vec4 material_tint,emissive_factor;
 uniform int use_albedo,has_emissive,emissive_only;
@@ -104,7 +106,23 @@ void main() {
             (capture_thing_mode==5?clamp(source_alpha*capture_thing_opacity,0.0,1.0):
              min(floor(source_alpha*capture_thing_opacity*levels+0.5),levels-1.0)/levels);
         if(coverage<=0.0)discard;
-        out_color=vec4(albedo.rgb*material_tint.rgb*capture_vertex_rgb*coverage,coverage);
+        vec3 pigment=albedo.rgb*material_tint.rgb;
+        // Cheap, lighting-relative metallic approximation. The real 3DO
+        // loses its metallic diffuse fraction and receives reflected light.
+        // Fold a neutral reflected contribution into that fraction rather
+        // than baking a transient environment or adding live shader work.
+        if(impostor_metal_params.x>0.0) {
+            vec3 surf=impostor_metal_params.z>0.5
+                ?JKGM_MATERIAL_SAMPLE(impostor_metal_surface,tex_uv+uv_scroll).rgb
+                :vec3(1.0);
+            float strength=max(impostor_metal_params.y*surf.r,0.0);
+            if(strength>0.0) {
+                float metal=clamp(impostor_metal_params.x*surf.b,0.0,1.0);
+                const float neutral_reflection=0.35;
+                pigment*=mix(1.0,neutral_reflection*strength,metal);
+            }
+        }
+        out_color=vec4(pigment*capture_vertex_rgb*coverage,coverage);
         vec3 emitted=emissive_factor.rgb;
         if(has_emissive!=0)
             emitted*=JKGM_MATERIAL_SAMPLE(emissive_map,tex_uv+emissive_scroll).rgb;
