@@ -1543,11 +1543,11 @@ void main() {
         uint64_t impostor_capture_views=0,impostor_capture_gpu_views=0;
         uint64_t impostor_capture_gpu_ns=0,impostor_capture_gpu_samples=0,impostor_capture_gpu_max_ns=0;
         // Specialize globally configured reconstruction paths, not per-atlas
-        // attachment availability or per-Thing view/pose data. Debug modes
-        // retain the general shader so diagnostics stay comparable.
+        // attachment availability or per-Thing view/pose data. Mode 1 only
+        // forces selection on the CPU; modes 2+ need fragment diagnostics.
         int impostor_shader_key() const {
             if(!the_config->experimental_impostor_shader)return -2;
-            if(the_config->impostor_debug_mode!=0)return -1;
+            if(the_config->impostor_debug_mode>1)return -1;
             int const validation=the_config->impostor_parallax_validation
                 ?(1|(the_config->impostor_parallax_refinement?2:0)|
                      (the_config->impostor_parallax_coverage_recovery?4:0)):0;

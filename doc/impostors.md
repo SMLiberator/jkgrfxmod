@@ -271,10 +271,10 @@ instances are rejected before billboard setup. Native owner validation is
 snapshotted in the model hook. Idle discovery retries every 30 frames. Atlas grouping can change depth ties between overlapping quads.
 
 `experimental_impostor_shader` (default false) selects a separate optimized
-fragment shader for A/B testing. Its normal presentation specializes at compile time for the
+fragment shader for A/B testing. Normal presentation (mode 0) and forced impostors (mode 1) specialize at compile time for the
 configured validation, refinement, coverage recovery, hole-filling and normal
 reprojection options, atlas packing, nearest-view mode, and disabled depth,
-parallax, perspective, depth weighting and surface paths. Debug modes retain
+parallax, perspective, depth weighting and surface paths. Diagnostic modes 2–7 retain
 the general shader. Enabled atlas availability, lighting and per-instance
 view selection remain dynamic. The default shader is the original unmodified
 fragment source. `experimental_impostor_base_instance` (default false) independently
