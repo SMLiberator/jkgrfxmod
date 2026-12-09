@@ -314,7 +314,8 @@ inline impostor_billboard make_impostor_billboard(
     impostor_vec3 const &hi,unsigned axis,unsigned side,bool interpolate=false,
     impostor_capture_view const *cached_views=nullptr,bool depth_parallax=false,
     bool upper=false,bool depth_weighting=false,bool fragment_depth=false,
-    bool perspective_correction=false,float weight_cutoff=0.0f) {
+    bool perspective_correction=false,float weight_cutoff=0.0f,
+    float alignment_min=0.1f,float alignment_fade=0.1f,float perspective_min=0.1f) {
     perspective_correction=perspective_correction && depth_parallax;
     depth_weighting=depth_weighting && interpolate;
     impostor_billboard b{};
@@ -370,8 +371,8 @@ inline impostor_billboard make_impostor_billboard(
             // A grazing/opposite neighbor must not disable correction for
             // the entire billboard. Fade its contribution before reaching
             // the unsafe denominator, then compact the surviving views.
-            if(!capture.valid || !(denom>0.1f))continue;
-            float const fade=std::clamp((denom-0.1f)*10.0f,0.0f,1.0f);
+            if(!capture.valid || !(denom>alignment_min))continue;
+            float const fade=std::clamp((denom-alignment_min)/std::max(0.0001f,alignment_fade),0.0f,1.0f);
             float const weight=blend.weights[source]*fade;
             if(!(weight>0.0f))continue;
             unsigned const k=count++;
@@ -450,7 +451,7 @@ inline impostor_billboard make_impostor_billboard(
                     // Every AABB point projects to Q/(1-depth/eye_distance).
                     // Reject unsafe near-eye cases instead of enormous quads.
                     float const denom=1.0f-front*b.depth_ray[0][3]/v.span;
-                    if(!(denom>0.1f))return {};
+                    if(!(denom>perspective_min))return {};
                     scale=1.0f/denom;
                 }
                 float const pad=1.0f/side;
