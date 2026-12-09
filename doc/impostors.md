@@ -363,6 +363,14 @@ billboard. Full-sphere atlases are recommended for objects viewed from below.
   this value from each merged interpolation weight, clamp at zero and
   normalize. Zero preserves original selection. Weak views can disappear
   before reconstruction; depth/coverage recovery can still change appearance.
+- `impostor_reuse_billboard_preparation` (true by default): reuse the projected
+  diameter and unmodified billboard reconstruction between native early
+  eligibility, transition and draw checks for a whole-model Thing. A bounded
+  frame-local cache requires identical atlas generation, model-view matrix
+  and reconstruction options; the diameter additionally requires matching
+  projection scale. Screen-size limits, lighting, fade and raster depth bias
+  are evaluated independently. Disable for A/B testing. The `IMPOSTOR timing`
+  window reports preparation and diameter hits/misses.
 - `impostor_depth_sorting` (false by default): sort instances front-to-back
   by forward center depth within each atlas. No extra instanced batches;
   the non-instanced fallback also sorts when enabled. Equal-depth ties may
