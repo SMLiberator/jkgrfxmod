@@ -18,7 +18,7 @@ using namespace impostor_helper;
 namespace {
 std::string chooseFile(const wchar_t *filter){
     wchar_t path[32768]={};OPENFILENAMEW d{};d.lStructSize=sizeof(d);
-    d.lpstrFilter=filter;d.lpstrFile=path;d.nMaxFile=DWORD(std::size(path));
+    d.lpstrFilter=filter;d.lpstrFile=path;d.nMaxFile=DWORD(sizeof(path)/sizeof(path[0]));
     d.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
     return GetOpenFileNameW(&d)?fs::path(path).u8string():std::string{};
 }
