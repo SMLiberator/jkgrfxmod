@@ -11,7 +11,7 @@ inline bool contains(Rect a,Rect b){return a.x<=b.x&&a.y<=b.y&&a.x+a.w>=b.x+b.w&
 inline int area(Rect r){return r.w*r.h;}
 struct AtlasView {Vec3 direction{},right{},up{};Rect crop{},packed{};int page=-1;};
 struct AtlasLayout {
-    int side=0,pageSide=0,pages=0;float span=0,radius=0;
+    int side=0,pageSide=0,pages=0,axis=0;bool upper=false;float span=0,radius=0;
     Vec3 center{};
     std::vector<AtlasView> views;
     uint64_t baselinePixels=0,occupiedPixels=0,allocatedPixels=0;
@@ -77,6 +77,7 @@ inline AtlasLayout makeLayout(Model const &model,AtlasOptions o){
     AtlasLayout a;
     if(model.triangles.empty())return a;
     o.axis=std::clamp(o.axis,2,16);o.padding=std::clamp(o.padding,0,8);
+    a.axis=o.axis;a.upper=o.upper;
     a.center=mul(add(model.lo,model.hi),.5f);
     auto half=mul(sub(model.hi,model.lo),.5f);
     a.radius=std::sqrt(dot(half,half));
