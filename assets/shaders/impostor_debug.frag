@@ -1,7 +1,22 @@
 #version 330 core
 #include "gbuffer_normal_packed.glsl"
 uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
-uniform int use_depth,use_surface,use_emission,atlas_packing;
+uniform int use_emission;
+#ifdef JKGM_IMPOSTOR_NO_DEPTH
+const int use_depth=0;
+#else
+uniform int use_depth;
+#endif
+#ifdef JKGM_IMPOSTOR_NO_SURFACE
+const int use_surface=0;
+#else
+uniform int use_surface;
+#endif
+#ifdef JKGM_IMPOSTOR_PRODUCTION
+const int atlas_packing=JKGM_IMPOSTOR_PACKING;
+#else
+uniform int atlas_packing;
+#endif
 uniform float alpha_threshold;
 #ifdef JKGM_IMPOSTOR_PRODUCTION
 const int impostor_debug_mode=0;
@@ -30,9 +45,29 @@ float impostor_transition_threshold() {
     return (float(4*lo+hi)+0.5)/16.0;
 }
 flat in vec3 v_atlas_layers,v_view_weights;
+#ifdef JKGM_IMPOSTOR_SINGLE_VIEW
+#define v_view_weights vec3(1.0,0.0,0.0)
+#endif
 flat in vec4 v_uv_map0,v_uv_map1,v_uv_map2,v_depth_shift01,v_depth_shift2;
 flat in vec3 v_depth_ray0,v_depth_ray1,v_depth_ray2;
 flat in float v_depth_eye_ratio;
+// Enabled paths still respect per-billboard data and atlas availability.
+// Disabled global options are constants so the driver can eliminate them.
+#ifdef JKGM_IMPOSTOR_NO_PARALLAX
+#define IMPOSTOR_PARALLAX false
+#else
+#define IMPOSTOR_PARALLAX (v_depth_shift2.z>0.0)
+#endif
+#ifdef JKGM_IMPOSTOR_NO_PERSPECTIVE
+#define IMPOSTOR_PERSPECTIVE false
+#else
+#define IMPOSTOR_PERSPECTIVE (v_depth_shift2.z>1.5)
+#endif
+#ifdef JKGM_IMPOSTOR_NO_DEPTH_WEIGHTING
+#define IMPOSTOR_DEPTH_WEIGHTING false
+#else
+#define IMPOSTOR_DEPTH_WEIGHTING (v_depth_shift2.w>0.0)
+#endif
 in vec2 atlas_uv;
 noperspective in vec2 billboard_corner;
 layout(location=0) out vec4 out_color;
@@ -160,7 +195,7 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
     bool seed_missing=false;
     surface=vec4(0.0,0.0,0.0,-1.0);
     emission=vec3(0.0);
-    bool perspective=use_depth!=0 && v_depth_shift2.z>1.5;
+    bool perspective=use_depth!=0 && IMPOSTOR_PERSPECTIVE;
     if(perspective) {
         // Inverse project the current pixel's converging ray, not a
         // parallel ray. P=Q*(1-r*t)+d*span*t; r=span/eye distance.
@@ -197,7 +232,7 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0)))) {
             status=SAMPLE_BOUNDS;return vec4(0.0);
         }
-        if(use_depth!=0 && v_depth_shift2.z>0.0) {
+        if(use_depth!=0 && IMPOSTOR_PARALLAX) {
             // Original parallel-ray inverse warp.
             float z=textureLod(atlas_depth,vec3(uv,float(layer)),0.0).r;
             if(z<1.0) {
@@ -214,8 +249,8 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         }
     }
     vec4 texel=textureLod(atlas_texture,vec3(uv,float(layer)),0.0);
-    bool need_ray_depth=v_depth_shift2.w>0.0;
-    bool validate=(validate_parallax&1)!=0 && use_depth!=0 && v_depth_shift2.z>0.0;
+    bool need_ray_depth=IMPOSTOR_DEPTH_WEIGHTING;
+    bool validate=(validate_parallax&1)!=0 && use_depth!=0 && IMPOSTOR_PARALLAX;
     bool refine=validate && (validate_parallax&2)!=0;
 #ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
     need_ray_depth=need_ray_depth || v_depth_eye_ratio>0.0;
@@ -440,14 +475,14 @@ hole_sample hole_read(vec2 uv,vec4 color,float depth_code,vec3 ray,vec2 q,int la
         result.surface=texelFetch(atlas_surface,at,0);
     if(use_emission!=0)
         result.emission=textureLod(atlas_emission,vec3(uv,float(layer)),0.0).rgb;
-    if(use_depth!=0 && (v_depth_shift2.w>0.0
+    if(use_depth!=0 && (IMPOSTOR_DEPTH_WEIGHTING
 #ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
         || v_depth_eye_ratio>0.0
 #endif
         )) {
         float d=depth_code>=0.0?depth_code:texelFetch(atlas_depth,at,0).r;
         float plane=dot(ray.xy,q);
-        float denom=v_depth_shift2.z>1.5?1.0-v_depth_eye_ratio*plane:1.0;
+        float denom=IMPOSTOR_PERSPECTIVE?1.0-v_depth_eye_ratio*plane:1.0;
         if(d<1.0 && denom>0.1) {
             result.z=((0.5-d*(255.0/254.0))*ray.z-plane)/denom;
             result.valid=true;
@@ -495,8 +530,8 @@ hole_sample hole_neighbors(int method,vec2 q,vec2 step_uv,vec4 mapping,
             // Express the neighbor depth along the center ray approximately.
             if(sample_value.valid) {
                 float old_plane=dot(ray.xy,neighbor),new_plane=dot(ray.xy,q);
-                float old_denom=v_depth_shift2.z>1.5?1.0-v_depth_eye_ratio*old_plane:1.0;
-                float new_denom=v_depth_shift2.z>1.5?1.0-v_depth_eye_ratio*new_plane:1.0;
+                float old_denom=IMPOSTOR_PERSPECTIVE?1.0-v_depth_eye_ratio*old_plane:1.0;
+                float new_denom=IMPOSTOR_PERSPECTIVE?1.0-v_depth_eye_ratio*new_plane:1.0;
                 if(new_denom>0.1)
                     sample_value.z=(sample_value.z*old_denom+old_plane-new_plane)/new_denom;
                 else sample_value.valid=false;
@@ -522,7 +557,7 @@ int fill_hole(vec2 q,float ordered,inout vec4 a,inout vec4 b,inout vec4 c,
               inout vec3 ea,inout vec3 eb,inout vec3 ec,
               inout vec3 weights,bvec3 rejected,
               vec4 rejected_colors[3],vec3 rejected_uvz[3]) {
-    if(hole_filling==0 || use_depth==0 || v_depth_shift2.z<=0.0)return 0;
+    if(hole_filling==0 || use_depth==0 || (!IMPOSTOR_PARALLAX))return 0;
     // Mode 2 only restores retained rejected color. No amount of raw
     // confidence sampling can repair a pixel without such a missing view.
     // Preserve mode 7's diagnostic classification of unsuccessful attempts.
@@ -639,7 +674,7 @@ void main() {
         // Intentionally discarded transition pixels are not reconstruction holes.
         bool original_pass=material_coverage_pass(texel.a,fractional_coverage,ordered);
         int filled=0;
-        if(!original_pass && hole_filling!=0 && use_depth!=0 && v_depth_shift2.z>0.0) {
+        if(!original_pass && hole_filling!=0 && use_depth!=0 && IMPOSTOR_PARALLAX) {
             vec4 rejected_colors[3]=vec4[3](rejected_a,rejected_b,rejected_c);
             vec3 rejected_uvz[3]=vec3[3](rejected_uv_a,rejected_uv_b,rejected_uv_c);
             filled=fill_hole(q,ordered,a,b,c,cls,z,valid,sa,sb,sc,ea,eb,ec,
@@ -741,7 +776,7 @@ void main() {
     // Premultiplied atlas coverage avoids dark filtering fringes.
     vec3 pigment=texel.rgb/max(texel.a,0.00001);
     vec3 w=weights;
-    if(use_depth!=0 && v_depth_shift2.w>0.0 && v_view_weights.y>0.0) {
+    if(use_depth!=0 && IMPOSTOR_DEPTH_WEIGHTING && v_view_weights.y>0.0) {
         vec3 coverage=vec3(a.a,b.a,c.a)*weights;
         w.x*=surface_weight(z.x,valid.x,z.y,valid.y,coverage.y)
             *surface_weight(z.x,valid.x,z.z,valid.z,coverage.z);
@@ -813,7 +848,7 @@ void main() {
         // Convert parallel-ray estimates to the actual perspective ray
         // through this billboard pixel. Sampling UVs is still approximate.
         // Perspective-corrected samples already report converging-ray depth.
-        vec3 denom=v_depth_shift2.z>1.5?vec3(1.0):
+        vec3 denom=IMPOSTOR_PERSPECTIVE?vec3(1.0):
             vec3(1.0)-v_depth_eye_ratio*depth_planes;
         vec3 dw=w*vec3(a.a,b.a,c.a);
         for(int k=0;k<3;++k) {

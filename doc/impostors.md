@@ -271,8 +271,10 @@ snapshotted in the model hook. Idle discovery retries every 30 frames. Atlas gro
 
 Normal presentation specializes the fragment shader at compile time for the
 configured validation, refinement, coverage recovery, hole-filling and normal
-reprojection options. Debug modes retain the general shader. Atlas availability,
-lighting and per-instance view selection remain dynamic.
+reprojection options, atlas packing, nearest-view mode, and disabled depth,
+parallax, perspective, depth weighting and surface paths. Debug modes retain
+the general shader. Enabled atlas availability, lighting and per-instance
+view selection remain dynamic.
 
 With `profile_renderer`, `IMPOSTOR draw` includes draw calls, instanced mesh
 count, upload bytes and sampled CPU submission time. Inspect `IMPOSTOR begin`, `IMPOSTOR ready`,

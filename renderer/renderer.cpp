@@ -1545,7 +1545,7 @@ void main() {
         // Specialize globally configured reconstruction paths, not per-atlas
         // attachment availability or per-Thing view/pose data. Debug modes
         // retain the general shader so diagnostics stay comparable.
-        static int impostor_shader_key() {
+        int impostor_shader_key() const {
             if(the_config->impostor_debug_mode!=0)return -1;
             int const validation=the_config->impostor_parallax_validation
                 ?(1|(the_config->impostor_parallax_refinement?2:0)|
@@ -1554,7 +1554,16 @@ void main() {
                 ?the_config->impostor_parallax_hole_filling:0;
             bool const normal=the_config->impostor_normal_reprojection &&
                 the_config->impostor_depth_parallax && the_config->impostor_shading;
-            return validation|(holes<<3)|(normal?64:0);
+            int const packing=(the_config->impostor_compact_albedo?1:0)|
+                (the_config->impostor_shading && the_config->impostor_compact_surface?2:0);
+            bool const interpolate=the_config->impostor_view_interpolation;
+            bool const parallax=the_config->impostor_depth_parallax;
+            bool const perspective=parallax && the_config->impostor_perspective_correction;
+            bool const weighting=interpolate && the_config->impostor_depth_weighting;
+            bool const depth=parallax || weighting || the_config->impostor_fragment_depth;
+            return validation|(holes<<3)|(normal?64:0)|(packing<<7)|
+                (interpolate?512:0)|(parallax?1024:0)|(perspective?2048:0)|
+                (weighting?4096:0)|(depth?8192:0)|(the_config->impostor_shading?16384:0);
         }
         class impostor_debug_shader : public opengl_shader {
             static std::string defines(int key) {
@@ -1562,7 +1571,14 @@ void main() {
                 return "#define JKGM_IMPOSTOR_PRODUCTION 1\n"
                        "#define JKGM_IMPOSTOR_VALIDATION "+std::to_string(key&7)+"\n"
                        "#define JKGM_IMPOSTOR_HOLES "+std::to_string((key>>3)&7)+"\n"
-                       +(key&64?std::string():"#define JKGM_IMPOSTOR_NO_NORMAL_REPROJECT 1\n");
+                       +"#define JKGM_IMPOSTOR_PACKING "+std::to_string((key>>7)&3)+"\n"
+                       +(key&64?std::string():"#define JKGM_IMPOSTOR_NO_NORMAL_REPROJECT 1\n")
+                       +(key&512?"":"#define JKGM_IMPOSTOR_SINGLE_VIEW 1\n")
+                       +(key&1024?"":"#define JKGM_IMPOSTOR_NO_PARALLAX 1\n")
+                       +(key&2048?"":"#define JKGM_IMPOSTOR_NO_PERSPECTIVE 1\n")
+                       +(key&4096?"":"#define JKGM_IMPOSTOR_NO_DEPTH_WEIGHTING 1\n")
+                       +(key&8192?"":"#define JKGM_IMPOSTOR_NO_DEPTH 1\n")
+                       +(key&16384?"":"#define JKGM_IMPOSTOR_NO_SURFACE 1\n");
             }
             gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_,instanced_,
                 depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_,
