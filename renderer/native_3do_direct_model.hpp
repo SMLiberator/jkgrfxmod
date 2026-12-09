@@ -11,6 +11,12 @@
 #include <cstring>
 
 namespace jkgm {
+// Mode 0 never enters the bypass. For eligible warmed sources, mode 1
+// always needs a screen-size test, mode 2 only for articulated multi-mesh
+// sources, and mode 3 deliberately freezes all representative local poses.
+inline bool skip_3do_requires_size(int mode,bool static_pose,bool single_mesh) {
+    return mode==1 || (mode==2 && !static_pose && !single_mesh);
+}
 struct direct_model_node {
     uint32_t mesh=0,node=0,depth=0;
 };
