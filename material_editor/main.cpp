@@ -1818,6 +1818,84 @@ private:
         axis(1,"##v","V: %.3f");
         ImGui::PopID();
     }
+    // Metadata mapping modes are authored independently for each albedo
+    // layer. A short combo keeps the editor consistent with other selectors.
+    void albedoChoiceField(const char *label,const char *key,bool blending) {
+        constexpr const char *modes[]={"uv","world_planar","local_planar"};
+        constexpr const char *modeNames[]={"UV","World planar","Local planar"};
+        constexpr const char *blends[]={"multiply","detail","add","mix"};
+        constexpr const char *blendNames[]={"Multiply","Detail","Add","Mix"};
+        const char *const *values=blending?blends:modes;
+        const char *const *names=blending?blendNames:modeNames;
+        const int count=blending?4:3;
+        const std::string current=stringValue(effectiveSelected(),key);
+        int selectedIndex=0;
+        for(int i=0;i<count;++i)
+            if(current==values[i])selectedIndex=i;
+        ImGui::PushID(key);
+        ImGui::TextUnformatted(label);
+        ImGui::SetNextItemWidth(-1);
+        if(ImGui::BeginCombo("##choice",names[selectedIndex])) {
+            for(int i=0;i<count;++i) {
+                if(ImGui::Selectable(names[i],selectedIndex==i)) {
+                    selected()[key]=values[i];
+                    changed(key);
+                }
+                if(i==selectedIndex)ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        if(ImGui::IsItemClicked(ImGuiMouseButton_Right)&&
+           selected().contains(key)) {
+            selected().erase(key);
+            changed(key);
+        }
+        if(ImGui::IsItemHovered())
+            ImGui::SetTooltip("Right-click to restore the default.");
+        ImGui::PopID();
+    }
+    // Scales accept scalar or U/V in metadata, and offsets accept U/V.
+    // Editing either control writes the canonical U/V pair.
+    void albedoPairField(const char *label,const char *key,bool scale) {
+        std::array<float,2> v=scale
+            ?std::array<float,2>{1,1}:std::array<float,2>{0,0};
+        try {
+            v=editor_albedo::pair(
+                effectiveSelected(),key,v,scale);
+        } catch(const std::exception &) {
+            // An invalid authored value can be replaced using these inputs.
+        }
+        ImGui::PushID(key);
+        ImGui::TextUnformatted(label);
+        const float width=std::max(55.0f,
+            (ImGui::GetContentRegionAvail().x-
+             ImGui::GetStyle().ItemSpacing.x)/2.0f);
+        for(int axis=0;axis<2;++axis) {
+            if(axis>0)ImGui::SameLine();
+            ImGui::PushID(axis);
+            float component=v[size_t(axis)];
+            ImGui::SetNextItemWidth(width);
+            const bool dragged=ImGui::DragFloat(
+                "##axis",&component,0.01f,0,0,
+                axis==0?"U: %.3f":"V: %.3f");
+            const bool wheeled=editor_wheel::adjust(
+                component,numericWheelForLastItem());
+            if((dragged||wheeled)&&std::isfinite(component)) {
+                v[size_t(axis)]=component;
+                setArray(selected(),key,v.data(),2);
+                changed(key,dragged&&ImGui::IsItemActive());
+            }
+            if(ImGui::IsItemClicked(ImGuiMouseButton_Right)&&
+               selected().contains(key)) {
+                selected().erase(key);
+                changed(key);
+            }
+            if(ImGui::IsItemHovered())
+                ImGui::SetTooltip("Left drag: adjust; double-click: type; right-click: reset.");
+            ImGui::PopID();
+        }
+        ImGui::PopID();
+    }
     void pulseField(bool packField=false) {
         constexpr const char *key="emissive_pulse";
         Document &obj=packField?root_:selected();
