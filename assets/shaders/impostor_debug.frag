@@ -1,11 +1,20 @@
 #version 330 core
 #include "gbuffer_normal_packed.glsl"
 uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
-uniform int use_depth,use_surface,use_emission,atlas_packing,validate_parallax;
+uniform int use_depth,use_surface,use_emission,atlas_packing;
 uniform float alpha_threshold;
-uniform int impostor_debug_mode;
-uniform int hole_filling;
+#ifdef JKGM_IMPOSTOR_PRODUCTION
+const int impostor_debug_mode=0;
+const int validate_parallax=JKGM_IMPOSTOR_VALIDATION;
+const int hole_filling=JKGM_IMPOSTOR_HOLES;
+#else
+uniform int impostor_debug_mode,validate_parallax,hole_filling;
+#endif
+#ifdef JKGM_IMPOSTOR_NO_NORMAL_REPROJECT
+const int normal_reprojection_grid=0;
+#else
 uniform int normal_reprojection_grid; // signed atlas axis, zero = off
+#endif
 uniform vec4 jk_color_filter,jk_color_tint,jk_color_add_fade;
 uniform float jk_light_limit;
 uniform vec4 projection;
@@ -422,10 +431,12 @@ hole_sample hole_read(vec2 uv,vec4 color,float depth_code,vec3 ray,vec2 q,int la
     hole_sample result=empty_hole_sample();
     if(color.a<=0.0 || !hole_uv_valid(uv))return result;
     result.color=color;
-    result.cls=hole_fraction(uv,layer,color.a);
     ivec2 size=textureSize(atlas_texture,0).xy;
     ivec3 at=ivec3(clamp(ivec2(uv*vec2(size)),ivec2(0),size-1),layer);
-    if(use_surface!=0 && texelFetch(atlas_texture,at,0).a>0.0)
+    float code=texelFetch(atlas_texture,at,0).a;
+    float levels=(atlas_packing&1)!=0?15.0:255.0;
+    result.cls=code>0.0 && code<(levels-0.5)/levels?color.a:0.0;
+    if(use_surface!=0 && code>0.0)
         result.surface=texelFetch(atlas_surface,at,0);
     if(use_emission!=0)
         result.emission=textureLod(atlas_emission,vec3(uv,float(layer)),0.0).rgb;
@@ -512,6 +523,14 @@ int fill_hole(vec2 q,float ordered,inout vec4 a,inout vec4 b,inout vec4 c,
               inout vec3 weights,bvec3 rejected,
               vec4 rejected_colors[3],vec3 rejected_uvz[3]) {
     if(hole_filling==0 || use_depth==0 || v_depth_shift2.z<=0.0)return 0;
+    // Mode 2 only restores retained rejected color. No amount of raw
+    // confidence sampling can repair a pixel without such a missing view.
+    // Preserve mode 7's diagnostic classification of unsuccessful attempts.
+    if(hole_filling==2 && impostor_debug_mode!=7) {
+        if(!((v_view_weights.x>0.0 && a.a<=0.0 && rejected_colors[0].a>0.0) ||
+             (v_view_weights.y>0.0 && b.a<=0.0 && rejected_colors[1].a>0.0) ||
+             (v_view_weights.z>0.0 && c.a<=0.0 && rejected_colors[2].a>0.0)))return 0;
+    }
     vec4 maps[3]=vec4[3](v_uv_map0,v_uv_map1,v_uv_map2);
     vec2 shifts[3]=vec2[3](v_depth_shift01.xy,v_depth_shift01.zw,v_depth_shift2.xy);
     vec3 rays[3]=vec3[3](v_depth_ray0,v_depth_ray1,v_depth_ray2);

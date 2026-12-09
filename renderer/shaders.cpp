@@ -179,7 +179,8 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
                                             gl::shader_type type,
                                             material_shader_variant variant=material_shader_variant::full,
                                             bool fused_ssao=false,int grain_style=0,
-                                            bool instance_ssbo=false,bool opaque_mdi=false)
+                                            bool instance_ssbo=false,bool opaque_mdi=false,
+                                            std::string const &fragment_defines={})
         {
             diagnostic_context dc(filename.generic_string());
             gl::shader rv(type);
@@ -325,6 +326,8 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
                 }
                 source.insert(newline+1U,define);
             }
+            if(type==gl::shader_type::fragment && !fragment_defines.empty())
+                source.insert(source.find('\n')+1U,fragment_defines);
             gl::shader_source(rv,make_string_span(""),make_span(source));
             gl::compile_shader(rv);
             if(!gl::get_shader_compile_status(rv)) {
@@ -385,7 +388,7 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
                                      fs::path const &fg,
                                      fs::path const &geom,
                                      material_shader_variant variant,bool fused_ssao,
-                                     int grain_style)
+                                     int grain_style,std::string const &fragment_defines)
         {
             bool const instance_ssbo=modern_gl::instance_ssbo_bytes!=0 &&
                 (name=="gpu_3do_preview" || name=="planar_capture");
@@ -394,7 +397,8 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
             auto vx_shader = compile_shader_from_file(vx,gl::shader_type::vertex,
                 variant,false,0,instance_ssbo,opaque_mdi);
             auto fg_shader = compile_shader_from_file(
-                fg,gl::shader_type::fragment,variant,fused_ssao,grain_style,instance_ssbo,opaque_mdi);
+                fg,gl::shader_type::fragment,variant,fused_ssao,grain_style,instance_ssbo,opaque_mdi,
+                fragment_defines);
 
             gl::attach_shader(prog, vx_shader);
             gl::attach_shader(prog, fg_shader);
@@ -428,10 +432,11 @@ jkgm::opengl_shader::opengl_shader(std::string const &name,
                                    fs::path const &fragment_part,
                                    fs::path const &geometry_part,
                                    material_shader_variant variant,bool fused_ssao,
-                                   int grain_style)
+                                   int grain_style,std::string const &fragment_defines)
 {
     link_program_from_files(
-        name,the_program,vertex_part,fragment_part,geometry_part,variant,fused_ssao,grain_style);
+        name,the_program,vertex_part,fragment_part,geometry_part,variant,fused_ssao,grain_style,
+        fragment_defines);
 }
 
 void jkgm::opengl_shader::use_program()

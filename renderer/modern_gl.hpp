@@ -54,6 +54,7 @@ struct functions {
     using barrier_fn=void(APIENTRY *)(GLbitfield);
     using image_fn=void(APIENTRY *)(GLuint,GLuint,GLint,GLboolean,GLint,GLenum,GLenum);
     using draw_indirect_fn=void(APIENTRY *)(GLenum,GLenum,void const*);
+    using draw_arrays_base_instance_fn=void(APIENTRY *)(GLenum,GLint,GLsizei,GLsizei,GLuint);
     using multi_draw_fn=void(APIENTRY *)(GLenum,GLenum,void const*,GLsizei,GLsizei);
     using buffer_storage_fn=void(APIENTRY *)(GLenum,GLsizeiptr,void const*,GLbitfield);
     using storage_binding_fn=void(APIENTRY *)(GLuint,GLuint,GLuint);
@@ -67,6 +68,7 @@ struct functions {
     barrier_fn memory_barrier=nullptr;
     image_fn bind_image_texture=nullptr;
     draw_indirect_fn draw_elements_indirect=nullptr;
+    draw_arrays_base_instance_fn draw_arrays_instanced_base_instance=nullptr;
     multi_draw_fn multi_draw_elements_indirect=nullptr;
     buffer_storage_fn buffer_storage=nullptr;
     storage_binding_fn shader_storage_block_binding=nullptr;
@@ -90,6 +92,7 @@ struct functions {
         };
         if(caps.version>=40)get(draw_elements_indirect,"glDrawElementsIndirect");
         if(caps.version>=42) {
+            get(draw_arrays_instanced_base_instance,"glDrawArraysInstancedBaseInstance");
             get(memory_barrier,"glMemoryBarrier");
             get(bind_image_texture,"glBindImageTexture");
         }

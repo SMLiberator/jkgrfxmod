@@ -749,6 +749,13 @@
                             glEnableVertexAttribArray(attr);
                             glVertexAttribDivisor(attr,1U);
                         }
+                        bool const base_instance=modern_gl::api.draw_arrays_instanced_base_instance!=nullptr;
+                        if(base_instance) {
+                            for(GLuint attr=0;attr<impostor_instance_record{}.size();++attr)
+                                glVertexAttribPointer(attr,4,GL_FLOAT,GL_FALSE,
+                                    GLsizei(sizeof(impostor_instance_record)),
+                                    reinterpret_cast<void const *>(uintptr_t(attr)*16U));
+                        }
                         for(size_t first=0;first<n;) {
                             GLuint const texture=impostor_draw_jobs[order[first]].texture;
                             size_t end=first+1U;
@@ -756,13 +763,18 @@
                             bind_atlas(texture,impostor_draw_jobs[order[first]].depth,
                                        impostor_draw_jobs[order[first]].surface,
                                        impostor_draw_jobs[order[first]].emission);
-                            for(GLuint attr=0;attr<impostor_instance_record{}.size();++attr) {
-                                uintptr_t const offset=first*sizeof(impostor_instance_record)+attr*16U;
-                                glVertexAttribPointer(attr,4,GL_FLOAT,GL_FALSE,
-                                    GLsizei(sizeof(impostor_instance_record)),
-                                    reinterpret_cast<void const *>(offset));
+                            if(base_instance) {
+                                modern_gl::api.draw_arrays_instanced_base_instance(GL_TRIANGLES,0,6,
+                                    GLsizei(end-first),GLuint(first));
+                            } else {
+                                for(GLuint attr=0;attr<impostor_instance_record{}.size();++attr) {
+                                    uintptr_t const offset=first*sizeof(impostor_instance_record)+attr*16U;
+                                    glVertexAttribPointer(attr,4,GL_FLOAT,GL_FALSE,
+                                        GLsizei(sizeof(impostor_instance_record)),
+                                        reinterpret_cast<void const *>(offset));
+                                }
+                                glDrawArraysInstanced(GL_TRIANGLES,0,6,GLsizei(end-first));
                             }
-                            glDrawArraysInstanced(GL_TRIANGLES,0,6,GLsizei(end-first));
                             ++draws;instances+=end-first;
                             first=end;
                         }

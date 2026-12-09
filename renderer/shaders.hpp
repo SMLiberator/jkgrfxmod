@@ -33,7 +33,8 @@ namespace jkgm {
                       fs::path const &fragment_part,
                       fs::path const &geometry_part = fs::path(),
                       material_shader_variant variant = material_shader_variant::full,
-                      bool fused_ssao=false,int grain_style=0);
+                      bool fused_ssao=false,int grain_style=0,
+                      std::string const &fragment_defines={});
 
     public:
         opengl_shader(opengl_shader const &) = delete;

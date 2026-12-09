@@ -139,7 +139,8 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   atlas samples; 4 = average four neighboring fully reprojected samples.
   Neighbor color and emission are averaged premultiplied, while packed
   surface metadata and approximate depth come from the strongest neighbor.
-  No new atlas data or draw calls. All modes add conditional confidence
+  No new atlas data or draw calls. Mode 2 skips confidence sampling in normal
+  rendering when no missing view has a retained covered rejection. All modes add conditional confidence
   sampling; mode 4 can be expensive. The mask is heuristic and may still
   fill real openings or miss reconstruction holes. Use debug mode 7.
 - `impostor_parallax_coverage_recovery`: experimental A/B switch (default
@@ -267,6 +268,11 @@ instanced draw per atlas, with core GL 3.3 vertex attributes. It falls back to
 individual draws if the upload fails. Capture directions and completed capture bases are reused. Oversized
 instances are rejected before billboard setup. Native owner validation is
 snapshotted in the model hook. Idle discovery retries every 30 frames. Atlas grouping can change depth ties between overlapping quads.
+
+Normal presentation specializes the fragment shader at compile time for the
+configured validation, refinement, coverage recovery, hole-filling and normal
+reprojection options. Debug modes retain the general shader. Atlas availability,
+lighting and per-instance view selection remain dynamic.
 
 With `profile_renderer`, `IMPOSTOR draw` includes draw calls, instanced mesh
 count, upload bytes and sampled CPU submission time. Inspect `IMPOSTOR begin`, `IMPOSTOR ready`,

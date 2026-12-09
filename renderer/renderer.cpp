@@ -1542,7 +1542,28 @@ void main() {
         size_t impostor_capture_query_cursor=0;
         uint64_t impostor_capture_views=0,impostor_capture_gpu_views=0;
         uint64_t impostor_capture_gpu_ns=0,impostor_capture_gpu_samples=0,impostor_capture_gpu_max_ns=0;
+        // Specialize globally configured reconstruction paths, not per-atlas
+        // attachment availability or per-Thing view/pose data. Debug modes
+        // retain the general shader so diagnostics stay comparable.
+        static int impostor_shader_key() {
+            if(the_config->impostor_debug_mode!=0)return -1;
+            int const validation=the_config->impostor_parallax_validation
+                ?(1|(the_config->impostor_parallax_refinement?2:0)|
+                     (the_config->impostor_parallax_coverage_recovery?4:0)):0;
+            int const holes=the_config->impostor_depth_parallax
+                ?the_config->impostor_parallax_hole_filling:0;
+            bool const normal=the_config->impostor_normal_reprojection &&
+                the_config->impostor_depth_parallax && the_config->impostor_shading;
+            return validation|(holes<<3)|(normal?64:0);
+        }
         class impostor_debug_shader : public opengl_shader {
+            static std::string defines(int key) {
+                if(key<0)return {};
+                return "#define JKGM_IMPOSTOR_PRODUCTION 1\n"
+                       "#define JKGM_IMPOSTOR_VALIDATION "+std::to_string(key&7)+"\n"
+                       "#define JKGM_IMPOSTOR_HOLES "+std::to_string((key>>3)&7)+"\n"
+                       +(key&64?std::string():"#define JKGM_IMPOSTOR_NO_NORMAL_REPROJECT 1\n");
+            }
             gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_,instanced_,
                 depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_,
                 depth_ray0_,depth_ray1_,depth_ray2_,surface_sampler_,surface_enabled_,
@@ -1551,11 +1572,12 @@ void main() {
         public:
             gl::vertex_array vao;
             bool const writes_fragment_depth;
-            explicit impostor_debug_shader(fs::path const &root,bool fragment_depth)
+            int const specialization_key;
+            explicit impostor_debug_shader(fs::path const &root,bool fragment_depth,int key)
                 :opengl_shader("impostor_debug",root/"shaders/impostor_debug.vert",
                               root/"shaders/impostor_debug.frag",fs::path(),
                               fragment_depth?material_shader_variant::impostor_fragment_depth:
-                                             material_shader_variant::full),
+                                             material_shader_variant::full,false,0,defines(key)),
                  center_(gl::get_uniform_location(the_program,"billboard_center")),
                  right_(gl::get_uniform_location(the_program,"billboard_right")),
                  up_(gl::get_uniform_location(the_program,"billboard_up")),
@@ -1593,7 +1615,7 @@ void main() {
                  jk_tint_(gl::get_uniform_location(the_program,"jk_color_tint")),
                  jk_add_fade_(gl::get_uniform_location(the_program,"jk_color_add_fade")),
                  jk_limit_(gl::get_uniform_location(the_program,"jk_light_limit")),
-                 writes_fragment_depth(fragment_depth) {}
+                 writes_fragment_depth(fragment_depth),specialization_key(key) {}
             void set_instanced(bool enabled) {
                 gl::set_uniform_integer(instanced_,enabled?1:0);
             }
@@ -6460,9 +6482,10 @@ void main() {
                    !the_config->experimental_auto_3do_lod && !impostor_atlases.empty() &&
                    (!impostor_debug_program ||
                     impostor_debug_program->writes_fragment_depth!=
-                        the_config->impostor_fragment_depth))
+                        the_config->impostor_fragment_depth ||
+                    impostor_debug_program->specialization_key!=impostor_shader_key()))
                     impostor_debug_program=std::make_unique<impostor_debug_shader>(
-                        the_config->data_path,the_config->impostor_fragment_depth);
+                        the_config->data_path,the_config->impostor_fragment_depth,impostor_shader_key());
                 ordinary_alpha_serial=0;
                 ordinary_alpha_draws.clear();
             }
