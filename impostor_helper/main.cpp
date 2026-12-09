@@ -7,6 +7,7 @@
 #include "model.hpp"
 #include "atlas_layout.hpp"
 #include "impostor_preview.hpp"
+#include "editor_slider.hpp"
 #include "native_mat.hpp"
 #include <windows.h>
 #include <commdlg.h>
@@ -31,6 +32,54 @@ struct Camera {
     Vec3 right()const{return unit(cross(Vec3{0,0,1},back()));}
     Vec3 up()const{return cross(back(),right());}
 };
+// Keep the same right-click reset and double-click numeric entry convention
+// as the material editor. Defaults come from the actual settings structs.
+template<class T>
+bool resetLast(T &value,T fallback){
+    bool const reset=ImGui::IsItemClicked(ImGuiMouseButton_Right);
+    if(ImGui::IsItemHovered())ImGui::SetTooltip("Right-click to reset to default.");
+    if(!reset||value==fallback)return false;
+    value=fallback;return true;
+}
+void fieldLabel(char const *label){
+    ImGui::TextUnformatted(label);
+    ImGui::SetNextItemWidth(-1);
+}
+bool floatField(char const *label,float &value,float low,float high,float fallback,
+                char const *format="%.2f",ImGuiSliderFlags flags=0,bool drag=false){
+    ImGui::PushID(label);fieldLabel(label);
+    bool changed=drag?ImGui::DragFloat("##value",&value,1.0f,low,high,format,flags|ImGuiSliderFlags_AlwaysClamp):
+        editor_slider::sliderFloat("##value",&value,low,high,format,flags|ImGuiSliderFlags_AlwaysClamp);
+    changed|=resetLast(value,fallback);ImGui::PopID();return changed;
+}
+bool intField(char const *label,int &value,int low,int high,int fallback,bool drag=false){
+    ImGui::PushID(label);fieldLabel(label);
+    bool changed=drag?ImGui::DragInt("##value",&value,4.0f,low,high,"%d",ImGuiSliderFlags_AlwaysClamp):
+        ImGui::SliderInt("##value",&value,low,high,"%d",ImGuiSliderFlags_AlwaysClamp);
+    changed|=resetLast(value,fallback);ImGui::PopID();return changed;
+}
+bool checkField(char const *label,bool &value,bool fallback){
+    bool changed=ImGui::Checkbox(label,&value);
+    changed|=resetLast(value,fallback);return changed;
+}
+bool comboField(char const *label,int &index,char const *const *items,int count,int fallback){
+    ImGui::PushID(label);fieldLabel(label);
+    bool changed=false;
+    bool const open=ImGui::BeginCombo("##value",items[index]);
+    // Query the combo itself before the popup changes the last item.
+    bool const reset=ImGui::IsItemClicked(ImGuiMouseButton_Right);
+    bool const hovered=ImGui::IsItemHovered();
+    if(open){
+        for(int k=0;k<count;++k){
+            if(ImGui::Selectable(items[k],index==k)){index=k;changed=true;}
+            if(index==k)ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    if(reset&&index!=fallback){index=fallback;changed=true;}
+    if(hovered)ImGui::SetTooltip("Right-click to reset to %s.",items[fallback]);
+    ImGui::PopID();return changed;
+}
 GLuint compile(GLenum type,const char *src){
     GLuint s=glCreateShader(type);glShaderSource(s,1,&src,nullptr);glCompileShader(s);
     GLint ok=0;glGetShaderiv(s,GL_COMPILE_STATUS,&ok);
@@ -336,6 +385,7 @@ int run(){
         Preview preview;Model model;Camera cam;NativeMatSource source;
         std::string filename,root,palette,error;bool wire=false,textures=true;size_t loaded=0;
         AtlasOptions options;AtlasLayout atlas;Reconstruction recon;
+        const AtlasOptions defaults{};const Reconstruction reconDefaults{};const Camera cameraDefaults{};
         bool atlasTab=false,atlasDirty=true,layoutDirty=true,residentDirty=false,showDepth=false;
         int page=0,selected=-1;GLuint atlasTexture=0;
         auto rebuild=[&](){auto next=makeLayout(model,options);preview.bakeAtlas(next,textures);atlas=std::move(next);
@@ -375,28 +425,30 @@ int run(){
             ImGui::SetNextItemWidth(-1);ImGui::InputTextWithHint("##palette","CMP file or resource name",&palette);
             if(ImGui::Button("Choose CMP...")){auto p=chooseFile(L"Colormap (*.cmp)\0*.cmp\0");if(!p.empty())palette=p;}
             ImGui::SameLine();if(ImGui::Button("Reload MATs"))reload();
-            if(ImGui::Checkbox("Native MAT textures",&textures)){atlasDirty=true;residentDirty=atlas.pages>0;}ImGui::Checkbox("Wireframe",&wire);
+            if(checkField("Native MAT textures",textures,true)){atlasDirty=true;residentDirty=atlas.pages>0;}checkField("Wireframe",wire,false);
             ImGui::Separator();ImGui::TextUnformatted("Camera");
             if(ImGui::Button("Reset camera"))cam=Camera{};
-            ImGui::Checkbox("Orthographic",&cam.orthographic);
+            checkField("Orthographic",cam.orthographic,cameraDefaults.orthographic);
             float az=cam.yaw*57.2957795f,el=cam.pitch*57.2957795f;
-            if(ImGui::DragFloat("Azimuth",&az,1,-360,360))cam.yaw=az*.0174532925f;
-            if(ImGui::DragFloat("Elevation",&el,1,-89,89))cam.pitch=el*.0174532925f;
-            ImGui::SliderFloat("FOV",&cam.fov,15,100,"%.0f deg");ImGui::SliderFloat("Distance",&cam.distance,.15f,30,"%.2f",ImGuiSliderFlags_Logarithmic);
+            if(floatField("Azimuth",az,-360,360,cameraDefaults.yaw*57.2957795f,"%.2f deg",0,true))cam.yaw=az*.0174532925f;
+            if(floatField("Elevation",el,-89,89,cameraDefaults.pitch*57.2957795f,"%.2f deg",0,true))cam.pitch=el*.0174532925f;
+            floatField("FOV",cam.fov,15,100,cameraDefaults.fov,"%.0f deg");
+            floatField("Distance",cam.distance,.15f,30,cameraDefaults.distance,"%.2f",ImGuiSliderFlags_Logarithmic);
             ImGui::TextWrapped("Left drag: orbit. Middle drag: pan. Wheel: zoom. Space: reset.");
             ImGui::Separator();ImGui::TextUnformatted("Atlas packing");
-            layoutDirty|=ImGui::SliderInt("Grid axis",&options.axis,2,16);
-            layoutDirty|=ImGui::Checkbox("Upper hemisphere",&options.upper);
-            layoutDirty|=ImGui::Checkbox("Adaptive rectangles",&options.adaptive);
-            layoutDirty|=ImGui::Checkbox("Projected mesh vertices",&options.vertices);
-            layoutDirty|=ImGui::SliderInt("Crop padding (px)",&options.padding,0,8);
-            layoutDirty|=ImGui::DragInt("Standard resolution",&options.density,4,16,4096,"%d",ImGuiSliderFlags_AlwaysClamp);
+            layoutDirty|=intField("Grid axis",options.axis,2,16,defaults.axis);
+            layoutDirty|=checkField("Upper hemisphere",options.upper,defaults.upper);
+            layoutDirty|=checkField("Adaptive rectangles",options.adaptive,defaults.adaptive);
+            layoutDirty|=checkField("Projected mesh vertices",options.vertices,defaults.vertices);
+            layoutDirty|=intField("Crop padding (px)",options.padding,0,8,defaults.padding);
+            layoutDirty|=intField("Standard resolution",options.density,16,4096,defaults.density,true);
             int maximumIndex=0;while((16<<maximumIndex)<options.maximum&&maximumIndex<5)++maximumIndex;
             const char *sizes[]={"16","32","64","128","256","512"};
-            if(ImGui::Combo("Maximum resolution",&maximumIndex,sizes,6)){options.maximum=16<<maximumIndex;layoutDirty=true;}
+            int maxDefault=0;while((16<<maxDefault)<defaults.maximum&&maxDefault<5)++maxDefault;
+            if(comboField("Maximum resolution",maximumIndex,sizes,6,maxDefault)){options.maximum=16<<maximumIndex;layoutDirty=true;}
             int fixedIndex=0;if(options.fixed){fixedIndex=1;while((16<<(fixedIndex-1))<options.fixed&&fixedIndex<6)++fixedIndex;}
             const char *fixedSizes[]={"Automatic","16","32","64","128","256","512"};
-            if(ImGui::Combo("Fixed capture size",&fixedIndex,fixedSizes,7)){options.fixed=fixedIndex?16<<(fixedIndex-1):0;layoutDirty=true;}
+            if(comboField("Fixed capture size",fixedIndex,fixedSizes,7,0)){options.fixed=fixedIndex?16<<(fixedIndex-1):0;layoutDirty=true;}
             ImGui::BeginDisabled(model.triangles.empty());
             if(ImGui::Button("Build / bake atlas")){try{rebuild();atlasTab=false;error.clear();}catch(std::exception const &e){error=e.what();recon.fade=0.0f;}}
             ImGui::EndDisabled();
@@ -414,17 +466,17 @@ int run(){
             }
             ImGui::Separator();ImGui::TextUnformatted("Reconstruction (live)");
             ImGui::BeginDisabled(!preview.atlasReady());
-            ImGui::SliderFloat("3DO / impostor",&recon.fade,0,1,"%.2f");
-            ImGui::Checkbox("View interpolation",&recon.interpolate);
-            ImGui::SliderFloat("Weight cutoff",&recon.cutoff,0,.2f,"%.3f");
-            ImGui::Checkbox("Depth parallax",&recon.parallax);
-            ImGui::Checkbox("Perspective correction",&recon.perspective);
-            ImGui::Checkbox("Depth weighting",&recon.weighting);
-            ImGui::Checkbox("Parallax validation",&recon.validate);
-            ImGui::Checkbox("Parallax refinement",&recon.refine);
-            ImGui::Checkbox("Bilinear depth",&recon.depthFiltered);
-            ImGui::SliderFloat("Alpha threshold",&recon.alpha,0.01f,1.0f,"%.2f");
-            ImGui::SliderFloat("Raster depth bias",&recon.bias,-1,1,"%.2f");
+            ImGui::TextDisabled("Crossfade below model preview.");
+            checkField("View interpolation",recon.interpolate,reconDefaults.interpolate);
+            floatField("Weight cutoff",recon.cutoff,0,.2f,reconDefaults.cutoff,"%.3f");
+            checkField("Depth parallax",recon.parallax,reconDefaults.parallax);
+            checkField("Perspective correction",recon.perspective,reconDefaults.perspective);
+            checkField("Depth weighting",recon.weighting,reconDefaults.weighting);
+            checkField("Parallax validation",recon.validate,reconDefaults.validate);
+            checkField("Parallax refinement",recon.refine,reconDefaults.refine);
+            checkField("Bilinear depth",recon.depthFiltered,reconDefaults.depthFiltered);
+            floatField("Alpha threshold",recon.alpha,0.01f,1.0f,reconDefaults.alpha);
+            floatField("Raster depth bias",recon.bias,-1,1,reconDefaults.bias);
             ImGui::EndDisabled();
             ImGui::EndChild();ImGui::SameLine();ImGui::BeginChild("viewport",ImVec2(0,0));
             if(ImGui::RadioButton("Model",!atlasTab))atlasTab=false;
@@ -432,8 +484,8 @@ int run(){
             if(atlasTab){
                 if(!preview.atlasReady()){ImGui::TextWrapped("Open a model and build / bake the atlas to inspect its packed captures.");}
                 else{
-                    if(ImGui::SliderInt("Page",&page,0,atlas.pages-1)){atlasDirty=true;selected=-1;}
-                    if(ImGui::Checkbox("Depth channel",&showDepth))atlasDirty=true;
+                    if(intField("Page",page,0,atlas.pages-1,0)){atlasDirty=true;selected=-1;}
+                    if(checkField("Depth channel",showDepth,false))atlasDirty=true;
                     if(atlasDirty){try{atlasTexture=preview.drawAtlasPage(atlas,page,showDepth);atlasDirty=false;}catch(std::exception const &e){error=e.what();atlasTexture=0;atlasDirty=false;}}
                     auto avail=ImGui::GetContentRegionAvail();
                     float sz=std::max(1.0f,std::min(avail.x,avail.y-45.0f));
@@ -466,7 +518,12 @@ int run(){
                 ImGui::Text("Views: %u (%.2f) / %u (%.2f) / %u (%.2f)",b.layers[0],b.weights[0],b.layers[1],b.weights[1],b.layers[2],b.weights[2]);
             }else if(recon.fade>0)ImGui::TextDisabled("Native fallback: no safe billboard / atlas.");
             else ImGui::TextDisabled("Native reference");
-            auto area=ImGui::GetContentRegionAvail();area.x=std::max(area.x,1.0f);area.y=std::max(area.y,1.0f);
+            // Reserve a fixed footer inside the viewport rather than hiding
+            // the comparison control in the scrolling settings column.
+            auto area=ImGui::GetContentRegionAvail();
+            float const footer=ImGui::GetTextLineHeightWithSpacing()+ImGui::GetFrameHeightWithSpacing()+
+                2.0f*ImGui::GetStyle().ItemSpacing.y+12.0f;
+            area.x=std::max(area.x,1.0f);area.y=std::max(area.y-footer,1.0f);
             GLuint tex=preview.draw(int(area.x),int(area.y),cam,wire,textures,atlas,recon);
             auto pos=ImGui::GetCursorScreenPos();ImGui::InvisibleButton("##orbit",area,ImGuiButtonFlags_MouseButtonLeft|ImGuiButtonFlags_MouseButtonMiddle);
             ImGui::GetWindowDrawList()->AddImage(ImTextureRef((ImTextureID)tex),pos,ImVec2(pos.x+area.x,pos.y+area.y),ImVec2(0,1),ImVec2(1,0));
@@ -484,6 +541,21 @@ int run(){
                 }
             }
             if(model.triangles.empty())ImGui::GetWindowDrawList()->AddText(ImVec2(pos.x+18,pos.y+18),IM_COL32(220,220,220,255),"Open a Jedi Knight .3DO to begin");
+            ImGui::Separator();
+            ImGui::TextUnformatted("3DO / impostor comparison");
+            ImGui::BeginDisabled(!preview.atlasReady());
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(8,ImGui::GetStyle().FramePadding.y+6));
+            if(ImGui::Button("3DO"))recon.fade=0.0f;
+            ImGui::SameLine();
+            float const endWidth=ImGui::CalcTextSize("Impostor").x+2*ImGui::GetStyle().FramePadding.x;
+            ImGui::SetNextItemWidth(std::max(20.0f,ImGui::GetContentRegionAvail().x-endWidth-ImGui::GetStyle().ItemSpacing.x));
+            float percent=recon.fade*100.0f;
+            bool changed=editor_slider::sliderFloat("##crossfade",&percent,0,100,"%.0f%% impostor",ImGuiSliderFlags_AlwaysClamp);
+            if(ImGui::IsItemClicked(ImGuiMouseButton_Right)){percent=reconDefaults.fade*100.0f;changed=true;}
+            if(ImGui::IsItemHovered())ImGui::SetTooltip("Drag to compare; double-click to enter a percentage; right-click for original 3DO.");
+            if(changed)recon.fade=percent/100.0f;
+            ImGui::SameLine();if(ImGui::Button("Impostor"))recon.fade=1.0f;
+            ImGui::PopStyleVar();ImGui::EndDisabled();
             }
             ImGui::EndChild();ImGui::End();ImGui::Render();
             int w,h;glfwGetFramebufferSize(window,&w,&h);glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,w,h);glDisable(GL_DEPTH_TEST);glClearColor(.1f,.11f,.13f,1);glClear(GL_COLOR_BUFFER_BIT);
