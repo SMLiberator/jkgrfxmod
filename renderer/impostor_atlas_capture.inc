@@ -538,11 +538,47 @@
             if(impostor_mesh_rejection(inst))return reject(7);
             double const bias=effective_lod_bias(inst.owning_thing_lod_bias,get_global_lod_bias());
             if(bias==0.0)return reject(5);
+            bool const interpolate=the_config->impostor_view_interpolation;
+            bool const depth=entry.target->depth_texture()!=0;
+            bool const parallax=depth && the_config->impostor_depth_parallax;
+            bool const weighting=depth && the_config->impostor_depth_weighting;
+            bool const fragment_depth=depth && the_config->impostor_fragment_depth;
+            bool const correction=the_config->impostor_perspective_correction;
+            float const cutoff=the_config->impostor_view_weight_cutoff;
+            impostor_preparation_entry *prepared=nullptr;
+            // Only whole-model proxies have an unambiguous Thing owner.
+            // Direct-map collisions are harmless misses, not shared results.
+            if(the_config->impostor_reuse_billboard_preparation &&
+               entry.whole_model && inst.shadow_owner) {
+                constexpr size_t slots=4096U;
+                if(impostor_preparation_cache.empty())impostor_preparation_cache.resize(slots);
+                uint64_t const owner=inst.shadow_owner;
+                uint64_t hash=owner;
+                hash^=hash>>33U;hash*=0xff51afd7ed558ccdULL;hash^=hash>>33U;
+                prepared=&impostor_preparation_cache[size_t(hash)&(slots-1U)];
+                unsigned const flags=(interpolate?1U:0U)|(parallax?2U:0U)|
+                    (weighting?4U:0U)|(fragment_depth?8U:0U)|(correction?16U:0U);
+                prepared->select({impostor_preparation_epoch,owner,inst.id,
+                    entry.shadow_generation,modelview,flags,cutoff});
+            }
             // Reject oversized instances before computing directions,
             // interpolation transforms or billboard geometry.
             if(!the_config->impostor_debug_mode) {
-                float const px=impostor_projected_diameter(modelview,entry.bounds_min,
-                    entry.bounds_max,get<x>(internal_scr_res_f)/(2.0f*tangent));
+                float const pixels_per_tangent=get<x>(internal_scr_res_f)/(2.0f*tangent);
+                float px;
+                if(prepared && prepared->diameter_ready &&
+                   prepared->pixels_per_tangent==pixels_per_tangent) {
+                    px=prepared->diameter;
+                    if(the_config->profile_renderer)++impostor_diameter_hits;
+                } else {
+                    px=impostor_projected_diameter(modelview,entry.bounds_min,
+                        entry.bounds_max,pixels_per_tangent);
+                    if(the_config->profile_renderer)++impostor_diameter_misses;
+                    if(prepared) {
+                        prepared->pixels_per_tangent=pixels_per_tangent;
+                        prepared->diameter=px;prepared->diameter_ready=true;
+                    }
+                }
                 if(px<0.0f)return reject(4);
                 float const multiplier=transition_oversize?2.0f:screen_limit_multiplier;
                 // Atlas resolution controls image quality and memory, not
@@ -558,16 +594,25 @@
                     return reject(5);
                 }
             }
-            auto b=make_impostor_billboard(modelview,entry.bounds_min,
-                entry.bounds_max,entry.axis,entry.side,
-                the_config->impostor_view_interpolation,entry.views.data(),
-                entry.target->depth_texture()!=0 && the_config->impostor_depth_parallax,
-                entry.upper,entry.target->depth_texture()!=0 && the_config->impostor_depth_weighting,
-                entry.target->depth_texture()!=0 && the_config->impostor_fragment_depth,
-                the_config->impostor_perspective_correction,the_config->impostor_view_weight_cutoff);
-            if(!b.valid)return reject(3);
+            impostor_billboard b{};
+            if(prepared && prepared->billboard_ready) {
+                if(the_config->profile_renderer)++impostor_preparation_hits;
+                if(!prepared->billboard.valid)return reject(3);
+                if(enqueue)b=prepared->billboard;
+            } else {
+                if(the_config->profile_renderer)++impostor_preparation_misses;
+                b=make_impostor_billboard(modelview,entry.bounds_min,
+                    entry.bounds_max,entry.axis,entry.side,interpolate,entry.views.data(),
+                    parallax,entry.upper,weighting,fragment_depth,correction,cutoff);
+                if(prepared) {
+                    prepared->billboard=b;prepared->billboard_ready=true;
+                }
+                if(!b.valid)return reject(3);
+            }
             if(profile_selection)++impostor_transition_accepted;
-            if(enqueue && entry.target->surface_texture()) {
+            if(!enqueue)return true;
+            // Never mutate the cached geometry with live per-draw state.
+            if(entry.target->surface_texture()) {
                 impostor_vec3 r{{modelview[0],modelview[1],modelview[2]}};
                 impostor_vec3 f{{modelview[3],modelview[4],modelview[5]}};
                 impostor_vec3 u{{modelview[6],modelview[7],modelview[8]}};
@@ -630,6 +675,10 @@
                gpu_3do_present_serial%120U==0U) {
                 LOG_INFO("IMPOSTOR timing window queue_calls=",impostor_queue_calls,
                     " queue_cpu_us=",impostor_queue_ns/1000U,
+                    " preparation_hits=",impostor_preparation_hits,
+                    " preparation_misses=",impostor_preparation_misses,
+                    " diameter_hits=",impostor_diameter_hits,
+                    " diameter_misses=",impostor_diameter_misses,
                     " capture_cpu_us=",impostor_capture_ns/1000U,
                     " capture_views=",impostor_capture_views,
                     " capture_gpu_samples=",impostor_capture_gpu_samples,
@@ -643,6 +692,8 @@
                     " draw_gpu_avg_us=",impostor_gpu_samples?
                         impostor_gpu_ns/1000U/impostor_gpu_samples:0U);
                 impostor_queue_calls=impostor_queue_ns=impostor_capture_ns=0;
+                impostor_preparation_hits=impostor_preparation_misses=0;
+                impostor_diameter_hits=impostor_diameter_misses=0;
                 impostor_gpu_samples=impostor_gpu_ns=0;
                 impostor_capture_views=impostor_capture_gpu_views=0;
                 impostor_capture_gpu_samples=impostor_capture_gpu_ns=impostor_capture_gpu_max_ns=0;
