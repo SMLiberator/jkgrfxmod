@@ -1,4 +1,5 @@
 #include "model.hpp"
+#include "atlas_layout.hpp"
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -43,5 +44,48 @@ HIERARCHY NODES 2
     require(m.triangles[0].vertices[1].uv[0]==16);
     auto bad=src;auto pos=bad.find("3,3");bad.replace(pos,3,"9,3");
     try{std::istringstream b(bad);load(b);return 1;}catch(std::runtime_error const &){}
-    std::cout<<"3DO importer tests passed\n";
+    // A thin planar asset must retain capture texel scale while cropping.
+    AtlasOptions opt;opt.axis=5;opt.fixed=128;opt.padding=2;opt.upper=true;
+    auto packed=makeLayout(m,opt);
+    require(packed.side==128 && packed.views.size()==25);
+    require(packed.allocatedPixels<packed.baselinePixels);
+    require(packed.allocatedPixels>=packed.occupiedPixels);
+    bool thin=false;
+    for(size_t i=0;i<packed.views.size();++i){
+        auto const &v=packed.views[i];
+        require(v.page>=0&&v.page<packed.pages);
+        require(contains({0,0,packed.pageSide,packed.pageSide},v.packed));
+        require(contains({0,0,packed.side,packed.side},v.crop));
+        require(v.packed.w==v.crop.w&&v.packed.h==v.crop.h);
+        thin|=std::min(v.crop.w,v.crop.h)<=5;
+        // Actual geometry must fit within the cropped original pixel grid.
+        for(auto const &t:m.triangles)for(auto const &p:t.vertices){
+            auto q=sub(p.position,packed.center);
+            float x=(.5f+dot(q,v.right)/packed.span)*packed.side;
+            float y=(.5f+dot(q,v.up)/packed.span)*packed.side;
+            require(x>=v.crop.x-.001f&&x<=v.crop.x+v.crop.w+.001f);
+            require(y>=v.crop.y-.001f&&y<=v.crop.y+v.crop.h+.001f);
+        }
+        for(size_t j=0;j<i;++j)if(packed.views[j].page==v.page)
+            require(!overlaps(packed.views[j].packed,v.packed));
+    }
+    require(thin);
+    auto again=makeLayout(m,opt);
+    require(again.pages==packed.pages&&again.pageSide==packed.pageSide);
+    for(size_t i=0;i<packed.views.size();++i){
+        auto a=packed.views[i].packed,b=again.views[i].packed;
+        require(a.x==b.x&&a.y==b.y&&a.w==b.w&&a.h==b.h&&packed.views[i].page==again.views[i].page);
+    }
+    opt.vertices=false;auto bounds=makeLayout(m,opt);
+    require(bounds.occupiedPixels>=packed.occupiedPixels);
+    opt.adaptive=false;auto square=makeLayout(m,opt);
+    require(square.pages==25&&square.allocatedPixels==square.baselinePixels);
+    require(square.span==packed.span);
+    for(auto const &v:square.views)require(v.crop.w==128&&v.crop.h==128);
+    opt.adaptive=true;opt.upper=false;opt.axis=4;auto full=makeLayout(m,opt);
+    require(full.views.size()==16&&full.allocatedPixels<=full.baselinePixels);
+    require(makeLayout(Model{},opt).views.empty());
+    require(captureResolution(0.1f,256,256)==32);
+    require(captureResolution(5.0f,256,128)==128);
+    std::cout<<"3DO importer and atlas packing tests passed\n";
 }
