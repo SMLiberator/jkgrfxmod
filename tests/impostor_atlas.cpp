@@ -1,8 +1,17 @@
 #include "renderer/impostor_atlas.hpp"
+#include "renderer/native_3do_direct_model.hpp"
 #include <cassert>
 #include <cmath>
 using namespace jkgm;
 int main() {
+    for(int mode=1;mode<=3;++mode)
+        for(int rigid=0;rigid<=1;++rigid)
+            for(int single=0;single<=1;++single)
+                assert(skip_3do_requires_size(mode,rigid!=0,single!=0)==
+                    (mode==1 || (mode==2 && !rigid && !single)));
+    assert(impostor_screen_size_accepts(64.0f,64.0f));
+    assert(!impostor_screen_size_accepts(64.01f,64.0f));
+    assert(!impostor_screen_size_accepts(-1.0f,64.0f));
     {
         impostor_preparation_entry entry{};
         impostor_preparation_key key{};
