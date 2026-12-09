@@ -1515,6 +1515,7 @@ void main() {
             unsigned side=0,axis=0,next_layer=0;
             bool upper=false,whole_model=false;
             bool metallic=false,realtime_metallic=false;
+            bool binary_alpha=true; // AND across all captured batches
             uint64_t cpu_us=0,runtime_revision=0,shadow_generation=0;
             std::array<float,3> bounds_min{},bounds_max{};
             std::unique_ptr<reflection_probe_capture_target> target;
@@ -1571,7 +1572,8 @@ void main() {
             bool const depth=parallax || weighting || the_config->impostor_fragment_depth;
             return validation|(holes<<3)|(normal?64:0)|(packing<<7)|
                 (interpolate?512:0)|(parallax?1024:0)|(perspective?2048:0)|
-                (weighting?4096:0)|(depth?8192:0)|(the_config->impostor_shading?16384:0);
+                (weighting?4096:0)|(depth?8192:0)|(the_config->impostor_shading?16384:0)|
+                (the_config->impostor_reuse_depth_samples && parallax?131072:0);
         }
         class impostor_debug_shader : public opengl_shader {
             static std::string defines(int key) {
@@ -1586,13 +1588,16 @@ void main() {
                        +(key&2048?"":"#define JKGM_IMPOSTOR_NO_PERSPECTIVE 1\n")
                        +(key&4096?"":"#define JKGM_IMPOSTOR_NO_DEPTH_WEIGHTING 1\n")
                        +(key&8192?"":"#define JKGM_IMPOSTOR_NO_DEPTH 1\n")
-                       +(key&16384?"":"#define JKGM_IMPOSTOR_NO_SURFACE 1\n");
+                       +(key&16384?"":"#define JKGM_IMPOSTOR_NO_SURFACE 1\n")
+                       +(key&32768?"#define JKGM_IMPOSTOR_BINARY_ALPHA 1\n":"")
+                       +(key&65536?"#define JKGM_IMPOSTOR_NO_EMISSION 1\n":"")
+                       +(key&131072?"#define JKGM_IMPOSTOR_REUSE_DEPTH 1\n":"");
             }
             gl::uniform_location_id center_,right_,up_,uv_,projection_,layer_,sampler_,weights_,map0_,map1_,map2_,instanced_,
                 depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_,
                 depth_ray0_,depth_ray1_,depth_ray2_,surface_sampler_,surface_enabled_,
                 normal0_,normal1_,normal2_,light_cmp_,emission_sampler_,emission_enabled_,packing_,parallax_validation_,normal_reprojection_grid_,hole_filling_,
-                alpha_threshold_,debug_mode_,jk_filter_,jk_tint_,jk_add_fade_,jk_limit_;
+                alpha_threshold_,debug_mode_,jk_filter_,jk_tint_,jk_add_fade_,jk_limit_,depth_nearest_;
         public:
             gl::vertex_array vao;
             bool const writes_fragment_depth;
@@ -1640,6 +1645,7 @@ void main() {
                  jk_tint_(gl::get_uniform_location(the_program,"jk_color_tint")),
                  jk_add_fade_(gl::get_uniform_location(the_program,"jk_color_add_fade")),
                  jk_limit_(gl::get_uniform_location(the_program,"jk_light_limit")),
+                 depth_nearest_(gl::get_uniform_location(the_program,"depth_nearest")),
                  writes_fragment_depth(fragment_depth),specialization_key(key) {}
             void set_instanced(bool enabled) {
                 gl::set_uniform_integer(instanced_,enabled?1:0);
@@ -1660,8 +1666,9 @@ void main() {
             void set_surface(bool enabled,bool overbright) {
                 gl::set_uniform_integer(surface_enabled_,enabled?(overbright?2:1):0);
             }
-            void set_depth(bool enabled) {
+            void set_depth(bool enabled,bool nearest=false) {
                 gl::set_uniform_integer(depth_enabled_,enabled?1:0);
+                gl::set_uniform_integer(depth_nearest_,nearest?1:0);
             }
             void set_normal_reprojection(int axis,bool upper,bool enabled) {
                 // Sign selects the atlas layout; zero disables the experiment.
@@ -1717,6 +1724,7 @@ void main() {
             }
         };
         std::unique_ptr<impostor_debug_shader> impostor_debug_program;
+        std::array<std::unique_ptr<impostor_debug_shader>,4> impostor_atlas_programs;
         // Four vec4s per instance, uploaded in small atlas-local batches.
         // The shadow shader never reads the depth/surface/emission atlases.
         struct impostor_sun_caster {
@@ -1863,7 +1871,11 @@ void main() {
             }
             gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,GLuint(previous));
         }
-        struct impostor_draw_job {impostor_billboard billboard;GLuint texture=0,depth=0,surface=0,emission=0;};
+        struct impostor_draw_job {
+            impostor_billboard billboard;
+            GLuint texture=0,depth=0,surface=0,emission=0;
+            bool binary_alpha=false,depth_nearest=false;
+        };
         std::vector<impostor_draw_job> impostor_draw_jobs;
 
         GLuint impostor_instance_buffer=0;
@@ -3029,6 +3041,7 @@ void main() {
                 impostor_gpu_queries.release();
                 impostor_capture_gpu_queries.release();
                 impostor_capture_query_views.fill(0U);
+                impostor_atlas_programs={};
                 impostor_debug_program.reset();
                 impostor_sun_shadow_program.reset();
                 impostor_composite_program.reset();
@@ -6512,9 +6525,11 @@ void main() {
                    (!impostor_debug_program ||
                     impostor_debug_program->writes_fragment_depth!=
                         the_config->impostor_fragment_depth ||
-                    impostor_debug_program->specialization_key!=impostor_shader_key()))
+                    impostor_debug_program->specialization_key!=impostor_shader_key())) {
+                    impostor_atlas_programs={};
                     impostor_debug_program=std::make_unique<impostor_debug_shader>(
                         the_config->data_path,the_config->impostor_fragment_depth,impostor_shader_key());
+                }
                 ordinary_alpha_serial=0;
                 ordinary_alpha_draws.clear();
             }
