@@ -17,6 +17,7 @@
 #include "editor_wheel.hpp"
 #include "editor_slider.hpp"
 #include "source_pack.hpp"
+#include "albedo_layers.hpp"
 #include "source_import.hpp"
 #include "editor_ini_settings.hpp"
 #include <windows.h>
@@ -264,6 +265,20 @@ PreviewMaterial fromMetadata(const Document &entry,const Document &root,
                              const fs::path &directory) {
     PreviewMaterial p;
     p.albedo=rgba(entry,"albedo_factor",p.albedo);
+    try {
+        const auto layers=editor_albedo::read(entry);
+        p.albedoMapping=layers.primaryMapping;
+        p.albedoMapping2=layers.secondaryMapping;
+        p.albedoBlend2=layers.blend;
+        p.albedoScale=layers.primaryScale;
+        p.albedoOffset=layers.primaryOffset;
+        p.albedoScale2=layers.secondaryScale;
+        p.albedoOffset2=layers.secondaryOffset;
+        p.albedoFactor2=layers.secondaryFactor;
+        p.albedoScroll2=layers.secondaryScroll;
+    } catch(const std::exception &) {
+        // Keep malformed metadata editable; Save reports its exact field.
+    }
     p.emissive=rgb(entry,"emissive_factor",p.emissive);
     p.matcapFactor=rgb(entry,"matcap_factor",p.matcapFactor);
     p.albedoScroll=scrollSpeed(entry,"albedo_scroll");
@@ -273,7 +288,8 @@ PreviewMaterial fromMetadata(const Document &entry,const Document &root,
     p.emissivePulse=pulseSettings(entry);
     const char *names[]={"albedo_map","surface_map",nullptr,"normal_map",
         "normal_map2","emissive_map","matcap_map","matcap_surface_map",
-        "clearcoat_surface_map","clearcoat_normal_map","displacement_map"};
+        "clearcoat_surface_map","clearcoat_normal_map","displacement_map",
+        "albedo_map2"};
     for(size_t i=0;i<TextureCount;++i)
         if(names[i])p.files[i]=resolvedFile(directory,stringValue(entry,names[i]));
     std::string env=stringValue(entry,"environment_map");
@@ -1299,6 +1315,8 @@ private:
             const size_t regenerated=editor_signatures::refreshChanged(
                 documentToSave,savedRoot_,nativeSource_);
             editor_source::validate(documentToSave,editor_source::Kind::Compiled);
+            for(const auto &material:documentToSave["materials"])
+                editor_albedo::read(material);
             const fs::path destination=fs::u8path(path);
             const fs::path directory=destination.parent_path();
             for(const auto &name:missingImportImages_) {
@@ -1904,14 +1922,15 @@ private:
         ImGui::PopID();
     }
     static int imageSlot(const char *key) {
-        const std::array<std::pair<const char*,PreviewTexture>,11> slots{{
+        const std::array<std::pair<const char*,PreviewTexture>,12> slots{{
             {"albedo_map",BaseMap},{"surface_map",SurfaceMap},
             {"environment_map",EnvironmentMap},{"normal_map",NormalMap},
             {"normal_map2",NormalMap2},{"emissive_map",EmissiveMap},
             {"matcap_map",MatcapMap},{"matcap_surface_map",MatcapSurfaceMap},
             {"clearcoat_surface_map",CoatSurfaceMap},
             {"clearcoat_normal_map",CoatNormalMap},
-            {"displacement_map",DisplacementMap}
+            {"displacement_map",DisplacementMap},
+            {"albedo_map2",SecondaryAlbedoMap}
         }};
         for(const auto &item:slots)
             if(std::string(key)==item.first)return int(item.second);
@@ -1919,7 +1938,7 @@ private:
     }
     static editor_images::Role textureRole(const char *key) {
         const std::string field(key);
-        if(field=="albedo_map")
+        if(field=="albedo_map"||field=="albedo_map2")
             return editor_images::Role::Albedo;
         if(field=="displacement_map")
             return editor_images::Role::Height;
@@ -2143,8 +2162,8 @@ private:
             ImGui::TextDisabled("MatCap mask: R=intensity, G=roughness");
         else if(slot==DisplacementMap)
             ImGui::TextDisabled("Displacement: R=height");
-        const bool color=slot==BaseMap||slot==EmissiveMap||
-                         slot==MatcapMap||slot==EnvironmentMap;
+        const bool color=slot==BaseMap||slot==SecondaryAlbedoMap||
+                         slot==EmissiveMap||slot==MatcapMap||slot==EnvironmentMap;
         ImGui::TextDisabled(color?"sRGB color texture":"Linear data texture");
         ImGui::EndPopup();
     }
