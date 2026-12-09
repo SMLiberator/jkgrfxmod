@@ -228,7 +228,8 @@ void main(){
             b=jkgm::make_impostor_billboard(selectMV,normalizedLo,normalizedHi,
                 unsigned(layout.axis),unsigned(layout.side),recon.interpolate,nullptr,
                 recon.parallax,layout.upper,recon.weighting,false,
-                recon.perspective&&!cam.orthographic,recon.cutoff);
+                recon.perspective&&!cam.orthographic,recon.cutoff,
+                recon.alignmentMin,recon.alignmentFade,recon.denomMin);
             if(b.valid){
                 if(cam.orthographic){
                     b.center={mv[9],mv[10],mv[11]};
@@ -331,6 +332,11 @@ private:
         f("fade",r.fade);f("alpha_threshold",r.alpha);f("side",float(layout.side));f("page_side",float(layout.pageSide));
         f("eye_ratio",b.depth_ray[0][3]);i("parallax",r.parallax);i("perspective",r.parallax&&r.perspective&&!cam.orthographic);
         i("weighting",r.weighting&&r.interpolate);i("validate",r.validate);i("refine",r.refine);
+        i("recover",r.recover);i("hole_mode",r.holeMode);i("debug_mode",r.debugMode);i("iterations",r.iterations);
+        f("tolerance_texels",r.tolerance);f("denom_min",r.denomMin);
+        f("conflict_start",r.conflictStart);f("conflict_end",r.conflictEnd);
+        f("coverage_threshold",r.coverageThreshold);f("recovery_min",r.recoveryMin);
+        f("hole_min",r.holeMin);f("hole_support",r.holeSupport);f("hole_radius",r.holeRadius);
         glUniform3fv(loc("weights"),1,b.blend.weights.data());
         std::array<std::array<float,4>,3> maps=b.uv_transforms,crops{};
         std::array<std::array<float,3>,3> placements{},rays{};
@@ -474,6 +480,37 @@ int run(){
             checkField("Depth weighting",recon.weighting,reconDefaults.weighting);
             checkField("Parallax validation",recon.validate,reconDefaults.validate);
             checkField("Parallax refinement",recon.refine,reconDefaults.refine);
+            checkField("Coverage recovery",recon.recover,reconDefaults.recover);
+            const char *holeModes[]={"Off","Unwarped center","Rejected sample","Unwarped neighbors","Reconstructed neighbors"};
+            comboField("Hole filling",recon.holeMode,holeModes,5,reconDefaults.holeMode);
+            const char *debugModes[]={"Normal","Forced impostor (same preview)","Billboard outline","Coverage","Rejection reasons","Contributing views","Refinement effect","Hole filling effect"};
+            comboField("Debug mode",recon.debugMode,debugModes,8,reconDefaults.debugMode);
+            if(recon.debugMode==4)ImGui::TextWrapped("Green: pass, gray: transition, yellow: low coverage. Blue: seed; cyan: bounds; magenta: validation; orange: alpha; red: grazing; violet: depth.");
+            if(recon.debugMode==5)ImGui::TextWrapped("Orange: one view; cyan: two; green: three.");
+            if(recon.debugMode==6)ImGui::TextWrapped("Green: saved; red: lost; cyan/yellow: retry accepted; magenta: failed retry.");
+            if(recon.debugMode==7)ImGui::TextWrapped("Gray: original coverage; green: filled; yellow: failed repair; magenta: insufficient reference confidence.");
+            if(ImGui::CollapsingHeader("Advanced reconstruction constants")){
+                floatField("Validation tolerance (texels)",recon.tolerance,0,8,reconDefaults.tolerance);
+                intField("Refinement iterations",recon.iterations,0,4,reconDefaults.iterations);
+                floatField("Minimum alignment dot",recon.alignmentMin,0.01f,0.9f,reconDefaults.alignmentMin,"%.3f");
+                floatField("Alignment fade range",recon.alignmentFade,0.001f,0.9f,reconDefaults.alignmentFade,"%.3f");
+                floatField("Perspective denominator minimum",recon.denomMin,0.01f,0.9f,reconDefaults.denomMin,"%.3f");
+                floatField("Depth conflict onset",recon.conflictStart,0,0.25f,reconDefaults.conflictStart,"%.3f");
+                floatField("Depth conflict full",recon.conflictEnd,0,0.5f,reconDefaults.conflictEnd,"%.3f");
+                floatField("Depth weighting coverage",recon.coverageThreshold,0.001f,1,reconDefaults.coverageThreshold,"%.3f");
+                floatField("Recovery minimum survivor alpha",recon.recoveryMin,0,1,reconDefaults.recoveryMin);
+                floatField("Hole reference minimum alpha",recon.holeMin,0,1,reconDefaults.holeMin);
+                floatField("Hole opposing support",recon.holeSupport,0,1,reconDefaults.holeSupport);
+                floatField("Hole neighborhood radius (texels)",recon.holeRadius,0.25f,4,reconDefaults.holeRadius);
+                if(ImGui::Button("Reset advanced constants")){
+                    recon.tolerance=reconDefaults.tolerance;recon.iterations=reconDefaults.iterations;
+                    recon.alignmentMin=reconDefaults.alignmentMin;recon.alignmentFade=reconDefaults.alignmentFade;
+                    recon.denomMin=reconDefaults.denomMin;recon.conflictStart=reconDefaults.conflictStart;
+                    recon.conflictEnd=reconDefaults.conflictEnd;recon.coverageThreshold=reconDefaults.coverageThreshold;
+                    recon.recoveryMin=reconDefaults.recoveryMin;recon.holeMin=reconDefaults.holeMin;
+                    recon.holeSupport=reconDefaults.holeSupport;recon.holeRadius=reconDefaults.holeRadius;
+                }
+            }
             checkField("Bilinear depth",recon.depthFiltered,reconDefaults.depthFiltered);
             floatField("Alpha threshold",recon.alpha,0.01f,1.0f,reconDefaults.alpha);
             floatField("Raster depth bias",recon.bias,-1,1,reconDefaults.bias);
