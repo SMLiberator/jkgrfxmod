@@ -537,6 +537,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_impostor_base_instance"))
             j.at("experimental_impostor_base_instance").get_to(rv->experimental_impostor_base_instance);
         impostor_float("impostor_view_weight_cutoff",rv->impostor_view_weight_cutoff,0.0f,0.2f);
+        if(j.contains("impostor_reuse_billboard_preparation"))
+            j.at("impostor_reuse_billboard_preparation").get_to(rv->impostor_reuse_billboard_preparation);
         if(j.contains("impostor_depth_sorting"))
             j.at("impostor_depth_sorting").get_to(rv->impostor_depth_sorting);
         impostor_float("impostor_depth_bias",rv->impostor_depth_bias,-1.0f,1.0f);
