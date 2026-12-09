@@ -1,6 +1,7 @@
 #include "model.hpp"
 #include "atlas_layout.hpp"
 #include "impostor_preview.hpp"
+#include "helper_config.hpp"
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -150,5 +151,30 @@ HIERARCHY NODES 2
             for(int k=0;k<3;++k)require(std::abs(expected[k]-result[k])<1e-5f);
         }
     }
-    std::cout<<"3DO importer, atlas packing and reconstruction math tests passed\n";
+    HelperConfig preset;
+    preset.atlas.axis=5;preset.atlas.fixed=128;preset.atlas.padding=3;
+    preset.atlas.adaptive=false;preset.reconstruction.fade=.7f;
+    preset.reconstruction.alpha=.02f;preset.reconstruction.recover=true;
+    preset.reconstruction.foldAware=false;preset.reconstruction.tolerance=3.05f;
+    preset.reconstruction.holeMode=4;preset.reconstruction.iterations=3;
+    preset.camera.target={.1f,.2f,-.3f};preset.camera.pitch=.45f;
+    preset.camera.autoRotate=true;preset.lockedView=8;
+    preset.pixelPreview=true;preset.targetPixels=32;preset.textures=false;
+    auto exported=exportConfig(preset);
+    auto loaded=importConfig(ConfigJson::parse(exported.dump()));
+    require(exportConfig(loaded)==exported);
+    auto game=exportConfig(preset,true);
+    require(!game.contains("impostor_helper")&&game.at("impostor_alpha_threshold")==.05f);
+    require(game.at("impostor_atlas_views")==5&&game.at("impostor_parallax_hole_filling")==4);
+    auto partial=importConfig(ConfigJson{{"impostor_depth_bias",-.5f},{"impostor_debug_mode",true},{"unrelated",42}},preset);
+    require(partial.reconstruction.bias==-.5f&&partial.reconstruction.debugMode==1);
+    require(partial.reconstruction.tolerance==preset.reconstruction.tolerance&&partial.lockedView==8);
+    auto rounded=importConfig(ConfigJson{{"impostor_max_resolution",200},{"impostor_atlas_views",2}},preset);
+    require(rounded.atlas.maximum==128&&rounded.lockedView==-1);
+    for(auto bad : {ConfigJson{{"impostor_atlas_views",999}},ConfigJson{{"impostor_atlas_views",3.5}},
+                    ConfigJson{{"impostor_depth_parallax","true"}},ConfigJson{{"impostor_helper",ConfigJson{{"version",2}}}},
+                    ConfigJson{{"unrelated",0}}}){
+        bool failed=false;try{importConfig(bad,preset);}catch(std::exception const &){failed=true;}require(failed);
+    }
+    std::cout<<"3DO importer, atlas packing, reconstruction math and configuration tests passed\n";
 }
