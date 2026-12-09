@@ -55,6 +55,8 @@
     "use_gpu_cache": true,
     "fast_sector_mode": 1,
     "experimental_world_surface_descriptors": 2,
+    "experimental_skip_3do_mode": 0,
+    "experimental_skip_3do_size": 64,
     "experimental_impostors": false,
     "impostor_debug_mode": 0,
     "impostor_whole_model": false,
