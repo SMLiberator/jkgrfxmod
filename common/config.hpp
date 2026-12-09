@@ -98,6 +98,8 @@ namespace jkgm {
         bool profile_renderer_verbose = false; // opt-in detailed renderer diagnostics
         bool profile_audio = false; // read-only A3D/DirectSound DLL diagnostics
         bool use_gpu_cache = true; // unified GPU 3DO, sprite, and SithWorld rendering
+        int experimental_skip_3do_mode = 0; // representative whole-model geometry bypass
+        float experimental_skip_3do_size = 64.0f; // projected diameter in render pixels
         bool experimental_impostors = false;
         int impostor_debug_mode = 0; // 0 normal, 1 force, 2 perimeter, 3 alpha, 4 failures, 5 view count, 6 refinement impact, 7 hole filling
         bool impostor_whole_model = false; // representative full hierarchy pose
