@@ -2,6 +2,7 @@
 #include "atlas_layout.hpp"
 #include "impostor_preview.hpp"
 #include "helper_config.hpp"
+#include "billboard_bounds.hpp"
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -176,5 +177,26 @@ HIERARCHY NODES 2
                     ConfigJson{{"unrelated",0}}}){
         bool failed=false;try{importConfig(bad,preset);}catch(std::exception const &){failed=true;}require(failed);
     }
+    // Asymmetric perspective bounds: the wide edge is far from the eye,
+    // so applying the nearest depth scale to all vertices wastes area.
+    jkgm::impostor_billboard rect{};
+    rect.valid=true;rect.center={0,4,0};rect.right={2,0,0};rect.up={0,0,2};
+    rect.uv_bounds={-1,-1,2,2};
+    jkgm::gpu_3do_matrix34 identity{{1,0,0,0,1,0,0,0,1,0,0,0}};
+    std::vector<Vec3> points{{-1,5,-.5f},{1,5,-.5f},{-.1f,3,.3f},{.1f,3,.3f}};
+    require(projectedBillboardBounds(rect,identity,points,false,0));
+    require(std::abs(rect.uv_bounds[0]-.1f)<1e-5f&&std::abs(rect.uv_bounds[2]-.9f)<1e-5f);
+    require(std::abs(rect.uv_bounds[1]-.3f)<1e-5f&&std::abs(rect.uv_bounds[3]-.7f)<1e-5f);
+    auto tight=rect.uv_bounds;
+    require(projectedBillboardBounds(rect,identity,points,false,.025f));
+    require(std::abs(rect.uv_bounds[0]-(tight[0]-.025f))<1e-5f);
+    require(projectedBillboardBounds(rect,identity,points,true,0));
+    require(std::abs(rect.uv_bounds[0])<1e-5f&&std::abs(rect.uv_bounds[2]-1)<1e-5f);
+    auto safe=rect.uv_bounds;points.push_back({0,0,0});
+    require(!projectedBillboardBounds(rect,identity,points,false,0)&&rect.uv_bounds==safe);
+    require(boxCorners({-1,-2,-3},{1,2,3}).size()==8);
+    preset.reconstruction.boundsMode=2;preset.reconstruction.boundsPadding=3.5f;
+    auto boundsPreset=importConfig(exportConfig(preset));
+    require(boundsPreset.reconstruction.boundsMode==2&&boundsPreset.reconstruction.boundsPadding==3.5f);
     std::cout<<"3DO importer, atlas packing, reconstruction math and configuration tests passed\n";
 }
