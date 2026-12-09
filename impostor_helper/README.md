@@ -1,8 +1,7 @@
 # JKGM Impostor Helper
 
 A separate Windows OpenGL 3.3 development utility on the material-editor
-branch. This initial milestone is a static 3DO reference viewer, **not yet
-an impostor reconstruction renderer**.
+branch. The helper includes a static 3DO reference viewer and experimental packed-atlas reconstruction preview.
 
 ## Usage
 
@@ -42,15 +41,44 @@ one-square-per-view baseline. Allocation statistics account for whole
 pages, including unused space and crop padding; the six-byte game estimate
 assumes compact albedo, R8 depth and compact surface, without emission.
 
-The **Atlas pages** tab actually renders the selected physical RGBA8
-color page into an OpenGL framebuffer, using the reference projection
-with a translated viewport and per-rectangle scissor. Hover or click a
+**Build / bake atlas** renders every physical page into matching RGBA8
+color and R8 depth texture arrays, using the original projection with an
+integer translated viewport and per-rectangle scissor. The **Atlas pages**
+tab displays the resident color or depth attachment. Hover or click a
 rectangle to inspect its crop dimensions and direction. The selected view
-can be used to orient the model camera. Only the selected page is resident
-in the helper for now; the totals describe the complete planned atlas.
-The current preview uses diagnostic shading and binary alpha masking.
-Production reconstruction, filtered packed UV sampling, depth/surface
-attachments and padding semantics for hole recovery are not yet implemented.
+can be used to orient the model camera. The complete atlas is resident; the inspector copies the selected page
+for display. Actual allocation is five bytes per texel (excluding driver
+overhead and temporary framebuffer attachments), capped at 384 MiB.
+The game memory estimate is still six bytes per texel.
+
+## Live impostor preview
+
+After baking, the model viewport defaults to the impostor representation.
+The **3DO / impostor** slider uses a complementary 4x4 screen-door
+transition between the diagnostic reference geometry and the billboard.
+Camera navigation remains identical to the model viewer.
+
+The production CPU capture, view-selection, billboard and signed raster
+bias formulas are snapshotted in `reference/` from experimental commit
+`9991c2249e947c5ef423d170c699035f7b53a541`. The helper-specific fragment
+shader adapts the existing inverse warp, validation, one refinement retry
+and depth weighting formulas to packed rectangles. Sampling uses the
+original capture coordinate space, translates into the physical page,
+and clamps filtering to the selected rectangle.
+
+Live controls: nearest/three-view interpolation, weak-view cutoff, depth
+parallax, perspective correction, depth weighting, validation, refinement,
+nearest/bilinear depth, alpha threshold and signed raster depth bias.
+The viewport lists the contributing logical view IDs and weights.
+Orthographic mode uses parallel reconstruction rays. Unsafe billboards
+fall back to the original geometry.
+
+This is a first diagnostic reconstruction implementation, not production
+shader parity. It lacks surface/normal/emission attachments, fractional
+alpha compositing, normal reprojection, hole filling, coverage recovery
+and game replacement materials. Hardware depth is rasterized billboard
+depth only; the R8 depth texture is for reconstruction. Zero crop padding
+can change filtering at silhouettes. The shader is compiled at runtime.
 
 All experiments remain on material-editor until explicitly ported.
 
@@ -67,9 +95,8 @@ artifact. The model importer regression executable requires no GL context.
 
 ## Next milestones
 
-- Shared production atlas capture and reconstruction from the experimental renderer.
-- 3DO/impostor comparison and screen-door transition controls.
-- Atlas attachments, selected view/weight inspection, pixel-size simulation.
+- Validate packed preview on real models; add production surface/emission capture and alpha compositing.
+- Normal-assisted reprojection, hole filling, coverage recovery and pixel-size simulation.
 - Experimental capture distributions, weighting and billboard bounds.
 - GPU timings and configuration export.
 
