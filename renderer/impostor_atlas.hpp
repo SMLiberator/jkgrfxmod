@@ -283,6 +283,31 @@ struct impostor_billboard {
     std::array<float,4> uv_bounds{};
     bool valid=false;
 };
+// Geometry-only preparation cache. Live lighting, fade, raster bias and
+// size-limit policy belong to the caller, never to this record.
+struct impostor_preparation_key {
+    uint64_t epoch=0,owner=0,source=0,generation=0;
+    gpu_3do_matrix34 modelview{};
+    unsigned flags=0;
+    float weight_cutoff=0.0f;
+    bool operator==(impostor_preparation_key const &other) const {
+        return epoch==other.epoch && owner==other.owner && source==other.source &&
+            generation==other.generation && flags==other.flags &&
+            weight_cutoff==other.weight_cutoff && modelview==other.modelview;
+    }
+};
+struct impostor_preparation_entry {
+    impostor_preparation_key key{};
+    impostor_billboard billboard{};
+    float pixels_per_tangent=0.0f,diameter=0.0f;
+    bool diameter_ready=false,billboard_ready=false;
+    void select(impostor_preparation_key const &next) {
+        if(!(key==next)) {
+            key=next;
+            diameter_ready=billboard_ready=false;
+        }
+    }
+};
 inline impostor_billboard make_impostor_billboard(
     gpu_3do_matrix34 const &modelview,impostor_vec3 const &lo,
     impostor_vec3 const &hi,unsigned axis,unsigned side,bool interpolate=false,
