@@ -263,7 +263,7 @@ void main(){
                 unsigned(layout.axis),unsigned(layout.side),recon.interpolate,nullptr,
                 recon.parallax,layout.upper,recon.weighting,false,
                 recon.perspective&&!cam.orthographic,recon.cutoff,
-                recon.alignmentMin,recon.alignmentFade,recon.denomMin,lockedView);
+                recon.alignmentMin,recon.alignmentFade,recon.denomMin,lockedView,recon.foldAware);
             if(b.valid){
                 if(cam.orthographic){
                     b.center={mv[9],mv[10],mv[11]};
@@ -517,6 +517,8 @@ int run(){
                 if(lockedView>=0)ImGui::TextDisabled("One capture only; grazing safety remains active.");
             }
             checkField("View interpolation",recon.interpolate,reconDefaults.interpolate);
+            checkField("Fold-aware triangulation",recon.foldAware,reconDefaults.foldAware);
+            if(recon.foldAware && atlas.pages>0 && !atlas.upper)ImGui::TextDisabled("Upper hemisphere only.");
             floatField("Weight cutoff",recon.cutoff,0,.2f,reconDefaults.cutoff,"%.3f");
             checkField("Depth parallax",recon.parallax,reconDefaults.parallax);
             checkField("Perspective correction",recon.perspective,reconDefaults.perspective);
