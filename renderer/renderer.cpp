@@ -1747,7 +1747,7 @@ void main() {
             }
             if(impostor_dot(right,right)<=1e-12f || impostor_dot(up,up)<=1e-12f)
                 return false;
-            out.texture=entry.target->texture();
+            out.texture=entry.target->color_texture();
             if(!out.texture)return false;
             out.record={{
                 {{center[0],center[1],center[2],float(layer)}},
