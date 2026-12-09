@@ -27,7 +27,8 @@ std::string chooseFile(const wchar_t *filter){
 }
 struct Camera {
     float yaw=0.5f,pitch=0.3f,distance=2.6f,fov=40;
-    Vec3 target{};bool orthographic=false;
+    Vec3 target{};bool orthographic=false,autoRotate=false;
+    float rotationSpeed=30.0f;
     Vec3 back()const{return {std::sin(yaw)*std::cos(pitch),-std::cos(yaw)*std::cos(pitch),std::sin(pitch)};}
     Vec3 right()const{return unit(cross(Vec3{0,0,1},back()));}
     Vec3 up()const{return cross(back(),right());}
@@ -97,6 +98,8 @@ class Preview {
     Vec3 normalizedLo{},normalizedHi{};
     jkgm::impostor_view_blend displayedBlend{};
     bool displayedValid=false;
+    GLuint timerQueries[4]{};bool timerPending[4]{};unsigned timerCursor=0;
+    double gpuMs=-1.0;
     std::vector<Draw> draws;
     struct Mat {GLuint texture=0;int w=1,h=1;};
     std::vector<Mat> mats;
@@ -155,6 +158,7 @@ void main(){
         glEnableVertexAttribArray(1);glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),(void*)offsetof(Vertex,normal));
         glEnableVertexAttribArray(2);glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof(Vertex),(void*)offsetof(Vertex,uv));
         glBindVertexArray(0);
+        glGenQueries(4,timerQueries);
         glGenFramebuffers(1,&fbo);glGenTextures(1,&color);glGenRenderbuffers(1,&depth);
         glGenFramebuffers(1,&atlasFbo);glGenTextures(1,&atlasColor);glGenRenderbuffers(1,&atlasDepth);
         a=compile(GL_VERTEX_SHADER,billboardVS);b=compile(GL_FRAGMENT_SHADER,billboardFS);
@@ -162,7 +166,7 @@ void main(){
         glLinkProgram(billboardProgram);glDeleteShader(a);glDeleteShader(b);glGetProgramiv(billboardProgram,GL_LINK_STATUS,&ok);
         if(!ok){char log[4096]={};glGetProgramInfoLog(billboardProgram,sizeof(log),nullptr,log);throw std::runtime_error(log);}
     }
-    ~Preview(){releaseAtlas();glDeleteProgram(billboardProgram);glDeleteFramebuffers(1,&atlasFbo);glDeleteTextures(1,&atlasColor);glDeleteRenderbuffers(1,&atlasDepth);clearMaterials();glDeleteRenderbuffers(1,&depth);glDeleteTextures(1,&color);glDeleteFramebuffers(1,&fbo);glDeleteBuffers(1,&vbo);glDeleteVertexArrays(1,&vao);glDeleteProgram(program);}
+    ~Preview(){glDeleteQueries(4,timerQueries);releaseAtlas();glDeleteProgram(billboardProgram);glDeleteFramebuffers(1,&atlasFbo);glDeleteTextures(1,&atlasColor);glDeleteRenderbuffers(1,&atlasDepth);clearMaterials();glDeleteRenderbuffers(1,&depth);glDeleteTextures(1,&color);glDeleteFramebuffers(1,&fbo);glDeleteBuffers(1,&vbo);glDeleteVertexArrays(1,&vao);glDeleteProgram(program);}
     void releaseAtlas(){
         resident=false;displayedValid=false;
         if(colorArray)glDeleteTextures(1,&colorArray);
@@ -170,6 +174,7 @@ void main(){
         colorArray=depthArray=0;atlasPages=0;
     }
     bool atlasReady() const{return resident;}
+    double gpuTime()const{return gpuMs;}
     bool hasBlend() const{return displayedValid;}
     jkgm::impostor_view_blend const &blend()const{return displayedBlend;}
     void model(Model const &m){
@@ -196,8 +201,34 @@ void main(){
             glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);++loaded;
         }return loaded;
     }
-    GLuint draw(int w,int h,Camera const &cam,bool wire,bool textures,AtlasLayout const &layout,Reconstruction const &recon){
+    GLuint draw(int w,int h,Camera const &cam,bool wire,bool textures,AtlasLayout const &layout,Reconstruction const &recon,int lockedView,bool pixelPreview,int targetPixels){
         w=std::clamp(w,1,4096);h=std::clamp(h,1,4096);
+        // Downsample the actual viewport to simulate a small projected AABB.
+        if(pixelPreview&&!draws.empty()){
+            auto eye=add(cam.target,mul(cam.back(),cam.distance));
+            auto right=cam.right(),up=cam.up(),forward=mul(cam.back(),-1);
+            float focal=1.0f/std::tan(cam.fov*0.00872664626f);
+            float minX=1e20f,minY=1e20f,maxX=-1e20f,maxY=-1e20f;bool safe=true;
+            for(int k=0;k<8;++k){
+                Vec3 p{(k&1)?normalizedHi[0]:normalizedLo[0],(k&2)?normalizedHi[1]:normalizedLo[1],(k&4)?normalizedHi[2]:normalizedLo[2]};
+                p=sub(p,eye);float d=cam.orthographic?cam.distance:dot(p,forward);
+                if(d<=.01f){safe=false;break;}
+                float x=dot(p,right)*focal*h/(2*d),y=dot(p,up)*focal*h/(2*d);
+                minX=std::min(minX,x);maxX=std::max(maxX,x);minY=std::min(minY,y);maxY=std::max(maxY,y);
+            }
+            if(safe){
+                float diameter=std::max(maxX-minX,maxY-minY);
+                if(diameter>0.0f){
+                    float factor=std::min(1.0f,float(targetPixels)/diameter);
+                    w=std::max(1,int(std::round(w*factor)));h=std::max(1,int(std::round(h*factor)));
+                }
+            }
+        }
+        unsigned slot=timerCursor++%4U;
+        if(timerPending[slot]){
+            GLint ready=0;glGetQueryObjectiv(timerQueries[slot],GL_QUERY_RESULT_AVAILABLE,&ready);
+            if(ready){GLuint64 ns=0;glGetQueryObjectui64v(timerQueries[slot],GL_QUERY_RESULT,&ns);gpuMs=double(ns)*1e-6;timerPending[slot]=false;}
+        }
         glBindFramebuffer(GL_FRAMEBUFFER,fbo);
         if(w!=width||h!=height){
             width=w;height=h;glBindTexture(GL_TEXTURE_2D,color);
@@ -208,6 +239,9 @@ void main(){
             glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,depth);
             if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){glBindFramebuffer(GL_FRAMEBUFFER,0);throw std::runtime_error("Preview framebuffer incomplete");}
         }
+        glBindTexture(GL_TEXTURE_2D,color);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,pixelPreview?GL_NEAREST:GL_LINEAR);
+        bool const timing=!timerPending[slot]&&timerQueries[slot]!=0;
+        if(timing)glBeginQuery(GL_TIME_ELAPSED,timerQueries[slot]);
         glViewport(0,0,w,h);glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDepthFunc(GL_LESS);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
         glClearColor(.12f,.14f,.17f,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
         displayedValid=false;
@@ -229,7 +263,7 @@ void main(){
                 unsigned(layout.axis),unsigned(layout.side),recon.interpolate,nullptr,
                 recon.parallax,layout.upper,recon.weighting,false,
                 recon.perspective&&!cam.orthographic,recon.cutoff,
-                recon.alignmentMin,recon.alignmentFade,recon.denomMin);
+                recon.alignmentMin,recon.alignmentFade,recon.denomMin,lockedView);
             if(b.valid){
                 if(cam.orthographic){
                     b.center={mv[9],mv[10],mv[11]};
@@ -243,6 +277,7 @@ void main(){
         if(fade<1.0f)renderGeometry(eye,cam.right(),cam.up(),cam.back(),
             focal,aspect,cam.orthographic,cam.distance,wire,textures,fade,1.0f);
         if(displayedValid)renderBillboard(b,layout,recon,focal,aspect,cam);
+        if(timing){glEndQuery(GL_TIME_ELAPSED);timerPending[slot]=true;}
         glBindFramebuffer(GL_FRAMEBUFFER,0);
         return color;
     }
@@ -393,9 +428,9 @@ int run(){
         AtlasOptions options;AtlasLayout atlas;Reconstruction recon;
         const AtlasOptions defaults{};const Reconstruction reconDefaults{};const Camera cameraDefaults{};
         bool atlasTab=false,atlasDirty=true,layoutDirty=true,residentDirty=false,showDepth=false;
-        int page=0,selected=-1;GLuint atlasTexture=0;
+        int page=0,selected=-1,lockedView=-1,targetPixels=64;bool pixelPreview=false;GLuint atlasTexture=0;
         auto rebuild=[&](){auto next=makeLayout(model,options);preview.bakeAtlas(next,textures);atlas=std::move(next);
-            page=0;selected=-1;layoutDirty=false;atlasDirty=true;residentDirty=false;recon.fade=1.0f;};
+            page=0;selected=-1;lockedView=-1;layoutDirty=false;atlasDirty=true;residentDirty=false;recon.fade=1.0f;};
         auto reload=[&](){
             try{std::vector<std::string> roots;if(!root.empty())roots.push_back(root);
                 if(!filename.empty()){auto dir=fs::u8path(filename).parent_path();roots.push_back(dir.u8string());}
@@ -406,7 +441,7 @@ int run(){
             auto p=chooseFile(L"Jedi Knight models (*.3do)\0*.3do\0All files\0*.*\0");
             if(p.empty())return;
             try{std::ifstream input(fs::u8path(p));if(!input)throw std::runtime_error("Cannot open 3DO");
-                auto next=load(input);preview.model(next);model=std::move(next);filename=p;cam=Camera{};atlas={};recon.fade=0.0f;page=0;selected=-1;layoutDirty=true;atlasDirty=true;reload();
+                auto next=load(input);preview.model(next);model=std::move(next);filename=p;cam=Camera{};atlas={};recon.fade=0.0f;page=0;selected=-1;lockedView=-1;layoutDirty=true;atlasDirty=true;reload();
             }catch(std::exception const &e){error=e.what();}
         };
         while(!glfwWindowShouldClose(window)){
@@ -435,6 +470,10 @@ int run(){
             ImGui::Separator();ImGui::TextUnformatted("Camera");
             if(ImGui::Button("Reset camera"))cam=Camera{};
             checkField("Orthographic",cam.orthographic,cameraDefaults.orthographic);
+            checkField("Auto orbit",cam.autoRotate,cameraDefaults.autoRotate);
+            if(cam.autoRotate)floatField("Orbit speed (deg/s)",cam.rotationSpeed,-180,180,cameraDefaults.rotationSpeed);
+            checkField("Magnified pixel preview",pixelPreview,false);
+            if(pixelPreview)intField("Target model pixels",targetPixels,8,256,64);
             float az=cam.yaw*57.2957795f,el=cam.pitch*57.2957795f;
             if(floatField("Azimuth",az,-360,360,cameraDefaults.yaw*57.2957795f,"%.2f deg",0,true))cam.yaw=az*.0174532925f;
             if(floatField("Elevation",el,-89,89,cameraDefaults.pitch*57.2957795f,"%.2f deg",0,true))cam.pitch=el*.0174532925f;
@@ -473,6 +512,10 @@ int run(){
             ImGui::Separator();ImGui::TextUnformatted("Reconstruction (live)");
             ImGui::BeginDisabled(!preview.atlasReady());
             ImGui::TextDisabled("Crossfade below model preview.");
+            if(!atlas.views.empty()){
+                intField("Locked view (-1 = auto)",lockedView,-1,int(atlas.views.size())-1,-1);
+                if(lockedView>=0)ImGui::TextDisabled("One capture only; grazing safety remains active.");
+            }
             checkField("View interpolation",recon.interpolate,reconDefaults.interpolate);
             floatField("Weight cutoff",recon.cutoff,0,.2f,reconDefaults.cutoff,"%.3f");
             checkField("Depth parallax",recon.parallax,reconDefaults.parallax);
@@ -546,22 +589,25 @@ int run(){
                         if(r.w*k>24&&r.h*k>17){auto label=std::to_string(i);dl->AddText(ImVec2(a.x+2,a.y+1),IM_COL32_WHITE,label.c_str());}
                     }
                     if(selected>=0){auto const &v=atlas.views[selected];ImGui::Text("View %d: %d x %d (reference origin %d, %d)",selected,v.crop.w,v.crop.h,v.crop.x,v.crop.y);
-                        if(ImGui::Button("Orbit model to selected view")){cam.yaw=std::atan2(v.direction[0],-v.direction[1]);cam.pitch=std::asin(std::clamp(v.direction[2],-1.0f,1.0f));cam.pitch=std::clamp(cam.pitch,-1.55334f,1.55334f);cam.target={};atlasTab=false;}}
+                        if(ImGui::Button("Orbit model to selected view")){cam.yaw=std::atan2(v.direction[0],-v.direction[1]);cam.pitch=std::asin(std::clamp(v.direction[2],-1.0f,1.0f));cam.pitch=std::clamp(cam.pitch,-1.55334f,1.55334f);cam.target={};atlasTab=false;}
+                        ImGui::SameLine();if(ImGui::Button("Lock view")){lockedView=selected;recon.fade=1.0f;atlasTab=false;}}
                     else ImGui::TextDisabled("Click a rectangle to select its capture direction.");
                 }
             }else{
+            if(cam.autoRotate)cam.yaw=std::remainder(cam.yaw+cam.rotationSpeed*.0174532925f*ImGui::GetIO().DeltaTime,6.2831853f);
             if(preview.hasBlend()){
                 auto const &b=preview.blend();
                 ImGui::Text("Views: %u (%.2f) / %u (%.2f) / %u (%.2f)",b.layers[0],b.weights[0],b.layers[1],b.weights[1],b.layers[2],b.weights[2]);
             }else if(recon.fade>0)ImGui::TextDisabled("Native fallback: no safe billboard / atlas.");
             else ImGui::TextDisabled("Native reference");
+            if(preview.gpuTime()>=0){ImGui::SameLine();ImGui::TextDisabled("GPU %.3f ms",preview.gpuTime());}
             // Reserve a fixed footer inside the viewport rather than hiding
             // the comparison control in the scrolling settings column.
             auto area=ImGui::GetContentRegionAvail();
             float const footer=ImGui::GetTextLineHeightWithSpacing()+ImGui::GetFrameHeightWithSpacing()+
                 2.0f*ImGui::GetStyle().ItemSpacing.y+12.0f;
             area.x=std::max(area.x,1.0f);area.y=std::max(area.y-footer,1.0f);
-            GLuint tex=preview.draw(int(area.x),int(area.y),cam,wire,textures,atlas,recon);
+            GLuint tex=preview.draw(int(area.x),int(area.y),cam,wire,textures,atlas,recon,lockedView,pixelPreview,targetPixels);
             auto pos=ImGui::GetCursorScreenPos();ImGui::InvisibleButton("##orbit",area,ImGuiButtonFlags_MouseButtonLeft|ImGuiButtonFlags_MouseButtonMiddle);
             ImGui::GetWindowDrawList()->AddImage(ImTextureRef((ImTextureID)tex),pos,ImVec2(pos.x+area.x,pos.y+area.y),ImVec2(0,1),ImVec2(1,0));
             auto &io=ImGui::GetIO();
