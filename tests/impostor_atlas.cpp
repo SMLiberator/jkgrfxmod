@@ -1,37 +1,8 @@
 #include "renderer/impostor_atlas.hpp"
-#include "renderer/mesh_impostor.hpp"
 #include <cassert>
 #include <cmath>
 using namespace jkgm;
 int main() {
-    // Directional hull: box is exact for every plane budget. Additional
-    // diagonal planes shrink an octahedral source without excluding it.
-    {
-        std::vector<impostor_vec3> box;
-        for(unsigned k=0;k<8;++k)box.push_back({{
-            (k&1)?2.0f:-2.0f,(k&2)?1.0f:-1.0f,(k&4)?0.5f:-0.5f}});
-        std::vector<impostor_vec3> octa{{{1,0,0}},{{-1,0,0}},
-            {{0,1,0}},{{0,-1,0}},{{0,0,1}},{{0,0,-1}}};
-        for(unsigned planes:{6U,14U,18U,26U}) {
-            auto cube=make_mesh_impostor_hull(box,planes);
-            assert(cube.positions.size()==8 && cube.indices.size()==36);
-            auto hull=make_mesh_impostor_hull(octa,planes);
-            assert(!hull.indices.empty() && hull.indices.size()%3==0);
-            assert(hull.indices.size()/3<=4*planes-12);
-            for(size_t k=0;k<hull.indices.size();k+=3) {
-                auto const &a=hull.positions[hull.indices[k]],&b=hull.positions[hull.indices[k+1]],
-                           &c=hull.positions[hull.indices[k+2]];
-                auto const n=impostor_cross({{b[0]-a[0],b[1]-a[1],b[2]-a[2]}},
-                                            {{c[0]-a[0],c[1]-a[1],c[2]-a[2]}});
-                for(auto const &p:octa)
-                    assert(impostor_dot(n,{{p[0]-a[0],p[1]-a[1],p[2]-a[2]}})<0.00001f);
-            }
-        }
-        assert(make_mesh_impostor_hull(octa,14).indices.size()==24);
-        assert(make_mesh_impostor_hull(box,7).indices.empty());
-        for(auto &p:box)p[2]=0;
-        assert(make_mesh_impostor_hull(box,18).indices.empty());
-    }
     // Face sorting uses capture-view forward (Y), not radial distance.
     gpu_3do_matrix34 sort_view{{1,0,0,0,1,0,0,0,1,0,10,0}};
     assert(impostor_capture_sort_depth(sort_view,{{100,2,100}})==12.f);

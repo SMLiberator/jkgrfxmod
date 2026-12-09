@@ -60,8 +60,6 @@
     "impostor_whole_model": false,
     "impostor_early_model": false,
     "impostor_instancing": true,
-    "experimental_mesh_impostors": false,
-    "mesh_impostor_hull_planes": 18,
     "experimental_impostor_shader": false,
     "experimental_impostor_base_instance": false,
     "impostor_sun_shadows": false,

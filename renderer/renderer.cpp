@@ -18,7 +18,6 @@
 #include "gpu_3do_index_packing.hpp"
 #include "gpu_3do_auto_lod.hpp"
 #include "impostor_atlas.hpp"
-#include "mesh_impostor.hpp"
 #include "native_3do_direct_model.hpp"
 #include "planar_reflection_things.hpp"
 #include "planar_reflection_workset.hpp"
@@ -1511,48 +1510,6 @@ void main() {
         };
         std::unique_ptr<impostor_composite_target> impostor_composite_scratch;
         std::unique_ptr<impostor_composite_resolve_shader> impostor_composite_program;
-        struct mesh_impostor_gl {
-            GLuint vao=0,vbo=0,ibo=0;
-            GLsizei indices=0;
-            ~mesh_impostor_gl() {
-                if(vao)glDeleteVertexArrays(1,&vao);
-                if(vbo)glDeleteBuffers(1,&vbo);
-                if(ibo)glDeleteBuffers(1,&ibo);
-            }
-            bool upload(mesh_impostor_geometry const &mesh) {
-                if(mesh.indices.empty() || mesh.positions.empty())return false;
-                GLint old_vao=0,old_buffer=0;
-                glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&old_vao);
-                glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&old_buffer);
-                modern_gl::instance_stream::clear_errors();
-                glGenVertexArrays(1,&vao);glGenBuffers(1,&vbo);glGenBuffers(1,&ibo);
-                glBindVertexArray(vao);glBindBuffer(GL_ARRAY_BUFFER,vbo);
-                glBufferData(GL_ARRAY_BUFFER,GLsizeiptr(mesh.positions.size()*sizeof(mesh.positions[0])),
-                    mesh.positions.data(),GL_STATIC_DRAW);
-                glEnableVertexAttribArray(0);
-                glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,GLsizei(sizeof(mesh.positions[0])),nullptr);
-                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,ibo);
-                glBufferData(GL_ELEMENT_ARRAY_BUFFER,GLsizeiptr(mesh.indices.size()*sizeof(mesh.indices[0])),
-                    mesh.indices.data(),GL_STATIC_DRAW);
-                bool const ok=vao && vbo && ibo && glGetError()==GL_NO_ERROR;
-                glBindVertexArray(GLuint(old_vao));glBindBuffer(GL_ARRAY_BUFFER,GLuint(old_buffer));
-                gl::invalidate_cached_state();
-                if(ok)indices=GLsizei(mesh.indices.size());
-                return ok;
-            }
-        };
-        class mesh_impostor_preview_shader : public opengl_shader {
-            gl::uniform_location_id projection_;
-        public:
-            explicit mesh_impostor_preview_shader(fs::path const &root)
-                :opengl_shader("mesh_impostor_preview",root/"shaders/mesh_impostor_preview.vert",
-                    root/"shaders/mesh_impostor_preview.frag"),
-                 projection_(gl::get_uniform_location(the_program,"projection")) {}
-            void setup(float tangent,float aspect,float far_plane) {
-                gl::set_uniform_vector(projection_,make_point(tangent,aspect,1.0f/far_plane,0.0f));
-            }
-        };
-        std::unique_ptr<mesh_impostor_preview_shader> mesh_impostor_preview_program;
         struct impostor_atlas_entry {
             std::weak_ptr<gpu_3do_geometry const> source;
             unsigned side=0,axis=0,next_layer=0;
@@ -1562,8 +1519,6 @@ void main() {
             std::array<float,3> bounds_min{},bounds_max{};
             std::unique_ptr<reflection_probe_capture_target> target;
             std::vector<impostor_capture_view> views;
-            int mesh_hull_planes=0;
-            std::shared_ptr<mesh_impostor_gl> mesh_preview;
         };
         std::unordered_map<uint64_t,impostor_atlas_entry> impostor_atlases;
         uint64_t impostor_shadow_generation=0;
@@ -1901,11 +1856,7 @@ void main() {
             }
             gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,GLuint(previous));
         }
-        struct impostor_draw_job {
-            impostor_billboard billboard;GLuint texture=0,depth=0,surface=0,emission=0;
-            std::shared_ptr<mesh_impostor_gl> mesh_preview;
-            gpu_3do_matrix34 modelview{};
-        };
+        struct impostor_draw_job {impostor_billboard billboard;GLuint texture=0,depth=0,surface=0,emission=0;};
         std::vector<impostor_draw_job> impostor_draw_jobs;
 
         GLuint impostor_instance_buffer=0;
@@ -3072,7 +3023,6 @@ void main() {
                 impostor_capture_gpu_queries.release();
                 impostor_capture_query_views.fill(0U);
                 impostor_debug_program.reset();
-                mesh_impostor_preview_program.reset();
                 impostor_sun_shadow_program.reset();
                 impostor_composite_program.reset();
                 impostor_composite_scratch.reset();

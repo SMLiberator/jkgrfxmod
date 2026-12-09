@@ -356,27 +356,3 @@ projection denominator becomes unsafe. Remaining views are renormalized;
 if no safe capture remains (for example almost directly below an upper-only
 atlas), the original model is retained rather than displaying an uncorrected
 billboard. Full-sphere atlases are recommended for objects viewed from below.
-
-## Experimental directional hull mesh preview
-
-Enable `experimental_mesh_impostors` (default false) with `experimental_impostors`
-and `impostor_whole_model`. `mesh_impostor_hull_planes` (default 18) accepts
-6 (axis-aligned box), 14 (axes and corner diagonals), 18 (axes and edge
-diagonals), or 26 (all directions). These are supporting-plane budgets,
-not fixed triangle counts. Redundant planes generate no extra faces.
-
-The CPU builds a convex enclosing hull directly from indexed root-local
-source vertices, excluding fractional material ranges (including ground
-shadows). No additional captures or depth readback are needed. Degenerate
-or failed hulls retain the billboard fallback. The untextured blue preview
-uses ordinary hardware depth and the existing batched instance transforms.
-Existing screen-size, LOD bias, transition, and early model selection apply;
-debug mode 1 forces the preview. Debug modes 2–7 use the ordinary billboard.
-The original atlas remains available for fallback and existing shadow casting.
-The previous voxel grid setting is no longer used.
-
-Texture and normal baking, mesh-proxy shadows, and mesh memory accounting
-are not implemented yet. Alpha-masked geometry contributes its geometric
-vertices, not its actual texture silhouette; concavities are filled.
-The `MESH IMPOSTOR preview` and `MESH IMPOSTOR draw` logs report hull
-plane budget, geometry counts, and generation/submission statistics.
