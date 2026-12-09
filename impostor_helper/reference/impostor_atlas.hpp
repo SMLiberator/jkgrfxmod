@@ -315,7 +315,10 @@ inline impostor_billboard make_impostor_billboard(
     impostor_capture_view const *cached_views=nullptr,bool depth_parallax=false,
     bool upper=false,bool depth_weighting=false,bool fragment_depth=false,
     bool perspective_correction=false,float weight_cutoff=0.0f,
-    float alignment_min=0.1f,float alignment_fade=0.1f,float perspective_min=0.1f) {
+    float alignment_min=0.1f,float alignment_fade=0.1f,float perspective_min=0.1f,
+    int locked_layer=-1) {
+    bool const locked=locked_layer>=0 && unsigned(locked_layer)<axis*axis;
+    if(locked)interpolate=false;
     perspective_correction=perspective_correction && depth_parallax;
     depth_weighting=depth_weighting && interpolate;
     impostor_billboard b{};
@@ -331,7 +334,7 @@ inline impostor_billboard make_impostor_billboard(
     // Upper-only atlases deliberately sacrifice underside accuracy:
     // clamp capture selection to the horizon at every negative elevation,
     // retaining the actual eye-facing plane and normal safety checks.
-    b.layer=impostor_nearest_view(d,axis,upper);
+    b.layer=locked?unsigned(locked_layer):impostor_nearest_view(d,axis,upper);
     auto const v=cached_views?cached_views[b.layer]:
         make_impostor_capture_view(lo,hi,b.layer,axis,side,upper);
     if(!v.valid || impostor_dot(eye,eye)<=v.span*v.span*0.25f)return b;
