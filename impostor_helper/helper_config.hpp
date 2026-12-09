@@ -49,6 +49,8 @@ template<class IO> void helperFields(HelperConfig &c,IO &&io){
     io("fixed_capture_size",a.fixed,0,512);
     io("crossfade",r.fade,0.f,1.f);
     io("fold_aware",r.foldAware,false,true);
+    io("billboard_bounds_mode",r.boundsMode,0,2);
+    io("billboard_bounds_padding",r.boundsPadding,0.f,16.f);
     io("refinement_iterations",r.iterations,0,4);
     io("validation_tolerance",r.tolerance,0.f,8.f);
     io("alignment_min",r.alignmentMin,.01f,.9f);
