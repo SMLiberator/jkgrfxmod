@@ -1522,6 +1522,13 @@ void main() {
         };
         std::unordered_map<uint64_t,impostor_atlas_entry> impostor_atlases;
         uint64_t impostor_shadow_generation=0;
+        // Bounded direct-mapped scratch: no per-frame hash-node allocation.
+        // The epoch spans native acquisition through presentation, including
+        // the present serial increment between those two phases.
+        std::vector<impostor_preparation_entry> impostor_preparation_cache;
+        uint64_t impostor_preparation_epoch=1;
+        uint64_t impostor_preparation_hits=0,impostor_preparation_misses=0;
+        uint64_t impostor_diameter_hits=0,impostor_diameter_misses=0;
         // Retry transient material/allocator failures, rather than
         // selecting the same unsupported high-priority mesh every frame.
         std::unordered_map<uint64_t,uint64_t> impostor_retry_after;
@@ -3027,6 +3034,8 @@ void main() {
                 impostor_composite_program.reset();
                 impostor_composite_scratch.reset();
                 impostor_atlases.clear();
+                impostor_preparation_cache.clear();
+                ++impostor_preparation_epoch;
                 impostor_retry_after.clear();
                     impostor_discovery_resume=0;
                 planar_capture_program.reset();
@@ -3130,6 +3139,8 @@ void main() {
                     gpu_3do_last_drawn.clear();
                     gpu_gl_sweep_window={};
                     impostor_atlases.clear();
+                    impostor_preparation_cache.clear();
+                    ++impostor_preparation_epoch;
                     impostor_retry_after.clear();
                     impostor_discovery_resume=0;
                     auto_3do_lod_cache.clear();
@@ -17652,6 +17663,7 @@ void main() {
             }
 
             // Reset state:
+            ++impostor_preparation_epoch;
             frame_gpu_3do_instances.clear();
             frame_impostor_models.clear();
             is_gun = false;
