@@ -3,6 +3,34 @@
 #include <cmath>
 using namespace jkgm;
 int main() {
+    {
+        impostor_preparation_entry entry{};
+        impostor_preparation_key key{};
+        key.epoch=1;key.owner=7;key.source=9;key.generation=11;
+        key.modelview={{1,0,0,0,1,0,0,0,1,2,10,3}};
+        key.flags=3;key.weight_cutoff=0.1f;
+        entry.select(key);
+        entry.diameter_ready=entry.billboard_ready=true;
+        entry.billboard.valid=true;
+        entry.select(key);
+        assert(entry.diameter_ready && entry.billboard_ready && entry.billboard.valid);
+        for(unsigned k=0;k<7;++k) {
+            auto changed=key;
+            switch(k) {
+                case 0: ++changed.epoch;break;
+                case 1: ++changed.owner;break;
+                case 2: ++changed.source;break;
+                case 3: ++changed.generation;break;
+                case 4: changed.modelview[10]+=1.0f;break;
+                case 5: changed.flags^=1U;break;
+                case 6: changed.weight_cutoff=0.2f;break;
+            }
+            entry.select(changed);
+            assert(!entry.diameter_ready && !entry.billboard_ready);
+            entry.select(key);
+            entry.diameter_ready=entry.billboard_ready=true;
+        }
+    }
     // Continuous weak-view pruning, including the exact zero-cutoff path.
     for(bool upper:{false,true})for(unsigned axis:{4U,5U}) {
         for(int x=-4;x<=4;++x)for(int y=-4;y<=4;++y)for(int z=-4;z<=4;++z) {
