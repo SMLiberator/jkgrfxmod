@@ -21,6 +21,12 @@ The executable is `build/material-editor/Release/jkgm-material-editor.exe`. The 
 
 To bundle the three photographic environment presets, install ImageMagick (`magick`) and configure with `-DJKGM_REQUIRE_PRESET_HDRI=ON`.
 
+## Impostor Helper
+
+A separate experimental static 3DO viewer sharing the editor's GUI and
+native material loader. See the [Impostor Helper guide](impostor_helper/README.md).
+Build with the same CMake configuration and target `jkgm-impostor-helper`.
+
 ## Licenses
 
 See [LICENSE.md](LICENSE.md) and [THIRDPARTY.md](THIRDPARTY.md). Photographic environment presets are from [Poly Haven](https://polyhaven.com/) under [CC0](https://polyhaven.com/license).
