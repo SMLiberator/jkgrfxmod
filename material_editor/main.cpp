@@ -2791,10 +2791,10 @@ private:
                layer.contains("albedo_factor2")||
                layer.contains("albedo_blend2")) {
                 ImGui::SeparatorText("Secondary layer");
-                albedoChoiceField("Mapping##secondary","albedo_mapping2",false);
-                albedoPairField("Scale (U,V)##secondary","albedo_scale2",true);
-                albedoPairField("Offset (U,V)##secondary","albedo_offset2",false);
-                scrollField("Scroll (U,V) / sec##secondary","albedo_scroll2");
+                albedoChoiceField("Mapping","albedo_mapping2",false);
+                albedoPairField("Scale (U,V)","albedo_scale2",true);
+                albedoPairField("Offset (U,V)","albedo_offset2",false);
+                scrollField("Scroll (U,V) / sec","albedo_scroll2");
                 auto factor=rgba(effectiveSelected(),"albedo_factor2",{1,1,1,1});
                 colorField("RGB tint / blend strength","albedo_factor2",
                            factor.data(),4,true);
