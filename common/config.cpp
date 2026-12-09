@@ -517,6 +517,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                 throw std::runtime_error(std::string(key)+" out of range");
             out=n;
         };
+        impostor_integer("experimental_skip_3do_mode",rv->experimental_skip_3do_mode,0,3);
+        impostor_float("experimental_skip_3do_size",rv->experimental_skip_3do_size,1.0f,4096.0f);
         if(j.contains("impostor_debug_mode")) {
             auto const &v=j.at("impostor_debug_mode");
             if(v.is_boolean())rv->impostor_debug_mode=v.get<bool>()?1:0;
@@ -1059,5 +1061,11 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                     e.what())));
     }
 
+    if(rv->experimental_skip_3do_mode!=0) {
+        if(rv->experimental_impostors || rv->experimental_auto_3do_lod)
+            LOG_INFO("3DO skip mode takes precedence over automatic LOD and impostors");
+        rv->experimental_impostors=false;
+        rv->experimental_auto_3do_lod=false;
+    }
     return rv;
 }
