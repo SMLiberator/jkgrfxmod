@@ -69,7 +69,7 @@ viewer.
 The production CPU capture, view-selection, billboard and signed raster
 bias formulas are snapshotted in `reference/` from experimental commit
 `9991c2249e947c5ef423d170c699035f7b53a541`. The helper-specific fragment
-shader adapts the existing inverse warp, validation, one refinement retry
+shader adapts the existing inverse warp, validation, configurable refinement retries
 and depth weighting formulas to packed rectangles. Sampling uses the
 original capture coordinate space, translates into the physical page,
 and clamps filtering to the selected rectangle.
@@ -83,10 +83,47 @@ fall back to the original geometry.
 
 This is a first diagnostic reconstruction implementation, not production
 shader parity. It lacks surface/normal/emission attachments, fractional
-alpha compositing, normal reprojection, hole filling, coverage recovery
-and game replacement materials. Hardware depth is rasterized billboard
+alpha compositing, normal reprojection and game replacement materials. Hardware depth is rasterized billboard
 depth only; the R8 depth texture is for reconstruction. Zero crop padding
 can change filtering at silhouettes. The shader is compiled at runtime.
+
+### Coverage repair and diagnostics
+
+Coverage recovery redistributes only the weight of covered samples rejected
+by validation, and only when another view supplies sufficient alpha.
+Hole filling runs only for pixels that would otherwise fail the alpha
+cutoff and whose unwarped mask has sufficient opposing-neighbor support.
+Modes 1 through 4 use the unwarped center, retained rejected sample,
+unwarped neighbors, or reconstructed neighbors, respectively.
+Both features default to off. This adapts the game's logic to the
+Helper's binary-alpha color/depth pipeline, not full material parity.
+
+Debug modes: 0 normal, 1 same preview (there is no automatic LOD here),
+2 billboard outline, 3 coverage, 4 rejection reasons, 5 contributor
+count, 6 refinement effect, 7 hole filling effect. The sidebar shows
+a legend where relevant. Diagnostics 3–7 intentionally display missing
+pixels; use 100% impostor for the clearest inspection.
+
+Advanced reconstruction constants expose validation tolerance, up to four
+refinement iterations, view alignment cutoff/fade, perspective denominator
+minimum, depth conflict onset/end and coverage threshold, recovery
+survivor alpha, and hole confidence thresholds and neighborhood radius.
+All apply without rebaking and support right-click reset. The projection
+border remains fixed at two pixels, separate from crop padding.
+
+### Inspection controls
+
+Lock a logical capture with the reconstruction field (-1 = automatic)
+or select one in Atlas pages and click Lock view. The lock uses a single
+view and retains grazing-angle safety/fallback. Rebaking or loading a new
+model clears the lock. Auto orbit supports signed degrees per second.
+Magnified pixel preview reduces the actual framebuffer resolution to
+approximately the selected projected AABB size (8–256 pixels), then
+magnifies with nearest filtering. It does not enlarge a model already
+smaller than the target or change the camera distance. The GPU time
+above the preview is a nonblocking, delayed sample of viewport rendering
+(including clear, reference geometry and/or billboard); it excludes atlas
+baking, UI and presentation, and is not a stress-test benchmark.
 
 All experiments remain on material-editor until explicitly ported.
 
@@ -104,9 +141,9 @@ artifact. The model importer regression executable requires no GL context.
 ## Next milestones
 
 - Validate packed preview on real models; add production surface/emission capture and alpha compositing.
-- Normal-assisted reprojection, hole filling, coverage recovery and pixel-size simulation.
-- Experimental capture distributions, weighting and billboard bounds.
-- GPU timings and configuration export.
+- Normal-assisted reprojection and material replacement support.
+- Experimental capture distributions, weighting and billboard bounds; adjustable capture border.
+- Ground plane, AABB overlay, synchronized A/B comparison and configuration export.
 
 Format reference: https://www.massassi.net/jkspecs/3do.htm .
 Static transform conventions checked against OpenJKDF2's rdModel3 and
