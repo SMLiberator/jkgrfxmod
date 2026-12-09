@@ -53,7 +53,7 @@ Use each texture slot's **Load** and **Remove** controls. The thumbnail opens an
 
 - PNGs already beside the open pack can be referenced directly without conversion or duplication.
 - Other selected images are converted and staged in memory until Save.
-- Albedo PNGs retain transparency where needed. Emissive, MatCap, and environment images bake source alpha into their RGB values. Normal, surface, clearcoat, and mask textures retain data RGB channels; displacement uses a single grayscale channel.
+- Primary and secondary albedo PNGs retain transparency where needed. Emissive, MatCap, and environment images bake source alpha into their RGB values. Normal, surface, clearcoat, and mask textures retain data RGB channels; displacement uses a single grayscale channel.
 - Color conversion uses linear-space alpha premultiplication and sRGB encoding. Imported images must have power-of-two dimensions.
 
 Removing a map clears its reference; shared image files are not deleted. When reusing an existing pack-local PNG, ensure its encoding suits the material slot.
@@ -62,7 +62,7 @@ Removing a map clears its reference; shared image files are not deleted. When re
 
 | Section | Controls |
 | --- | --- |
-| Albedo | Texture, original MAT albedo, tint/alpha, UV scroll |
+| Albedo | Two independent color maps, mapping, scale/offset, scroll, tint, and secondary blend mode |
 | Emissive | Texture, RGB intensity, UV scroll, pulse |
 | Reflections | Surface map, strength, roughness, metalness, reflection mode |
 | Normal maps | Two maps with independent strengths and UV scroll |
@@ -70,6 +70,18 @@ Removing a map clears its reference; shared image files are not deleted. When re
 | Clearcoat | Surface and normal maps, strength, roughness, transmission |
 | MatCap | Image, surface mask, roughness, lighting influence, RGB factor |
 | Other settings | Alpha mode/cutoff, blend mode, depth bias |
+
+**Albedo mapping:** Each layer supports UV, world-planar, or local-planar
+coordinates, plus independent scale and offset. Scale may be the same in
+both directions or adjusted separately. The primary mapping also controls
+normal, emissive, surface, and displacement sampling. Secondary scroll is
+independent of primary scroll.
+
+The secondary layer offers **Multiply**, **Detail**, **Add**, and **Mix**
+blending, with an RGBA factor. Its alpha controls blend strength; the
+secondary layer does not change the base material's opacity. These fields
+use the experimental renderer's existing `albedo_mapping`,
+`albedo_scale`, `albedo_offset`, and corresponding `*2` keys.
 
 Packed **surface maps** use R for reflection strength, G for roughness, and B for metalness. MatCap surface masks use R for intensity and G for roughness. Clearcoat surface masks use R for coverage, G for roughness, and B for transmission.
 
