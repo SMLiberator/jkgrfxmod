@@ -1546,6 +1546,7 @@ void main() {
         // attachment availability or per-Thing view/pose data. Debug modes
         // retain the general shader so diagnostics stay comparable.
         int impostor_shader_key() const {
+            if(!the_config->experimental_impostor_shader)return -2;
             if(the_config->impostor_debug_mode!=0)return -1;
             int const validation=the_config->impostor_parallax_validation
                 ?(1|(the_config->impostor_parallax_refinement?2:0)|
@@ -1591,7 +1592,8 @@ void main() {
             int const specialization_key;
             explicit impostor_debug_shader(fs::path const &root,bool fragment_depth,int key)
                 :opengl_shader("impostor_debug",root/"shaders/impostor_debug.vert",
-                              root/"shaders/impostor_debug.frag",fs::path(),
+                              root/(key==-2?"shaders/impostor_debug.frag":
+                                             "shaders/impostor_optimized.frag"),fs::path(),
                               fragment_depth?material_shader_variant::impostor_fragment_depth:
                                              material_shader_variant::full,false,0,defines(key)),
                  center_(gl::get_uniform_location(the_program,"billboard_center")),

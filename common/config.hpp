@@ -104,6 +104,8 @@ namespace jkgm {
         bool impostor_early_model = false; // opt-in native hierarchy bypass
         bool impostor_sun_shadows = false; // nearest atlas alpha, flat sun-facing depth
         bool impostor_instancing = true; // batch billboards sharing an atlas
+        bool experimental_impostor_shader = false; // A/B against original fragment source
+        bool experimental_impostor_base_instance = false; // A/B modern submission
         bool impostor_view_interpolation = false; // three reprojected octahedral views
         bool impostor_depth_parallax = false; // R8 depth atlas and corrected view sampling
         bool impostor_depth_interpolation = false; // experimental hardware bilinear R8 sampling

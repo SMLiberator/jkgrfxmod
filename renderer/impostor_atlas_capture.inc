@@ -749,7 +749,8 @@
                             glEnableVertexAttribArray(attr);
                             glVertexAttribDivisor(attr,1U);
                         }
-                        bool const base_instance=modern_gl::api.draw_arrays_instanced_base_instance!=nullptr;
+                        bool const base_instance=the_config->experimental_impostor_base_instance &&
+                            modern_gl::api.draw_arrays_instanced_base_instance!=nullptr;
                         if(base_instance) {
                             for(GLuint attr=0;attr<impostor_instance_record{}.size();++attr)
                                 glVertexAttribPointer(attr,4,GL_FLOAT,GL_FALSE,
@@ -816,6 +817,10 @@
                 LOG_INFO("IMPOSTOR draw meshes=",impostor_draw_jobs.size(),
                          " triangles=",impostor_draw_jobs.size()*2U,
                          " mode=",the_config->impostor_debug_mode,
+                         " experimental_shader=",the_config->experimental_impostor_shader,
+                         " shader_key=",shader.specialization_key,
+                         " base_instance=",the_config->experimental_impostor_base_instance &&
+                             modern_gl::api.draw_arrays_instanced_base_instance!=nullptr,
                          " interpolation=",the_config->impostor_view_interpolation,
                          " upper_hemisphere=",the_config->impostor_upper_hemisphere,
                          " depth_parallax=",the_config->impostor_depth_parallax,
