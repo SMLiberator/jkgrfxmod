@@ -238,6 +238,7 @@
             for(size_t i=0;i<ranges.size();++i)
                 (ranges[i].fractional?fractional_ranges:binary_ranges).push_back(i);
             bool const composite=!fractional_ranges.empty();
+            entry.binary_alpha=entry.binary_alpha && !composite;
             auto const begin=std::chrono::steady_clock::now();
             {
 
@@ -641,7 +642,8 @@
                 impostor_bias_raster_depth(b,modelview,entry.bounds_min,entry.bounds_max,the_config->impostor_depth_bias);
             if(enqueue)impostor_draw_jobs.push_back({b,entry.target->color_texture(),
                 entry.target->depth_texture(),entry.target->surface_texture(),
-                entry.target->emission_texture()});
+                entry.target->emission_texture(),entry.binary_alpha,
+                entry.target->depth_texture()!=0 && !entry.target->depth_filtered()});
             return true;
         }
         void draw_impostor_debug_jobs()
@@ -727,16 +729,61 @@
                 GLint previous_emission_array=0;
                 glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY,&previous_emission_array);
                 gl::set_active_texture_unit(0);
-                auto bind_atlas=[&](GLuint color,GLuint depth_texture,GLuint surface_texture,GLuint emission_texture) {
+                // At most three extra production programs, no new draw batches.
+                auto variant_index=[&](impostor_draw_job const &job) -> unsigned {
+                    if(shader.specialization_key<0)return 0;
+                    return (the_config->impostor_binary_alpha_specialization && job.binary_alpha?1U:0U)|
+                        (the_config->impostor_nonemissive_specialization && !job.emission?2U:0U);
+                };
+                for(auto const &job:impostor_draw_jobs) {
+                    unsigned const v=variant_index(job);
+                    if(v && !impostor_atlas_programs[v])
+                        impostor_atlas_programs[v]=std::make_unique<impostor_debug_shader>(
+                            the_config->data_path,shader.writes_fragment_depth,
+                            shader.specialization_key|((v&1U)?32768:0)|((v&2U)?65536:0));
+                }
+                impostor_debug_shader *active=nullptr;
+                std::array<bool,4> configured{};
+                size_t binary_batches=0,nonemissive_batches=0;
+                auto configure=[&](impostor_debug_shader &program) {
+                    program.set_packing(the_config->impostor_compact_albedo,
+                        the_config->impostor_shading && the_config->impostor_compact_surface);
+                    program.set_alpha_threshold(the_config->impostor_alpha_threshold);
+                    program.set_debug_mode(the_config->impostor_debug_mode);
+                    program.set_color_effects(read_native_jk_hardware_color_effects(),
+                                             the_config->enable_baked_overbright);
+                    program.set_normal_reprojection(the_config->impostor_atlas_views,
+                        the_config->impostor_upper_hemisphere,
+                        the_config->impostor_normal_reprojection && the_config->impostor_depth_parallax &&
+                        the_config->impostor_shading);
+                    program.set_hole_filling(the_config->impostor_depth_parallax
+                        ?the_config->impostor_parallax_hole_filling:0);
+                    program.set_parallax_validation(the_config->impostor_parallax_validation,
+                        the_config->impostor_parallax_refinement,the_config->impostor_parallax_coverage_recovery);
+                    program.setup(std::tan(camera.camera.fov*0.008726646259971648f),
+                        get<x>(internal_scr_res_f)/get<y>(internal_scr_res_f),camera.far_plane);
+                };
+                auto bind_atlas=[&](impostor_draw_job const &job,bool use_instances) {
+                    unsigned const v=variant_index(job);
+                    auto *program=v?impostor_atlas_programs[v].get():&shader;
+                    if(active!=program) {
+                        active=program;active->use_program();
+                        if(!configured[v]) {configure(*active);configured[v]=true;}
+                        active->set_instanced(use_instances);
+                    }
+                    if(v&1U)++binary_batches;
+                    if(v&2U)++nonemissive_batches;
+                    GLuint const color=job.texture,depth_texture=job.depth,
+                        surface_texture=job.surface,emission_texture=job.emission;
                     gl::set_active_texture_unit(3);
                     gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,emission_texture);
-                    shader.set_emission(emission_texture!=0);
+                    active->set_emission(emission_texture!=0);
                     gl::set_active_texture_unit(2);
                     gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,surface_texture);
-                    shader.set_surface(surface_texture!=0,the_config->enable_baked_overbright);
+                    active->set_surface(surface_texture!=0,the_config->enable_baked_overbright);
                     gl::set_active_texture_unit(1);
                     gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,depth_texture);
-                    shader.set_depth(depth_texture!=0);
+                    active->set_depth(depth_texture!=0,job.depth_nearest);
                     gl::set_active_texture_unit(0);
                     gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,color);
                 };
@@ -745,26 +792,7 @@
                 glDisable(GL_POLYGON_OFFSET_FILL);
                 glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);
                 glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
-                shader.use_program();
-                // Uniforms are scoped to the currently bound program. In particular,
-                // decoding packed surface metadata must match the atlas bake format.
-                shader.set_packing(the_config->impostor_compact_albedo,
-                    the_config->impostor_shading && the_config->impostor_compact_surface);
-                shader.set_alpha_threshold(the_config->impostor_alpha_threshold);
-                shader.set_debug_mode(the_config->impostor_debug_mode);
-                shader.set_color_effects(read_native_jk_hardware_color_effects(),
-                                         the_config->enable_baked_overbright);
-                shader.set_normal_reprojection(the_config->impostor_atlas_views,
-                    the_config->impostor_upper_hemisphere,
-                    the_config->impostor_normal_reprojection && the_config->impostor_depth_parallax &&
-                    the_config->impostor_shading);
-                shader.set_hole_filling(the_config->impostor_depth_parallax
-                    ?the_config->impostor_parallax_hole_filling:0);
-                shader.set_parallax_validation(the_config->impostor_parallax_validation,
-                                               the_config->impostor_parallax_refinement,
-                                               the_config->impostor_parallax_coverage_recovery);
-                shader.setup(std::tan(camera.camera.fov*0.008726646259971648f),
-                    get<x>(internal_scr_res_f)/get<y>(internal_scr_res_f),camera.far_plane);
+                // All variants use the identical vertex source and instance ABI.
                 gl::bind_vertex_array(shader.vao);
                 // One streaming upload per frame, one instanced draw per
                 // atlas. Use core 3.3 vertex divisors so this also works
@@ -807,7 +835,6 @@
                         if(instanced)uploaded_bytes+=bytes;
                     }
                     if(instanced) {
-                        shader.set_instanced(true);
                         for(GLuint attr=0;attr<impostor_instance_record{}.size();++attr) {
                             glEnableVertexAttribArray(attr);
                             glVertexAttribDivisor(attr,1U);
@@ -824,9 +851,7 @@
                             GLuint const texture=impostor_draw_jobs[order[first]].texture;
                             size_t end=first+1U;
                             while(end<n && impostor_draw_jobs[order[end]].texture==texture)++end;
-                            bind_atlas(texture,impostor_draw_jobs[order[first]].depth,
-                                       impostor_draw_jobs[order[first]].surface,
-                                       impostor_draw_jobs[order[first]].emission);
+                            bind_atlas(impostor_draw_jobs[order[first]],true);
                             if(base_instance) {
                                 modern_gl::api.draw_arrays_instanced_base_instance(GL_TRIANGLE_STRIP,0,4,
                                     GLsizei(end-first),GLuint(first));
@@ -849,21 +874,24 @@
                     }
                 }
                 if(!instanced) {
-                    shader.set_instanced(false);
                     bool const sorted=the_config->impostor_depth_sorting;
                     if(sorted && !order_ready)prepare_order();
                     GLuint previous=0;
                     for(size_t k=0;k<n;++k) {
                         auto const &job=impostor_draw_jobs[sorted?order[k]:k];
                         if(job.texture!=previous) {
-                            bind_atlas(job.texture,job.depth,job.surface,job.emission);
+                            bind_atlas(job,false);
                             previous=job.texture;
                         }
-                        shader.set_billboard(job.billboard);
+                        active->set_billboard(job.billboard);
                         glDrawArrays(GL_TRIANGLE_STRIP,0,4);
                         ++draws;
                     }
                 }
+                if(the_config->profile_renderer && gpu_3do_present_serial%120U==0U)
+                    LOG_INFO("IMPOSTOR atlas specialization binary_batches=",binary_batches,
+                        " nonemissive_batches=",nonemissive_batches,
+                        " reuse_depth_samples=",the_config->impostor_reuse_depth_samples);
                 glBindBuffer(GL_ARRAY_BUFFER,GLuint(previous_buffer));
                 gl::set_active_texture_unit(3);
                 gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,GLuint(previous_emission_array));
