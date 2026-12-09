@@ -107,6 +107,7 @@ namespace jkgm {
         bool experimental_impostor_shader = false; // A/B against original fragment source
         bool experimental_impostor_base_instance = false; // A/B modern submission
         float impostor_view_weight_cutoff = 0.0f; // subtract and renormalize unique view weights
+        bool impostor_reuse_billboard_preparation = true; // frame-local whole-model CPU preparation
         bool impostor_depth_sorting = false; // front-to-back inside atlas batches
         float impostor_depth_bias = 0.0f; // signed fraction of forward half extent; negative moves closer
         bool impostor_view_interpolation = false; // three reprojected octahedral views
