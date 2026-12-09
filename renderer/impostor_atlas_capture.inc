@@ -473,6 +473,23 @@
                    retry->second>gpu_3do_present_serial;
         }
 
+        bool can_use_early_geometry(gpu_3do_instance const &inst,bool require_size) override
+        {
+            if(mode!=renderer_mode::ingame || !ogs || !inst.geometry)return false;
+            auto const camera=capture_gpu_preview_camera();
+            if(!camera.valid)return false;
+            if(!require_size)return true;
+            if(!camera.perspective)return false;
+            std::array<float,3> lo{},hi{};
+            if(!inst.geometry->cached_group_bounds(lo,hi))return false;
+            auto const mv=gpu_3do_native_modelview(camera.native_view,inst.transform);
+            float const tangent=std::tan(camera.camera.fov*0.008726646259971648f);
+            if(!(tangent>0.0f))return false;
+            float const px=impostor_projected_diameter(mv,lo,hi,
+                get<x>(internal_scr_res_f)/(2.0f*tangent));
+            return impostor_screen_size_accepts(px,the_config->experimental_skip_3do_size);
+        }
+
         bool can_use_early_impostor(gpu_3do_instance const &inst) override
         {
             if(mode!=renderer_mode::ingame || !the_config->impostor_early_model ||
