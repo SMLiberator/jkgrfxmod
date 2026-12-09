@@ -444,12 +444,17 @@ jkgm::shaders::menu_shader::menu_shader(fs::path const &data_root, bool fullscre
                     data_root / (fullscreen ? "shaders/postprocess.vert" : "shaders/game.vert"),
                     data_root / "shaders/menu.frag")
     , tex(gl::get_uniform_location(the_program, "tex"))
+    , display_gamma(gl::get_uniform_location(the_program, "display_gamma_exponent"))
 {
 }
 
 void jkgm::shaders::menu_shader::set_menu_sampler(int sampler)
 {
     gl::set_uniform_integer(tex, sampler);
+}
+void jkgm::shaders::menu_shader::set_display_gamma(float exponent)
+{
+    gl::set_uniform_float(display_gamma,exponent);
 }
 
 jkgm::shaders::authored_albedo_uniforms::authored_albedo_uniforms(gl::program_view program)
@@ -2603,6 +2608,7 @@ jkgm::shaders::post_frame_blend_shader::post_frame_blend_shader(
     , blend_strength(gl::get_uniform_location(the_program, "blend_strength"))
     , retro_palette_sampler(gl::get_uniform_location(the_program, "retro_palette_lut"))
     , retro_palette_enabled(gl::get_uniform_location(the_program, "retro_palette_enabled"))
+    , display_gamma(gl::get_uniform_location(the_program, "display_gamma_exponent"))
 {
 }
 
@@ -2620,6 +2626,11 @@ void jkgm::shaders::post_frame_blend_shader::set_retro_palette(int sampler,bool 
 {
     gl::set_uniform_integer(retro_palette_sampler,sampler);
     gl::set_uniform_integer(retro_palette_enabled,enabled?1:0);
+}
+
+void jkgm::shaders::post_frame_blend_shader::set_display_gamma(float exponent)
+{
+    gl::set_uniform_float(display_gamma,exponent);
 }
 
 void jkgm::shaders::post_frame_blend_shader::set_blend_strength(float strength)

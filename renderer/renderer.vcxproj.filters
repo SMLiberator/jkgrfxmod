@@ -431,6 +431,9 @@
     <ClInclude Include="native_mat_mips.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="native_display_gamma.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="native_mat_upload_policy.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>

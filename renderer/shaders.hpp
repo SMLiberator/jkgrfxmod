@@ -87,12 +87,13 @@ namespace jkgm {
 
         class menu_shader : public opengl_shader {
         private:
-            gl::uniform_location_id tex;
+            gl::uniform_location_id tex,display_gamma;
 
         public:
             explicit menu_shader(fs::path const &data_root, bool fullscreen = false);
 
             void set_menu_sampler(int sampler);
+            void set_display_gamma(float exponent);
         };
 
         // GPU-first cached-world G-buffer shader. Its vertex filename
@@ -896,7 +897,7 @@ namespace jkgm {
             gl::uniform_location_id current_image;
             gl::uniform_location_id history_image;
             gl::uniform_location_id blend_strength;
-            gl::uniform_location_id retro_palette_sampler,retro_palette_enabled;
+            gl::uniform_location_id retro_palette_sampler,retro_palette_enabled,display_gamma;
 
         public:
             explicit post_frame_blend_shader(fs::path const &data_root);
@@ -904,6 +905,7 @@ namespace jkgm {
             void set_history_sampler(int sampler);
             void set_blend_strength(float strength);
             void set_retro_palette(int sampler,bool enabled);
+            void set_display_gamma(float exponent);
         };
 
         // One-pixel GPU reduction / temporal eye-adaptation shader.

@@ -45,6 +45,7 @@
 #include "gpu_mesh_cache_eviction.hpp"
 #include "gpu_3do_alpha.hpp"
 #include "native_jk_palette_effects.hpp"
+#include "native_display_gamma.hpp"
 #include "native_screenshot.hpp"
 #include "native_sector_palette_bridge.hpp"
 #include "thing_sector_tint.hpp"
@@ -3577,7 +3578,7 @@ void main() {
             }
 
             gl::bind_framebuffer(gl::framebuffer_bind_target::any,
-                 ogs->retro_mode_active && ogs->retro_present_buffer
+                 ogs->final_presentation_staged() && ogs->retro_present_buffer
                      ? ogs->retro_present_buffer->fbo
                      : gl::default_framebuffer);
             gl::set_viewport(make_box(make_point(0,0),conf_scr_res));
@@ -3852,6 +3853,8 @@ void main() {
             bool const presenting_menu = menu_frame_pending ||
                                          mode==renderer_mode::menu;
             menu_frame_pending = false;
+            // Snapshot once, so the scene, overlays and final pass agree.
+            ogs->display_gamma_exponent=native_display_gamma::exponent();
             bool const measure=the_config->profile_renderer &&
                                !presenting_menu;
             postfx_gpu_profile::completed_sample completed{};
@@ -3898,11 +3901,17 @@ void main() {
                 // The fullscreen quad has positions only; its shader generates UVs.
                 ogs->menu_present_program.use_program();
                 ogs->menu_present_program.set_menu_sampler(0);
+                ogs->menu_present_program.set_display_gamma(ogs->display_gamma_exponent);
                 gl::set_active_texture_unit(0);
                 gl::bind_texture(gl::texture_bind_target::texture_2d,scene);
                 gl::bind_vertex_array(ogs->postmdl.vao);
+                // Non-neutral display gamma is applied to encoded RGB.
+                if(ogs->display_gamma_exponent!=1.0f)
+                    gl::disable(gl::capability::framebuffer_srgb);
                 gl::draw_elements(gl::element_type::triangles,
                     ogs->postmdl.num_indices,gl::index_type::uint32);
+                if(ogs->display_gamma_exponent!=1.0f)
+                    gl::enable(gl::capability::framebuffer_srgb);
                 gl::set_depth_mask(true);
                 capture_pending_screenshot_png();
                 SwapBuffers(hDC);
@@ -4028,10 +4037,9 @@ void main() {
             // exact Retro CMP color presentation.
             ogs->auto_exposure_scene=(mode==renderer_mode::ingame) &&
                                       !ogs->retro_mode_active;
-            // Preserve the old fast direct-to-screen path unless Retro is
-            // active. One RGBA16F staging texture is allocated lazily only
-            // for Retro so the HUD stays exempt from all earlier effects.
-            if(ogs->retro_mode_active && !ogs->retro_present_buffer)
+            // Only stage the full image when Retro or non-neutral display
+            // gamma needs to include both HUD layers in the final pass.
+            if(ogs->final_presentation_staged() && !ogs->retro_present_buffer)
                 ogs->retro_present_buffer=std::make_unique<post_buffer>(
                     conf_scr_res);
             {
@@ -4043,8 +4051,8 @@ void main() {
                 if(gpu_timing)present_gpu_queries.timestamp(postfx_overlays,true);
                 draw_post_exempt();
                 // Keep DirectDraw HUD out of HDR, bloom, grading, blur and
-                // trails. It overlays Camera Thing HUDs, but Retro is the
-                // ONLY effect applied afterwards, to the complete image.
+                // trails. Only Retro and player display gamma apply afterwards
+                // to the complete image, including Camera Thing HUDs.
                 if(mode==renderer_mode::ingame) {
                     // Unlike the legacy four-frame slab pipeline, live HUD
                     // updates capture the most recent DirectDraw pixels at
@@ -4058,9 +4066,8 @@ void main() {
                         profile_idx(profile_stage::hud_draw)]);
                     draw_hud();
                 }
-                // Never quantize menus (their independent presentation path
-                // returned earlier). Exactly one final LUT pass in gameplay.
-                present_retro_after_hud();
+                // One final pass for Retro and/or player display gamma.
+                present_after_hud();
                 // Debug view replaces the final gameplay image, including HUD.
                 // Screenshot hotkeys therefore capture the projected probe.
                 draw_reflection_debug_view();
@@ -4311,7 +4318,7 @@ void main() {
             // temporal history. In Retro Mode it *must* be included in the
             // final CMP palette quantization, after Camera-type HUD Things.
             gl::bind_framebuffer(gl::framebuffer_bind_target::any,
-                 ogs->retro_mode_active && ogs->retro_present_buffer
+                 ogs->final_presentation_staged() && ogs->retro_present_buffer
                      ? ogs->retro_present_buffer->fbo
                      : gl::default_framebuffer);
             gl::set_viewport(make_box(make_point(0,0),conf_scr_res));
@@ -4332,13 +4339,12 @@ void main() {
                 gl::element_type::triangles, ogs->hudmdl.num_indices, gl::index_type::uint32);
         }
 
-        // Retro quantization is the VERY LAST gameplay draw, following
-        // scene effects, trails, GPU Camera-type HUD and DirectDraw HUD.
-        // All pixels are sampled in linear light, converted to sRGB for the
-        // 64^3 LUT lookup, then written in the CMP's exact encoded RGB8.
-        void present_retro_after_hud()
+        // Final gameplay presentation follows scene effects, trails and both
+        // HUD layers. Retro selects an encoded CMP color first; player gamma
+        // then adjusts that encoded color (or the ordinary encoded scene).
+        void present_after_hud()
         {
-            if(!ogs->retro_mode_active || !ogs->retro_present_buffer)return;
+            if(!ogs->final_presentation_staged() || !ogs->retro_present_buffer)return;
             gl::bind_framebuffer(gl::framebuffer_bind_target::any,
                                  gl::default_framebuffer);
             gl::set_viewport(make_box(make_point(0,0),conf_scr_res));
@@ -4350,15 +4356,18 @@ void main() {
             ogs->post_frame_blend.set_current_sampler(0);
             ogs->post_frame_blend.set_history_sampler(1);
             ogs->post_frame_blend.set_blend_strength(0.0f);
-            ogs->post_frame_blend.set_retro_palette(2,true);
-            gl::set_active_texture_unit(2);
-            gl::bind_texture(gl::texture_bind_target::texture_2d,
-                             ogs->retro_lut_texture);
+            ogs->post_frame_blend.set_retro_palette(2,ogs->retro_mode_active);
+            ogs->post_frame_blend.set_display_gamma(ogs->display_gamma_exponent);
+            if(ogs->retro_mode_active) {
+                gl::set_active_texture_unit(2);
+                gl::bind_texture(gl::texture_bind_target::texture_2d,
+                                 ogs->retro_lut_texture);
+            }
             gl::set_active_texture_unit(0);
             gl::bind_texture(gl::texture_bind_target::texture_2d,
                              ogs->retro_present_buffer->tex);
             gl::bind_vertex_array(ogs->postmdl.vao);
-            // The LUT already stores sRGB8 encoded CMP colors.
+            // The final shader outputs encoded RGB, not linear light.
             gl::disable(gl::capability::framebuffer_srgb);
             gl::draw_elements(gl::element_type::triangles,
                 ogs->postmdl.num_indices,gl::index_type::uint32);

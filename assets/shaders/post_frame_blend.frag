@@ -13,6 +13,9 @@ uniform float blend_strength;
 // containing only the 256 RGB colors from the level's first colormap.
 uniform sampler2D retro_palette_lut;
 uniform int retro_palette_enabled;
+// History and ordinary presentation always leave this at 1.0.
+// Only the last draw to the window may apply encoded display gamma.
+uniform float display_gamma_exponent=1.0;
 vec3 to_srgb(vec3 x) {
     x=clamp(x,0.0,1.0);
     return mix(x*12.92,1.055*pow(x,vec3(1.0/2.4))-0.055,
@@ -41,5 +44,9 @@ void main()
     // both HUD layers have been composited before it runs.
     if(retro_palette_enabled!=0)
         current.rgb=palette_quantize(current.rgb);
+    if(display_gamma_exponent!=1.0) {
+        vec3 encoded=retro_palette_enabled!=0?current.rgb:to_srgb(current.rgb);
+        current.rgb=pow(clamp(encoded,0.0,1.0),vec3(display_gamma_exponent));
+    }
     out_color=current;
 }

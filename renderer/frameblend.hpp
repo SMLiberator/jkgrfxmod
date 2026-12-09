@@ -33,7 +33,9 @@ namespace jkgm {
                                    bool direct_present,point<4,float> grain)
     {
         if(direct_present)
-            gl::bind_framebuffer(gl::framebuffer_bind_target::any,gl::default_framebuffer);
+            gl::bind_framebuffer(gl::framebuffer_bind_target::any,
+                ogs->final_presentation_staged() && ogs->retro_present_buffer
+                    ?ogs->retro_present_buffer->fbo:gl::default_framebuffer);
         else
             gl::bind_framebuffer(gl::framebuffer_bind_target::any,ogs->screen_postbuffer2.fbo);
         gl::set_viewport(make_box(make_point(0,0),screen_size));
@@ -90,6 +92,7 @@ namespace jkgm {
         ogs->post_frame_blend.set_history_sampler(1);
         ogs->post_frame_blend.set_blend_strength(strength);
         ogs->post_frame_blend.set_retro_palette(2,false);
+        ogs->post_frame_blend.set_display_gamma(1.0f);
 
         gl::set_active_texture_unit(1);
         gl::bind_texture(gl::texture_bind_target::texture_2d, previous.tex);
@@ -104,7 +107,7 @@ namespace jkgm {
         // Camera-type HUDs and the DirectDraw HUD can be composited first.
         // The final CMP pass happens in renderer::end_frame() AFTER both HUDs.
         // The non-Retro path keeps its existing direct presentation.
-        if(ogs->retro_mode_active && ogs->retro_present_buffer)
+        if(ogs->final_presentation_staged() && ogs->retro_present_buffer)
             gl::bind_framebuffer(gl::framebuffer_bind_target::any,
                                  ogs->retro_present_buffer->fbo);
         else

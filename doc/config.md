@@ -2,6 +2,10 @@
 
 This page covers configuration options added or changed by **JkGRfxMod** relative to JkGfxMod. For unchanged display and window settings, use the original JkGfxMod configuration reference. Defaults here are taken from `common/config.hpp`; not every option appears in the sample `jkgm.json`.
 
+## Native brightness
+
+On the verified JK 2.3 executable, the existing in-game brightness slider controls final display gamma rather than changing the palette used to create 8-bit textures. The native slider and saved setting are retained, including its original gamma table (neutral at the minimum, up to gamma 2.3). No new configuration option is required. Gamma affects menus and the entire gameplay presentation, including both HUD layers, independently of HDR and optional post effects. The original palette remains unmodified, preventing brightness-dependent material replacement hashes. Neutral gamma preserves the original direct presentation path; non-neutral gamma uses one lazily allocated full-resolution staging buffer and final pass, shared with Retro Mode. Retro palette quantization precedes display gamma; exact displayed CMP bytes require neutral brightness. Unsupported executable signatures retain the native behavior. The vanilla-renderer option also retains native brightness.
+
 | Variable | Explanation | Syntax | Default value |
 |----------------|------------------------------|--------|---------------|
 | `antialiasing` | Adds `FXAA`, a single-sample spatial edge-search filter after tone mapping/bloom and before film grain, trails and HUD. Does not need `samples` or `min_sample_factor`; legacy MSAA/SSAA remain available. `null` disables AA. Scissored presentation falls back to no spatial AA. | `{ "type": "FXAA" }` | `null` (sample config retains MSAA) |

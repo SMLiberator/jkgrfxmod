@@ -102,6 +102,7 @@
 #include "gpu_mesh_cache_eviction.hpp"
 #include "gpu_3do_colormap.hpp"
 #include "native_jk_palette_effects.hpp"
+#include "native_display_gamma.hpp"
 #include "native_sector_palette_bridge.hpp"
 #include "native_sector_color_hook.hpp"
 #include "thing_sector_tint.hpp"
@@ -12764,6 +12765,16 @@ bool attach_hooks()
     }
     else LOG_WARNING("HUD ammo COG verbs unavailable: unsupported JK executable");
 
+    // Move JK's brightness slider from palette conversion to display gamma.
+    bool gamma_hook_requested=false;
+    if(jkgm::native_display_gamma::matches_executable()) {
+        LONG const gamma_error=DetourAttach(
+            &(PVOID &)jkgm::native_display_gamma::original,
+            jkgm::native_display_gamma::palette_identity);
+        if(gamma_error==NO_ERROR)gamma_hook_requested=true;
+        else LOG_WARNING("Native display gamma hook failed: ",gamma_error);
+    } else LOG_WARNING("Native display gamma unavailable: unsupported executable");
+
     // Unlike the GPU-only mesh intercept, forcing native MAT mip 0 applies
     // equally to JK-rendered sectors. JkGRfxMod generates OpenGL mipmaps.
     bool mip_hook_requested=false;
@@ -12851,6 +12862,10 @@ bool attach_hooks()
     if(error==NO_ERROR && ice_thing_hook_requested) {
         native_thingface_friction_hook_active=true;
         LOG_INFO("JKGM Thing-face icy flag enabled (0x80000000)");
+    }
+    if(error==NO_ERROR && gamma_hook_requested) {
+        jkgm::native_display_gamma::installed.store(true,std::memory_order_release);
+        LOG_INFO("Native brightness slider redirected to final display gamma");
     }
     if(error==NO_ERROR && mip_hook_requested) {
         native_mat_mips_hook_active=true;
@@ -12986,6 +13001,9 @@ bool detach_hooks()
         DetourDetach(&(PVOID&)RealType2Intersection,HookedType2Intersection);
         native_mesh_collision_hook_active=false;
     }
+    if(jkgm::native_display_gamma::installed.exchange(false,std::memory_order_acq_rel))
+        DetourDetach(&(PVOID &)jkgm::native_display_gamma::original,
+                     jkgm::native_display_gamma::palette_identity);
     if(native_mat_mips_hook_active) {
         DetourDetach(&(PVOID &)RealNativeSetMipDistances,HookedNativeSetMipDistances);
         native_mat_mips_hook_active=false;

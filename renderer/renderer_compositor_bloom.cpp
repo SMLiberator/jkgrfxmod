@@ -187,7 +187,8 @@ void jkgm::renderer_compositor_bloom::end_frame(opengl_state *ogs,
     bool const spatial_aa=use_spatial_aa(ogs);
     if(direct_present && !spatial_aa) {
         gl::bind_framebuffer(gl::framebuffer_bind_target::any,
-                             gl::default_framebuffer);
+            ogs->final_presentation_staged() && ogs->retro_present_buffer
+                ?ogs->retro_present_buffer->fbo:gl::default_framebuffer);
         ogs->frame_blend_history_valid=false;
     }
     else {

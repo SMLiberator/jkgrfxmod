@@ -205,6 +205,10 @@ namespace jkgm {
         gl::texture retro_lut_texture;
         std::array<uint8_t,768> retro_source_palette{};
         bool retro_lut_valid=false,retro_mode_active=false;
+        float display_gamma_exponent=1.0f;
+        bool final_presentation_staged() const {
+            return retro_mode_active || display_gamma_exponent!=1.0f;
+        }
         bool retro_diagnostic_logged=false,retro_read_failure_logged=false;
         uint32_t retro_logged_identity_cmp=0,retro_logged_world_cmp=0;
         uint32_t retro_logged_world_address=0;
@@ -219,8 +223,8 @@ namespace jkgm {
         post_buffer screen_postbuffer2;
         // Allocated when sun shadows are configured for quarter-pixel visibility.
         std::unique_ptr<post_buffer> sun_half_visibility;
-        // Allocate only when Retro is actually active. This buffer contains
-        // the linear scene PLUS both HUD layers before final CMP quantization.
+        // Allocate lazily for Retro or display gamma. This buffer contains
+        // the linear scene PLUS both HUD layers before final presentation.
         std::unique_ptr<post_buffer> retro_present_buffer;
 
         // Fully GPU-resident 1x1 logarithmic luminance adaptation (no readback).
