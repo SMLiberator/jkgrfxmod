@@ -41,6 +41,26 @@ int main() {
             assert(std::fabs(b.up[k]-original.up[k]*1.1f)<0.00001f);
         }
         assert(b.uv_bounds==original.uv_bounds && b.depth_ray==original.depth_ray);
+        for(float bias: {-0.5f,-1.0f,-2.0f}) {
+            b=original;
+            impostor_bias_raster_depth(b,mv,{{-1,-2,-1}},{{1,2,1}},bias);
+            float const scale=1.0f+0.2f*std::clamp(bias,-1.0f,1.0f);
+            assert(b.center[1]<original.center[1]);
+            for(unsigned k=0;k<3;++k) {
+                assert(std::fabs(b.center[k]-original.center[k]*scale)<0.00001f);
+                assert(std::fabs(b.right[k]-original.right[k]*scale)<0.00001f);
+                assert(std::fabs(b.up[k]-original.up[k]*scale)<0.00001f);
+            }
+            assert(b.uv_bounds==original.uv_bounds && b.depth_ray==original.depth_ray);
+        }
+        b=original;b.center[1]=1.0f;
+        auto const near=b;
+        impostor_bias_raster_depth(b,mv,{{-1,-2,-1}},{{1,2,1}},-1.0f);
+        assert(b.center==near.center && b.right==near.right && b.up==near.up);
+        b=original;b.center[1]=2.01f;
+        auto const near_plane=b;
+        impostor_bias_raster_depth(b,mv,{{-1,-2,-1}},{{1,2,1}},-1.0f);
+        assert(b.center==near_plane.center && b.right==near_plane.right && b.up==near_plane.up);
     }
     // Face sorting uses capture-view forward (Y), not radial distance.
     gpu_3do_matrix34 sort_view{{1,0,0,0,1,0,0,0,1,0,10,0}};
