@@ -87,6 +87,20 @@ alpha compositing, normal reprojection and game replacement materials. Hardware 
 depth only; the R8 depth texture is for reconstruction. Zero crop padding
 can change filtering at silhouettes. The shader is compiled at runtime.
 
+### Fold-aware triangulation
+
+Enabled by default in the Helper, this live option changes only the
+upper-hemisphere grid cells crossed by the opposite octahedral crease.
+It uses the alternate diagonal in those cells, so elevated frontal
+directions can blend frontal/elevated captures instead of two horizontal
+oblique captures. For example, a 5x5 grid at direction (0, .75, .25)
+blends views 4 and 8 instead of 3 and 9. No atlas rebake or fourth sample
+is needed. Turn the option off for the legacy selection algorithm.
+Odd-sized grids include the zenith vertex and respect both creases
+exactly before weight cutoff; the single central cell of an even grid
+retains the original diagonal because both creases cross inside it.
+Full-sphere selection is unchanged.
+
 ### Coverage repair and diagnostics
 
 Coverage recovery redistributes only the weight of covered samples rejected
