@@ -532,6 +532,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("impostor_sun_shadows").get_to(rv->impostor_sun_shadows);
         if(j.contains("impostor_instancing"))
             j.at("impostor_instancing").get_to(rv->impostor_instancing);
+        if(j.contains("experimental_mesh_impostors"))
+            j.at("experimental_mesh_impostors").get_to(rv->experimental_mesh_impostors);
+        impostor_integer("mesh_impostor_grid_resolution",rv->mesh_impostor_grid_resolution,4,32);
         if(j.contains("experimental_impostor_shader"))
             j.at("experimental_impostor_shader").get_to(rv->experimental_impostor_shader);
         if(j.contains("experimental_impostor_base_instance"))

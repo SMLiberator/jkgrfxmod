@@ -356,3 +356,20 @@ projection denominator becomes unsafe. Remaining views are renormalized;
 if no safe capture remains (for example almost directly below an upper-only
 atlas), the original model is retained rather than displaying an uncorrected
 billboard. Full-sphere atlases are recommended for objects viewed from below.
+
+## Experimental depth-carved mesh preview
+
+Enable `experimental_mesh_impostors` (default false) with `experimental_impostors`
+and `impostor_whole_model`. `mesh_impostor_grid_resolution` (default 16, 4–32)
+sets the longest grid axis. Six extra cardinal orthographic captures read the
+24-bit hardware depth buffer once per source, excluding fractional ranges.
+A proportional grid is carved on the CPU and converted to an indexed Surface
+Nets mesh. The preview is untextured, flat-shaded blue, and uses ordinary
+hardware depth and batched instance transforms. Existing screen-size, LOD bias,
+transition, and early model selection apply; debug mode 1 forces the preview.
+Debug modes 2–7 and unsuccessful reconstructions use the ordinary billboard.
+The original atlas remains available for fallback and existing shadow casting.
+No mesh decimation, texture baking, or mesh-proxy shadow path is implemented yet.
+The extra mesh memory and temporary capture are not included in the atlas budget.
+The `MESH IMPOSTOR preview` and `MESH IMPOSTOR draw` logs report geometry counts
+and generation/submission statistics; the existing timing window includes both paths.

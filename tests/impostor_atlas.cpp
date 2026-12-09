@@ -1,8 +1,33 @@
 #include "renderer/impostor_atlas.hpp"
+#include "renderer/mesh_impostor.hpp"
 #include <cassert>
 #include <cmath>
 using namespace jkgm;
 int main() {
+    // Analytic six-view cube depths: solid closed proxy, valid indexed faces.
+    {
+        impostor_vec3 lo{{-1,-1,-1}},hi{{1,1,1}};
+        std::array<mesh_impostor_depth_view,6> views{};
+        for(unsigned k=0;k<6;++k) {
+            auto &v=views[k];impostor_vec3 direction{};
+            direction[k/2]=(k&1U)?-1.0f:1.0f;
+            v.side=64;v.capture=make_impostor_direction_capture(lo,hi,direction,v.side);
+            assert(v.capture.valid);
+            v.depth.assign(v.side*v.side,1.0f);
+            for(unsigned y=0;y<v.side;++y)for(unsigned x=0;x<v.side;++x) {
+                float u=((x+0.5f)/v.side-0.5f)*v.capture.span;
+                float w=((y+0.5f)/v.side-0.5f)*v.capture.span;
+                if(std::fabs(u)<=1 && std::fabs(w)<=1)
+                    v.depth[y*v.side+x]=(v.capture.center_distance-1.0f)/v.capture.far_plane;
+            }
+        }
+        auto proxy=carve_mesh_impostor(lo,hi,views,8);
+        assert(!proxy.positions.empty() && !proxy.indices.empty() && proxy.indices.size()%3==0);
+        for(auto idx:proxy.indices)assert(idx<proxy.positions.size());
+        for(auto const &p:proxy.positions)for(float x:p)assert(std::isfinite(x) && std::fabs(x)<=1.3f);
+        std::fill(views[0].depth.begin(),views[0].depth.end(),1.0f);
+        assert(carve_mesh_impostor(lo,hi,views,8).indices.empty());
+    }
     // Face sorting uses capture-view forward (Y), not radial distance.
     gpu_3do_matrix34 sort_view{{1,0,0,0,1,0,0,0,1,0,10,0}};
     assert(impostor_capture_sort_depth(sort_view,{{100,2,100}})==12.f);
