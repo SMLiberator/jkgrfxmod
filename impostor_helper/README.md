@@ -2,7 +2,7 @@
 
 A separate Windows OpenGL 3.3 development utility on the material-editor
 branch. This initial milestone is a static 3DO reference viewer, **not yet
-an impostor renderer**.
+an impostor reconstruction renderer**.
 
 ## Usage
 
@@ -21,9 +21,38 @@ remain in native JK units.
 
 Current limitations: no game replacement material packs, native per-face
 lighting or translucent compositing, animation, nonconvex triangulation,
-or atlas generation. The preview uses simple diagnostic shading and alpha
+or production depth/surface/emission capture. The preview uses simple diagnostic shading and alpha
 masking, not production renderer parity. Extended vertex/face formats
 and unusual hierarchy layouts need testing on real assets.
+
+## Adaptive atlas laboratory
+
+After loading a model, set the grid, hemisphere, standard/max resolution
+(or a fixed capture size), crop padding, and choose actual projected mesh
+vertices or the conservative projected AABB. Click **Build atlas layout**.
+The octahedral capture directions, pole basis and padded square reference
+span follow the current experimental renderer. Each rectangular crop
+retains the exact original square texel grid: it is not stretched.
+
+**Adaptive rectangles** packs crops into square pages using a deterministic
+MaxRects-style best-short-side heuristic. It tries power-of-two page sizes
+from the reference capture size through 2048, choosing the smallest total
+allocated texel count. Disable adaptive rectangles for the original
+one-square-per-view baseline. Allocation statistics account for whole
+pages, including unused space and crop padding; the six-byte game estimate
+assumes compact albedo, R8 depth and compact surface, without emission.
+
+The **Atlas pages** tab actually renders the selected physical RGBA8
+color page into an OpenGL framebuffer, using the reference projection
+with a translated viewport and per-rectangle scissor. Hover or click a
+rectangle to inspect its crop dimensions and direction. The selected view
+can be used to orient the model camera. Only the selected page is resident
+in the helper for now; the totals describe the complete planned atlas.
+The current preview uses diagnostic shading and binary alpha masking.
+Production reconstruction, filtered packed UV sampling, depth/surface
+attachments and padding semantics for hole recovery are not yet implemented.
+
+All experiments remain on material-editor until explicitly ported.
 
 ## Build
 
