@@ -539,7 +539,7 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         impostor_float("impostor_view_weight_cutoff",rv->impostor_view_weight_cutoff,0.0f,0.2f);
         if(j.contains("impostor_depth_sorting"))
             j.at("impostor_depth_sorting").get_to(rv->impostor_depth_sorting);
-        impostor_float("impostor_depth_bias",rv->impostor_depth_bias,0.0f,1.0f);
+        impostor_float("impostor_depth_bias",rv->impostor_depth_bias,-1.0f,1.0f);
         if(j.contains("impostor_view_interpolation"))
             j.at("impostor_view_interpolation").get_to(rv->impostor_view_interpolation);
         if(j.contains("impostor_depth_parallax"))
