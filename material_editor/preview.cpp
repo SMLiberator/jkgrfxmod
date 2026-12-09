@@ -681,6 +681,7 @@ void MaterialPreview::reloadImages() {
             ?float(textureWidth)/float(textureHeight):0.0f;
     };
     planeAspect_=getAspect(BaseMap);
+    if(planeAspect_<=0.0f)planeAspect_=getAspect(SecondaryAlbedoMap);
     if(planeAspect_<=0.0f)planeAspect_=getAspect(EmissiveMap);
     if(planeAspect_<=0.0f)planeAspect_=1.0f;
 }
