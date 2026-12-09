@@ -434,6 +434,8 @@ namespace {
         // Preserve the representative node-to-root transform, not its world pose.
         jkgm::gpu_3do_matrix34 single_mesh_local{};
         bool single_mesh=false;
+        uint64_t owned_bytes=0,ready_frame=0,ready_upload=0;
+        bool materials_ready=false;
     };
     std::map<std::vector<uint64_t>,whole_impostor_source> whole_impostor_sources;
     std::vector<jkgm::gpu_3do_instance> pending_impostor_models;
@@ -580,6 +582,17 @@ namespace {
                 dedup(merged->material_refs);dedup(merged->solid_material_refs);
             }
             whole_impostor_source source{};
+            if(geometry_only) {
+                // Bound additional CPU geometry memory in the 32-bit process.
+                constexpr uint64_t budget=128ULL*1024U*1024U;
+                source.owned_bytes=uint64_t(merged->vertices.capacity())*sizeof(gpu_3do_vertex)+
+                    uint64_t(merged->indices.capacity())*sizeof(uint32_t)+
+                    uint64_t(merged->groups.capacity())*sizeof(gpu_3do_group)+
+                    uint64_t(merged->material_refs.capacity()+merged->solid_material_refs.capacity())*sizeof(std::pair<uintptr_t,int32_t>);
+                uint64_t used=0;
+                for(auto const &entry:whole_impostor_sources)used+=entry.second.owned_bytes;
+                if(source.owned_bytes>budget || used>budget-source.owned_bytes)return;
+            }
             source.id=next_gpu_id++;source.geometry=std::move(merged);
             found=whole_impostor_sources.emplace(key,std::move(source)).first;
             if(geometry_only && the_config->profile_renderer)++skip_geometry_sources;
@@ -1877,7 +1890,7 @@ namespace {
         proxy.impostor_owner_eligible=true;
         proxy.impostor_early_proxy=!geometry_only;
         proxy.casts_sun_shadows=geometry_only; // real geometry uses normal depth passes
-        if(the_config->impostor_shading) {
+        if(!geometry_only && the_config->impostor_shading) {
             proxy.ambient=ambient;
             proxy.effective_light_mode=float((std::max)(0,(std::min)(light_mode,3)));
             proxy.colormap_tint=read_gpu_3do_colormap_tint();
@@ -1898,7 +1911,16 @@ namespace {
                 return false;
             }
             // Same MAT residency checks as ordinary cached geometry.
-            if(!gpu_mesh_materials_ready(*proxy.geometry))return false;
+            if(!gpu_3do_matrix_finite(proxy.transform))return false;
+            auto &cached_source=source->second;
+            auto const upload=native_mat_upload_generation.load(std::memory_order_relaxed);
+            if(gpu_mat_mesh_needs_recheck(cached_source.ready_frame,cached_source.ready_upload,gpu_frame_serial,upload)) {
+                cached_source.materials_ready=gpu_mesh_materials_ready(*proxy.geometry);
+                cached_source.ready_frame=gpu_frame_serial;cached_source.ready_upload=upload;
+            }
+            if(!cached_source.materials_ready)return false;
+            proxy.thing_opacity=active_native_thing_opacity.opacity;
+            proxy.thing_dither=active_native_thing_opacity.dither;
             std::array<float,3> lo{},hi{};
             if(!proxy.geometry->cached_group_bounds(lo,hi))return false;
             native_mesh aggregate{};
