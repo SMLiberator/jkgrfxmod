@@ -111,6 +111,12 @@ HIERARCHY NODES 2
         require(b.blend.layers[k]<layout.views.size());sum+=b.blend.weights[k];
     }
     require(std::abs(sum-1.0f)<1e-5f);
+    // Manual lock preserves the logical ID and a single unit weight.
+    auto locked=jkgm::make_impostor_billboard(mv,lo,hi,6,128,true,nullptr,true,true,true,false,true,.08f,.1f,.1f,.1f,int(b.layer));
+    require(locked.valid&&locked.blend.layers[0]==b.layer);
+    require(std::abs(locked.blend.weights[0]-1.0f)<1e-5f&&locked.blend.weights[1]==0.0f&&locked.blend.weights[2]==0.0f);
+    auto defaults=jkgm::make_impostor_billboard(mv,lo,hi,6,128,true,nullptr,true,true,true,false,true,.08f,.1f,.1f,.1f,-1);
+    require(defaults.valid&&defaults.blend.layers==b.blend.layers&&defaults.blend.weights==b.blend.weights);
     auto biased=b;jkgm::impostor_bias_raster_depth(biased,mv,lo,hi,-.8f);
     require(biased.center[1]<b.center[1]&&biased.valid);
     require(biased.uv_bounds==b.uv_bounds&&biased.uv_transforms==b.uv_transforms);
