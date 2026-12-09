@@ -359,6 +359,27 @@ billboard. Full-sphere atlases are recommended for objects viewed from below.
 
 ### Low-cost presentation optimizations
 
+The following opt-in switches require `experimental_impostor_shader` and
+production mode (debug mode 0 or 1). They do not change atlas formats,
+capture count, or draw batch count:
+
+- `impostor_reuse_depth_samples`: reuse the seed or prior validation depth
+  when the normalized UV matches exactly, or when both coordinates map to
+  the same clamped texel in a nearest-filtered depth attachment. Bilinear
+  attachments require identical UVs. Normal reprojection's independent
+  nearest metadata reads are unchanged.
+- `impostor_binary_alpha_specialization`: compile out fractional-alpha
+  classification for atlases captured exclusively with binary coverage.
+  Preserve nearest alpha reads when surface metadata needs them and retain
+  ordinary alpha-mask and transition tests.
+- `impostor_nonemissive_specialization`: compile out emission sampling and
+  blending when the atlas has no emission attachment. Preserve the receiver
+  lighting channel of the emission output.
+
+All default to false for independent A/B testing. The renderer retains
+up to three extra production variants and reports specialized batch counts
+in the `IMPOSTOR atlas specialization` profiling line.
+
 - `impostor_view_weight_cutoff` (0.0 by default, range 0.0–0.2): subtract
   this value from each merged interpolation weight, clamp at zero and
   normalize. Zero preserves original selection. Weak views can disappear
