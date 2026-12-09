@@ -440,16 +440,21 @@ namespace {
     std::unordered_set<uint64_t> pending_early_impostor_owners;
     uint64_t early_impostor_attempts=0,early_impostor_hits=0,early_impostor_nodes=0;
     uint64_t early_impostor_single_hits=0;
+    uint64_t skip_geometry_attempts=0,skip_geometry_hits=0,skip_geometry_nodes=0,skip_geometry_sources=0;
+    uint64_t skip_geometry_size_rejects=0,skip_geometry_decal_rejects=0;
+    // Separate representative animated and non-animated poses of the same model.
+    constexpr uint64_t skip_animated_key=uint64_t(1)<<32;
     enum class early_impostor_block : size_t {
         renderer,revision,source,distance,camera_mat,owner,capacity,count
     };
     std::array<uint64_t,size_t(early_impostor_block::count)> early_impostor_blocked{};
     char const *active_native_debug_model_filename();
     void prepare_whole_impostor(size_t first,std::vector<uint64_t> const &key,
-                               void const *placement) {
+                               void const *placement,bool geometry_only=false) {
         using namespace jkgm;
         size_t const end=pending_gpu_instances.size();
-        if(end<=first || pending_impostor_models.size()>=16384U)return;
+        if(end<=first || (!geometry_only && pending_impostor_models.size()>=16384U))return;
+        size_t const source_limit=geometry_only?512U:128U;
         bool const single=end-first==1U;
         if(single && key.size()!=4U)return;
         auto const &seed=pending_gpu_instances[first];
@@ -471,11 +476,11 @@ namespace {
             // A complete single-mesh hierarchy already IS a whole model.
             // Reuse its ID and geometry; keep the live node pose on the late
             // path. Only early bypass needs a cached node-to-root transform.
-            if(seed.geometry->indices.size()/3U<
+            if(!geometry_only && seed.geometry->indices.size()/3U<
                    unsigned(the_config->impostor_min_mesh_triangles))return;
-            if(the_config->impostor_early_model) {
+            if(geometry_only || the_config->impostor_early_model) {
                 if(found==whole_impostor_sources.end() &&
-                   whole_impostor_sources.size()<128U) {
+                   whole_impostor_sources.size()<source_limit) {
                     whole_impostor_source source{};
                     source.id=seed.id;
                     source.geometry=seed.geometry;
@@ -484,7 +489,8 @@ namespace {
                     if(impostor_affine_inverse(source.single_mesh_local,inverse_local)) {
                         source.single_mesh=true;
                         found=whole_impostor_sources.emplace(key,std::move(source)).first;
-                        if(the_config->profile_renderer)
+                        if(geometry_only && the_config->profile_renderer)++skip_geometry_sources;
+                        if(!geometry_only && the_config->profile_renderer)
                             LOG_INFO("IMPOSTOR single source 3do=",active_native_debug_model_filename(),
                                      " id=",found->second.id,
                                      " triangles=",found->second.geometry->indices.size()/3U);
@@ -492,17 +498,22 @@ namespace {
                 }
                 if(found!=whole_impostor_sources.end())found->second.last_used=gpu_frame_serial;
             }
+            if(geometry_only)return;
             pending_impostor_models.push_back(seed);
             pending_gpu_instances[first].impostor_model_slot=
                 uint32_t(pending_impostor_models.size());
             return;
         }
         if(found==whole_impostor_sources.end()) {
-            if(whole_impostor_sources.size()>=128U)return;
+            if(whole_impostor_sources.size()>=source_limit)return;
             auto merged=std::make_shared<gpu_3do_geometry>();
             for(size_t k=first;k<end;++k) {
                 auto const &part=pending_gpu_instances[k];
                 auto const &src=*part.geometry;
+                if(geometry_only) {
+                    merged->material_refs.insert(merged->material_refs.end(),src.material_refs.begin(),src.material_refs.end());
+                    merged->solid_material_refs.insert(merged->solid_material_refs.end(),src.solid_material_refs.begin(),src.solid_material_refs.end());
+                }
                 if(src.vertices.size()>65536U-merged->vertices.size() ||
                    src.indices.size()>262144U-merged->indices.size())return;
                 auto const local=gpu_3do_native_modelview(inverse,part.transform);
@@ -559,16 +570,26 @@ namespace {
                     merged->groups.push_back(group);
                 }
             }
-            if(merged->indices.size()/3U<unsigned(the_config->impostor_min_mesh_triangles))return;
+            if(merged->indices.empty() || (!geometry_only &&
+               merged->indices.size()/3U<unsigned(the_config->impostor_min_mesh_triangles)))return;
+            if(geometry_only) {
+                auto dedup=[](auto &refs) {
+                    std::sort(refs.begin(),refs.end());
+                    refs.erase(std::unique(refs.begin(),refs.end()),refs.end());
+                };
+                dedup(merged->material_refs);dedup(merged->solid_material_refs);
+            }
             whole_impostor_source source{};
             source.id=next_gpu_id++;source.geometry=std::move(merged);
             found=whole_impostor_sources.emplace(key,std::move(source)).first;
-            if(the_config->profile_renderer)
+            if(geometry_only && the_config->profile_renderer)++skip_geometry_sources;
+            if(!geometry_only && the_config->profile_renderer)
                 LOG_INFO("IMPOSTOR whole source id=",found->second.id,
                          " 3do=",active_native_debug_model_filename(),
                          " nodes=",end-first," triangles=",found->second.geometry->indices.size()/3U);
         }
         found->second.last_used=gpu_frame_serial;
+        if(geometry_only)return;
         gpu_3do_instance proxy{};
         proxy.id=found->second.id;proxy.geometry=found->second.geometry;
         proxy.transform=root;proxy.shadow_owner=seed.shadow_owner;
@@ -1762,9 +1783,19 @@ namespace {
                                   void const *placement,uint32_t &last_mesh,
                                   uint64_t &mesh_count,float ambient,int light_mode,
                                   bool &source_rejected,
-                                  PrepareAux const &prepare_aux) {
+                                  PrepareAux const &prepare_aux,
+                                  bool geometry_only=false,bool static_pose=false) {
         using namespace jkgm;
-        if(!the_config->impostor_early_model)return false;
+        if(!geometry_only && !the_config->impostor_early_model)return false;
+        if(geometry_only && the_config->profile_renderer)++skip_geometry_attempts;
+        // Receiver snapshots depend on original mesh identity. Keep the
+        // normal acquisition path when a projected decal needs that data.
+        if(geometry_only && the_config->enable_decals &&
+           (gpu_frame_serial<=native_decal_capture_until ||
+            native_decal_active_things.count(active_native_shadow_owner))) {
+            if(the_config->profile_renderer)++skip_geometry_decal_rejects;
+            return false;
+        }
         auto blocked=[](early_impostor_block reason) {
             if(the_config->profile_renderer)++early_impostor_blocked[size_t(reason)];
             return false;
@@ -1791,12 +1822,12 @@ namespace {
         if(!thing_casts_sun_shadows(active_native_model_thing_flags))return blocked(block::owner);
         if(pending_gpu_instances.size()>=16384U || pending_impostor_models.size()>=16384U)
             return blocked(block::capacity);
-        if(the_config->profile_renderer)++early_impostor_attempts;
+        if(!geometry_only && the_config->profile_renderer)++early_impostor_attempts;
         uint64_t const source_revision=mesh_revision::source_current();
         uint64_t const material_revision=mesh_revision::material_current();
         std::vector<uint64_t> key;
         key.reserve(2U+size_t(plan.node_count)*2U);
-        key.push_back(model);key.push_back(plan.geoset);
+        key.push_back(model);key.push_back(uint64_t(plan.geoset)|(geometry_only && !static_pose?skip_animated_key:0U));
         uint32_t final_mesh=0;
         uint64_t nodes=0;
         bool const complete=visit_direct_model_meshes(plan,cuts,
@@ -1844,8 +1875,8 @@ namespace {
         proxy.owning_thing_lod_bias=active_native_lod_bias;
         proxy.spotlight_shadow_family=active_native_spotlight_family;
         proxy.impostor_owner_eligible=true;
-        proxy.impostor_early_proxy=true;
-        proxy.casts_sun_shadows=false; // never submit original mesh depth for this proxy
+        proxy.impostor_early_proxy=!geometry_only;
+        proxy.casts_sun_shadows=geometry_only; // real geometry uses normal depth passes
         if(the_config->impostor_shading) {
             proxy.ambient=ambient;
             proxy.effective_light_mode=float((std::max)(0,(std::min)(light_mode,3)));
@@ -1859,6 +1890,44 @@ namespace {
         proxy.owning_sector_valid=active_native_model_sector_id_valid;
         proxy.sector_tint=active_native_model_sector_tint;
         proxy.sector_tint_valid=active_native_model_sector_tint_valid;
+        if(geometry_only) {
+            int const mode=the_config->experimental_skip_3do_mode;
+            bool const require_size=mode==1 || (mode==2 && !static_pose && !source->second.single_mesh);
+            if(!the_renderer->can_use_early_geometry(proxy,require_size)) {
+                if(the_config->profile_renderer)++skip_geometry_size_rejects;
+                return false;
+            }
+            // Same MAT residency checks as ordinary cached geometry.
+            if(!gpu_mesh_materials_ready(*proxy.geometry))return false;
+            std::array<float,3> lo{},hi{};
+            if(!proxy.geometry->cached_group_bounds(lo,hi))return false;
+            native_mesh aggregate{};
+            for(unsigned k=0;k<3;++k) {
+                float const extent=(std::max)(std::fabs(lo[k]),std::fabs(hi[k]));
+                aggregate.radius+=extent*extent;
+            }
+            aggregate.radius=std::sqrt(aggregate.radius);
+            if(!std::isfinite(aggregate.radius))return false;
+            // Sample live Thing lighting, in the combined model's local
+            // space. The point-light budget is now selected per model.
+            if(light_mode<0)return false;
+            proxy.effective_light_mode=float((std::min)(light_mode,3));
+            proxy.colormap_tint=read_gpu_3do_colormap_tint();
+            proxy.ambient=ambient;
+            if(!snapshot_gpu_3do_lighting(aggregate,proxy.transform.data(),proxy))return false;
+            prepare_aux();
+            proxy.dynamic_sun_caster=active_native_shadow_dynamic;
+            source->second.last_used=gpu_frame_serial;
+            // No impostor slot or early-impostor flag: ordinary geometry
+            // remains available to main view, shadow and reflection passes.
+            pending_gpu_instances.push_back(std::move(proxy));
+            last_mesh=final_mesh;mesh_count=nodes;
+            if(the_config->profile_renderer) {
+                ++skip_geometry_hits;skip_geometry_nodes+=nodes;
+                ++gpu_native_stats.queued;
+            }
+            return true;
+        }
         if(the_renderer->impostor_source_rejected(proxy)) {
             source_rejected=true;
             return false;
@@ -1920,6 +1989,19 @@ namespace {
             !active_native_model_camera_hud && state.modes.geo==4;
         // Use one stable source for the whole-model atlas and its 3D
         // counterpart, without changing native model state or enabling QEM.
+        bool const skip_whole=allow_whole && the_renderer &&
+            the_config->experimental_skip_3do_mode!=0 && !auto_lod &&
+            !the_config->experimental_impostors && active_native_impostor_owner &&
+            active_native_thing_opacity.opacity>=0.999f && !active_native_model_camera_hud && state.modes.geo==4;
+        bool static_pose=false;
+        if(skip_whole) {
+            uint32_t anim=0,puppet=0,rd_puppet=0;
+            auto const owner=uintptr_t(active_native_shadow_owner>>32U);
+            static_pose=direct_model_read_value(owner+0x128U,anim) &&
+                direct_model_read_value(owner+0x12cU,puppet) &&
+                direct_model_read_value(state.rd+0x14U,rd_puppet) &&
+                !anim && !puppet && !rd_puppet;
+        }
         bool const force_lod0=auto_lod || whole;
         retry_authored=whole;
         auto const authored_lod0=[&] {
@@ -1947,9 +2029,10 @@ namespace {
         uint32_t early_last_mesh=0;
         uint64_t early_mesh_count=0;
         bool source_rejected=false;
-        if(whole && try_early_whole_impostor(plan,cuts.data(),model,placement,
+        if((whole || skip_whole) && try_early_whole_impostor(plan,cuts.data(),model,placement,
                                               early_last_mesh,early_mesh_count,state.ambient,
-                                              state.modes.light,source_rejected,prepare_aux)) {
+                                              state.modes.light,source_rejected,prepare_aux,
+                                              skip_whole,static_pose)) {
             set_direct_model_global(0x73c320U,state.rd);
             set_direct_model_global(0x73c210U,model);
             set_direct_model_global(0x73c1ecU,1U);
@@ -2020,8 +2103,8 @@ namespace {
         uint64_t meshes=0;
         uint32_t last_mesh=0;
         std::vector<uint64_t> whole_key;
-        if(whole){whole_key.reserve(2U+size_t(plan.node_count)*2U);
-                  whole_key.push_back(model);whole_key.push_back(plan.geoset);}
+        if(whole || skip_whole){whole_key.reserve(2U+size_t(plan.node_count)*2U);
+                  whole_key.push_back(model);whole_key.push_back(uint64_t(plan.geoset)|(skip_whole && !static_pose?skip_animated_key:0U));}
         auto const queue_start=profiling?std::chrono::steady_clock::now():
                                         std::chrono::steady_clock::time_point{};
         bool const queued=jkgm::visit_direct_model_meshes(plan,cuts.data(),
@@ -2031,7 +2114,7 @@ namespace {
                 size_t const before=pending_gpu_instances.size();
                 bool const ok=jkgm::queue_gpu_3do_mesh(mesh,matrix);
                 if(!ok)return false;
-                if(whole && pending_gpu_instances.size()>before) {
+                if((whole || skip_whole) && pending_gpu_instances.size()>before) {
                     whole_key.push_back(node.node);
                     whole_key.push_back(pending_gpu_instances.back().id);
                 }
@@ -2076,6 +2159,8 @@ namespace {
                 }
             }
         }
+        if(skip_whole && mesh_revision::active() && !direct_scope.state.impostor_incomplete)
+            prepare_whole_impostor(first,whole_key,placement,true);
         // Commit static captures only after the whole model succeeded.
         // Static receiver eligibility belongs to the Thing, not the node.
         // For other Things (or disabled decals), avoid the second DFS and
@@ -2185,6 +2270,7 @@ namespace {
             if(render_distance>0.0f ||
                the_config->experimental_3do_occlusion_culling ||
                the_config->experimental_auto_3do_lod ||
+               the_config->experimental_skip_3do_mode!=0 ||
                (the_config->enable_reflections &&
                 the_config->enable_reflection_capture &&
                 the_config->enable_reflection_probes)) {
@@ -2234,6 +2320,7 @@ namespace {
         bool own_lod_radius_valid=false;
         if(the_config && the_config->use_gpu_cache &&
            (render_distance>0.0f || the_config->experimental_auto_3do_lod ||
+            the_config->experimental_skip_3do_mode!=0 ||
             the_config->experimental_3do_occlusion_culling) &&
            !camera_hud && own_world_position_valid &&
            have_thing_flags && hud_owner>=0x10000U &&
@@ -2280,7 +2367,7 @@ namespace {
             }
         }
         if(render_distance>0.0f || shadow_enabled || (the_config && the_config->enable_decals) ||
-           (the_config && the_config->experimental_impostors) ||
+           (the_config && (the_config->experimental_impostors || the_config->experimental_skip_3do_mode!=0)) ||
            (the_config && the_config->experimental_3do_occlusion_culling) ||
            (the_config && the_config->experimental_auto_3do_lod) ||
            (the_config && the_config->enable_reflections &&
@@ -3277,8 +3364,8 @@ bool jkgm::queue_gpu_3do_mesh(void const *mesh,void const *matrix,
     if(shadow_only && !near_shadow)return false;
     if(gpu_mesh_outside_native_frustum(m,matrix,camera) &&
        !near_shadow) {
-        if(active_model_mesh_state && the_config->experimental_impostors &&
-           the_config->impostor_whole_model)
+        if(active_model_mesh_state && ((the_config->experimental_impostors &&
+           the_config->impostor_whole_model) || the_config->experimental_skip_3do_mode!=0))
             active_model_mesh_state->impostor_incomplete=true;
         if(the_config->profile_renderer) ++gpu_native_stats.culled;
         return !shadow_only;
@@ -4023,6 +4110,14 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
                      " camera_mat=",count(block::camera_mat)," owner=",count(block::owner),
                      " capacity=",count(block::capacity));
         }
+        if(the_config && the_config->profile_renderer && the_config->experimental_skip_3do_mode!=0)
+            LOG_INFO("3DO skip window mode=",the_config->experimental_skip_3do_mode,
+                " attempts=",skip_geometry_attempts," hits=",skip_geometry_hits,
+                " native_nodes_skipped=",skip_geometry_nodes," sources_built=",skip_geometry_sources,
+                " size_rejects=",skip_geometry_size_rejects," decal_rejects=",skip_geometry_decal_rejects,
+                " cached_sources=",whole_impostor_sources.size());
+        skip_geometry_attempts=skip_geometry_hits=skip_geometry_nodes=skip_geometry_sources=0;
+        skip_geometry_size_rejects=skip_geometry_decal_rejects=0;
         early_impostor_attempts=early_impostor_hits=early_impostor_nodes=early_impostor_single_hits=0;
         early_impostor_blocked.fill(0);
         for(auto it=whole_impostor_sources.begin();it!=whole_impostor_sources.end();) {
@@ -4039,6 +4134,8 @@ void jkgm::reset_gpu_3do_instances()
     early_impostor_attempts=early_impostor_hits=early_impostor_nodes=early_impostor_single_hits=0;
     early_impostor_blocked.fill(0);
     whole_impostor_sources.clear();
+    skip_geometry_attempts=skip_geometry_hits=skip_geometry_nodes=skip_geometry_sources=0;
+    skip_geometry_size_rejects=skip_geometry_decal_rejects=0;
     pending_gpu_instances.clear();
     moving_mesh_occurrences.clear();
     native_moving_decal_receivers.clear();
