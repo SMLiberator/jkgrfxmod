@@ -61,8 +61,13 @@ in vec2 uv;
 out vec4 outputColor;
 uniform sampler2D tAlbedo,tSurface,tEnv,tNormal,tNormal2,tEmissive;
 uniform sampler2D tMatcap,tMatcapSurface,tCoatSurface,tCoatNormal,tDisplacement;
+uniform sampler2D tAlbedo2;
 uniform int hasAlbedo,hasSurface,hasNormal,hasNormal2,hasEmissive;
 uniform int hasMatcap,hasMatcapSurface,hasCoatSurface,hasCoatNormal,hasDisplacement;
+uniform int hasAlbedo2,uAlbedoMapping,uAlbedoMapping2,uAlbedoBlend2;
+uniform vec2 uAlbedoScale,uAlbedoOffset,uAlbedoScale2,uAlbedoOffset2;
+uniform vec2 uAlbedoScroll2;
+uniform vec4 uAlbedoFactor2;
 uniform vec4 uAlbedo;
 uniform vec3 uEmissive,uMatcapFactor;
 uniform float uReflection,uRough,uMetal,uNormalStrength,uNormalStrength2;
@@ -83,9 +88,9 @@ const float PI=3.14159265358979323846;
 vec3 schlick(vec3 f0,float nv) {
     return f0+(vec3(1.0)-f0)*pow(1.0-clamp(nv,0.0,1.0),5.0);
 }
-vec3 mappedNormal(vec3 base,vec2 slope) {
+vec3 mappedNormal(vec3 base,vec2 slope,vec2 coordinates) {
     vec3 dp1=dFdx(wp), dp2=dFdy(wp);
-    vec2 du1=dFdx(uv), du2=dFdy(uv);
+    vec2 du1=dFdx(coordinates), du2=dFdy(coordinates);
     vec3 t=cross(dp2,base)*du1.x+cross(base,dp1)*du2.x;
     vec3 b=cross(dp2,base)*du1.y+cross(base,dp1)*du2.y;
     float basis=max(dot(t,t),dot(b,b));
@@ -102,7 +107,7 @@ vec2 parallaxUV(vec2 tc,vec3 geometricNormal) {
     if(hasDisplacement==0||uDisplacementFactor==0.0)return tc;
     vec3 N=normalize(geometricNormal);
     vec3 dp1=dFdx(wp),dp2=dFdy(wp);
-    vec2 du1=dFdx(uv),du2=dFdy(uv);
+    vec2 du1=dFdx(tc),du2=dFdy(tc);
     vec3 T=cross(dp2,N)*du1.x+cross(N,dp1)*du2.x;
     vec3 B=cross(dp2,N)*du1.y+cross(N,dp1)*du2.y;
     float basis=max(dot(T,T),dot(B,B));
@@ -156,15 +161,32 @@ vec3 toSRGB(vec3 c) {
     return mix(c*12.92,1.055*pow(c,vec3(1.0/2.4))-0.055,
                step(vec3(0.0031308),c));
 }
+// Match experimental's independent authored primary and secondary
+// mapping. In this stationary preview, object-local and world positions
+// share the same origin, so both planar modes use wp.xy.
+vec2 albedoCoordinates(vec2 authoredUV,int mapping,vec2 scale,vec2 offset) {
+    vec2 position=mapping==0?authoredUV:wp.xy;
+    return position*scale+offset;
+}
+vec3 blendAlbedoLayer(vec3 base,vec4 layer,vec4 factor,int blendMode) {
+    vec3 pigment=layer.rgb*factor.rgb;
+    float weight=clamp(layer.a*factor.a,0.0,1.0);
+    if(blendMode==1)return base*mix(vec3(1.0),2.0*pigment,weight);
+    if(blendMode==2)return base+pigment*weight;
+    if(blendMode==3)return mix(base,pigment,weight);
+    return base*mix(vec3(1.0),pigment,weight);
+}
 void main() {
     vec3 raw=normalize(wn);
-    vec2 tc=parallaxUV(uv,raw);
+    vec2 authoredPrimary=albedoCoordinates(
+        uv,uAlbedoMapping,uAlbedoScale,uAlbedoOffset);
+    vec2 tc=parallaxUV(authoredPrimary,raw);
     vec2 slope=vec2(0.0);
     if(hasNormal!=0)slope+=normalSlope(tNormal,uNormalStrength,
                                          tc+uNormalScroll);
     if(hasNormal2!=0)slope+=normalSlope(tNormal2,uNormalStrength2,
                                           tc+uNormalScroll2);
-    vec3 N=mappedNormal(raw,slope);
+    vec3 N=mappedNormal(raw,slope,tc);
     vec3 V=uOrthographic!=0?normalize(uViewBack):normalize(uCameraPos-wp);
     vec3 R=reflect(-V,N);
     vec4 albedoTex=hasAlbedo!=0?texture(tAlbedo,tc+uAlbedoScroll):vec4(1.0);
@@ -176,6 +198,13 @@ void main() {
         baseColor=albedoTex.a>0.00001
             ?baseColor/max(albedoTex.a,0.00001):vec3(0.0);
     vec3 base=baseColor*uAlbedo.rgb;
+    if(hasAlbedo2!=0) {
+        vec2 tc2=albedoCoordinates(
+            uv,uAlbedoMapping2,uAlbedoScale2,uAlbedoOffset2);
+        vec4 secondary=texture(tAlbedo2,tc2+uAlbedoScroll2);
+        // As in the renderer, this changes pigment RGB, never base opacity.
+        base=blendAlbedoLayer(base,secondary,uAlbedoFactor2,uAlbedoBlend2);
+    }
     vec3 mask=hasSurface!=0?texture(tSurface,tc).rgb:vec3(1.0);
     float strength=max(uReflection*mask.r,0.0);
     float rough=clamp(uRough*mask.g,0.0,1.0);
@@ -217,7 +246,8 @@ void main() {
     float coatRough=clamp(uCoatRough*coatMask.g,0.0,1.0);
     float coatTransmission=clamp(uCoatTransmission*coatMask.b,0.0,1.0);
     vec3 coatNormal=raw;
-    if(hasCoatNormal!=0)coatNormal=mappedNormal(raw,normalSlope(tCoatNormal,1.0,tc));
+    if(hasCoatNormal!=0)
+        coatNormal=mappedNormal(raw,normalSlope(tCoatNormal,1.0,tc),tc);
     float f=0.04+0.96*pow(1.0-clamp(abs(dot(coatNormal,V)),0.0,1.0),5.0);
     float specTrans=clamp(1.0-coverage*f,0.0,1.0);
     float diffuseTrans=specTrans*mix(1.0,coatTransmission,coverage);
@@ -586,7 +616,8 @@ void MaterialPreview::reloadImages() {
     imageInfo_.fill({});
     for(size_t i=0;i<textures_.size();++i) {
         if(i==EnvironmentMap)continue;
-        const bool srgb=(i==BaseMap||i==EmissiveMap||i==MatcapMap);
+        const bool srgb=(i==BaseMap||i==SecondaryAlbedoMap||
+                         i==EmissiveMap||i==MatcapMap);
         if(i==BaseMap&&!material_.nativeRGBA.empty()) {
             textures_[i]=uploadNativeAlbedo();
             if(textures_[i]) {
@@ -831,6 +862,8 @@ void MaterialPreview::draw(int w,int h,float orbitYaw,float orbitPitch,
     v3("uEmissive",material_.emissive);v3("uMatcapFactor",material_.matcapFactor);
     const auto albedoUV=editor_animation::scrollOffset(
         material_.albedoScroll,animationSeconds);
+    const auto albedoUV2=editor_animation::scrollOffset(
+        material_.albedoScroll2,animationSeconds);
     const auto emissiveUV=editor_animation::scrollOffset(
         material_.emissiveScroll,animationSeconds);
     const auto normalUV=editor_animation::scrollOffset(
@@ -841,6 +874,16 @@ void MaterialPreview::draw(int w,int h,float orbitYaw,float orbitPitch,
         glUniform2f(glGetUniformLocation(program_,name),v[0],v[1]);
     };
     v2("uAlbedoScroll",albedoUV);
+    v2("uAlbedoScroll2",albedoUV2);
+    v2("uAlbedoScale",material_.albedoScale);
+    v2("uAlbedoOffset",material_.albedoOffset);
+    v2("uAlbedoScale2",material_.albedoScale2);
+    v2("uAlbedoOffset2",material_.albedoOffset2);
+    glUniform4fv(glGetUniformLocation(program_,"uAlbedoFactor2"),
+                 1,material_.albedoFactor2.data());
+    i1("uAlbedoMapping",material_.albedoMapping);
+    i1("uAlbedoMapping2",material_.albedoMapping2);
+    i1("uAlbedoBlend2",material_.albedoBlend2);
     v2("uEmissiveScroll",emissiveUV);
     v2("uNormalScroll",normalUV);
     v2("uNormalScroll2",normalUV2);
@@ -863,10 +906,10 @@ void MaterialPreview::draw(int w,int h,float orbitYaw,float orbitPitch,
     f1("uAlphaCutoff",material_.alphaCutoff);
     const char *samplers[]={"tAlbedo","tSurface","tEnv","tNormal","tNormal2",
         "tEmissive","tMatcap","tMatcapSurface","tCoatSurface","tCoatNormal",
-        "tDisplacement"};
+        "tDisplacement","tAlbedo2"};
     const char *flags[]={"hasAlbedo","hasSurface",nullptr,"hasNormal","hasNormal2",
         "hasEmissive","hasMatcap","hasMatcapSurface","hasCoatSurface","hasCoatNormal",
-        "hasDisplacement"};
+        "hasDisplacement","hasAlbedo2"};
     for(int i=0;i<int(TextureCount);++i) {
         glActiveTexture(GL_TEXTURE0+i);
         glBindTexture(GL_TEXTURE_2D,textures_[i]);
