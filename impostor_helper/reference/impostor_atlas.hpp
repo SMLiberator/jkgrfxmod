@@ -86,7 +86,7 @@ struct impostor_view_blend {
     impostor_vec3 weights{{1,0,0}};
 };
 inline impostor_view_blend impostor_interpolated_views(impostor_vec3 direction,unsigned axis,bool upper=false,
-                                                        float weight_cutoff=0.0f) {
+                                                        float weight_cutoff=0.0f,bool fold_aware=false) {
     impostor_view_blend out{};
     if(axis<2U || axis>16U)return out;
     if(upper)direction[2]=(std::max)(0.0f,direction[2]);
@@ -116,7 +116,23 @@ inline impostor_view_blend impostor_interpolated_views(impostor_vec3 direction,u
     // The same diagonal orientation in all cells is preserved under the
     // reflected seam mapping. In particular, all four virtual corner cells
     // meet at the same pair of layers at the south pole.
-    if(fx>=fy) {
+    // Upper-octahedral parameterization has creases along u=v and u=-v.
+    // In cells on u=-v, the old diagonal connects opposite octahedron
+    // faces. At the horizon corner this can blend two horizontal views
+    // for an elevated camera, despite a frontal/elevated pair existing.
+    // Follow the crease instead. The even-grid center crosses BOTH
+    // creases and has no zenith vertex; keep its legacy diagonal.
+    bool const anti_diagonal=fold_aware && upper &&
+        ix+iy==int(axis)-2 && ix!=iy;
+    if(anti_diagonal) {
+        if(fx+fy<=1.0f) {
+            out.layers={{layer(ix,iy),layer(ix+1,iy),layer(ix,iy+1)}};
+            out.weights={{1.0f-fx-fy,fx,fy}};
+        } else {
+            out.layers={{layer(ix+1,iy),layer(ix+1,iy+1),layer(ix,iy+1)}};
+            out.weights={{1.0f-fy,fx+fy-1.0f,1.0f-fx}};
+        }
+    } else if(fx>=fy) {
         out.layers={{layer(ix,iy),
                      layer(ix+1,iy),
                      layer(ix+1,iy+1)}};
@@ -316,7 +332,7 @@ inline impostor_billboard make_impostor_billboard(
     bool upper=false,bool depth_weighting=false,bool fragment_depth=false,
     bool perspective_correction=false,float weight_cutoff=0.0f,
     float alignment_min=0.1f,float alignment_fade=0.1f,float perspective_min=0.1f,
-    int locked_layer=-1) {
+    int locked_layer=-1,bool fold_aware=false) {
     bool const locked=locked_layer>=0 && unsigned(locked_layer)<axis*axis;
     if(locked)interpolate=false;
     perspective_correction=perspective_correction && depth_parallax;
@@ -354,7 +370,7 @@ inline impostor_billboard make_impostor_billboard(
     // Reproject the selected capture even in nearest-view mode if a
     // depth feature needs its actual ray. No second view is sampled.
     if(interpolate || depth_parallax || fragment_depth) {
-        auto blend=interpolate?impostor_interpolated_views(d,axis,upper,weight_cutoff):b.blend;
+        auto blend=interpolate?impostor_interpolated_views(d,axis,upper,weight_cutoff,fold_aware):b.blend;
         std::array<std::array<float,4>,3> transforms{};
         std::array<float,4> bounds{{1,1,0,0}};
         impostor_view_blend usable{};
