@@ -1905,7 +1905,7 @@ namespace {
         proxy.sector_tint_valid=active_native_model_sector_tint_valid;
         if(geometry_only) {
             int const mode=the_config->experimental_skip_3do_mode;
-            bool const require_size=mode==1 || (mode==2 && !static_pose && !source->second.single_mesh);
+            bool const require_size=skip_3do_requires_size(mode,static_pose,source->second.single_mesh);
             if(!the_renderer->can_use_early_geometry(proxy,require_size)) {
                 if(the_config->profile_renderer)++skip_geometry_size_rejects;
                 return false;
