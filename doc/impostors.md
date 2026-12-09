@@ -368,12 +368,14 @@ billboard. Full-sphere atlases are recommended for objects viewed from below.
   the non-instanced fallback also sorts when enabled. Equal-depth ties may
   change between intersecting objects. Does not guarantee early rejection
   with fragment depth enabled.
-- `impostor_depth_bias` (0.0 by default, range 0.0–1.0): when fragment depth
-  is disabled, shift the billboard center rearward by this fraction of the
-  model's transformed forward AABB half extent. Uniformly scale its center
-  and axes about the eye, preserving the projected quad and reconstruction
-  UVs; hardware and G-buffer depth shift together. This approximates depth,
-  may hide visible geometry at intersections and is ignored with fragment depth.
+- `impostor_depth_bias` (0.0 by default, range -1.0–1.0): when fragment depth
+  is disabled, shift the billboard center by this signed fraction of the
+  model's transformed forward AABB half extent. Negative values move it
+  towards the camera (reducing ground clipping); positive values move it away.
+  Uniformly scale its center and axes about the eye, preserving the projected
+  quad and reconstruction UVs; hardware and G-buffer depth shift together.
+  Unsafe forward shifts retain the unbiased quad. This approximates depth,
+  can change occlusion at intersections and is ignored with fragment depth.
 
 Both fragment sources skip final alpha/surface metadata reads for empty
 samples after all validation/retry opportunities. Main and sun-shadow
