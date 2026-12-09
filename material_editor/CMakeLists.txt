@@ -229,3 +229,21 @@ target_link_libraries(editor-slider-tests PRIVATE editor_imgui)
 if(MSVC)
   target_compile_options(editor-slider-tests PRIVATE /W3 /EHsc /utf-8)
 endif()
+
+# Standalone Impostor Helper: share the pinned GUI and native MAT/CMP loader.
+add_executable(jkgm-impostor-helper WIN32
+  ../impostor_helper/main.cpp ../impostor_helper/model.hpp
+  native_mat.cpp native_mat.hpp ../base/md5.cpp ../glad/glad.cpp)
+target_include_directories(jkgm-impostor-helper PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..
+  ${CMAKE_CURRENT_SOURCE_DIR}/../glad)
+target_link_libraries(jkgm-impostor-helper PRIVATE
+  editor_imgui glfw OpenGL::GL comdlg32 shell32 ole32)
+target_compile_definitions(jkgm-impostor-helper PRIVATE
+  GLFW_INCLUDE_NONE NOMINMAX WIN32_LEAN_AND_MEAN)
+add_executable(impostor-helper-model-tests ../impostor_helper/model_tests.cpp)
+if(MSVC)
+  target_compile_options(jkgm-impostor-helper PRIVATE /W3 /EHsc /utf-8)
+  target_link_options(jkgm-impostor-helper PRIVATE /INCREMENTAL:NO)
+  target_compile_options(impostor-helper-model-tests PRIVATE /W3 /EHsc /utf-8)
+endif()
