@@ -42,7 +42,14 @@ int main() {
                  {"albedo_map","shared.png"}},
                 {{"name","two"},{"replaces",Document::array({"mat/two.mat"})},
                  {"matcap_lighting_influence",0.2},
-                 {"albedo_map","shared.png"}},
+                 {"albedo_map","shared.png"},
+                 {"albedo_map2","shared.png"},
+                 {"albedo_mapping","world_planar"},
+                 {"albedo_scale",4},
+                 {"albedo_mapping2","local_planar"},
+                 {"albedo_scale2",{0.2,0.1}},
+                 {"albedo_factor2",{1,0.5,1,0.4}},
+                 {"albedo_blend2","mix"}},
                 {{"name","broken"},{"replaces",Document::array({"mat/missing.mat"})},
                  {"albedo_map","missing.png"}}
             })}
@@ -63,8 +70,13 @@ int main() {
         require(a["replaces"][0]["name"]=="mat/one.mat"&&
                 a["replaces"][0]["cel"]==0,"Source MAT not compiled");
         const auto one=a["albedo_map"].get<std::string>();
-        require(one==b["albedo_map"].get<std::string>(),
-                "Repeated source PNG should be deduplicated");
+        require(one==b["albedo_map"].get<std::string>()&&
+                one==b["albedo_map2"].get<std::string>(),
+                "Repeated source PNG should be deduplicated across albedo layers");
+        require(b["albedo_mapping"]=="world_planar"&&
+                b["albedo_mapping2"]=="local_planar"&&
+                b["albedo_scale"]==4&&b["albedo_blend2"]=="mix",
+                "Independent source albedo mapping/blend properties must survive import");
         require(result.images.size()==1,
                 "One shared source PNG must be staged just once");
         require(result.images.at(one)->premultiplied,
