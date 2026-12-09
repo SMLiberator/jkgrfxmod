@@ -1851,7 +1851,7 @@ void main() {
                     std::memcpy(data.data()+(k-first)*16,draws[k]->record.data(),16*sizeof(float));
                 gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,draws[first]->texture);
                 glUniform4fv(location,GLsizei((end-first)*4),data.data());
-                glDrawArraysInstanced(GL_TRIANGLES,0,6,GLsizei(end-first));
+                glDrawArraysInstanced(GL_TRIANGLE_STRIP,0,4,GLsizei(end-first));
                 first=end;
             }
             gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,GLuint(previous));

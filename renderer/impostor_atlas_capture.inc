@@ -564,7 +564,7 @@
                 entry.target->depth_texture()!=0 && the_config->impostor_depth_parallax,
                 entry.upper,entry.target->depth_texture()!=0 && the_config->impostor_depth_weighting,
                 entry.target->depth_texture()!=0 && the_config->impostor_fragment_depth,
-                the_config->impostor_perspective_correction);
+                the_config->impostor_perspective_correction,the_config->impostor_view_weight_cutoff);
             if(!b.valid)return reject(3);
             if(profile_selection)++impostor_transition_accepted;
             if(enqueue && entry.target->surface_texture()) {
@@ -592,6 +592,8 @@
                 if(state!=impostor_transitions.end() && state->second.source==inst.id)
                     b.transition=state->second.blend;
             }
+            if(enqueue && !the_config->impostor_fragment_depth)
+                impostor_bias_raster_depth(b,modelview,entry.bounds_min,entry.bounds_max,the_config->impostor_depth_bias);
             if(enqueue)impostor_draw_jobs.push_back({b,entry.target->color_texture(),
                 entry.target->depth_texture(),entry.target->surface_texture(),
                 entry.target->emission_texture()});
@@ -719,18 +721,28 @@
                 size_t const n=impostor_draw_jobs.size();
                 GLint previous_buffer=0;
                 glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&previous_buffer);
+                // Preserve atlas batching, optionally order each batch by
+                // increasing view-forward center depth, with stable index ties.
+                auto &order=impostor_instance_order;
+                auto prepare_order=[&]() {
+                    order.resize(n);
+                    for(size_t k=0;k<n;++k)order[k]=k;
+                    bool const depth_sort=the_config->impostor_depth_sorting;
+                    std::sort(order.begin(),order.end(),[&](size_t a,size_t b) {
+                        auto const &x=impostor_draw_jobs[a],&y=impostor_draw_jobs[b];
+                        if(x.texture!=y.texture)return x.texture<y.texture;
+                        if(depth_sort && x.billboard.center[1]!=y.billboard.center[1])
+                            return x.billboard.center[1]<y.billboard.center[1];
+                        return a<b;
+                    });
+                };
+                bool order_ready=false;
                 if(the_config->impostor_instancing && the_config->enable_gpu_instancing &&
                    n>1U && glDrawArraysInstanced && glVertexAttribDivisor &&
                    n<=size_t((std::numeric_limits<GLsizeiptr>::max)())/sizeof(impostor_instance_record) &&
                    n<=size_t((std::numeric_limits<GLsizei>::max)())) {
                     auto &records=impostor_instance_records;
-                    auto &order=impostor_instance_order;
-                    order.resize(n);
-                    for(size_t k=0;k<n;++k)order[k]=k;
-                    std::sort(order.begin(),order.end(),[&](size_t a,size_t b) {
-                        GLuint const x=impostor_draw_jobs[a].texture,y=impostor_draw_jobs[b].texture;
-                        return x!=y?x<y:a<b;
-                    });
+                    prepare_order();order_ready=true;
                     records.clear();records.reserve(n);
                     for(auto k:order)records.push_back(impostor_instance_data(impostor_draw_jobs[k].billboard));
                     modern_gl::instance_stream::clear_errors();
@@ -765,7 +777,7 @@
                                        impostor_draw_jobs[order[first]].surface,
                                        impostor_draw_jobs[order[first]].emission);
                             if(base_instance) {
-                                modern_gl::api.draw_arrays_instanced_base_instance(GL_TRIANGLES,0,6,
+                                modern_gl::api.draw_arrays_instanced_base_instance(GL_TRIANGLE_STRIP,0,4,
                                     GLsizei(end-first),GLuint(first));
                             } else {
                                 for(GLuint attr=0;attr<impostor_instance_record{}.size();++attr) {
@@ -774,7 +786,7 @@
                                         GLsizei(sizeof(impostor_instance_record)),
                                         reinterpret_cast<void const *>(offset));
                                 }
-                                glDrawArraysInstanced(GL_TRIANGLES,0,6,GLsizei(end-first));
+                                glDrawArraysInstanced(GL_TRIANGLE_STRIP,0,4,GLsizei(end-first));
                             }
                             ++draws;instances+=end-first;
                             first=end;
@@ -787,15 +799,17 @@
                 }
                 if(!instanced) {
                     shader.set_instanced(false);
+                    bool const sorted=the_config->impostor_depth_sorting;
+                    if(sorted && !order_ready)prepare_order();
                     GLuint previous=0;
                     for(size_t k=0;k<n;++k) {
-                        auto const &job=impostor_draw_jobs[k];
+                        auto const &job=impostor_draw_jobs[sorted?order[k]:k];
                         if(job.texture!=previous) {
                             bind_atlas(job.texture,job.depth,job.surface,job.emission);
                             previous=job.texture;
                         }
                         shader.set_billboard(job.billboard);
-                        glDrawArrays(GL_TRIANGLES,0,6);
+                        glDrawArrays(GL_TRIANGLE_STRIP,0,4);
                         ++draws;
                     }
                 }
@@ -817,6 +831,9 @@
                 LOG_INFO("IMPOSTOR draw meshes=",impostor_draw_jobs.size(),
                          " triangles=",impostor_draw_jobs.size()*2U,
                          " mode=",the_config->impostor_debug_mode,
+                         " view_weight_cutoff=",the_config->impostor_view_weight_cutoff,
+                         " depth_sorting=",the_config->impostor_depth_sorting,
+                         " raster_depth_bias=",the_config->impostor_fragment_depth?0.0f:the_config->impostor_depth_bias,
                          " experimental_shader=",the_config->experimental_impostor_shader,
                          " shader_key=",shader.specialization_key,
                          " base_instance=",the_config->experimental_impostor_base_instance &&

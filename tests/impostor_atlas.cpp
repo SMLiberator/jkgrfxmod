@@ -3,6 +3,45 @@
 #include <cmath>
 using namespace jkgm;
 int main() {
+    // Continuous weak-view pruning, including the exact zero-cutoff path.
+    for(bool upper:{false,true})for(unsigned axis:{4U,5U}) {
+        for(int x=-4;x<=4;++x)for(int y=-4;y<=4;++y)for(int z=-4;z<=4;++z) {
+            if(x==0 && y==0 && z==0)continue;
+            if(upper && z<0)continue;
+            impostor_vec3 dir{{float(x),float(y),float(z)}};
+            auto original=impostor_interpolated_views(dir,axis,upper);
+            auto zero=impostor_interpolated_views(dir,axis,upper,0.0f);
+            auto cut=impostor_interpolated_views(dir,axis,upper,0.15f);
+            assert(original.layers==zero.layers && original.weights==zero.weights);
+            float sum=0.0f;
+            for(unsigned k=0;k<3;++k) {
+                sum+=cut.weights[k];assert(cut.weights[k]>=0.0f);
+                if(k)assert(cut.weights[k]<=cut.weights[k-1]);
+                if(cut.weights[k]>0.0f) {
+                    float prior=0.0f;
+                    for(unsigned j=0;j<3;++j)if(original.layers[j]==cut.layers[k])prior+=original.weights[j];
+                    assert(prior>0.15f);
+                }
+            }
+            assert(std::fabs(sum-1.0f)<0.00001f);
+        }
+    }
+    {
+        impostor_billboard b{};b.valid=true;b.center={{2,10,3}};
+        b.right={{1,0.2f,0}};b.up={{0,0.1f,1}};
+        gpu_3do_matrix34 mv{{1,0,0,0,1,0,0,0,1,2,10,3}};
+        auto const original=b;
+        impostor_bias_raster_depth(b,mv,{{-1,-2,-1}},{{1,2,1}},0.0f);
+        assert(b.center==original.center && b.right==original.right && b.up==original.up);
+        impostor_bias_raster_depth(b,mv,{{-1,-2,-1}},{{1,2,1}},0.5f);
+        assert(std::fabs(b.center[1]-11.0f)<0.00001f);
+        for(unsigned k=0;k<3;++k) {
+            assert(std::fabs(b.center[k]-original.center[k]*1.1f)<0.00001f);
+            assert(std::fabs(b.right[k]-original.right[k]*1.1f)<0.00001f);
+            assert(std::fabs(b.up[k]-original.up[k]*1.1f)<0.00001f);
+        }
+        assert(b.uv_bounds==original.uv_bounds && b.depth_ray==original.depth_ray);
+    }
     // Face sorting uses capture-view forward (Y), not radial distance.
     gpu_3do_matrix34 sort_view{{1,0,0,0,1,0,0,0,1,0,10,0}};
     assert(impostor_capture_sort_depth(sort_view,{{100,2,100}})==12.f);

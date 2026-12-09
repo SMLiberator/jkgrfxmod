@@ -276,8 +276,8 @@ configured validation, refinement, coverage recovery, hole-filling and normal
 reprojection options, atlas packing, nearest-view mode, and disabled depth,
 parallax, perspective, depth weighting and surface paths. Diagnostic modes 2–7 retain
 the general shader. Enabled atlas availability, lighting and per-instance
-view selection remain dynamic. The default shader is the original unmodified
-fragment source. `experimental_impostor_base_instance` (default false) independently
+view selection remain dynamic. The default shader retains the general reconstruction
+path, with shared safe optimizations. `experimental_impostor_base_instance` (default false) independently
 opts into modern base-instance batch submission where supported.
 
 With `profile_renderer`, `IMPOSTOR draw` includes draw calls, instanced mesh
@@ -356,3 +356,26 @@ projection denominator becomes unsafe. Remaining views are renormalized;
 if no safe capture remains (for example almost directly below an upper-only
 atlas), the original model is retained rather than displaying an uncorrected
 billboard. Full-sphere atlases are recommended for objects viewed from below.
+
+### Low-cost presentation optimizations
+
+- `impostor_view_weight_cutoff` (0.0 by default, range 0.0–0.2): subtract
+  this value from each merged interpolation weight, clamp at zero and
+  normalize. Zero preserves original selection. Weak views can disappear
+  before reconstruction; depth/coverage recovery can still change appearance.
+- `impostor_depth_sorting` (false by default): sort instances front-to-back
+  by forward center depth within each atlas. No extra instanced batches;
+  the non-instanced fallback also sorts when enabled. Equal-depth ties may
+  change between intersecting objects. Does not guarantee early rejection
+  with fragment depth enabled.
+- `impostor_depth_bias` (0.0 by default, range 0.0–1.0): when fragment depth
+  is disabled, shift the billboard center rearward by this fraction of the
+  model's transformed forward AABB half extent. Uniformly scale its center
+  and axes about the eye, preserving the projected quad and reconstruction
+  UVs; hardware and G-buffer depth shift together. This approximates depth,
+  may hide visible geometry at intersections and is ignored with fragment depth.
+
+Both fragment sources skip final alpha/surface metadata reads for empty
+samples after all validation/retry opportunities. Main and sun-shadow
+billboards use four-vertex triangle strips with the original diagonal and
+winding. No changes to atlas formats or capture generation.

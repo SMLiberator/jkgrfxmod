@@ -33,8 +33,8 @@ flat out vec4 v_normal0,v_normal1;
 flat out vec3 v_normal2,v_light_cmp,v_sector_tint;
 flat out float v_transition;
 void main() {
-    const vec2 corners[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),
-                                 vec2(0,0),vec2(1,1),vec2(0,1));
+    // Same winding and diagonal as the original triangle list.
+    const vec2 corners[4]=vec2[4](vec2(1,0),vec2(1,1),vec2(0,0),vec2(0,1));
     bool instanced=use_instances!=0;
     vec4 bounds=instanced?instance_bounds:uv_bounds;
     vec3 center=instanced?instance_center.xyz:billboard_center;

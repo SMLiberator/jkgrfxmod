@@ -5,8 +5,8 @@ uniform vec4 caster_data[128]; // 32 instances x four vectors
 out vec2 atlas_uv;
 flat out float layer,alpha_levels;
 void main() {
-    const vec2 corners[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),
-                                 vec2(0,0),vec2(1,1),vec2(0,1));
+    // Same winding and diagonal as the original triangle list.
+    const vec2 corners[4]=vec2[4](vec2(1,0),vec2(1,1),vec2(0,0),vec2(0,1));
     int i=gl_InstanceID*4;
     vec4 center=caster_data[i],r=caster_data[i+1],u=caster_data[i+2];
     vec4 rect=caster_data[i+3];

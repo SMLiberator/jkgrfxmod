@@ -274,6 +274,12 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
             valid_depth=true;
         }
     }
+    // Keep validation/refinement above: they can recover an empty sample.
+    // Once final color is empty, metadata and emission cannot contribute.
+    if(texel.a<=0.0) {
+        status=seed_missing?SAMPLE_SEED:SAMPLE_ALPHA;
+        return texel;
+    }
     ivec2 size=textureSize(atlas_texture,0).xy;
     ivec2 at=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
     float alpha_code=texelFetch(atlas_texture,ivec3(at,layer),0).a;
@@ -283,7 +289,6 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         surface=texelFetch(atlas_surface,ivec3(at,layer),0);
     if(use_emission!=0 && texel.a>0.0)
         emission=textureLod(atlas_emission,vec3(uv,float(layer)),0.0).rgb;
-    if(texel.a<=0.0)status=seed_missing?SAMPLE_SEED:SAMPLE_ALPHA;
     return texel;
 }
 // Soft pairwise occlusion: a nearer, well-supported surface suppresses

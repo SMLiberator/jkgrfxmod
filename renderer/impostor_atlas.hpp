@@ -84,7 +84,8 @@ struct impostor_view_blend {
     std::array<unsigned,3> layers{};
     impostor_vec3 weights{{1,0,0}};
 };
-inline impostor_view_blend impostor_interpolated_views(impostor_vec3 direction,unsigned axis,bool upper=false) {
+inline impostor_view_blend impostor_interpolated_views(impostor_vec3 direction,unsigned axis,bool upper=false,
+                                                        float weight_cutoff=0.0f) {
     impostor_view_blend out{};
     if(axis<2U || axis>16U)return out;
     if(upper)direction[2]=(std::max)(0.0f,direction[2]);
@@ -132,6 +133,14 @@ inline impostor_view_blend impostor_interpolated_views(impostor_vec3 direction,u
             if(out.layers[a]==out.layers[b]) {
                 out.weights[a]+=out.weights[b];out.weights[b]=0.0f;
             }
+    // Apply the continuous cutoff AFTER merging duplicate seam layers.
+    // A zero cutoff preserves the original weights bit for bit.
+    if(weight_cutoff>0.0f) {
+        float const cutoff=(std::min)(weight_cutoff,0.2f);
+        float total=0.0f;
+        for(float &w:out.weights){w=(std::max)(0.0f,w-cutoff);total+=w;}
+        if(total>0.0f)for(float &w:out.weights)w/=total;
+    }
     for(unsigned a=0;a<3;++a)
         for(unsigned b=a+1;b<3;++b)
             if(out.weights[b]>out.weights[a]) {
@@ -279,7 +288,7 @@ inline impostor_billboard make_impostor_billboard(
     impostor_vec3 const &hi,unsigned axis,unsigned side,bool interpolate=false,
     impostor_capture_view const *cached_views=nullptr,bool depth_parallax=false,
     bool upper=false,bool depth_weighting=false,bool fragment_depth=false,
-    bool perspective_correction=false) {
+    bool perspective_correction=false,float weight_cutoff=0.0f) {
     perspective_correction=perspective_correction && depth_parallax;
     depth_weighting=depth_weighting && interpolate;
     impostor_billboard b{};
@@ -315,7 +324,7 @@ inline impostor_billboard make_impostor_billboard(
     // Reproject the selected capture even in nearest-view mode if a
     // depth feature needs its actual ray. No second view is sampled.
     if(interpolate || depth_parallax || fragment_depth) {
-        auto blend=interpolate?impostor_interpolated_views(d,axis,upper):b.blend;
+        auto blend=interpolate?impostor_interpolated_views(d,axis,upper,weight_cutoff):b.blend;
         std::array<std::array<float,4>,3> transforms{};
         std::array<float,4> bounds{{1,1,0,0}};
         impostor_view_blend usable{};
@@ -432,6 +441,22 @@ inline impostor_billboard make_impostor_billboard(
         std::isfinite(b.center[1]) && std::isfinite(b.center[2]) &&
         b.center[1]-extent>0.01f;
     return b;
+}
+// Uniformly scale the billboard along its camera rays: preserve NDC XY,
+// perspective-correct UVs and reconstruction parameters. Center depth moves
+// by a fraction of the transformed AABB's forward half extent. Hardware and
+// G-buffer depths agree without shader changes.
+inline void impostor_bias_raster_depth(impostor_billboard &b,
+    gpu_3do_matrix34 const &modelview,impostor_vec3 const &lo,
+    impostor_vec3 const &hi,float bias) {
+    if(!b.valid || !(bias>0.0f) || !(b.center[1]>0.0f))return;
+    float half=0.0f;
+    for(unsigned k=0;k<3;++k)half+=0.5f*(hi[k]-lo[k])*std::fabs(modelview[3*k+1]);
+    float const scale=1.0f+std::clamp(bias,0.0f,1.0f)*half/b.center[1];
+    if(!std::isfinite(scale))return;
+    for(unsigned k=0;k<3;++k) {
+        b.center[k]*=scale;b.right[k]*=scale;b.up[k]*=scale;
+    }
 }
 // One tightly packed record shared by the CPU upload and instanced vertex
 // attributes. Use vec4 slots to keep the eventual SSBO layout compatible.
