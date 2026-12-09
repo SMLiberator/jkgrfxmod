@@ -1835,7 +1835,10 @@ private:
         ImGui::PushID(key);
         ImGui::TextUnformatted(label);
         ImGui::SetNextItemWidth(-1);
-        if(ImGui::BeginCombo("##choice",names[selectedIndex])) {
+        const bool open=ImGui::BeginCombo("##choice",names[selectedIndex]);
+        const bool reset=ImGui::IsItemClicked(ImGuiMouseButton_Right);
+        const bool hovered=ImGui::IsItemHovered();
+        if(open) {
             for(int i=0;i<count;++i) {
                 if(ImGui::Selectable(names[i],selectedIndex==i)) {
                     selected()[key]=values[i];
@@ -1845,12 +1848,11 @@ private:
             }
             ImGui::EndCombo();
         }
-        if(ImGui::IsItemClicked(ImGuiMouseButton_Right)&&
-           selected().contains(key)) {
+        if(reset&&selected().contains(key)) {
             selected().erase(key);
             changed(key);
         }
-        if(ImGui::IsItemHovered())
+        if(hovered)
             ImGui::SetTooltip("Right-click to restore the default.");
         ImGui::PopID();
     }
