@@ -162,10 +162,10 @@ inline float impostor_capture_sort_depth(gpu_3do_matrix34 const &m,
     // for merged whole-model geometry.
     return centroid[0]*m[1]+centroid[1]*m[4]+centroid[2]*m[7]+m[10];
 }
-inline impostor_capture_view make_impostor_direction_capture(impostor_vec3 const &lo,
-    impostor_vec3 const &hi,impostor_vec3 direction,unsigned side) {
+inline impostor_capture_view make_impostor_capture_view(impostor_vec3 const &lo,
+    impostor_vec3 const &hi,unsigned layer,unsigned axis,unsigned side,bool upper=false) {
     impostor_capture_view v{};
-    if(side<16U || impostor_dot(direction,direction)<0.99f)return v;
+    if(side<16U || axis<2U || axis>16U || layer>=axis*axis)return v;
     impostor_vec3 center{},half{};
     for(unsigned k=0;k<3;++k) {
         if(!std::isfinite(lo[k]) || !std::isfinite(hi[k]) || hi[k]<lo[k])return v;
@@ -174,6 +174,7 @@ inline impostor_capture_view make_impostor_direction_capture(impostor_vec3 const
     }
     float const radius=std::sqrt(impostor_dot(half,half));
     if(!(radius>0.0f) || !std::isfinite(radius))return v;
+    auto direction=impostor_view_direction(layer,axis,upper);
     impostor_vec3 forward{{-direction[0],-direction[1],-direction[2]}};
     impostor_vec3 ref=std::fabs(forward[2])>0.98f
         ?impostor_vec3{{0,1,0}}:impostor_vec3{{0,0,1}};
@@ -201,11 +202,6 @@ inline impostor_capture_view make_impostor_direction_capture(impostor_vec3 const
     v.valid=gpu_3do_matrix_finite(v.matrix) && std::isfinite(v.span) &&
         std::isfinite(v.far_plane);
     return v;
-}
-inline impostor_capture_view make_impostor_capture_view(impostor_vec3 const &lo,
-    impostor_vec3 const &hi,unsigned layer,unsigned axis,unsigned side,bool upper=false) {
-    if(axis<2U || axis>16U || layer>=axis*axis)return {};
-    return make_impostor_direction_capture(lo,hi,impostor_view_direction(layer,axis,upper),side);
 }
 // Inverse affine camera position. Relative determinant rejects singular or
 // nearly collinear bases without rejecting ordinary scale or shear.

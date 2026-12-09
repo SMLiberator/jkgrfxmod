@@ -534,7 +534,10 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("impostor_instancing").get_to(rv->impostor_instancing);
         if(j.contains("experimental_mesh_impostors"))
             j.at("experimental_mesh_impostors").get_to(rv->experimental_mesh_impostors);
-        impostor_integer("mesh_impostor_grid_resolution",rv->mesh_impostor_grid_resolution,4,32);
+        impostor_integer("mesh_impostor_hull_planes",rv->mesh_impostor_hull_planes,6,26);
+        if(rv->mesh_impostor_hull_planes!=6 && rv->mesh_impostor_hull_planes!=14 &&
+           rv->mesh_impostor_hull_planes!=18 && rv->mesh_impostor_hull_planes!=26)
+            throw std::runtime_error("mesh_impostor_hull_planes must be 6, 14, 18 or 26");
         if(j.contains("experimental_impostor_shader"))
             j.at("experimental_impostor_shader").get_to(rv->experimental_impostor_shader);
         if(j.contains("experimental_impostor_base_instance"))

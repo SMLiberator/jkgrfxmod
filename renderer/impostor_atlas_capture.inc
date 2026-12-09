@@ -32,8 +32,8 @@
             unsigned const layers=axis*axis;
             bool const upper=the_config->impostor_upper_hemisphere;
             bool const whole_model=the_config->impostor_whole_model;
-            int const mesh_grid=whole_model && the_config->experimental_mesh_impostors
-                ?the_config->mesh_impostor_grid_resolution:0;
+            int const mesh_hull_planes=whole_model && the_config->experimental_mesh_impostors
+                ?the_config->mesh_impostor_hull_planes:0;
             bool const surface=the_config->impostor_shading;
             bool const metallic=the_config->enable_reflections;
             bool const realtime_metallic=metallic && the_config->enable_reflection_capture;
@@ -51,7 +51,7 @@
                    it->second.runtime_revision!=last_runtime_revision ||
                    it->second.upper!=upper || it->second.axis!=axis ||
                    it->second.whole_model!=whole_model ||
-                   it->second.mesh_grid!=mesh_grid ||
+                   it->second.mesh_hull_planes!=mesh_hull_planes ||
                    it->second.metallic!=metallic ||
                    it->second.realtime_metallic!=realtime_metallic ||
                    (it->second.target->depth_texture()!=0)!=depth ||
@@ -203,7 +203,7 @@
                 impostor_atlas_entry entry{};
                 entry.source=inst.geometry;entry.side=side;entry.axis=axis;entry.upper=upper;
                 entry.whole_model=whole_model;
-                entry.mesh_grid=mesh_grid;
+                entry.mesh_hull_planes=mesh_hull_planes;
                 entry.metallic=metallic;
                 entry.realtime_metallic=realtime_metallic;
                 entry.bounds_min=lo;entry.bounds_max=hi;
@@ -454,71 +454,38 @@
                     ++entry.next_layer;
                     ++impostor_capture_views;
                 }
-                // Keep the ordinary atlas as a fallback and for existing sun
-                // shadows. Six additional captures use one temporary FBO
-                // with its full-precision hardware depth, no R8 readback.
-                if(entry.mesh_grid && entry.next_layer==layers && !binary_ranges.empty()) {
+                // Generate an enclosing directional hull directly from the
+                // immutable root-local source vertices. No extra capture,
+                // depth readback, or voxel grid. Ignore fractional ranges
+                // (e.g. ground shadow polygons) as in the previous preview.
+                if(entry.mesh_hull_planes && entry.next_layer==layers) {
                     auto const mesh_begin=std::chrono::steady_clock::now();
-                    std::array<mesh_impostor_depth_view,6> samples{};
-                    reflection_probe_capture_target scratch;
-                    unsigned const capture_side=(std::max)(side,128U);
-                    bool ok=scratch.ensure(int(capture_side),1,true,false);
-                    if(ok) {
-                        GLint pack_buffer=0,pack_alignment=0,pack_row_length=0,pack_skip_rows=0,pack_skip_pixels=0;
-                        glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&pack_buffer);
-                        glGetIntegerv(GL_PACK_ALIGNMENT,&pack_alignment);
-                        glGetIntegerv(GL_PACK_ROW_LENGTH,&pack_row_length);
-                        glGetIntegerv(GL_PACK_SKIP_ROWS,&pack_skip_rows);
-                        glGetIntegerv(GL_PACK_SKIP_PIXELS,&pack_skip_pixels);
-                        glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
-                        glPixelStorei(GL_PACK_ALIGNMENT,4);glPixelStorei(GL_PACK_ROW_LENGTH,0);
-                        glPixelStorei(GL_PACK_SKIP_ROWS,0);glPixelStorei(GL_PACK_SKIP_PIXELS,0);
-                        glBindFramebuffer(GL_FRAMEBUFFER,scratch.framebuffer());
-                        glViewport(0,0,int(capture_side),int(capture_side));
-                        GLenum const preview_draw=GL_COLOR_ATTACHMENT0;
-                        glDrawBuffers(1,&preview_draw);
-                        glDisable(GL_BLEND);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);
-                        shader.use_program();
-                        gl::bind_vertex_array(mesh->second->vao);
-                        gl::set_active_texture_unit(1);
-                        gl::bind_texture(gl::texture_bind_target::texture_2d,gl::default_texture);
-                        gl::set_active_texture_unit(0);
-                        for(unsigned k=0;k<6;++k) {
-                            impostor_vec3 direction{};
-                            direction[k/2]=(k&1U)?-1.0f:1.0f;
-                            auto &sample=samples[k];
-                            sample.capture=make_impostor_direction_capture(lo,hi,direction,capture_side);
-                            auto const &v=sample.capture;
-                            auto const projection=make_offscreen_capture_projection(int(capture_side),int(capture_side),
-                                0.0f,v.span,v.far_plane);
-                            if(!v.valid || !projection.valid){ok=false;break;}
-                            shader.set_projection(projection);
-                            shader.set_capture_unlit(true);
-                            shader.set_impostor_packing(compact_color,compact_surface);
-                            shader.set_modelview(v.matrix,true,mesh->second->vertex_format);
-                            glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-                            for(size_t index:binary_ranges)draw_range(ranges[index],4);
-                            sample.side=capture_side;
-                            sample.depth.resize(size_t(capture_side)*capture_side,1.0f);
-                            glReadPixels(0,0,int(capture_side),int(capture_side),GL_DEPTH_COMPONENT,GL_FLOAT,sample.depth.data());
-                            ++impostor_capture_views;
+                    std::vector<impostor_vec3> points;
+                    auto const &geometry=*inst.geometry;
+                    bool valid=true;
+                    for(size_t index:binary_ranges) {
+                        auto const &g=*ranges[index].group;
+                        size_t const offset=g.offset,count=g.count;
+                        if(offset>geometry.indices.size() || count>geometry.indices.size()-offset) {
+                            valid=false;break;
                         }
-                        glPixelStorei(GL_PACK_ALIGNMENT,pack_alignment);
-                        glPixelStorei(GL_PACK_ROW_LENGTH,pack_row_length);
-                        glPixelStorei(GL_PACK_SKIP_ROWS,pack_skip_rows);
-                        glPixelStorei(GL_PACK_SKIP_PIXELS,pack_skip_pixels);
-                        glBindBuffer(GL_PIXEL_PACK_BUFFER,GLuint(pack_buffer));
+                        for(size_t k=offset;k<offset+count;++k) {
+                            auto const v=geometry.indices[k];
+                            if(v>=geometry.vertices.size()){valid=false;break;}
+                            auto const &p=geometry.vertices[v];
+                            points.push_back({{p.x,p.y,p.z}});
+                        }
+                        if(!valid)break;
                     }
-                    if(ok) {
-                        auto proxy=carve_mesh_impostor(lo,hi,samples,unsigned(entry.mesh_grid));
-                        auto gpu=std::make_shared<mesh_impostor_gl>();
-                        if(gpu->upload(proxy))entry.mesh_preview=std::move(gpu);
-                        LOG_INFO("MESH IMPOSTOR preview id=",inst.id," grid=",entry.mesh_grid,
-                            " capture_side=",capture_side," vertices=",proxy.positions.size(),
-                            " triangles=",proxy.indices.size()/3U," source_triangles=",inst.geometry->indices.size()/3U,
-                            " ready=",bool(entry.mesh_preview)," cpu_us=",std::chrono::duration_cast<std::chrono::microseconds>(
-                                std::chrono::steady_clock::now()-mesh_begin).count());
-                    } else LOG_WARNING("MESH IMPOSTOR capture failed id=",inst.id);
+                    mesh_impostor_geometry proxy;
+                    if(valid)proxy=make_mesh_impostor_hull(points,unsigned(entry.mesh_hull_planes));
+                    auto gpu=std::make_shared<mesh_impostor_gl>();
+                    if(gpu->upload(proxy))entry.mesh_preview=std::move(gpu);
+                    LOG_INFO("MESH IMPOSTOR preview id=",inst.id," hull_planes=",entry.mesh_hull_planes,
+                        " vertices=",proxy.positions.size()," triangles=",proxy.indices.size()/3U,
+                        " source_triangles=",geometry.indices.size()/3U,
+                        " ready=",bool(entry.mesh_preview)," cpu_us=",std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now()-mesh_begin).count());
                 }
                 shader.use_program();
                 shader.set_thing_fade(1.0f,0);
@@ -596,8 +563,8 @@
             if(entry.next_layer!=entry.axis*entry.axis)return reject(1);
             if(entry.runtime_revision!=last_runtime_revision ||
                entry.whole_model!=the_config->impostor_whole_model ||
-               entry.mesh_grid!=(the_config->experimental_mesh_impostors && the_config->impostor_whole_model
-                   ?the_config->mesh_impostor_grid_resolution:0) ||
+               entry.mesh_hull_planes!=(the_config->experimental_mesh_impostors && the_config->impostor_whole_model
+                   ?the_config->mesh_impostor_hull_planes:0) ||
                entry.metallic!=the_config->enable_reflections ||
                entry.realtime_metallic!=(the_config->enable_reflections && the_config->enable_reflection_capture) ||
                entry.axis!=unsigned(the_config->impostor_atlas_views) ||

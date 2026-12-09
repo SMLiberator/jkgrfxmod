@@ -104,8 +104,8 @@ namespace jkgm {
         bool impostor_early_model = false; // opt-in native hierarchy bypass
         bool impostor_sun_shadows = false; // nearest atlas alpha, flat sun-facing depth
         bool impostor_instancing = true; // batch billboards sharing an atlas
-        bool experimental_mesh_impostors = false; // untextured depth-carved preview
-        int mesh_impostor_grid_resolution = 16; // longest axis, 4..32
+        bool experimental_mesh_impostors = false; // untextured directional hull preview
+        int mesh_impostor_hull_planes = 18; // 6, 14, 18, or 26
         bool experimental_impostor_shader = false; // A/B against original fragment source
         bool experimental_impostor_base_instance = false; // A/B modern submission
         bool impostor_view_interpolation = false; // three reprojected octahedral views

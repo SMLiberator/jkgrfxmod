@@ -1562,7 +1562,7 @@ void main() {
             std::array<float,3> bounds_min{},bounds_max{};
             std::unique_ptr<reflection_probe_capture_target> target;
             std::vector<impostor_capture_view> views;
-            int mesh_grid=0;
+            int mesh_hull_planes=0;
             std::shared_ptr<mesh_impostor_gl> mesh_preview;
         };
         std::unordered_map<uint64_t,impostor_atlas_entry> impostor_atlases;
