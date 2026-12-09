@@ -1673,6 +1673,7 @@ void main() {
         // Four vec4s per instance, uploaded in small atlas-local batches.
         // The shadow shader never reads the depth/surface/emission atlases.
         struct impostor_sun_caster {
+            gpu_3do_instance const *instance=nullptr;
             std::array<std::array<float,4>,4> record{};
             decal_volume_aabb bounds{};
             GLuint texture=0;
@@ -1770,6 +1771,9 @@ void main() {
             auto add=[&](uint64_t v) {
                 for(unsigned k=0;k<8;++k){hash^=(v>>(8*k))&255U;hash*=1099511628211ULL;}
             };
+            // Distinguish the proxy from ordinary mesh depth, including
+            // single-mesh sources which share the same geometry ID.
+            add(0x494d504f53544f52ULL);
             add(inst.id);add(inst.shadow_owner);add(entry.shadow_generation);add(layer);
             for(auto const &row:out.record)for(float v:row) {
                 uint32_t bits=0;std::memcpy(&bits,&v,sizeof(bits));add(bits);
@@ -1777,6 +1781,7 @@ void main() {
             uint32_t cutoff=0;float const threshold=the_config->impostor_alpha_threshold;
             std::memcpy(&cutoff,&threshold,sizeof(cutoff));add(cutoff);
             out.signature=hash;
+            out.instance=&inst;
             return true;
         }
         void draw_impostor_sun_casters(std::vector<impostor_sun_caster const *> &draws,
@@ -10764,6 +10769,7 @@ void main() {
         // the loaded level's full light-axis depth for offscreen casters.
         void draw_sun_dynamic_shadow_atlas(
             sun_shadow_projection const &world_view,
+            std::vector<impostor_sun_caster> const &impostor_casters,
             bool cached_world_view=false)
         {
             sun_dynamic_views.clear();
@@ -10777,6 +10783,7 @@ void main() {
             struct candidate {
                 uint64_t key=0;
                 std::vector<gpu_3do_instance const *> parts;
+                std::vector<impostor_sun_caster const *> impostors;
                 decal_volume_aabb bounds{};
                 float distance2=0.0f;
                 bool has_bounds=false;
@@ -10785,7 +10792,7 @@ void main() {
             for(auto const &inst:frame_gpu_3do_instances) {
                 if(!inst.geometry || !inst.casts_sun_shadows ||
                    !inst.dynamic_sun_caster || !inst.shadow_owner ||
-                   inst.is_projected_decal)continue;
+                   inst.is_projected_decal || inst.impostor_early_proxy)continue;
                 auto &c=keyed[inst.shadow_owner];
                 c.key=inst.shadow_owner;c.parts.push_back(&inst);
                 auto const &m=inst.transform;
@@ -10810,6 +10817,21 @@ void main() {
                             c.bounds.high[k]=std::max(c.bounds.high[k],p[k]);
                         }
                     }
+                }
+            }
+            // Early impostors compete for the same per-Thing atlas slots
+            // and use the same near-distance and tile sizing policy.
+            for(auto const &caster:impostor_casters) {
+                auto const &inst=*caster.instance;
+                if(!inst.dynamic_sun_caster || !inst.shadow_owner)continue;
+                auto &c=keyed[inst.shadow_owner];
+                c.key=inst.shadow_owner;
+                c.impostors.push_back(&caster);
+                if(!c.has_bounds) {
+                    c.bounds=caster.bounds;c.has_bounds=true;
+                } else for(int k=0;k<3;++k) {
+                    c.bounds.low[k]=std::min(c.bounds.low[k],caster.bounds.low[k]);
+                    c.bounds.high[k]=std::max(c.bounds.high[k],caster.bounds.high[k]);
                 }
             }
             std::vector<candidate *> sorted;
@@ -10973,6 +10995,8 @@ void main() {
                 gl::set_viewport(make_box(make_point(
                     tile.x+sun_dynamic_shadow_inset,
                     tile.y+sun_dynamic_shadow_inset),make_size(inner,inner)));
+                // The preceding tile may have used the impostor program.
+                prog.use_program();
                 prog.set_orthographic_light(vec(view.origin),vec(view.right),
                     vec(view.up),vec(view.forward),
                     make_point(view.width,view.height,view.range,0.0f));
@@ -11057,6 +11081,10 @@ void main() {
                         }
                         any=true;
                     }
+                }
+                if(!object->impostors.empty()) {
+                    draw_impostor_sun_casters(object->impostors,view);
+                    any=true;
                 }
                 if(any) {
                     sun_dynamic_views.push_back(view);
@@ -11705,6 +11733,16 @@ void main() {
                     <<decal_dot(world_view.origin,world_view.forward);
                 LOG_INFO(diag.str());
             }
+            } else if(the_config->impostor_sun_shadows &&
+                      the_config->enable_sun_dynamic_shadows) {
+                // The dynamic atlas stays live when cascades retain their
+                // previously validated projection.
+                for(auto const &inst:frame_gpu_3do_instances) {
+                    if(!inst.impostor_early_proxy || !inst.dynamic_sun_caster)continue;
+                    impostor_sun_caster caster{};
+                    if(prepare_impostor_sun_caster(inst,direction,caster))
+                        impostor_casters.push_back(std::move(caster));
+                }
             } // expensive global caster bounds/projection: checked frames only
             presentation_gpu_profile::completed_sample sun_completed{};
             bool const sun_gpu_timing=the_config->profile_renderer &&
@@ -11720,7 +11758,8 @@ void main() {
             auto const atlas_begin=the_config->profile_renderer
                 ?profile_clock::now():profile_clock::time_point{};
             if(sun_gpu_timing)sun_gpu_queries.timestamp(0U,true);
-            draw_sun_dynamic_shadow_atlas(world_view,skip_cascade_validation);
+            draw_sun_dynamic_shadow_atlas(world_view,impostor_casters,
+                                          skip_cascade_validation);
             if(sun_gpu_timing)sun_gpu_queries.timestamp(0U,false);
             if(the_config->profile_renderer)
                 sun_profile_atlas_us+=elapsed_profile_us(
@@ -12074,33 +12113,36 @@ void main() {
                 the_config->sun_shadow_near_distance);
             auto const model_scan_begin=the_config->profile_renderer
                 ?profile_clock::now():profile_clock::time_point{};
-            for(auto const &prepared:model_candidates) {
-                auto const &instance=*prepared.instance;
-                auto const &group=*prepared.group;
-                // Far cascades contain only stationary architecture. A
-                // moving Thing outside the dynamic atlas may still use the
-                // NEAR cascade as fallback, but never the distant one.
+            // Representation-independent cascade eligibility: moving
+            // Things use the dynamic atlas, or the near cascade fallback.
+            auto cascade_eligible=[&](gpu_3do_instance const &instance,
+                                      decal_volume_aabb const &caster_bounds) {
                 if(instance.dynamic_sun_caster) {
                     if(cascade!=0) {
                         ++dynamic_far_skipped;
-                        continue;
+                        return false;
                     }
                     float closest_depth=0.0f;
                     for(int axis=0;axis<3;++axis) {
                         float const edge=camera.forward[axis]>=0.0f
-                            ? prepared.bounds.low[axis]
-                            : prepared.bounds.high[axis];
+                            ? caster_bounds.low[axis]
+                            : caster_bounds.high[axis];
                         closest_depth+=camera.forward[axis]*
                             (edge-camera.position[axis]);
                     }
                     if(dynamic_near_depth<=0.0f ||
                        closest_depth>dynamic_near_depth) {
                         ++dynamic_near_distance_skipped;
-                        continue;
+                        return false;
                     }
                 }
-                if(!sun_shadow_caster_in_static_cascades(
-                       instance.shadow_owner,sun_dynamic_atlas_owners))continue;
+                return sun_shadow_caster_in_static_cascades(
+                    instance.shadow_owner,sun_dynamic_atlas_owners);
+            };
+            for(auto const &prepared:model_candidates) {
+                auto const &instance=*prepared.instance;
+                auto const &group=*prepared.group;
+                if(!cascade_eligible(instance,prepared.bounds))continue;
                 bool const in_cascade=decal_aabbs_overlap(
                     prepared.bounds.low,prepared.bounds.high,
                     bounds.low,bounds.high);
@@ -12131,16 +12173,24 @@ void main() {
                     ++static_count;
                 }
             }
-            std::vector<impostor_sun_caster const *> cascade_impostors;
+            std::vector<impostor_sun_caster const *> cascade_impostors,static_impostors;
             for(auto const &caster:impostor_casters) {
-                if(!decal_aabbs_overlap(caster.bounds.low,caster.bounds.high,
+                auto const &instance=*caster.instance;
+                if(!cascade_eligible(instance,caster.bounds) ||
+                   !decal_aabbs_overlap(caster.bounds.low,caster.bounds.high,
                                         bounds.low,bounds.high))continue;
-                cascade_impostors.push_back(&caster);
-                // Working cascade only: preserve world/static mesh depth
-                // cache even for moving early proxies with no pose tracker.
+                bool const stable=sun_shadow_cache_stationary_model(
+                    instance.shadow_owner,instance.dynamic_sun_caster,
+                    true,map.static_complete);
+                (stable?static_impostors:cascade_impostors).push_back(&caster);
                 all_sum+=caster.signature;
                 all_sum_sq+=caster.signature*caster.signature;
                 ++all_count;
+                if(stable) {
+                    static_sum+=caster.signature;
+                    static_sum_sq+=caster.signature*caster.signature;
+                    ++static_count;
+                }
             }
             append_model_set(caster_signature,all_count,all_sum,all_sum_sq);
             append_model_set(static_signature,static_count,static_sum,
@@ -12589,6 +12639,8 @@ void main() {
                 auto const static_begin=the_config->profile_renderer
                     ?profile_clock::now():profile_clock::time_point{};
                 auto const submitted=draw_models(static_models);
+                draw_impostor_sun_casters(static_impostors,view);
+                if(!static_impostors.empty())prog.use_program();
                 if(the_config->profile_renderer) {
                     sun_profile_static_submit_us[cascade]+=elapsed_profile_us(
                         static_begin,profile_clock::now());
@@ -12648,6 +12700,8 @@ void main() {
                              counts.size()+world_cutouts.size(),
                          " moving_model_batches=",models.size(),
                          " impostor_shadow_casters=",cascade_impostors.size(),
+                         " static_impostor_shadow_casters=",static_impostors.size(),
+                         " static_impostor_casters_redrawn=",static_same?0:static_impostors.size(),
                          " static_model_batches_redrawn=",
                             static_same?0:static_models.size());
             sun_shadow_views[cascade]=view;

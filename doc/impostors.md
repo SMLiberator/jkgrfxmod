@@ -60,9 +60,10 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   atlas and an unchanged active hierarchy. Single-drawable-mesh models
   reuse their mesh-local atlas with a cached representative node-to-root
   transform; no additional full-model atlas is generated. This main-view-only path
-  can coexist with reflections and shadow maps: early replacements do not cast
-  sun or spotlight shadows or appear in reflection captures, and do not request
-  realtime reflection probes. Existing deferred billboard lighting is unchanged.
+  can coexist with reflections and shadow maps: early replacements use optional
+  impostor sun shadows, do not cast spotlight shadows or appear in reflection
+  captures, and do not request realtime reflection probes. Existing deferred
+  billboard lighting is unchanged.
   Render distance and projected decals can also coexist with early replacement.
   The ordinary range policy is preserved, and early-replaced Things omit
   their moving and stationary 3DO decal fragments while world decals remain.
@@ -80,9 +81,12 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   cast sun shadows using the nearest atlas view projected onto a light-facing
   flat plane. Uses alpha only (binary cutoff and fractional ordered dithering),
   with atlas-local instancing. No extra atlas memory or native model posing.
-  The working near/far cascades include proxy bounds and signatures; ordinary
-  static geometry cache remains reusable. Subject to normal cascade updates
-  and main-view caster collection; no spotlight shadows or underside fallback
+  Uses the source Thing's normal motion/animation classification: stationary
+  casters join the existing static near/far depth caches; moving casters
+  compete for dynamic atlas tiles and fall back only to the near cascade.
+  Proxy signatures invalidate the relevant depth cache when representation,
+  transform or atlas changes. Subject to normal cascade updates and main-view
+  caster collection; no spotlight shadows or underside fallback
   for upper-hemisphere atlases. During model handoff ordinary mesh casters
   remain in use until early replacement takes over.
 - `impostor_instancing`: group billboards by atlas (default true; also requires

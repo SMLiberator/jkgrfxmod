@@ -1752,15 +1752,17 @@ namespace {
         std::memcpy(reinterpret_cast<void *>(at),&value,4);
     }
     // This opt-in first stage avoids pose refresh and mesh submission.
-    // Early replacements deliberately omit shadow casters and reflection captures;
-    // projected decals also omit the replaced receiver. CameraToMat still
-    // requires the original node snapshot.
+    // Early replacements use optional impostor sun casters instead of mesh
+    // casters, omit reflection captures and projected decal receivers, and
+    // still require original nodes for CameraToMat.
     // Reuse the same source key as the late whole-model collector.
+    template<class PrepareAux>
     bool try_early_whole_impostor(jkgm::direct_model_plan const &plan,
                                   uint32_t const *cuts,uint32_t model,
                                   void const *placement,uint32_t &last_mesh,
                                   uint64_t &mesh_count,float ambient,int light_mode,
-                                  bool &source_rejected) {
+                                  bool &source_rejected,
+                                  PrepareAux const &prepare_aux) {
         using namespace jkgm;
         if(!the_config->impostor_early_model)return false;
         auto blocked=[](early_impostor_block reason) {
@@ -1843,7 +1845,7 @@ namespace {
         proxy.spotlight_shadow_family=active_native_spotlight_family;
         proxy.impostor_owner_eligible=true;
         proxy.impostor_early_proxy=true;
-        proxy.casts_sun_shadows=false; // main-view proxy, not a shadow caster
+        proxy.casts_sun_shadows=false; // never submit original mesh depth for this proxy
         if(the_config->impostor_shading) {
             proxy.ambient=ambient;
             proxy.effective_light_mode=float((std::max)(0,(std::min)(light_mode,3)));
@@ -1862,6 +1864,11 @@ namespace {
             return false;
         }
         if(!the_renderer->can_use_early_impostor(proxy))return false;
+        // Reuse the source Thing's normal motion/animation classification
+        // without refreshing hierarchy poses or submitting native meshes.
+        if(the_config->enable_sun_shadows && the_config->impostor_sun_shadows)
+            prepare_aux();
+        proxy.dynamic_sun_caster=active_native_shadow_dynamic;
         // Keep a merged representative-geometry instance as a fail-open
         // draw if presentation-time validation fails after native traversal.
         // One slot retains the normal whole-model decision and statistics.
@@ -1942,7 +1949,7 @@ namespace {
         bool source_rejected=false;
         if(whole && try_early_whole_impostor(plan,cuts.data(),model,placement,
                                               early_last_mesh,early_mesh_count,state.ambient,
-                                              state.modes.light,source_rejected)) {
+                                              state.modes.light,source_rejected,prepare_aux)) {
             set_direct_model_global(0x73c320U,state.rd);
             set_direct_model_global(0x73c210U,model);
             set_direct_model_global(0x73c1ecU,1U);
@@ -2440,8 +2447,8 @@ namespace {
             the_config->enable_spotlight_shadows
             ? spotlight_shadow_family_key(owner_key) : owner_key;
         active_native_shadow_dynamic=true;
-        // Auxiliary state is only required for actual mesh submission.
-        // One closure serves both the direct path and native fallback,
+        // Auxiliary state is needed for mesh and impostor sun casters.
+        // One closure serves the early/direct paths and native fallback,
         // including a retry with authored GeoSets after direct rollback.
         bool auxiliary_prepared=false;
         auto prepare_aux=[&] {
