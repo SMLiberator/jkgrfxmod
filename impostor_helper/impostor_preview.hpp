@@ -61,6 +61,7 @@ vec4 sampleView(int k,out float rayDepth,out bool goodDepth){
     vec2 mapped=vec2(dot(maps[k].xy,q),dot(maps[k].zw,q));
     vec2 uv=vec2(0.5)+mapped;
     if(parallax!=0){
+        if(perspective!=0&&1.0-eye_ratio*dot(rays[k].xy,q)<=0.1)return vec4(0);
         float z=depthAt(uv,k);
         if(perspective!=0&&z>=1.0){
             float plane=dot(rays[k].xy,q),denom=1.0-eye_ratio*plane;
