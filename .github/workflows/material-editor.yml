@@ -26,7 +26,7 @@ jobs:
       - name: Build only the editor
         shell: pwsh
         run: |
-          cmake --build build/material-editor --config Release --target jkgm-material-editor editor-source-pack-tests editor-import-tests editor-albedo-layer-tests editor-settings-tests editor-image-tests editor-animation-tests editor-environment-tests editor-wheel-tests editor-slider-tests --parallel
+          cmake --build build/material-editor --config Release --target jkgm-material-editor editor-source-pack-tests editor-import-tests editor-albedo-layer-tests editor-settings-tests editor-image-tests editor-animation-tests editor-environment-tests editor-wheel-tests editor-slider-tests jkgm-impostor-helper impostor-helper-model-tests --parallel
 
       - name: Verify source-pack inheritance and serialization
         shell: pwsh
@@ -100,4 +100,28 @@ jobs:
         with:
           name: JkGfxMod-Material-Editor-Windows-x64
           path: artifacts/editor/jkgm-material-editor.exe
+          if-no-files-found: error
+
+      - name: Verify static 3DO importer
+        shell: pwsh
+        run: |
+          & "build/material-editor/Release/impostor-helper-model-tests.exe"
+          if ($LASTEXITCODE -ne 0) { throw "3DO importer tests failed" }
+
+      - name: Verify portable Impostor Helper
+        shell: pwsh
+        run: |
+          $exe = "build/material-editor/Release/jkgm-impostor-helper.exe"
+          if (!(Test-Path $exe)) { throw "Impostor Helper executable not found" }
+          $imports = & dumpbin /DEPENDENTS $exe | Out-String
+          Write-Host $imports
+          if ($imports -match '(?i)(qt6|glfw3\.dll|vcruntime140|msvcp140)') {
+            throw "Unexpected third-party runtime DLL dependency in helper"
+          }
+
+      - name: Upload Impostor Helper
+        uses: actions/upload-artifact@v4
+        with:
+          name: JKGM-Impostor-Helper-Windows-x64
+          path: build/material-editor/Release/jkgm-impostor-helper.exe
           if-no-files-found: error
