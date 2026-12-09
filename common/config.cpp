@@ -532,6 +532,12 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("impostor_sun_shadows").get_to(rv->impostor_sun_shadows);
         if(j.contains("impostor_instancing"))
             j.at("impostor_instancing").get_to(rv->impostor_instancing);
+        if(j.contains("impostor_reuse_depth_samples"))
+            j.at("impostor_reuse_depth_samples").get_to(rv->impostor_reuse_depth_samples);
+        if(j.contains("impostor_binary_alpha_specialization"))
+            j.at("impostor_binary_alpha_specialization").get_to(rv->impostor_binary_alpha_specialization);
+        if(j.contains("impostor_nonemissive_specialization"))
+            j.at("impostor_nonemissive_specialization").get_to(rv->impostor_nonemissive_specialization);
         if(j.contains("experimental_impostor_shader"))
             j.at("experimental_impostor_shader").get_to(rv->experimental_impostor_shader);
         if(j.contains("experimental_impostor_base_instance"))
