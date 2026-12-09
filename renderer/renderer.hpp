@@ -34,6 +34,7 @@ namespace jkgm {
         virtual bool is_reflections_enabled() = 0;
         // Read-only preflight on the game/render thread; no GL calls or jobs.
         virtual bool can_use_early_impostor(gpu_3do_instance const &) {return false;}
+        virtual bool can_use_early_geometry(gpu_3do_instance const &,bool) {return false;}
         // Missing/incomplete atlases are not rejections. Rejected sources
         // retain authored distance LOD until their capture backoff expires.
         virtual bool impostor_source_rejected(gpu_3do_instance const &) {return true;}
