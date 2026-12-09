@@ -76,6 +76,15 @@ procedural, faded, HUD, sky and unsupported materials retain original geometry.
   `IMPOSTOR early blocked` counts the first failed eligibility guard per
   candidate, before attempts are counted. `distance` now counts actual
   out-of-range models, not merely an enabled render distance.
+- `impostor_sun_shadows`: opt-in (default false). Early whole-model impostors
+  cast sun shadows using the nearest atlas view projected onto a light-facing
+  flat plane. Uses alpha only (binary cutoff and fractional ordered dithering),
+  with atlas-local instancing. No extra atlas memory or native model posing.
+  The working near/far cascades include proxy bounds and signatures; ordinary
+  static geometry cache remains reusable. Subject to normal cascade updates
+  and main-view caster collection; no spotlight shadows or underside fallback
+  for upper-hemisphere atlases. During model handoff ordinary mesh casters
+  remain in use until early replacement takes over.
 - `impostor_instancing`: group billboards by atlas (default true; also requires
   `enable_gpu_instancing`). False selects individual draws for comparison.
 - `impostor_view_interpolation`: blend three neighboring reprojected octahedral

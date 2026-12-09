@@ -102,6 +102,7 @@ namespace jkgm {
         int impostor_debug_mode = 0; // 0 normal, 1 force, 2 perimeter, 3 alpha, 4 failures, 5 view count, 6 refinement impact, 7 hole filling
         bool impostor_whole_model = false; // representative full hierarchy pose
         bool impostor_early_model = false; // opt-in native hierarchy bypass
+        bool impostor_sun_shadows = false; // nearest atlas alpha, flat sun-facing depth
         bool impostor_instancing = true; // batch billboards sharing an atlas
         bool impostor_view_interpolation = false; // three reprojected octahedral views
         bool impostor_depth_parallax = false; // R8 depth atlas and corrected view sampling

@@ -204,6 +204,7 @@
                 entry.realtime_metallic=realtime_metallic;
                 entry.bounds_min=lo;entry.bounds_max=hi;
                 entry.runtime_revision=last_runtime_revision;
+                entry.shadow_generation=++impostor_shadow_generation;
                 entry.target=std::make_unique<reflection_probe_capture_target>();
                 if(!entry.target->ensure(int(side),int(layers),true,
                                          the_config->enable_texture_filtering,depth,surface,emission,

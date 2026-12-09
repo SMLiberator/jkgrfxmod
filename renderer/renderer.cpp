@@ -1515,12 +1515,13 @@ void main() {
             unsigned side=0,axis=0,next_layer=0;
             bool upper=false,whole_model=false;
             bool metallic=false,realtime_metallic=false;
-            uint64_t cpu_us=0,runtime_revision=0;
+            uint64_t cpu_us=0,runtime_revision=0,shadow_generation=0;
             std::array<float,3> bounds_min{},bounds_max{};
             std::unique_ptr<reflection_probe_capture_target> target;
             std::vector<impostor_capture_view> views;
         };
         std::unordered_map<uint64_t,impostor_atlas_entry> impostor_atlases;
+        uint64_t impostor_shadow_generation=0;
         // Retry transient material/allocator failures, rather than
         // selecting the same unsupported high-priority mesh every frame.
         std::unordered_map<uint64_t,uint64_t> impostor_retry_after;
@@ -1669,6 +1670,147 @@ void main() {
             }
         };
         std::unique_ptr<impostor_debug_shader> impostor_debug_program;
+        // Four vec4s per instance, uploaded in small atlas-local batches.
+        // The shadow shader never reads the depth/surface/emission atlases.
+        struct impostor_sun_caster {
+            std::array<std::array<float,4>,4> record{};
+            decal_volume_aabb bounds{};
+            GLuint texture=0;
+            uint64_t signature=0;
+        };
+        class impostor_sun_shadow_shader : public opengl_shader {
+            gl::uniform_location_id origin_,right_,up_,forward_,limits_,sampler_,threshold_;
+        public:
+            gl::vertex_array vao;
+            explicit impostor_sun_shadow_shader(fs::path const &root)
+                :opengl_shader("impostor_sun_shadow",root/"shaders/impostor_sun_shadow.vert",
+                               root/"shaders/impostor_sun_shadow.frag"),
+                 origin_(gl::get_uniform_location(the_program,"shadow_origin")),
+                 right_(gl::get_uniform_location(the_program,"shadow_right")),
+                 up_(gl::get_uniform_location(the_program,"shadow_up")),
+                 forward_(gl::get_uniform_location(the_program,"shadow_forward")),
+                 limits_(gl::get_uniform_location(the_program,"shadow_limits")),
+                 sampler_(gl::get_uniform_location(the_program,"atlas_texture")),
+                 threshold_(gl::get_uniform_location(the_program,"alpha_threshold")) {}
+            void setup(sun_shadow_projection const &view,float threshold) {
+                auto p=[](decal_vec3 const &v){return make_point(v[0],v[1],v[2]);};
+                gl::set_uniform_vector(origin_,p(view.origin));
+                gl::set_uniform_vector(right_,p(view.right));
+                gl::set_uniform_vector(up_,p(view.up));
+                gl::set_uniform_vector(forward_,p(view.forward));
+                gl::set_uniform_vector(limits_,make_point(view.width,view.height,view.range));
+                gl::set_uniform_integer(sampler_,0);
+                gl::set_uniform_float(threshold_,threshold);
+            }
+        };
+        std::unique_ptr<impostor_sun_shadow_shader> impostor_sun_shadow_program;
+
+        bool prepare_impostor_sun_caster(gpu_3do_instance const &inst,
+                impostor_vec3 const &direction,impostor_sun_caster &out) {
+            if(!inst.impostor_early_proxy || !inst.geometry || !inst.shadow_owner)
+                return false;
+            auto const found=impostor_atlases.find(inst.id);
+            if(found==impostor_atlases.end())return false;
+            auto const &entry=found->second;
+            if(!entry.target || !entry.target->ready() ||
+               entry.next_layer!=entry.axis*entry.axis ||
+               entry.views.size()!=entry.next_layer ||
+               entry.source.lock()!=inst.geometry ||
+               entry.runtime_revision!=last_runtime_revision)return false;
+            // Inverse-transform the direction toward the sun, not the
+            // camera position. The nearest capture is invariant to camera motion.
+            auto const &m=inst.transform;
+            auto direction_matrix=m;
+            for(unsigned k=0;k<3;++k)direction_matrix[9+k]=-direction[k];
+            impostor_vec3 local{};
+            if(!impostor_local_eye(direction_matrix,local))return false;
+            local=impostor_normalize(local);
+            if(impostor_dot(local,local)<0.99f)return false;
+            // Upper-only captures contain no underside coverage.
+            if(entry.upper && local[2]<0.0f)return false;
+            unsigned const layer=impostor_nearest_view(local,entry.axis,entry.upper);
+            auto const &capture=entry.views[layer];
+            if(!capture.valid)return false;
+            impostor_vec3 center{},right{},up{};
+            for(unsigned k=0;k<3;++k)
+                center[k]=0.5f*entry.bounds_min[k]+0.5f*entry.bounds_max[k];
+            center=gpu_3do_native_transform_point(m,center);
+            for(unsigned k=0;k<3;++k) {
+                right[k]=capture.span*(m[k]*capture.matrix[0]+m[k+3]*capture.matrix[3]+m[k+6]*capture.matrix[6]);
+                up[k]=capture.span*(m[k]*capture.matrix[2]+m[k+3]*capture.matrix[5]+m[k+6]*capture.matrix[8]);
+            }
+            // Orthogonally project the chosen capture plane onto a
+            // sun-facing plane through the model center. Retain its UVs.
+            float const rd=impostor_dot(right,direction),ud=impostor_dot(up,direction);
+            for(unsigned k=0;k<3;++k) {
+                right[k]-=rd*direction[k];up[k]-=ud*direction[k];
+            }
+            if(impostor_dot(right,right)<=1e-12f || impostor_dot(up,up)<=1e-12f)
+                return false;
+            out.texture=entry.target->texture();
+            if(!out.texture)return false;
+            out.record={{
+                {{center[0],center[1],center[2],float(layer)}},
+                {{right[0],right[1],right[2],entry.target->compact_color()?15.0f:255.0f}},
+                {{up[0],up[1],up[2],0.0f}},capture.uv_bounds}};
+            // Fit to original model bounds, expanded by the actual proxy
+            // corners so the shared shadow projection never clips a quad.
+            out.bounds=sun_shadow_transformed_aabb(entry.bounds_min,entry.bounds_max,m);
+            for(unsigned i=0;i<4;++i) {
+                float const x=capture.uv_bounds[(i&1U)?2:0]-0.5f;
+                float const y=capture.uv_bounds[(i&2U)?3:1]-0.5f;
+                for(unsigned k=0;k<3;++k) {
+                    float const v=center[k]+right[k]*x+up[k]*y;
+                    out.bounds.low[k]=(std::min)(out.bounds.low[k],v);
+                    out.bounds.high[k]=(std::max)(out.bounds.high[k],v);
+                }
+            }
+            if(!decal_finite(out.bounds.low) || !decal_finite(out.bounds.high))return false;
+            uint64_t hash=14695981039346656037ULL;
+            auto add=[&](uint64_t v) {
+                for(unsigned k=0;k<8;++k){hash^=(v>>(8*k))&255U;hash*=1099511628211ULL;}
+            };
+            add(inst.id);add(inst.shadow_owner);add(entry.shadow_generation);add(layer);
+            for(auto const &row:out.record)for(float v:row) {
+                uint32_t bits=0;std::memcpy(&bits,&v,sizeof(bits));add(bits);
+            }
+            uint32_t cutoff=0;float const threshold=the_config->impostor_alpha_threshold;
+            std::memcpy(&cutoff,&threshold,sizeof(cutoff));add(cutoff);
+            out.signature=hash;
+            return true;
+        }
+        void draw_impostor_sun_casters(std::vector<impostor_sun_caster const *> &draws,
+                                       sun_shadow_projection const &view) {
+            if(draws.empty())return;
+            if(!impostor_sun_shadow_program)
+                impostor_sun_shadow_program=std::make_unique<impostor_sun_shadow_shader>(
+                    the_config->data_path);
+            auto &shader=*impostor_sun_shadow_program;
+            shader.use_program();
+            shader.setup(view,the_config->impostor_alpha_threshold);
+            gl::disable(gl::capability::cull_face);
+            gl::bind_vertex_array(shader.vao);
+            gl::set_active_texture_unit(0);
+            GLint previous=0,program=0;
+            glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY,&previous);
+            glGetIntegerv(GL_CURRENT_PROGRAM,&program);
+            GLint const location=glGetUniformLocation(GLuint(program),"caster_data[0]");
+            std::sort(draws.begin(),draws.end(),[](auto a,auto b){return a->texture<b->texture;});
+            constexpr size_t batch_size=32;
+            std::array<float,batch_size*16> data{};
+            for(size_t first=0;first<draws.size();) {
+                size_t end=first+1;
+                while(end<draws.size() && end-first<batch_size &&
+                      draws[end]->texture==draws[first]->texture)++end;
+                for(size_t k=first;k<end;++k)
+                    std::memcpy(data.data()+(k-first)*16,draws[k]->record.data(),16*sizeof(float));
+                gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,draws[first]->texture);
+                glUniform4fv(location,GLsizei((end-first)*4),data.data());
+                glDrawArraysInstanced(GL_TRIANGLES,0,6,GLsizei(end-first));
+                first=end;
+            }
+            gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,GLuint(previous));
+        }
         struct impostor_draw_job {impostor_billboard billboard;GLuint texture=0,depth=0,surface=0,emission=0;};
         std::vector<impostor_draw_job> impostor_draw_jobs;
 
@@ -2836,6 +2978,7 @@ void main() {
                 impostor_capture_gpu_queries.release();
                 impostor_capture_query_views.fill(0U);
                 impostor_debug_program.reset();
+                impostor_sun_shadow_program.reset();
                 impostor_composite_program.reset();
                 impostor_composite_scratch.reset();
                 impostor_atlases.clear();
@@ -11271,6 +11414,7 @@ void main() {
                 uint64_t signature;
             };
             std::vector<sun_model_candidate> model_candidates;
+            std::vector<impostor_sun_caster> impostor_casters;
             size_t skipped_skybox_instances=0;
             if(!skip_cascade_validation) {
             std::vector<decal_volume_aabb> model_bounds;
@@ -11316,6 +11460,17 @@ void main() {
             for(size_t instance_idx=0;
                 instance_idx<frame_gpu_3do_instances.size();++instance_idx) {
                 auto const &instance=frame_gpu_3do_instances[instance_idx];
+                if(instance.impostor_early_proxy) {
+                    if(the_config->impostor_sun_shadows) {
+                        impostor_sun_caster caster{};
+                        if(prepare_impostor_sun_caster(instance,direction,caster)) {
+                            model_bounds.push_back(caster.bounds);
+                            impostor_casters.push_back(std::move(caster));
+                        }
+                    }
+                    // Never submit the original merged geometry as well.
+                    continue;
+                }
                 if(!instance.casts_sun_shadows) {
                     ++skipped_skybox_instances;
                     continue;
@@ -11976,6 +12131,17 @@ void main() {
                     ++static_count;
                 }
             }
+            std::vector<impostor_sun_caster const *> cascade_impostors;
+            for(auto const &caster:impostor_casters) {
+                if(!decal_aabbs_overlap(caster.bounds.low,caster.bounds.high,
+                                        bounds.low,bounds.high))continue;
+                cascade_impostors.push_back(&caster);
+                // Working cascade only: preserve world/static mesh depth
+                // cache even for moving early proxies with no pose tracker.
+                all_sum+=caster.signature;
+                all_sum_sq+=caster.signature*caster.signature;
+                ++all_count;
+            }
             append_model_set(caster_signature,all_count,all_sum,all_sum_sq);
             append_model_set(static_signature,static_count,static_sum,
                              static_sum_sq);
@@ -12457,6 +12623,7 @@ void main() {
             auto const moving_begin=the_config->profile_renderer
                 ?profile_clock::now():profile_clock::time_point{};
             auto const submitted=draw_models(models);
+            draw_impostor_sun_casters(cascade_impostors,view);
             if(the_config->profile_renderer) {
                 sun_profile_moving_submit_us[cascade]+=elapsed_profile_us(
                     moving_begin,profile_clock::now());
@@ -12480,6 +12647,7 @@ void main() {
                          " world_batches_redrawn=",static_same?0:
                              counts.size()+world_cutouts.size(),
                          " moving_model_batches=",models.size(),
+                         " impostor_shadow_casters=",cascade_impostors.size(),
                          " static_model_batches_redrawn=",
                             static_same?0:static_models.size());
             sun_shadow_views[cascade]=view;

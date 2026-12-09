@@ -60,6 +60,7 @@
     "impostor_whole_model": false,
     "impostor_early_model": false,
     "impostor_instancing": true,
+    "impostor_sun_shadows": false,
     "impostor_view_interpolation": false,
     "impostor_depth_parallax": false,
     "impostor_depth_interpolation": false,
