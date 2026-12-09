@@ -2772,12 +2772,34 @@ private:
                     ImGui::TextDisabled("Preview unavailable; set game assets/CMP under File.");
                 }
             } else {
-                imageInfo("Albedo texture","albedo_map");
+                imageInfo("Albedo map","albedo_map");
             }
+            imageInfo("Secondary albedo map","albedo_map2");
+            ImGui::SeparatorText("Primary layer");
+            albedoChoiceField("Mapping","albedo_mapping",false);
+            albedoPairField("Scale (U,V)","albedo_scale",true);
+            albedoPairField("Offset (U,V)","albedo_offset",false);
             auto v=rgba(effectiveSelected(),"albedo_factor",{1,1,1,1});
             colorField("Tint / alpha","albedo_factor",v.data(),4);
             scrollField("Scroll (U,V) / sec","albedo_scroll");
-            // Texture import, replacement, and removal are available above.
+            const Document &layer=effectiveSelected();
+            if(usesMap("albedo_map2")||
+               layer.contains("albedo_mapping2")||
+               layer.contains("albedo_scale2")||
+               layer.contains("albedo_offset2")||
+               layer.contains("albedo_scroll2")||
+               layer.contains("albedo_factor2")||
+               layer.contains("albedo_blend2")) {
+                ImGui::SeparatorText("Secondary layer");
+                albedoChoiceField("Mapping##secondary","albedo_mapping2",false);
+                albedoPairField("Scale (U,V)##secondary","albedo_scale2",true);
+                albedoPairField("Offset (U,V)##secondary","albedo_offset2",false);
+                scrollField("Scroll (U,V) / sec##secondary","albedo_scroll2");
+                auto factor=rgba(effectiveSelected(),"albedo_factor2",{1,1,1,1});
+                colorField("RGB tint / blend strength","albedo_factor2",
+                           factor.data(),4,true);
+                albedoChoiceField("Blend mode","albedo_blend2",true);
+            }
         }
         if(materialSection("Emissive",1,emits)) {
             imageInfo("Emissive map","emissive_map");
