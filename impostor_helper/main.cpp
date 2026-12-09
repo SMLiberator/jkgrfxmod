@@ -8,6 +8,7 @@
 #include "atlas_layout.hpp"
 #include "impostor_preview.hpp"
 #include "helper_config.hpp"
+#include "billboard_bounds.hpp"
 #include "editor_slider.hpp"
 #include "native_mat.hpp"
 #include <windows.h>
@@ -90,6 +91,8 @@ class Preview {
     int atlasSide=0,atlasPages=0;
     bool resident=false,depthInspector=false;
     Vec3 normalizedLo{},normalizedHi{};
+    std::vector<Vec3> normalizedVertices;
+    float boundsRatio=1.0f;bool boundsApplied=false;
     jkgm::impostor_view_blend displayedBlend{};
     bool displayedValid=false;
     GLuint timerQueries[4]{};bool timerPending[4]{};unsigned timerCursor=0;
@@ -169,6 +172,8 @@ void main(){
     }
     bool atlasReady() const{return resident;}
     double gpuTime()const{return gpuMs;}
+    float billboardAreaRatio()const{return boundsRatio;}
+    bool tightBoundsApplied()const{return boundsApplied;}
     bool hasBlend() const{return displayedValid;}
     jkgm::impostor_view_blend const &blend()const{return displayedBlend;}
     void model(Model const &m){
@@ -177,6 +182,11 @@ void main(){
         float radius=std::sqrt(dot(sub(m.hi,m.lo),sub(m.hi,m.lo)))*0.5f;
         scale=1.0f/std::max(radius,0.000001f);
         normalizedLo=mul(sub(m.lo,center),scale);normalizedHi=mul(sub(m.hi,center),scale);
+        normalizedVertices.clear();
+        for(auto const &t:m.triangles)for(auto const &v:t.vertices)
+            normalizedVertices.push_back(mul(sub(v.position,center),scale));
+        std::sort(normalizedVertices.begin(),normalizedVertices.end());
+        normalizedVertices.erase(std::unique(normalizedVertices.begin(),normalizedVertices.end()),normalizedVertices.end());
         std::map<int,std::vector<Vertex>> groups;
         for(auto const &t:m.triangles){auto &v=groups[t.geometry==4?t.material:-1];v.insert(v.end(),t.vertices.begin(),t.vertices.end());}
         std::vector<Vertex> data;draws.clear();
@@ -238,7 +248,7 @@ void main(){
         if(timing)glBeginQuery(GL_TIME_ELAPSED,timerQueries[slot]);
         glViewport(0,0,w,h);glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDepthFunc(GL_LESS);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
         glClearColor(.12f,.14f,.17f,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-        displayedValid=false;
+        displayedValid=false;boundsRatio=1.0f;boundsApplied=false;
         float focal=1.0f/std::tan(cam.fov*0.00872664626f),aspect=float(w)/h;
         auto eye=add(cam.target,mul(cam.back(),cam.distance));
         jkgm::impostor_billboard b{};
@@ -259,8 +269,17 @@ void main(){
                 recon.perspective&&!cam.orthographic,recon.cutoff,
                 recon.alignmentMin,recon.alignmentFade,recon.denomMin,lockedView,recon.foldAware);
             if(b.valid){
+                if(cam.orthographic)b.center={mv[9],mv[10],mv[11]};
+                float const originalArea=billboardArea(b.uv_bounds);
+                if(recon.boundsMode!=0){
+                    float const pad=recon.boundsPadding/float(layout.side);
+                    if(recon.boundsMode==1)
+                        boundsApplied=projectedBillboardBounds(b,mv,boxCorners(normalizedLo,normalizedHi),cam.orthographic,pad);
+                    else
+                        boundsApplied=projectedBillboardBounds(b,mv,normalizedVertices,cam.orthographic,pad);
+                    if(boundsApplied&&originalArea>0.0f)boundsRatio=billboardArea(b.uv_bounds)/originalArea;
+                }
                 if(cam.orthographic){
-                    b.center={mv[9],mv[10],mv[11]};
                     float half=0;for(int k=0;k<3;++k)half+=0.5f*(normalizedHi[k]-normalizedLo[k])*std::abs(forward[k]);
                     b.center[1]+=recon.bias*half;
                 }else jkgm::impostor_bias_raster_depth(b,mv,normalizedLo,normalizedHi,recon.bias);
@@ -616,6 +635,17 @@ int run(){
             checkField("Bilinear depth",recon.depthFiltered,reconDefaults.depthFiltered);
             floatField("Alpha threshold",recon.alpha,0.01f,1.0f,reconDefaults.alpha);
             floatField("Raster depth bias",recon.bias,-1,1,reconDefaults.bias);
+            ImGui::Separator();ImGui::TextUnformatted("Billboard overdraw");
+            const char *boundsModes[]={"Legacy bounds","Projected AABB corners","Projected mesh vertices"};
+            comboField("Billboard bounds",recon.boundsMode,boundsModes,3,reconDefaults.boundsMode);
+            if(recon.boundsMode!=0){
+                floatField("Bounds padding (texels)",recon.boundsPadding,0,16,reconDefaults.boundsPadding);
+                ImGui::TextWrapped("Experimental silhouette bounds; approximate reconstruction can extend beyond them.");
+                if(preview.hasBlend()){
+                    if(preview.tightBoundsApplied())ImGui::Text("Plane area: %.1f%% of legacy",100.0f*preview.billboardAreaRatio());
+                    else ImGui::TextDisabled("Using legacy bounds (unsafe projection).");
+                }
+            }
             ImGui::EndDisabled();
             ImGui::EndChild();ImGui::SameLine();ImGui::BeginChild("viewport",ImVec2(0,0));
             if(ImGui::RadioButton("Model",!atlasTab))atlasTab=false;
