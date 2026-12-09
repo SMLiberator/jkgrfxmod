@@ -1,5 +1,6 @@
 #include "model.hpp"
 #include "atlas_layout.hpp"
+#include "impostor_preview.hpp"
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -87,5 +88,31 @@ HIERARCHY NODES 2
     require(makeLayout(Model{},opt).views.empty());
     require(captureResolution(0.1f,256,256)==32);
     require(captureResolution(5.0f,256,128)==128);
-    std::cout<<"3DO importer and atlas packing tests passed\n";
+    // The helper's cropped layout and the imported production math must
+    // agree on logical views, basis, resolution and capture span.
+    opt.axis=6;opt.upper=true;opt.vertices=true;opt.fixed=128;
+    auto layout=makeLayout(m,opt);
+    require(layout.axis==6&&layout.upper);
+    for(unsigned n=0;n<layout.views.size();++n){
+        auto capture=jkgm::make_impostor_capture_view(m.lo,m.hi,n,layout.axis,layout.side,layout.upper);
+        require(capture.valid&&std::abs(capture.span-layout.span)<1e-5f);
+        for(int k=0;k<3;++k){
+            require(std::abs(capture.matrix[3*k]-layout.views[n].right[k])<1e-5f);
+            require(std::abs(capture.matrix[3*k+2]-layout.views[n].up[k])<1e-5f);
+            require(std::abs(capture.matrix[3*k+1]+layout.views[n].direction[k])<1e-5f);
+        }
+    }
+    jkgm::gpu_3do_matrix34 mv{{1,0,0,0,1,0,0,0,1,0,3,0}};
+    Vec3 lo{-1,-.5f,-.25f},hi{1,.5f,.25f};
+    auto b=jkgm::make_impostor_billboard(mv,lo,hi,6,128,true,nullptr,true,true,true,false,true,.08f);
+    require(b.valid);
+    float sum=0;
+    for(int k=0;k<3;++k){
+        require(b.blend.layers[k]<layout.views.size());sum+=b.blend.weights[k];
+    }
+    require(std::abs(sum-1.0f)<1e-5f);
+    auto biased=b;jkgm::impostor_bias_raster_depth(biased,mv,lo,hi,-.8f);
+    require(biased.center[1]<b.center[1]&&biased.valid);
+    require(biased.uv_bounds==b.uv_bounds&&biased.uv_transforms==b.uv_transforms);
+    std::cout<<"3DO importer, atlas packing and reconstruction math tests passed\n";
 }
