@@ -44,6 +44,7 @@ add_executable(jkgm-material-editor WIN32
   ../base/md5.cpp
   source_pack.hpp
   source_import.hpp
+  albedo_layers.hpp
   editor_ini_settings.hpp
   ../glad/glad.cpp)
 # Embed compact 512x256 PNG previews, NOT their 1024x512 HDR sources.
@@ -137,6 +138,15 @@ target_compile_definitions(jkgm-material-editor PRIVATE
 if(MSVC)
   target_compile_options(jkgm-material-editor PRIVATE /W3 /EHsc /utf-8)
   target_link_options(jkgm-material-editor PRIVATE /INCREMENTAL:NO)
+endif()
+
+# Validate primary/secondary albedo layer schema against the renderer.
+add_executable(editor-albedo-layer-tests
+  albedo_layer_tests.cpp albedo_layers.hpp source_pack.hpp)
+target_include_directories(editor-albedo-layer-tests PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/..)
+if(MSVC)
+  target_compile_options(editor-albedo-layer-tests PRIVATE /W3 /EHsc /utf-8)
 endif()
 
 # End-to-end legacy script import: assets and PNGs stay in memory.
