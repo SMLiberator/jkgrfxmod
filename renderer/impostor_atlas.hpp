@@ -449,11 +449,20 @@ inline impostor_billboard make_impostor_billboard(
 inline void impostor_bias_raster_depth(impostor_billboard &b,
     gpu_3do_matrix34 const &modelview,impostor_vec3 const &lo,
     impostor_vec3 const &hi,float bias) {
-    if(!b.valid || !(bias>0.0f) || !(b.center[1]>0.0f))return;
+    if(!b.valid || bias==0.0f || !std::isfinite(bias) || !(b.center[1]>0.0f))return;
     float half=0.0f;
     for(unsigned k=0;k<3;++k)half+=0.5f*(hi[k]-lo[k])*std::fabs(modelview[3*k+1]);
-    float const scale=1.0f+std::clamp(bias,0.0f,1.0f)*half/b.center[1];
-    if(!std::isfinite(scale))return;
+    float const scale=1.0f+std::clamp(bias,-1.0f,1.0f)*half/b.center[1];
+    if(!std::isfinite(scale) || !(scale>0.0f))return;
+    // A forward bias must not move any part of the quad through the eye.
+    // Keep the original valid billboard if the biased depth is unsafe.
+    if(scale<1.0f) {
+        float const extent=(std::max)(std::fabs(b.uv_bounds[0]-0.5f),
+                                      std::fabs(b.uv_bounds[2]-0.5f))*std::fabs(b.right[1])+
+                           (std::max)(std::fabs(b.uv_bounds[1]-0.5f),
+                                      std::fabs(b.uv_bounds[3]-0.5f))*std::fabs(b.up[1]);
+        if(!((b.center[1]-extent)*scale>0.01f))return;
+    }
     for(unsigned k=0;k<3;++k) {
         b.center[k]*=scale;b.right[k]*=scale;b.up[k]*=scale;
     }
