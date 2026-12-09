@@ -1,7 +1,31 @@
 #version 330 core
 #include "gbuffer_normal_packed.glsl"
 uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
+#ifdef JKGM_IMPOSTOR_NO_EMISSION
+const int use_emission=0;
+#else
 uniform int use_emission;
+#endif
+#ifdef JKGM_IMPOSTOR_BINARY_ALPHA
+const bool binary_alpha=true;
+#else
+const bool binary_alpha=false;
+#endif
+#ifdef JKGM_IMPOSTOR_REUSE_DEPTH
+uniform int depth_nearest;
+float reuse_depth_sample(vec2 uv,int layer,vec2 previous_uv,float previous_depth) {
+    if(previous_depth>=0.0) {
+        if(all(equal(uv,previous_uv)))return previous_depth;
+        if(depth_nearest!=0) {
+            ivec2 size=textureSize(atlas_depth,0).xy;
+            ivec2 a=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
+            ivec2 b=clamp(ivec2(previous_uv*vec2(size)),ivec2(0),size-1);
+            if(all(equal(a,b)))return previous_depth;
+        }
+    }
+    return textureLod(atlas_depth,vec3(uv,float(layer)),0.0).r;
+}
+#endif
 #ifdef JKGM_IMPOSTOR_NO_DEPTH
 const int use_depth=0;
 #else
@@ -193,6 +217,10 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
     // bit 2: retry passed validation (not necessarily nonzero alpha).
     retry=0;
     bool seed_missing=false;
+#ifdef JKGM_IMPOSTOR_REUSE_DEPTH
+    vec2 previous_uv=vec2(0.0);
+    float previous_depth=-1.0;
+#endif
     surface=vec4(0.0,0.0,0.0,-1.0);
     emission=vec3(0.0);
     bool perspective=use_depth!=0 && IMPOSTOR_PERSPECTIVE;
@@ -218,6 +246,9 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
             }
         }
         if(z>=1.0){status=SAMPLE_SEED;return vec4(0.0);}
+#ifdef JKGM_IMPOSTOR_REUSE_DEPTH
+        previous_uv=seed_uv;previous_depth=z;
+#endif
         float h=0.5-z*(255.0/254.0);
         float t=clamp((h*ray.z-plane)/denom,-0.5,0.5);
         uv=vec2(0.5)+mapped*(1.0-v_depth_eye_ratio*t)+h*depth_shift;
@@ -235,6 +266,9 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         if(use_depth!=0 && IMPOSTOR_PARALLAX) {
             // Original parallel-ray inverse warp.
             float z=textureLod(atlas_depth,vec3(uv,float(layer)),0.0).r;
+#ifdef JKGM_IMPOSTOR_REUSE_DEPTH
+            previous_uv=uv;previous_depth=z;
+#endif
             if(z<1.0) {
                 vec2 seed_uv=uv;
                 uv+=(0.5-z*(255.0/254.0))*depth_shift;
@@ -259,7 +293,11 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         // Read depth at the final (possibly parallax-corrected) UV, not
         // at the initial guess. Convert to distance along the common
         // current-view ray, in units of the capture span. Positive is near.
+#ifdef JKGM_IMPOSTOR_REUSE_DEPTH
+        float z=reuse_depth_sample(uv,layer,previous_uv,previous_depth);
+#else
         float z=textureLod(atlas_depth,vec3(uv,float(layer)),0.0).r;
+#endif
         if(validate) {
             // A color sample must agree with its own depth, not only
             // with the depth at the seed UV. Re-evaluate the same inverse
@@ -299,8 +337,13 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
                    any(greaterThan(expected,vec2(1.0)))) {
                     status=SAMPLE_BOUNDS;return vec4(0.0);
                 }
+#ifdef JKGM_IMPOSTOR_REUSE_DEPTH
+                z=reuse_depth_sample(expected,layer,uv,z);
+                uv=expected;
+#else
                 uv=expected;
                 z=textureLod(atlas_depth,vec3(uv,float(layer)),0.0).r;
+#endif
                 if(z>=1.0){status=SAMPLE_FINAL_DEPTH;return vec4(0.0);}
                 expected=parallax_expected_uv(mapped,depth_shift,ray,q,z,perspective);
                 if(any(greaterThan(abs(expected-uv),tolerance))) {
@@ -326,9 +369,11 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
     }
     ivec2 size=textureSize(atlas_texture,0).xy;
     ivec2 at=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
-    float alpha_code=texelFetch(atlas_texture,ivec3(at,layer),0).a;
+    // Surface validity still needs nearest alpha at filtered silhouettes.
+    float alpha_code=(!binary_alpha || use_surface!=0)
+        ?texelFetch(atlas_texture,ivec3(at,layer),0).a:0.0;
     float levels=(atlas_packing&1)!=0?15.0:255.0;
-    fractional=alpha_code>0.0 && alpha_code<(levels-0.5)/levels?texel.a:0.0;
+    fractional=!binary_alpha && alpha_code>0.0 && alpha_code<(levels-0.5)/levels?texel.a:0.0;
     if(use_surface!=0 && alpha_code>0.0)
         surface=texelFetch(atlas_surface,ivec3(at,layer),0);
     if(use_emission!=0 && texel.a>0.0)
@@ -460,7 +505,7 @@ vec4 hole_color(vec2 uv,int layer) {
     return textureLod(atlas_texture,vec3(uv,float(layer)),0.0);
 }
 float hole_fraction(vec2 uv,int layer,float alpha) {
-    if(alpha<=0.0 || !hole_uv_valid(uv))return 0.0;
+    if(binary_alpha || alpha<=0.0 || !hole_uv_valid(uv))return 0.0;
     ivec2 size=textureSize(atlas_texture,0).xy;
     ivec2 at=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
     float code=texelFetch(atlas_texture,ivec3(at,layer),0).a;
@@ -473,9 +518,10 @@ hole_sample hole_read(vec2 uv,vec4 color,float depth_code,vec3 ray,vec2 q,int la
     result.color=color;
     ivec2 size=textureSize(atlas_texture,0).xy;
     ivec3 at=ivec3(clamp(ivec2(uv*vec2(size)),ivec2(0),size-1),layer);
-    float code=texelFetch(atlas_texture,at,0).a;
+    float code=(!binary_alpha || use_surface!=0)
+        ?texelFetch(atlas_texture,at,0).a:0.0;
     float levels=(atlas_packing&1)!=0?15.0:255.0;
-    result.cls=code>0.0 && code<(levels-0.5)/levels?color.a:0.0;
+    result.cls=!binary_alpha && code>0.0 && code<(levels-0.5)/levels?color.a:0.0;
     if(use_surface!=0 && code>0.0)
         result.surface=texelFetch(atlas_surface,at,0);
     if(use_emission!=0)
@@ -673,7 +719,7 @@ void main() {
     weights=recover_coverage(weights,vec3(a.a,b.a,c.a),rejected);
     vec4 texel=a*weights.x+b*weights.y+c*weights.z;
     float fractional_coverage=dot(cls,weights);
-    bool fractional=fractional_coverage>0.5*texel.a;
+    bool fractional=!binary_alpha && fractional_coverage>0.5*texel.a;
     // Other debug modes intentionally retain the pre-hole-filling results.
     if((hole_filling!=0 && impostor_debug_mode<=2) || impostor_debug_mode==7) {
         // Intentionally discarded transition pixels are not reconstruction holes.
@@ -687,7 +733,7 @@ void main() {
             if(filled==1) {
                 texel=a*weights.x+b*weights.y+c*weights.z;
                 fractional_coverage=dot(cls,weights);
-                fractional=fractional_coverage>0.5*texel.a;
+                fractional=!binary_alpha && fractional_coverage>0.5*texel.a;
             }
         }
         if(impostor_debug_mode==7) {
@@ -839,9 +885,13 @@ void main() {
         }
     }
     out_color=vec4(shaded,1.0);
+#ifdef JKGM_IMPOSTOR_NO_EMISSION
+    out_emissive=vec4(vec3(0.0),receiver_light);
+#else
     float emission_coverage=dot(w,vec3(a.a,b.a,c.a));
     vec3 emission=(ea*w.x+eb*w.y+ec*w.z)/max(emission_coverage,0.00001);
     out_emissive=vec4(emission,receiver_light);
+#endif
     out_normal=gbuffer_pack_normal(normal,1.0,receiver_light);
     float forward_depth=1.0/max(gl_FragCoord.w,0.00000001);
 #ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
