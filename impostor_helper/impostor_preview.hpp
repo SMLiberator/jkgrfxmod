@@ -5,7 +5,8 @@ struct Reconstruction {
     float fade=0.0f,cutoff=0.0f,alpha=0.5f,bias=-0.8f;
     bool interpolate=true,parallax=true,perspective=true,weighting=true,validate=true,refine=true,depthFiltered=false;
     bool recover=false,foldAware=true;
-    int holeMode=0,debugMode=0,iterations=1;
+    int holeMode=0,debugMode=0,iterations=1,boundsMode=0;
+    float boundsPadding=2.0f;
     float tolerance=1.5f,alignmentMin=0.1f,alignmentFade=0.1f,denomMin=0.1f;
     float conflictStart=0.025f,conflictEnd=0.075f,coverageThreshold=0.25f;
     float recoveryMin=0.5f,holeMin=0.25f,holeSupport=0.20f,holeRadius=1.0f;
