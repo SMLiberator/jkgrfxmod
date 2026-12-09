@@ -120,5 +120,35 @@ HIERARCHY NODES 2
     auto biased=b;jkgm::impostor_bias_raster_depth(biased,mv,lo,hi,-.8f);
     require(biased.center[1]<b.center[1]&&biased.valid);
     require(biased.uv_bounds==b.uv_bounds&&biased.uv_transforms==b.uv_transforms);
+    // Reported 5x5 frontal crease: legacy diagonal connects two
+    // horizontal oblique captures; the crease joins frontal and elevated.
+    auto legacy=jkgm::impostor_interpolated_views({0,.75f,.25f},5,true,0,false);
+    auto corrected=jkgm::impostor_interpolated_views({0,.75f,.25f},5,true,0,true);
+    auto weightOf=[](jkgm::impostor_view_blend const &b,unsigned layer){
+        float w=0;for(int k=0;k<3;++k)if(b.layers[k]==layer)w+=b.weights[k];return w;
+    };
+    require(std::abs(weightOf(legacy,3)-.5f)<1e-5f);
+    require(std::abs(weightOf(legacy,9)-.5f)<1e-5f);
+    require(std::abs(weightOf(corrected,4)-.5f)<1e-5f);
+    require(std::abs(weightOf(corrected,8)-.5f)<1e-5f);
+    // For odd upper grids the two creases meet at an actual vertex.
+    // In L1 coordinates the mapping is affine inside each resulting
+    // triangle; the interpolated direction must equal the query.
+    for(unsigned axis=3;axis<=15;axis+=2){
+        for(int y=0;y<=32;++y)for(int x=0;x<=32;++x){
+            float u=x/16.0f-1,v=y/16.0f-1;
+            Vec3 expected{.5f*(u+v),.5f*(u-v),1-std::max(std::abs(u),std::abs(v))};
+            auto blend=jkgm::impostor_interpolated_views(expected,axis,true,0,true);
+            Vec3 result{};float total=0;
+            for(int k=0;k<3;++k){
+                require(blend.layers[k]<axis*axis&&blend.weights[k]>=-1e-6f);
+                auto d=jkgm::impostor_view_direction(blend.layers[k],axis,true);
+                float l1=std::abs(d[0])+std::abs(d[1])+std::abs(d[2]);
+                result=add(result,mul(d,blend.weights[k]/l1));total+=blend.weights[k];
+            }
+            require(std::abs(total-1)<1e-5f);
+            for(int k=0;k<3;++k)require(std::abs(expected[k]-result[k])<1e-5f);
+        }
+    }
     std::cout<<"3DO importer, atlas packing and reconstruction math tests passed\n";
 }
