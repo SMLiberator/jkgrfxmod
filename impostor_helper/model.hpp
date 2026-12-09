@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <utility>
 #include <cctype>
 namespace impostor_helper {
 using Vec3=std::array<float,3>;
@@ -97,7 +98,8 @@ inline Model load(std::istream &input){
                     for(int j=0;j<nc;++j){
                         Corner c;if(!(r>>c.vertex))throw std::runtime_error("Invalid face corner");
                         r>>std::ws;if(r.peek()==','){r.get();if(!(r>>c.uv))throw std::runtime_error("Invalid face UV");}
-                        if(c.vertex<0||c.vertex>=int(mesh->vertices.size())||c.uv < -1||c.uv>=int(mesh->uvs.size()))throw std::runtime_error("Face index out of range");
+                        if(c.vertex<0||c.vertex>=int(mesh->vertices.size())||c.uv < -1||(!mesh->uvs.empty()&&c.uv>=int(mesh->uvs.size())))throw std::runtime_error("Face index out of range");
+                        if(mesh->uvs.empty())c.uv=-1;
                         f.corners.push_back(c);
                     }mesh->faces.push_back(std::move(f));
                 }
