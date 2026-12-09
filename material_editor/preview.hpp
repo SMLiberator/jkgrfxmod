@@ -17,7 +17,7 @@ constexpr float kPreviewCubeHalfExtent = 0.85f;
 enum PreviewTexture : std::size_t {
     BaseMap, SurfaceMap, EnvironmentMap, NormalMap, NormalMap2,
     EmissiveMap, MatcapMap, MatcapSurfaceMap, CoatSurfaceMap, CoatNormalMap,
-    DisplacementMap, TextureCount
+    DisplacementMap, SecondaryAlbedoMap, TextureCount
 };
 
 // Describes the decoded image currently bound to a material preview slot.
@@ -32,6 +32,11 @@ struct PreviewMaterial {
     std::array<std::shared_ptr<const editor_images::Image>,TextureCount>
         stagedImages{}; // decoded edited pixels, before any disk write
     std::array<float, 4> albedo{1, 1, 1, 1};
+    std::array<float,4> albedoFactor2{1,1,1,1};
+    std::array<float,2> albedoScale{1,1},albedoOffset{0,0};
+    std::array<float,2> albedoScale2{1,1},albedoOffset2{0,0};
+    std::array<float,2> albedoScroll2{};
+    int albedoMapping=0,albedoMapping2=0,albedoBlend2=0;
     std::array<float, 3> emissive{0, 0, 0};
     std::array<float,2> albedoScroll{},emissiveScroll{},normalScroll{},normalScroll2{};
     editor_animation::Pulse emissivePulse{};
