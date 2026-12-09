@@ -54,9 +54,17 @@ The game memory estimate is still six bytes per texel.
 ## Live impostor preview
 
 After baking, the model viewport defaults to the impostor representation.
-The **3DO / impostor** slider uses a complementary 4x4 screen-door
-transition between the diagnostic reference geometry and the billboard.
-Camera navigation remains identical to the model viewer.
+The large **3DO / impostor comparison** slider below the model viewport
+uses a complementary 4x4 screen-door transition between the diagnostic
+reference geometry and the billboard. The endpoint buttons immediately
+select either representation. Right-click the slider to return to the
+original 3DO; double-click to enter an exact percentage.
+
+Right-click numeric controls, checkboxes and dropdowns to restore their
+individual defaults, just as in the material editor. Resetting capture
+settings still requires **Build / bake atlas**; reconstruction and camera
+settings apply live. Camera navigation remains identical to the model
+viewer.
 
 The production CPU capture, view-selection, billboard and signed raster
 bias formulas are snapshotted in `reference/` from experimental commit
