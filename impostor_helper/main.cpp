@@ -7,6 +7,7 @@
 #include "model.hpp"
 #include "atlas_layout.hpp"
 #include "impostor_preview.hpp"
+#include "helper_config.hpp"
 #include "editor_slider.hpp"
 #include "native_mat.hpp"
 #include <windows.h>
@@ -19,20 +20,13 @@
 namespace fs=std::filesystem;
 using namespace impostor_helper;
 namespace {
-std::string chooseFile(const wchar_t *filter){
+std::string chooseFile(const wchar_t *filter,bool save=false){
     wchar_t path[32768]={};OPENFILENAMEW d{};d.lStructSize=sizeof(d);
     d.lpstrFilter=filter;d.lpstrFile=path;d.nMaxFile=DWORD(sizeof(path)/sizeof(path[0]));
-    d.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
-    return GetOpenFileNameW(&d)?fs::path(path).u8string():std::string{};
+    d.Flags=OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
+    if(save)d.lpstrDefExt=L"json";
+    return (save?GetSaveFileNameW(&d):GetOpenFileNameW(&d))?fs::path(path).u8string():std::string{};
 }
-struct Camera {
-    float yaw=0.5f,pitch=0.3f,distance=2.6f,fov=40;
-    Vec3 target{};bool orthographic=false,autoRotate=false;
-    float rotationSpeed=30.0f;
-    Vec3 back()const{return {std::sin(yaw)*std::cos(pitch),-std::cos(yaw)*std::cos(pitch),std::sin(pitch)};}
-    Vec3 right()const{return unit(cross(Vec3{0,0,1},back()));}
-    Vec3 up()const{return cross(back(),right());}
-};
 // Keep the same right-click reset and double-click numeric entry convention
 // as the material editor. Defaults come from the actual settings structs.
 template<class T>
@@ -429,6 +423,8 @@ int run(){
         const AtlasOptions defaults{};const Reconstruction reconDefaults{};const Camera cameraDefaults{};
         bool atlasTab=false,atlasDirty=true,layoutDirty=true,residentDirty=false,showDepth=false;
         int page=0,selected=-1,lockedView=-1,targetPixels=64;bool pixelPreview=false;GLuint atlasTexture=0;
+        bool pendingConfig=false;
+        std::string configStatus;
         auto rebuild=[&](){auto next=makeLayout(model,options);preview.bakeAtlas(next,textures);atlas=std::move(next);
             page=0;selected=-1;lockedView=-1;layoutDirty=false;atlasDirty=true;residentDirty=false;recon.fade=1.0f;};
         auto reload=[&](){
@@ -437,11 +433,58 @@ int run(){
                 source.setRoots(roots);source.setPalette(palette);loaded=preview.materials(model,source);atlasDirty=true;residentDirty=atlas.pages>0;error.clear();
             }catch(std::exception const &e){error=e.what();}
         };
+        auto snapshot=[&](){
+            HelperConfig c;c.atlas=options;c.reconstruction=recon;c.camera=cam;
+            c.lockedView=lockedView;c.targetPixels=targetPixels;c.pixelPreview=pixelPreview;
+            c.wire=wire;c.textures=textures;return c;
+        };
+        auto applyConfig=[&](HelperConfig const &c){
+            options=c.atlas;recon=c.reconstruction;cam=c.camera;
+            lockedView=c.lockedView;targetPixels=c.targetPixels;pixelPreview=c.pixelPreview;
+            wire=c.wire;textures=c.textures;
+            page=0;selected=-1;atlasDirty=true;layoutDirty=true;residentDirty=false;
+            // Rebuild for the currently loaded model, preserving the imported
+            // crossfade and lock (normal interactive baking resets these).
+            if(!model.triangles.empty()){
+                auto next=makeLayout(model,options);preview.bakeAtlas(next,textures);
+                atlas=std::move(next);layoutDirty=false;pendingConfig=false;
+                atlasTab=false;
+            }else pendingConfig=true;
+        };
+        auto loadConfig=[&](){
+            auto p=chooseFile(L"JSON configuration (*.json)\0*.json\0All files\0*.*\0");
+            if(p.empty())return;
+            try{
+                std::ifstream in(fs::u8path(p),std::ios::binary);
+                if(!in)throw std::runtime_error("Cannot open configuration");
+                auto j=ConfigJson::parse(in);
+                // Native game files are partial patches; full Helper presets
+                // start from defaults so newly added options have sane values.
+                auto base=j.is_object()&&j.contains("impostor_helper")?HelperConfig{}:snapshot();
+                auto next=importConfig(j,base);
+                applyConfig(next);error.clear();
+                configStatus="Imported "+fs::u8path(p).filename().u8string();
+            }catch(std::exception const &e){error=e.what();configStatus.clear();}
+        };
+        auto saveConfig=[&](bool gameOnly){
+            auto p=chooseFile(L"JSON configuration (*.json)\0*.json\0",true);
+            if(p.empty())return;
+            try{
+                std::ofstream out(fs::u8path(p),std::ios::binary|std::ios::trunc);
+                if(!out)throw std::runtime_error("Cannot write configuration");
+                out<<exportConfig(snapshot(),gameOnly).dump(4)<<'\n';
+                out.close();if(!out)throw std::runtime_error("Configuration write failed");
+                error.clear();configStatus="Exported "+fs::u8path(p).filename().u8string();
+            }catch(std::exception const &e){error=e.what();configStatus.clear();}
+        };
         auto open=[&](){
             auto p=chooseFile(L"Jedi Knight models (*.3do)\0*.3do\0All files\0*.*\0");
             if(p.empty())return;
             try{std::ifstream input(fs::u8path(p));if(!input)throw std::runtime_error("Cannot open 3DO");
-                auto next=load(input);preview.model(next);model=std::move(next);filename=p;cam=Camera{};atlas={};recon.fade=0.0f;page=0;selected=-1;lockedView=-1;layoutDirty=true;atlasDirty=true;reload();
+                auto next=load(input);
+                auto saved=snapshot();bool restore=pendingConfig;
+                preview.model(next);model=std::move(next);filename=p;cam=Camera{};atlas={};recon.fade=0.0f;page=0;selected=-1;lockedView=-1;layoutDirty=true;atlasDirty=true;residentDirty=false;reload();
+                if(restore)applyConfig(saved);
             }catch(std::exception const &e){error=e.what();}
         };
         while(!glfwWindowShouldClose(window)){
@@ -449,15 +492,29 @@ int run(){
             auto *vp=ImGui::GetMainViewport();ImGui::SetNextWindowPos(vp->WorkPos);ImGui::SetNextWindowSize(vp->WorkSize);
             ImGui::Begin("Impostor Helper",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_MenuBar);
             if(ImGui::BeginMenuBar()){
-                if(ImGui::BeginMenu("File")){if(ImGui::MenuItem("Open 3DO...","Ctrl+O"))open();if(ImGui::MenuItem("Exit"))glfwSetWindowShouldClose(window,1);ImGui::EndMenu();}
+                if(ImGui::BeginMenu("File")){
+                    if(ImGui::MenuItem("Open 3DO...","Ctrl+O"))open();
+                    ImGui::Separator();
+                    if(ImGui::MenuItem("Import configuration...","Ctrl+I"))loadConfig();
+                    if(ImGui::MenuItem("Export Helper configuration...","Ctrl+S"))saveConfig(false);
+                    if(ImGui::MenuItem("Export game-compatible settings..."))saveConfig(true);
+                    ImGui::Separator();
+                    if(ImGui::MenuItem("Exit"))glfwSetWindowShouldClose(window,1);
+                    ImGui::EndMenu();
+                }
                 ImGui::EndMenuBar();
             }
-            if(ImGui::GetIO().KeyCtrl&&ImGui::IsKeyPressed(ImGuiKey_O,false))open();
+            if(ImGui::GetIO().KeyCtrl&&!ImGui::GetIO().WantTextInput){
+                if(ImGui::IsKeyPressed(ImGuiKey_O,false))open();
+                if(ImGui::IsKeyPressed(ImGuiKey_I,false))loadConfig();
+                if(ImGui::IsKeyPressed(ImGuiKey_S,false))saveConfig(false);
+            }
             ImGui::BeginChild("controls",ImVec2(315,0),ImGuiChildFlags_Borders);
             ImGui::TextUnformatted("Static 3DO reference");ImGui::TextDisabled("Model preview / atlas laboratory");
             if(ImGui::Button("Open 3DO..."))open();
             if(!filename.empty())ImGui::TextWrapped("%s",fs::u8path(filename).filename().u8string().c_str());
             if(!error.empty())ImGui::TextColored(ImVec4(1,.5f,.4f,1),"%s",error.c_str());
+            if(!configStatus.empty())ImGui::TextWrapped("%s",configStatus.c_str());
             ImGui::Separator();ImGui::Text("Meshes: %zu  Nodes: %zu",model.meshes.size(),model.nodes.size());
             ImGui::Text("Triangles: %zu",model.triangles.size());ImGui::Text("MATs loaded: %zu / %zu",loaded,model.materials.size());
             ImGui::Text("Bounds: %.4g x %.4g x %.4g",model.hi[0]-model.lo[0],model.hi[1]-model.lo[1],model.hi[2]-model.lo[2]);
@@ -486,7 +543,7 @@ int run(){
             layoutDirty|=checkField("Adaptive rectangles",options.adaptive,defaults.adaptive);
             layoutDirty|=checkField("Projected mesh vertices",options.vertices,defaults.vertices);
             layoutDirty|=intField("Crop padding (px)",options.padding,0,8,defaults.padding);
-            layoutDirty|=intField("Standard resolution",options.density,16,4096,defaults.density,true);
+            layoutDirty|=intField("Standard resolution",options.density,1,4096,defaults.density,true);
             int maximumIndex=0;while((16<<maximumIndex)<options.maximum&&maximumIndex<5)++maximumIndex;
             const char *sizes[]={"16","32","64","128","256","512"};
             int maxDefault=0;while((16<<maxDefault)<defaults.maximum&&maxDefault<5)++maxDefault;
