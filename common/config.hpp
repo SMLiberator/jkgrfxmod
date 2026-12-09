@@ -108,7 +108,7 @@ namespace jkgm {
         bool experimental_impostor_base_instance = false; // A/B modern submission
         float impostor_view_weight_cutoff = 0.0f; // subtract and renormalize unique view weights
         bool impostor_depth_sorting = false; // front-to-back inside atlas batches
-        float impostor_depth_bias = 0.0f; // rearward fraction of forward half extent, raster depth only
+        float impostor_depth_bias = 0.0f; // signed fraction of forward half extent; negative moves closer
         bool impostor_view_interpolation = false; // three reprojected octahedral views
         bool impostor_depth_parallax = false; // R8 depth atlas and corrected view sampling
         bool impostor_depth_interpolation = false; // experimental hardware bilinear R8 sampling
