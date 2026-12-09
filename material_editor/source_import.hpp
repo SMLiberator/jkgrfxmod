@@ -2,6 +2,7 @@
 // Legacy script.json import is deliberately separate from the compiled editor.
 // Import has no output-path dependency and never writes to disk.
 #include "source_pack.hpp"
+#include "albedo_layers.hpp"
 #include "editor_image.hpp"
 #include "native_mat.hpp"
 #include <filesystem>
@@ -30,7 +31,8 @@ struct Result {
 };
 
 inline editor_images::Role imageRole(const std::string &key) {
-    if(key=="albedo_map")return editor_images::Role::Albedo;
+    if(key=="albedo_map"||key=="albedo_map2")
+        return editor_images::Role::Albedo;
     if(key=="emissive_map"||key=="matcap_map"||key=="environment_map")
         return editor_images::Role::Color;
     if(key=="displacement_map")return editor_images::Role::Height;
@@ -121,7 +123,7 @@ inline Result compile(const Document &source,const fs::path &script,
         }
     }
     const char *imageFields[]={
-        "albedo_map","emissive_map","normal_map","normal_map2",
+        "albedo_map","albedo_map2","emissive_map","normal_map","normal_map2",
         "surface_map","matcap_map","matcap_surface_map",
         "clearcoat_surface_map","clearcoat_normal_map",
         "displacement_map","reflection_surface_map"
@@ -205,6 +207,11 @@ inline Result compile(const Document &source,const fs::path &script,
                 "_"+field+".png";
             mat[field]=convert(mat[field].get<std::string>(),field,
                                target,slot,label);
+        }
+        try {
+            editor_albedo::read(mat);
+        } catch(const std::exception &e) {
+            out.issues.push_back({slot,label,"albedo layers",e.what()});
         }
         if(mat.contains("keep_albedo")) {
             if(!mat["keep_albedo"].is_boolean()) {
