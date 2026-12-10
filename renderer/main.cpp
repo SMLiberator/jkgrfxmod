@@ -452,10 +452,10 @@ namespace {
     std::array<uint64_t,size_t(early_impostor_block::count)> early_impostor_blocked{};
     char const *active_native_debug_model_filename();
     void prepare_whole_impostor(size_t first,std::vector<uint64_t> const &key,
-                               void const *placement,bool geometry_only=false) {
+                               void const *placement,bool geometry_only=false,bool publish_impostor=false) {
         using namespace jkgm;
         size_t const end=pending_gpu_instances.size();
-        if(end<=first || (!geometry_only && pending_impostor_models.size()>=16384U))return;
+        if(end<=first || ((!geometry_only || publish_impostor) && pending_impostor_models.size()>=16384U))return;
         size_t const source_limit=geometry_only?512U:128U;
         bool const single=end-first==1U;
         if(single && key.size()!=4U)return;
@@ -492,7 +492,7 @@ namespace {
                         source.single_mesh=true;
                         found=whole_impostor_sources.emplace(key,std::move(source)).first;
                         if(geometry_only && the_config->profile_renderer)++skip_geometry_sources;
-                        if(!geometry_only && the_config->profile_renderer)
+                        if((!geometry_only || publish_impostor) && the_config->profile_renderer)
                             LOG_INFO("IMPOSTOR single source 3do=",active_native_debug_model_filename(),
                                      " id=",found->second.id,
                                      " triangles=",found->second.geometry->indices.size()/3U);
@@ -500,7 +500,7 @@ namespace {
                 }
                 if(found!=whole_impostor_sources.end())found->second.last_used=gpu_frame_serial;
             }
-            if(geometry_only)return;
+            if(geometry_only && !publish_impostor)return;
             pending_impostor_models.push_back(seed);
             pending_gpu_instances[first].impostor_model_slot=
                 uint32_t(pending_impostor_models.size());
@@ -596,13 +596,13 @@ namespace {
             source.id=next_gpu_id++;source.geometry=std::move(merged);
             found=whole_impostor_sources.emplace(key,std::move(source)).first;
             if(geometry_only && the_config->profile_renderer)++skip_geometry_sources;
-            if(!geometry_only && the_config->profile_renderer)
+            if((!geometry_only || publish_impostor) && the_config->profile_renderer)
                 LOG_INFO("IMPOSTOR whole source id=",found->second.id,
                          " 3do=",active_native_debug_model_filename(),
                          " nodes=",end-first," triangles=",found->second.geometry->indices.size()/3U);
         }
         found->second.last_used=gpu_frame_serial;
-        if(geometry_only)return;
+        if(geometry_only && !publish_impostor)return;
         gpu_3do_instance proxy{};
         proxy.id=found->second.id;proxy.geometry=found->second.geometry;
         proxy.transform=root;proxy.shadow_owner=seed.shadow_owner;
@@ -1940,8 +1940,14 @@ namespace {
             prepare_aux();
             proxy.dynamic_sun_caster=active_native_shadow_dynamic;
             source->second.last_used=gpu_frame_serial;
-            // No impostor slot or early-impostor flag: ordinary geometry
-            // remains available to main view, shadow and reflection passes.
+            // Publish the SAME model-space source for atlas discovery and
+            // main-view replacement. Keep real geometry available to other
+            // passes and while the atlas is still incomplete or rejected.
+            if(the_config->experimental_impostors && the_config->impostor_whole_model &&
+               pending_impostor_models.size()<16384U) {
+                pending_impostor_models.push_back(proxy);
+                proxy.impostor_model_slot=uint32_t(pending_impostor_models.size());
+            }
             pending_gpu_instances.push_back(std::move(proxy));
             last_mesh=final_mesh;mesh_count=nodes;
             if(the_config->profile_renderer) {
@@ -2013,7 +2019,7 @@ namespace {
         // counterpart, without changing native model state or enabling QEM.
         bool const skip_whole=allow_whole && the_renderer &&
             the_config->experimental_skip_3do_mode!=0 && !auto_lod &&
-            !the_config->experimental_impostors && active_native_impostor_owner &&
+            (!the_config->experimental_impostors || the_config->impostor_whole_model) && active_native_impostor_owner &&
             active_native_thing_opacity.opacity>=0.999f && !active_native_model_camera_hud && state.modes.geo==4;
         bool static_pose=false;
         if(skip_whole) {
@@ -2024,8 +2030,8 @@ namespace {
                 direct_model_read_value(state.rd+0x14U,rd_puppet) &&
                 !anim && !puppet && !rd_puppet;
         }
-        bool const force_lod0=auto_lod || whole;
-        retry_authored=whole;
+        bool const force_lod0=auto_lod || (whole && !skip_whole);
+        retry_authored=whole && !skip_whole;
         auto const authored_lod0=[&] {
             jkgm::direct_model_identity identity{};
             return jkgm::read_direct_model_identity(
@@ -2163,7 +2169,7 @@ namespace {
         }
         // A representative pose must contain every active drawable node.
         // A native mesh-frustum rejection is not an empty hierarchy node.
-        if(whole) {
+        if(whole && !skip_whole) {
             size_t const before=pending_impostor_models.size();
             if(!direct_scope.state.impostor_incomplete && !source_rejected)
                 prepare_whole_impostor(first,whole_key,placement);
@@ -2182,7 +2188,7 @@ namespace {
             }
         }
         if(skip_whole && mesh_revision::active() && !direct_scope.state.impostor_incomplete)
-            prepare_whole_impostor(first,whole_key,placement,true);
+            prepare_whole_impostor(first,whole_key,placement,true,whole);
         // Commit static captures only after the whole model succeeded.
         // Static receiver eligibility belongs to the Thing, not the node.
         // For other Things (or disabled decals), avoid the second DFS and
