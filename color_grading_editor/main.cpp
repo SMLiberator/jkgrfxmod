@@ -138,11 +138,11 @@ bool curveWidget(Curve& points,int channel,int& drag){
     auto xy=[&](auto v){return ImVec2(p.x+v[0]*w,p.y+(1-v[1])*h);};
     auto m=ImGui::GetIO().MousePos;
     std::array<float,2> val{unit((m.x-p.x)/w),unit(1-(m.y-p.y)/h)};
-    int near=-1;float best=100;
-    for(int i=0;i<int(points.size());++i){auto q=xy(points[i]);float d=(q.x-m.x)*(q.x-m.x)+(q.y-m.y)*(q.y-m.y);if(d<best){best=d;near=i;}}
+    int nearestPoint=-1;float best=100;
+    for(int i=0;i<int(points.size());++i){auto q=xy(points[i]);float d=(q.x-m.x)*(q.x-m.x)+(q.y-m.y)*(q.y-m.y);if(d<best){best=d;nearestPoint=i;}}
     bool changed=false;
     if(ImGui::IsItemHovered()&&ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
-        drag=near;
+        drag=nearestPoint;
         if(drag<0&&points.size()<32&&val[0]>.005f&&val[0]<.995f){
             auto it=std::lower_bound(points.begin(),points.end(),val,[](auto a,auto b){return a[0]<b[0];});
             if(it!=points.begin()&&it!=points.end()&&val[0]-(it-1)->at(0)>.005f&&it->at(0)-val[0]>.005f){
@@ -150,7 +150,7 @@ bool curveWidget(Curve& points,int channel,int& drag){
             }
         }
     }
-    if(ImGui::IsItemHovered()&&ImGui::IsMouseClicked(ImGuiMouseButton_Right)&&near>0&&near<int(points.size())-1){points.erase(points.begin()+near);drag=-1;changed=true;}
+    if(ImGui::IsItemHovered()&&ImGui::IsMouseClicked(ImGuiMouseButton_Right)&&nearestPoint>0&&nearestPoint<int(points.size())-1){points.erase(points.begin()+nearestPoint);drag=-1;changed=true;}
     if(!ImGui::IsMouseDown(ImGuiMouseButton_Left))drag=-1;
     if(ImGui::IsItemActive()&&drag>=0&&drag<int(points.size())){
         auto v=val;
