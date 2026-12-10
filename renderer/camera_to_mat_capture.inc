@@ -186,7 +186,7 @@
                 planar_reflection_thing_scan scan{};
                 if(collect_planar_reflection_things(read,world,scan,
                        visible_thing_sectors.empty()?nullptr:
-                           &visible_thing_sectors,nullptr,false,false)) {
+                           &visible_thing_sectors)) {
                     auto &things=scan.models;
                     if(!projection.orthographic)
                         things.erase(std::remove_if(
@@ -341,8 +341,10 @@
                             GL_UNSIGNED_INT,offsets.data(),GLsizei(counts.size()));
                         world_ranges+=counts.size();
                     }
+                    reflection_thing_exclusion_cache excluded_thing_types;
                     auto draw_model=[&](gpu_3do_instance const &inst) {
-                        if(inst.shadow_only || inst.camera_hud ||
+                        if(inst.shadow_only || inst.camera_hud || inst.ghost_thing ||
+                           excluded_thing_types.excluded(read,inst.shadow_owner) ||
                            inst.is_sprite_quad || inst.is_projected_decal ||
                            inst.thing_opacity<=0.0f ||
                            inst.effective_geometry_mode<3U ||

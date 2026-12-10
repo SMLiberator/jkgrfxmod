@@ -151,12 +151,12 @@ int main()
     assert(collect_planar_reflection_things(get,world,scan));
     assert(scan.models.size()==1 && scan.excluded_flags==2);
     // Ghosts with normal visible geometry must be skipped by reflections,
-    // including main-view fallback meshes, but not camera-to-MAT feeds.
+    // including main-view fallback meshes and camera-to-MAT feeds.
     put(a+0x0cU,uint32_t(8));
     assert(collect_planar_reflection_things(get,world,scan));
     assert(scan.models.size()==1 && scan.excluded_flags==2);
-    assert(collect_planar_reflection_things(get,world,scan,nullptr,nullptr,false,false));
-    assert(scan.models.size()==2 && scan.models[0].thing==a);
+    assert(collect_planar_reflection_things(get,world,scan,nullptr,nullptr,false));
+    assert(scan.models.size()==1 && scan.models[0].thing==c);
     uint64_t const ghost_owner=(uint64_t(uint32_t(a))<<32)|100U;
     assert(reflection_excluded_thing_owner(get,ghost_owner));
     assert(!reflection_excluded_thing_owner(get,ghost_owner+1U));

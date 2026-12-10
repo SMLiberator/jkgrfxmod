@@ -171,6 +171,7 @@ namespace {
     // Camera is SithThing type 1, distinct from the active rdCamera.
     // This is a per-Thing choice, never a shared rdMesh/MAT property.
     thread_local bool active_native_model_camera_hud=false;
+    thread_local bool active_native_model_ghost=false;
     thread_local bool active_native_model_sector_tint_valid=false;
     thread_local std::array<float,3> active_native_model_sector_tint{};
     thread_local uint32_t active_native_model_sector_id=0;
@@ -1889,7 +1890,8 @@ namespace {
         proxy.spotlight_shadow_family=active_native_spotlight_family;
         proxy.impostor_owner_eligible=true;
         proxy.impostor_early_proxy=!geometry_only;
-        proxy.casts_sun_shadows=geometry_only; // real geometry uses normal depth passes
+        proxy.ghost_thing=active_native_model_ghost;
+        proxy.casts_sun_shadows=geometry_only && !proxy.ghost_thing; // real geometry uses normal depth passes
         if(!geometry_only && the_config->impostor_shading) {
             proxy.ambient=ambient;
             proxy.effective_light_mode=float((std::max)(0,(std::min)(light_mode,3)));
@@ -2537,6 +2539,7 @@ namespace {
         uint32_t const previous_flags=active_native_model_thing_flags;
         bool const previous_impostor_owner=active_native_impostor_owner;
         bool const previous_camera_hud=active_native_model_camera_hud;
+        bool const previous_ghost=active_native_model_ghost;
         bool const previous_sector_tint_valid=active_native_model_sector_tint_valid;
         auto const previous_sector_tint=active_native_model_sector_tint;
         uint32_t const previous_sector_id=active_native_model_sector_id;
@@ -2559,6 +2562,10 @@ namespace {
         active_native_impostor_owner=embedded_model_owner && have_thing_flags && owner_key &&
             uint32_t(owner_key>>32U)==hud_owner && (flags&(0x2U|0x10U|0x20U|0x80000U))==0U;
         active_native_model_camera_hud=camera_hud;
+        // The narrow-read fallback validates the embedded owner too.
+        if(have_thing_flags && !owner_header_valid)
+            read(uintptr_t(hud_owner)+0x0cU,&native_type,4U);
+        active_native_model_ghost=have_thing_flags && native_type==8U;
         active_native_model_sector_tint_valid=own_sector_tint_valid;
         active_native_model_sector_tint=own_sector_tint;
         active_native_model_sector_id=own_sector_id;
@@ -2720,6 +2727,7 @@ namespace {
         active_native_model_thing_flags=previous_flags;
         active_native_impostor_owner=previous_impostor_owner;
         active_native_model_camera_hud=previous_camera_hud;
+        active_native_model_ghost=previous_ghost;
         active_native_model_sector_tint_valid=previous_sector_tint_valid;
         active_native_model_sector_tint=previous_sector_tint;
         active_native_model_sector_id=previous_sector_id;
@@ -3196,7 +3204,8 @@ bool submit_gpu_3do_instance(void const *mesh,native_mesh const &m,
         inst.camera_hud,active_native_model_thing_flags);
     inst.skybox_vertex_lighting=jkgm::thing_uses_skybox_vertex_lights(
         active_native_model_thing_flags,inst.camera_hud);
-    inst.casts_sun_shadows=casts_sun_shadows;
+    inst.ghost_thing=active_native_model_ghost;
+    inst.casts_sun_shadows=casts_sun_shadows && !inst.ghost_thing;
     // Receiving sunlight/SSAO is distinct from writing shadow depth.
     // SithThing flag 0x20 and Camera HUDs remain light-exempt.
     inst.world_lighting_exempt=!casts_sun_shadows;
@@ -3323,7 +3332,7 @@ bool jkgm::queue_gpu_3do_mesh(void const *mesh,void const *matrix,
         jkgm::thing_casts_sun_shadows(active_native_model_thing_flags);
     // Excluded/invisible Things never enter either shadow map; they still
     // render normally through JK or the visible GPU 3DO path.
-    if(shadow_only && !casts_sun_shadows)return false;
+    if(shadow_only && (!casts_sun_shadows || active_native_model_ghost))return false;
     if(!the_config || (!the_config->use_gpu_cache && !shadow_only) ||
        !mesh || !matrix || pending_gpu_instances.size()>=16384 ||
        // Single VirtualQuery per candidate, including the optional RGB
@@ -7835,6 +7844,7 @@ namespace {
            read(uintptr_t(owner)+0xc4U,&render_type,4) &&
            read(uintptr_t(owner),&thingflags,4)) {
             instance.camera_hud=thing_type==1U && render_type==4U;
+            instance.ghost_thing=thing_type==8U;
             instance.camera_hud_world_depth=jkgm::camera_hud_uses_world_depth(
                 instance.camera_hud,thingflags);
             if(!instance.camera_hud) {
@@ -7887,7 +7897,7 @@ namespace {
            the_config->use_gpu_cache &&
            info.opacity>=0.999f && (flags&2U)==0U &&
            !instance.is_sprite_flare &&
-           !instance.world_lighting_exempt &&
+           !instance.world_lighting_exempt && !instance.ghost_thing &&
            pending_gpu_instances.size()+1U<16384U) {
             uint32_t signature=0,move_type=0,attach_flags=0;
             bool const identified=owner>=0x10000U &&

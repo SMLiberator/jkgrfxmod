@@ -1809,7 +1809,7 @@ void main() {
 
         bool prepare_impostor_sun_caster(gpu_3do_instance const &inst,
                 impostor_vec3 const &direction,impostor_sun_caster &out) {
-            if(!inst.impostor_early_proxy || !inst.geometry || !inst.shadow_owner)
+            if(!inst.impostor_early_proxy || !inst.geometry || !inst.shadow_owner || inst.ghost_thing)
                 return false;
             auto const found=impostor_atlases.find(inst.id);
             if(found==impostor_atlases.end())return false;
@@ -16804,6 +16804,7 @@ void main() {
                 if(!inst.impostor_early_proxy &&
                    !frame_early_impostor_owners.count(inst.shadow_owner) &&
                    (!inst.shadow_owner || !acquired_owners.count(inst.shadow_owner)) &&
+                   !inst.ghost_thing &&
                    !excluded_thing_types.excluded(read_thing_type,inst.shadow_owner))
                     planar_models.push_back(&inst);
             auto &planar_model_visibility=planar_visibility_scratch;

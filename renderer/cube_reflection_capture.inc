@@ -641,6 +641,7 @@
                     if(!inst.impostor_early_proxy &&
                        !frame_early_impostor_owners.count(inst.shadow_owner) &&
                        (!inst.shadow_owner || !acquired.count(inst.shadow_owner)) &&
+                       !inst.ghost_thing &&
                        !excluded_thing_types.excluded(read_portals,inst.shadow_owner))
                         capture_models.push_back(&inst);
                 // Fallback main-view nodes must obey the same policy.

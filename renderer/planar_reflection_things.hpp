@@ -80,7 +80,7 @@ namespace jkgm {
         return value>=0x10000U && value<0x7ff00000U;
     }
     // SithThing types, not rdThing render types. Camera/HUD is type 1;
-    // ghost is type 8. Camera-to-material feeds keep their existing policy.
+    // ghost is type 8. Both are omitted from secondary-camera captures.
     inline bool reflection_excluded_thing_type(uint32_t type) {
         return type==1U || type==8U;
     }
@@ -114,8 +114,7 @@ namespace jkgm {
         Read const &read,uintptr_t world,planar_reflection_thing_scan &out,
         std::vector<uint8_t> const *visible_sectors=nullptr,
         planar_reflection_thing_scan_scratch *scratch=nullptr,
-        bool preserve_model_capacity=false,
-        bool exclude_ghosts=true)
+        bool preserve_model_capacity=false)
     {
         auto reset=[&] {
             if(preserve_model_capacity) {
@@ -190,10 +189,8 @@ namespace jkgm {
                 }
                 // LEVELGEO (0x8) is a rendered 3DO category and must not
                 // be mistaken for a hide flag. Exclude destroyed 0x2,
-                // hidden 0x10 and disabled 0x80000, camera Things, and
-                // (for reflections) ghost Things.
-                if(type==0U || type==1U ||
-                   (exclude_ghosts && reflection_excluded_thing_type(type)) ||
+                // hidden 0x10 and disabled 0x80000, camera and ghost Things.
+                if(type==0U || reflection_excluded_thing_type(type) ||
                    (flags&(0x2U|0x10U|0x80000U))!=0U) {
                     ++out.excluded_flags;
                     current=next;continue;

@@ -483,6 +483,7 @@ namespace jkgm {
         bool shadow_only=false; // native 3DO remains JK-rendered; cache is for depth only
         uint32_t effective_geometry_mode=4; // min(Thing/mesh), face mode per group
         bool camera_hud=false; // SithThing type=camera: composite unlit after post
+        bool ghost_thing=false; // type=ghost: visible main scene, no secondary captures or shadow depth
         bool camera_hud_world_depth=false; // Camera + ThingFlag 0x20: occlude behind opaque world
         bool skybox_vertex_lighting=false; // non-Camera ThingFlag 0x20: JK-style vertex point lights, not pixel
         bool casts_sun_shadows=true; // writes depth into sun/spotlight shadow maps
