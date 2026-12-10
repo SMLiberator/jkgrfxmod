@@ -3096,6 +3096,7 @@ void main() {
                 impostor_sun_shadow_program.reset();
                 impostor_composite_program.reset();
                 impostor_composite_scratch.reset();
+                impostor_packed_bake_target.release();
                 impostor_atlases.clear();
                 impostor_preparation_cache.clear();
                 ++impostor_preparation_epoch;
