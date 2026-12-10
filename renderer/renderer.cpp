@@ -18,6 +18,7 @@
 #include "gpu_3do_index_packing.hpp"
 #include "gpu_3do_auto_lod.hpp"
 #include "impostor_atlas.hpp"
+#include "impostor_packed_layout.hpp"
 #include "native_3do_direct_model.hpp"
 #include "planar_reflection_things.hpp"
 #include "planar_reflection_workset.hpp"
@@ -1510,6 +1511,43 @@ void main() {
         };
         std::unique_ptr<impostor_composite_target> impostor_composite_scratch;
         std::unique_ptr<impostor_composite_resolve_shader> impostor_composite_program;
+        // Immutable per-source metadata. std140 ivec4 arrays have the
+        // same 16-byte stride as these records (8 KiB, below GL 3.3 minimum).
+        struct impostor_layout_gpu {
+            GLuint buffer=0;
+            impostor_packed_layout layout;
+            bool packed=false;
+            ~impostor_layout_gpu(){if(buffer)glDeleteBuffers(1,&buffer);}
+            bool upload(int reference) {
+                std::array<std::array<int32_t,4>,513> data{};
+                data[0]={{reference,layout.side,packed?1:0,0}};
+                for(size_t i=0;i<layout.views.size();++i){
+                    auto const &v=layout.views[i];
+                    data[1+i]={{v.crop.x,v.crop.y,v.crop.w,v.crop.h}};
+                    data[257+i]={{v.placed.x,v.placed.y,v.page,0}};
+                }
+                GLint previous=0;glGetIntegerv(GL_UNIFORM_BUFFER_BINDING,&previous);
+                glGenBuffers(1,&buffer);
+                if(!buffer)return false;
+                glBindBuffer(GL_UNIFORM_BUFFER,buffer);
+                glBufferData(GL_UNIFORM_BUFFER,sizeof(data),data.data(),GL_STATIC_DRAW);
+                GLint bytes=0;glGetBufferParameteriv(GL_UNIFORM_BUFFER,GL_BUFFER_SIZE,&bytes);
+                glBindBuffer(GL_UNIFORM_BUFFER,GLuint(previous));
+                return bytes==int(sizeof(data));
+            }
+        };
+        struct impostor_layout_binding_scope {
+            GLint generic=0,indexed=0;
+            impostor_layout_binding_scope(){
+                glGetIntegerv(GL_UNIFORM_BUFFER_BINDING,&generic);
+                glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING,0,&indexed);
+            }
+            ~impostor_layout_binding_scope(){
+                glBindBufferBase(GL_UNIFORM_BUFFER,0,GLuint(indexed));
+                glBindBuffer(GL_UNIFORM_BUFFER,GLuint(generic));
+            }
+        };
+        reflection_probe_capture_target impostor_packed_bake_target;
         struct impostor_atlas_entry {
             std::weak_ptr<gpu_3do_geometry const> source;
             unsigned side=0,axis=0,next_layer=0;
@@ -1520,6 +1558,8 @@ void main() {
             std::array<float,3> bounds_min{},bounds_max{};
             std::unique_ptr<reflection_probe_capture_target> target;
             std::vector<impostor_capture_view> views;
+            std::unique_ptr<impostor_layout_gpu> layout;
+            uint64_t bytes=0;
         };
         std::unordered_map<uint64_t,impostor_atlas_entry> impostor_atlases;
         uint64_t impostor_shadow_generation=0;
@@ -1737,7 +1777,7 @@ void main() {
             gpu_3do_instance const *instance=nullptr;
             std::array<std::array<float,4>,4> record{};
             decal_volume_aabb bounds{};
-            GLuint texture=0;
+            GLuint texture=0,layout_buffer=0;
             uint64_t signature=0;
         };
         class impostor_sun_shadow_shader : public opengl_shader {
@@ -1810,6 +1850,7 @@ void main() {
             if(impostor_dot(right,right)<=1e-12f || impostor_dot(up,up)<=1e-12f)
                 return false;
             out.texture=entry.target->color_texture();
+            out.layout_buffer=entry.layout?entry.layout->buffer:0;
             if(!out.texture)return false;
             out.record={{
                 {{center[0],center[1],center[2],float(layer)}},
@@ -1848,6 +1889,7 @@ void main() {
         void draw_impostor_sun_casters(std::vector<impostor_sun_caster const *> &draws,
                                        sun_shadow_projection const &view) {
             if(draws.empty())return;
+            impostor_layout_binding_scope layout_restore;
             if(!impostor_sun_shadow_program)
                 impostor_sun_shadow_program=std::make_unique<impostor_sun_shadow_shader>(
                     the_config->data_path);
@@ -1871,6 +1913,7 @@ void main() {
                 for(size_t k=first;k<end;++k)
                     std::memcpy(data.data()+(k-first)*16,draws[k]->record.data(),16*sizeof(float));
                 gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,draws[first]->texture);
+                glBindBufferBase(GL_UNIFORM_BUFFER,0,draws[first]->layout_buffer);
                 glUniform4fv(location,GLsizei((end-first)*4),data.data());
                 glDrawArraysInstanced(GL_TRIANGLE_STRIP,0,4,GLsizei(end-first));
                 first=end;
@@ -1881,6 +1924,7 @@ void main() {
             impostor_billboard billboard;
             GLuint texture=0,depth=0,surface=0,emission=0;
             bool binary_alpha=false,depth_nearest=false;
+            GLuint layout_buffer=0;
         };
         std::vector<impostor_draw_job> impostor_draw_jobs;
 
