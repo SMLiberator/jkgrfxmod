@@ -4,6 +4,8 @@ uniform sampler2D fbuf_image;
 uniform sampler2D exposure_image; // 1x1 adapted EV (linear scene metering)
 uniform int exposure_enabled;
 uniform int hdr_enabled; // HDR display transform independent of adaptation
+uniform sampler3D color_grading_lut;
+uniform int color_grading_size; // 0: no resource / disabled
 uniform float hdr_exposure_compensation; // fixed EV offset
 uniform float hdr_shadow_softness; // 0 original ACES toe, 0.6 current softened toe
 uniform float hdr_color_crispness; // 0 hue-preserving, 1 old per-channel ACES
@@ -135,6 +137,21 @@ vec3 optimized_hdr_tonemap(vec3 hdr)
 }
 #endif
 
+// The framebuffer is linear, but LUT samples represent display-referred sRGB
+// codes, exactly as in an ordinary screenshot. Never use an sRGB texture
+// internal format: interpolation must happen on the authored numerical codes.
+vec3 lut_linear_to_srgb(vec3 x)
+{
+    x=clamp(x,0.0,1.0);
+    return mix(12.92*x,1.055*pow(x,vec3(1.0/2.4))-0.055,
+               step(vec3(0.0031308),x));
+}
+vec3 lut_srgb_to_linear(vec3 x)
+{
+    return mix(x/12.92,pow((x+0.055)/1.055,vec3(2.4)),
+               step(vec3(0.04045),x));
+}
+
 void main()
 {
     ivec2 sc = ivec2(gl_FragCoord.xy);
@@ -214,6 +231,15 @@ void main()
                       clamp(hdr_color_crispness,0.0,1.0));
         }
 #endif
+    }
+
+    // Apply the mod's grade after tone mapping and before scripted color
+    // filters, vignette and grain. A missing LUT leaves all original math
+    // untouched. Sample lattice points at texel centers, not texture edges.
+    if(color_grading_size>1) {
+        float n=float(color_grading_size);
+        vec3 uv=(lut_linear_to_srgb(color)*(n-1.0)+0.5)/n;
+        color=lut_srgb_to_linear(texture(color_grading_lut,uv).rgb);
     }
 
     // Apply color balancing

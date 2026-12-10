@@ -130,6 +130,10 @@ namespace jkgm {
         fs::path data_root;
         // Master optional post-processing switch (color-space conversion stays active).
         bool enable_post = true;
+        bool enable_color_grading = true;
+        bool color_grading_attempted = false;
+        int color_grading_size = 0;
+        std::optional<gl::texture> color_grading_texture;
         bool enable_blur = true;
         bool enable_trails = true;
         bool auto_exposure_scene = false;

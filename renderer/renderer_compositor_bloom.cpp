@@ -5,6 +5,7 @@
 #include "frameblend.hpp"
 #include "postfx.hpp"
 #include "auto_exposure.hpp"
+#include "color_grading.hpp"
 #include "glad/gl.h"
 
 void jkgm::renderer_compositor_bloom::end_frame(opengl_state *ogs,
@@ -209,6 +210,7 @@ void jkgm::renderer_compositor_bloom::end_frame(opengl_state *ogs,
     ogs->post_to_srgb.use_program();
     ogs->post_to_srgb.set_fbuf_sampler(0);
     bind_auto_exposure(ogs);
+    bind_color_grading(ogs);
 
     gl::set_active_texture_unit(0);
     gl::bind_texture(gl::texture_bind_target::texture_2d, composed_screen);

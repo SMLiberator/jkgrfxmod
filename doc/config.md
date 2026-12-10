@@ -97,6 +97,7 @@ These additional options are also accepted by the configuration parser.
 | --- | --- | --- |
 | `debug_reflection_mode` | Display the camera-centered reflection capture fullscreen: `off`, `cube` or `shared`. Missing capture pixels appear black. | `off` |
 | `enable_post` | Master switch for renderer post-processing effects. | `true` |
+| `enable_color_grading` | Apply the optional game resource `misc/lut/dflt.lut` (PNG-encoded 3D LUT); see [Color grading](color_grading.md). | `true` |
 | `enable_sun` | Enable additional COG-controlled directional sunlight; independent of `enable_sun_shadows`. | `true` |
 | `experimental_sun_caustics` | Project procedural sun caustics through eligible Fluid world and 3DO surfaces. Requires sunlight and sun shadows. | `false` |
 | `enable_blur` | Enable distance/peripheral spatial blur effects where configured by COG. | `true` |

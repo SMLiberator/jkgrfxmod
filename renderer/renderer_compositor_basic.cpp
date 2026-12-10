@@ -4,6 +4,7 @@
 #include "frameblend.hpp"
 #include "postfx.hpp"
 #include "auto_exposure.hpp"
+#include "color_grading.hpp"
 
 void jkgm::renderer_compositor_basic::end_frame(opengl_state *ogs,
                                                 size<2, int> screen_size,
@@ -52,6 +53,7 @@ void jkgm::renderer_compositor_basic::end_frame(opengl_state *ogs,
 
     ogs->post_to_srgb.set_fbuf_sampler(0);
     bind_auto_exposure(ogs);
+    bind_color_grading(ogs);
 
     gl::set_active_texture_unit(0);
     gl::bind_texture(gl::texture_bind_target::texture_2d, composed_screen);

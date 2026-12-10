@@ -12,7 +12,7 @@ namespace {
     struct cached_texture_unit {
         uint64_t generation=0;
         GLuint tex2d=~GLuint(0),texarray=~GLuint(0),texcube=~GLuint(0);
-        GLuint texbuffer=~GLuint(0),texmsaa=~GLuint(0);
+        GLuint texbuffer=~GLuint(0),texmsaa=~GLuint(0),tex3d=~GLuint(0);
     };
     struct cached_submission_state {
         static constexpr size_t max_units=64U;
@@ -29,6 +29,7 @@ namespace {
     GLuint *binding_slot(cached_texture_unit &unit,GLenum target) {
         switch(target) {
         case GL_TEXTURE_2D:return &unit.tex2d;
+        case GL_TEXTURE_3D:return &unit.tex3d;
         case GL_TEXTURE_2D_ARRAY:return &unit.texarray;
         case GL_TEXTURE_CUBE_MAP:return &unit.texcube;
         case GL_TEXTURE_BUFFER:return &unit.texbuffer;

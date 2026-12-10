@@ -4152,6 +4152,11 @@ void main() {
                 // Skipping the compositor also avoids the bloom GPU work.
                 ogs->retro_mode_active=false;
                 ogs->auto_exposure_scene=false;
+                // Episode/mod archives can change while the menu is active.
+                // Resolve the default LUT again on the next gameplay frame.
+                ogs->color_grading_attempted=false;
+                ogs->color_grading_size=0;
+                ogs->color_grading_texture.reset();
                 ogs->auto_exposure_history_valid=false;
                 ogs->frame_blend_history_valid=false;
                 gl::bind_framebuffer(gl::framebuffer_bind_target::any,

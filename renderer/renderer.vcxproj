@@ -103,6 +103,8 @@
     <ClInclude Include="thing_light_rgb.hpp" />
     <ClInclude Include="thing_lod_bias.hpp" />
     <ClInclude Include="compressed_sound_read.hpp" />
+    <ClInclude Include="color_grading.hpp" />
+    <ClInclude Include="color_lut.hpp" />
     <ClInclude Include="renderer_ao.hpp" />
     <ClInclude Include="renderer_ao_basic.hpp" />
     <ClInclude Include="renderer_ao_ssao.hpp" />

@@ -167,6 +167,12 @@
     <ClInclude Include="compressed_sound_read.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="color_grading.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="color_lut.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="renderer.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>

@@ -81,6 +81,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("enable_post")) {
             j.at("enable_post").get_to(rv->enable_post);
         }
+        if(j.contains("enable_color_grading")) {
+            j.at("enable_color_grading").get_to(rv->enable_color_grading);
+        }
         if(j.contains("experimental_bloom_optimization"))
             j.at("experimental_bloom_optimization").get_to(rv->experimental_bloom_optimization);
 
