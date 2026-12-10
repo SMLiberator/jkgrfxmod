@@ -248,12 +248,12 @@
                 found=impostor_atlases.emplace(inst.id,std::move(entry)).first;
                 if(the_config->profile_renderer)
                     LOG_INFO("IMPOSTOR begin id=",inst.id," diameter=",diameter,
-                             " side=",side," views=",layers," albedo_bytes=",uint64_t(side)*side*layers*(compact_color?2U:4U),
+                             " side=",side," views=",layers," albedo_bytes=",found->second.layout->layout.pixels()*(compact_color?2U:4U),
                              " compact_albedo=",compact_color," compact_surface=",compact_surface,
-                             " depth_bytes=",depth?uint64_t(side)*side*layers:0ULL,
+                             " depth_bytes=",depth?found->second.layout->layout.pixels():0ULL,
                              " depth_interpolation=",depth_filtered,
-                             " surface_bytes=",surface?uint64_t(side)*side*layers*(compact_surface?3U:4U):0ULL,
-                             " emission_bytes=",emission?impostor_rgba8_bytes(side,axis):0ULL," atlas_bytes=",bytes,
+                             " surface_bytes=",surface?found->second.layout->layout.pixels()*(compact_surface?3U:4U):0ULL,
+                             " emission_bytes=",emission?found->second.layout->layout.pixels()*4ULL:0ULL," atlas_bytes=",bytes,
                              " instances=",chosen_count," source_triangles=",inst.geometry->indices.size()/3U,
                              " whole_model=",best_whole," upper_hemisphere=",upper,
                              " packed=",found->second.layout->packed,
@@ -639,9 +639,10 @@
                 hash^=hash>>33U;hash*=0xff51afd7ed558ccdULL;hash^=hash>>33U;
                 prepared=&impostor_preparation_cache[size_t(hash)&(slots-1U)];
                 unsigned const flags=(interpolate?1U:0U)|(parallax?2U:0U)|
-                    (weighting?4U:0U)|(fragment_depth?8U:0U)|(correction?16U:0U);
+                    (weighting?4U:0U)|(fragment_depth?8U:0U)|(correction?16U:0U)|
+                    (the_config->impostor_fold_aware?32U:0U)|(the_config->impostor_projected_aabb_bounds?64U:0U);
                 prepared->select({impostor_preparation_epoch,owner,inst.id,
-                    entry.shadow_generation,modelview,flags,cutoff});
+                    entry.shadow_generation,modelview,flags,cutoff,the_config->impostor_billboard_padding});
             }
             // Reject oversized instances before computing directions,
             // interpolation transforms or billboard geometry.
