@@ -126,6 +126,8 @@ namespace jkgm {
         bool impostor_fold_aware = true;
         bool impostor_projected_aabb_bounds = true;
         float impostor_billboard_padding = 0.0f;
+        bool impostor_adaptive_rectangles = true;
+        int impostor_crop_padding = 0;
         int impostor_parallax_hole_filling = 0; // 0 off, 1 raw, 2 rejected, 3 atlas neighbors, 4 reprojected neighbors
         bool impostor_parallax_coverage_recovery = false; // redistribute rejected view coverage
         float impostor_alpha_threshold = 0.5f; // binary coverage cutoff, presentation only
