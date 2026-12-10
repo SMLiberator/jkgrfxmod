@@ -500,7 +500,10 @@
                         // gl_FragCoord addressing and exact attachment codes.
                         auto const &v=entry.layout->layout.views[entry.next_layer];
                         glBindFramebuffer(GL_FRAMEBUFFER,entry.target->framebuffer());
-                        if(!entry.target->select_layer(v.page))break;
+                        if(!entry.target->select_layer(v.page)){
+                            impostor_atlases.erase(inst.id);
+                            impostor_capture_reject(inst.id,"packed_page");return;
+                        }
                         glBindFramebuffer(GL_READ_FRAMEBUFFER,bake_target->framebuffer());
                         for(unsigned attachment=0;attachment<4;++attachment) {
                             if(atlas_draws[attachment]==GL_NONE)continue;
@@ -509,6 +512,11 @@
                             glBlitFramebuffer(v.crop.x,v.crop.y,v.crop.x+v.crop.w,v.crop.y+v.crop.h,
                                 v.placed.x,v.placed.y,v.placed.x+v.placed.w,v.placed.y+v.placed.h,
                                 GL_COLOR_BUFFER_BIT,GL_NEAREST);
+                            if(glGetError()!=GL_NO_ERROR){
+                                gl::invalidate_cached_state();
+                                impostor_atlases.erase(inst.id);
+                                impostor_capture_reject(inst.id,"packed_copy");return;
+                            }
                         }
                         gl::invalidate_cached_state();
                     }
