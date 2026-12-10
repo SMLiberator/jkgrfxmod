@@ -1903,13 +1903,27 @@ namespace {
         proxy.owning_sector_valid=active_native_model_sector_id_valid;
         proxy.sector_tint=active_native_model_sector_tint;
         proxy.sector_tint_valid=active_native_model_sector_tint_valid;
+        bool geometry_allowed=false;
         if(geometry_only) {
             int const mode=the_config->experimental_skip_3do_mode;
             bool const require_size=skip_3do_requires_size(mode,static_pose,source->second.single_mesh);
-            if(!the_renderer->can_use_early_geometry(proxy,require_size)) {
+            geometry_allowed=the_renderer->can_use_early_geometry(proxy,require_size);
+            if(!geometry_allowed) {
                 if(the_config->profile_renderer)++skip_geometry_size_rejects;
-                return false;
+                // Independent screen-size policies: an atlas may already
+                // be usable even where the chosen geometry-skip mode is not.
+                if(!the_config->experimental_impostors || !the_config->impostor_whole_model ||
+                   !the_config->impostor_early_model)return false;
+                proxy.impostor_early_proxy=true;proxy.casts_sun_shadows=false;
+                if(the_config->impostor_shading) {
+                    proxy.ambient=ambient;
+                    proxy.effective_light_mode=float((std::max)(0,(std::min)(light_mode,3)));
+                    proxy.colormap_tint=read_gpu_3do_colormap_tint();
+                }
+                if(the_config->profile_renderer)++early_impostor_attempts;
             }
+        }
+        if(geometry_allowed) {
             // Same MAT residency checks as ordinary cached geometry.
             if(!gpu_3do_matrix_finite(proxy.transform))return false;
             auto &cached_source=source->second;
@@ -2080,7 +2094,7 @@ namespace {
             return true;
         }
         // A rejected source does not need another GeoSet 0 submission.
-        if(source_rejected && !authored_lod0())return false;
+        if(source_rejected && !skip_whole && !authored_lod0())return false;
         if(!direct_model_read_value(state.rd+0x20,matrices) ||
            !jkgm::direct_model_span(matrices,uint64_t(plan.node_count)*48) ||
            !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(matrices)),
