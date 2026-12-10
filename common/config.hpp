@@ -120,7 +120,12 @@ namespace jkgm {
         bool impostor_depth_interpolation = false; // experimental hardware bilinear R8 sampling
         bool impostor_normal_reprojection = false; // intersect the ray with a captured local tangent plane
         bool impostor_parallax_validation = false; // reject inconsistent inverse-warp samples
-        bool impostor_parallax_refinement = false; // retry failed validation once
+        bool impostor_parallax_refinement = false; // retry failed validation
+        int impostor_refinement_iterations = 4;
+        float impostor_validation_tolerance = 1.0f;
+        bool impostor_fold_aware = true;
+        bool impostor_projected_aabb_bounds = true;
+        float impostor_billboard_padding = 0.0f;
         int impostor_parallax_hole_filling = 0; // 0 off, 1 raw, 2 rejected, 3 atlas neighbors, 4 reprojected neighbors
         bool impostor_parallax_coverage_recovery = false; // redistribute rejected view coverage
         float impostor_alpha_threshold = 0.5f; // binary coverage cutoff, presentation only
