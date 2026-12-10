@@ -317,6 +317,9 @@
     <ClInclude Include="impostor_atlas.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="impostor_packed_layout.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="gpu_thing_occlusion.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
