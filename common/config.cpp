@@ -1067,9 +1067,12 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
     }
 
     if(rv->experimental_skip_3do_mode!=0) {
-        if(rv->experimental_impostors || rv->experimental_auto_3do_lod)
-            LOG_INFO("3DO skip mode takes precedence over automatic LOD and impostors");
-        rv->experimental_impostors=false;
+        if(rv->experimental_auto_3do_lod)
+            LOG_INFO("3DO skip mode takes precedence over automatic LOD");
+        if(rv->experimental_impostors && !rv->impostor_whole_model) {
+            LOG_INFO("3DO skip mode requires whole-model impostors; per-mesh impostors disabled");
+            rv->experimental_impostors=false;
+        }
         rv->experimental_auto_3do_lod=false;
     }
     return rv;
