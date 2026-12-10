@@ -299,11 +299,11 @@ struct impostor_preparation_key {
     uint64_t epoch=0,owner=0,source=0,generation=0;
     gpu_3do_matrix34 modelview{};
     unsigned flags=0;
-    float weight_cutoff=0.0f;
+    float weight_cutoff=0.0f,bounds_padding=0.0f;
     bool operator==(impostor_preparation_key const &other) const {
         return epoch==other.epoch && owner==other.owner && source==other.source &&
             generation==other.generation && flags==other.flags &&
-            weight_cutoff==other.weight_cutoff && modelview==other.modelview;
+            weight_cutoff==other.weight_cutoff && bounds_padding==other.bounds_padding && modelview==other.modelview;
     }
 };
 struct impostor_preparation_entry {
