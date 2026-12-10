@@ -247,3 +247,24 @@ if(MSVC)
   target_link_options(jkgm-impostor-helper PRIVATE /INCREMENTAL:NO)
   target_compile_options(impostor-helper-model-tests PRIVATE /W3 /EHsc /utf-8)
 endif()
+
+# Standalone Color Grading Editor, sharing the existing static tool framework.
+add_executable(jkgm-color-grading-editor WIN32
+  ../color_grading_editor/main.cpp ../color_grading_editor/grading.hpp
+  ../color_grading_editor/lut_codec.hpp ../color_grading_editor/png_write.hpp
+  editor_image.cpp ../glad/glad.cpp)
+target_include_directories(jkgm-color-grading-editor PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..
+  ${CMAKE_CURRENT_SOURCE_DIR}/../glad)
+target_link_libraries(jkgm-color-grading-editor PRIVATE
+  editor_imgui glfw OpenGL::GL comdlg32 shell32 ole32)
+target_compile_definitions(jkgm-color-grading-editor PRIVATE
+  GLFW_INCLUDE_NONE NOMINMAX WIN32_LEAN_AND_MEAN)
+add_executable(color-grading-editor-tests ../color_grading_editor/tests.cpp)
+target_include_directories(color-grading-editor-tests PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/..)
+if(MSVC)
+  target_compile_options(jkgm-color-grading-editor PRIVATE /W3 /EHsc /utf-8)
+  target_link_options(jkgm-color-grading-editor PRIVATE /INCREMENTAL:NO)
+  target_compile_options(color-grading-editor-tests PRIVATE /W3 /EHsc /utf-8)
+endif()

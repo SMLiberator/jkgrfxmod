@@ -26,7 +26,7 @@ jobs:
       - name: Build only the editor
         shell: pwsh
         run: |
-          cmake --build build/material-editor --config Release --target jkgm-material-editor editor-source-pack-tests editor-import-tests editor-albedo-layer-tests editor-settings-tests editor-image-tests editor-animation-tests editor-environment-tests editor-wheel-tests editor-slider-tests jkgm-impostor-helper impostor-helper-model-tests --parallel
+          cmake --build build/material-editor --config Release --target jkgm-material-editor editor-source-pack-tests editor-import-tests editor-albedo-layer-tests editor-settings-tests editor-image-tests editor-animation-tests editor-environment-tests editor-wheel-tests editor-slider-tests jkgm-impostor-helper impostor-helper-model-tests jkgm-color-grading-editor color-grading-editor-tests --parallel
 
       - name: Verify source-pack inheritance and serialization
         shell: pwsh
@@ -124,4 +124,28 @@ jobs:
         with:
           name: JKGM-Impostor-Helper-Windows-x64
           path: build/material-editor/Release/jkgm-impostor-helper.exe
+          if-no-files-found: error
+
+      - name: Verify LUT encoding, interpolation and independent edit state
+        shell: pwsh
+        run: |
+          & "build/material-editor/Release/color-grading-editor-tests.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Color grading tests failed" }
+
+      - name: Verify portable Color Grading Editor
+        shell: pwsh
+        run: |
+          $exe = "build/material-editor/Release/jkgm-color-grading-editor.exe"
+          if (!(Test-Path $exe)) { throw "Color Grading Editor executable not found" }
+          $imports = & dumpbin /DEPENDENTS $exe | Out-String
+          Write-Host $imports
+          if ($imports -match '(?i)(qt6|glfw3\.dll|vcruntime140|msvcp140)') {
+            throw "Unexpected third-party runtime DLL dependency in color grading editor"
+          }
+
+      - name: Upload Color Grading Editor
+        uses: actions/upload-artifact@v4
+        with:
+          name: JKGM-Color-Grading-Editor-Windows-x64
+          path: build/material-editor/Release/jkgm-color-grading-editor.exe
           if-no-files-found: error
