@@ -155,6 +155,7 @@
     <ClInclude Include="gpu_3do_packed_vertex.hpp" />
     <ClInclude Include="gpu_3do_auto_lod.hpp" />
     <ClInclude Include="impostor_atlas.hpp" />
+    <ClInclude Include="impostor_packed_layout.hpp" />
     <ClInclude Include="gpu_thing_occlusion.hpp" />
     <ClInclude Include="gpu_thing_occlusion_math.hpp" />
     <ClInclude Include="native_occlusion_bridge.hpp" />
