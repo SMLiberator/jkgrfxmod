@@ -16796,10 +16796,15 @@ void main() {
                                   frame_gpu_3do_instances.size());
             for(auto const &inst:offscreen.nodes)
                 planar_models.push_back(&inst);
+            reflection_thing_exclusion_cache excluded_thing_types;
+            auto read_thing_type=[](uintptr_t at,void *dst,size_t n) {
+                return engine_material_debug::read_bytes(at,dst,n);
+            };
             for(auto const &inst:frame_gpu_3do_instances)
                 if(!inst.impostor_early_proxy &&
                    !frame_early_impostor_owners.count(inst.shadow_owner) &&
-                   (!inst.shadow_owner || !acquired_owners.count(inst.shadow_owner)))
+                   (!inst.shadow_owner || !acquired_owners.count(inst.shadow_owner)) &&
+                   !excluded_thing_types.excluded(read_thing_type,inst.shadow_owner))
                     planar_models.push_back(&inst);
             auto &planar_model_visibility=planar_visibility_scratch;
             auto &planar_world_rejected=planar_world_visibility_scratch;

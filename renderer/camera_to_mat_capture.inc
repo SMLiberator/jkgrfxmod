@@ -186,7 +186,7 @@
                 planar_reflection_thing_scan scan{};
                 if(collect_planar_reflection_things(read,world,scan,
                        visible_thing_sectors.empty()?nullptr:
-                           &visible_thing_sectors)) {
+                           &visible_thing_sectors,nullptr,false,false)) {
                     auto &things=scan.models;
                     if(!projection.orthographic)
                         things.erase(std::remove_if(

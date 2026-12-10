@@ -370,6 +370,7 @@
                 return result;
             };
             auto const now=std::chrono::steady_clock::now();
+            reflection_thing_exclusion_cache excluded_thing_types;
             for(auto const &candidate:candidates) {
                 if(candidate.is_global) {
                     ++global_env_attempt_count;
@@ -639,7 +640,8 @@
                 for(auto const &inst:frame_gpu_3do_instances)
                     if(!inst.impostor_early_proxy &&
                        !frame_early_impostor_owners.count(inst.shadow_owner) &&
-                       (!inst.shadow_owner || !acquired.count(inst.shadow_owner)))
+                       (!inst.shadow_owner || !acquired.count(inst.shadow_owner)) &&
+                       !excluded_thing_types.excluded(read_portals,inst.shadow_owner))
                         capture_models.push_back(&inst);
                 // Fallback main-view nodes must obey the same policy.
                 // Resolve owner flags once on the render thread, before

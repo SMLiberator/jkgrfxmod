@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 namespace jkgm {
@@ -78,6 +79,34 @@ namespace jkgm {
     {
         return value>=0x10000U && value<0x7ff00000U;
     }
+    // SithThing types, not rdThing render types. Camera/HUD is type 1;
+    // ghost is type 8. Camera-to-material feeds keep their existing policy.
+    inline bool reflection_excluded_thing_type(uint32_t type) {
+        return type==1U || type==8U;
+    }
+    template<class Read>
+    bool reflection_excluded_thing_owner(Read const &read,uint64_t owner) {
+        uintptr_t const thing=uintptr_t(uint32_t(owner>>32U));
+        uint32_t signature=0U,type=0U;
+        return owner!=0U && planar_reflection_valid_native_pointer(thing) &&
+            read(thing+0x74U,&signature,sizeof(signature)) &&
+            signature==uint32_t(owner) &&
+            read(thing+0x0cU,&type,sizeof(type)) &&
+            reflection_excluded_thing_type(type);
+    }
+    // Fallback meshes can contain many nodes of the same Thing. Check live
+    // identity/type once per owner for each reflection capture invocation.
+    struct reflection_thing_exclusion_cache {
+        std::unordered_map<uint64_t,bool> owners;
+        template<class Read>
+        bool excluded(Read const &read,uint64_t owner) {
+            if(!owner)return false;
+            auto it=owners.find(owner);
+            if(it!=owners.end())return it->second;
+            return owners.emplace(owner,
+                reflection_excluded_thing_owner(read,owner)).first->second;
+        }
+    };
     // A malformed list fails CLOSED, clearing all partially discovered
     // Things. This avoids passing stale or unsafe geometry to a later pass.
     template<class Read>
@@ -85,7 +114,8 @@ namespace jkgm {
         Read const &read,uintptr_t world,planar_reflection_thing_scan &out,
         std::vector<uint8_t> const *visible_sectors=nullptr,
         planar_reflection_thing_scan_scratch *scratch=nullptr,
-        bool preserve_model_capacity=false)
+        bool preserve_model_capacity=false,
+        bool exclude_ghosts=true)
     {
         auto reset=[&] {
             if(preserve_model_capacity) {
@@ -160,8 +190,10 @@ namespace jkgm {
                 }
                 // LEVELGEO (0x8) is a rendered 3DO category and must not
                 // be mistaken for a hide flag. Exclude destroyed 0x2,
-                // hidden 0x10 and disabled 0x80000 (plus camera Things).
+                // hidden 0x10 and disabled 0x80000, camera Things, and
+                // (for reflections) ghost Things.
                 if(type==0U || type==1U ||
+                   (exclude_ghosts && reflection_excluded_thing_type(type)) ||
                    (flags&(0x2U|0x10U|0x80000U))!=0U) {
                     ++out.excluded_flags;
                     current=next;continue;

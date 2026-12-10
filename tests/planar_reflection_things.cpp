@@ -150,6 +150,24 @@ int main()
     put(a+0x0cU,uint32_t(1));
     assert(collect_planar_reflection_things(get,world,scan));
     assert(scan.models.size()==1 && scan.excluded_flags==2);
+    // Ghosts with normal visible geometry must be skipped by reflections,
+    // including main-view fallback meshes, but not camera-to-MAT feeds.
+    put(a+0x0cU,uint32_t(8));
+    assert(collect_planar_reflection_things(get,world,scan));
+    assert(scan.models.size()==1 && scan.excluded_flags==2);
+    assert(collect_planar_reflection_things(get,world,scan,nullptr,nullptr,false,false));
+    assert(scan.models.size()==2 && scan.models[0].thing==a);
+    uint64_t const ghost_owner=(uint64_t(uint32_t(a))<<32)|100U;
+    assert(reflection_excluded_thing_owner(get,ghost_owner));
+    assert(!reflection_excluded_thing_owner(get,ghost_owner+1U));
+    assert(!reflection_excluded_thing_owner(get,0U));
+    reflection_thing_exclusion_cache excluded;
+    assert(excluded.excluded(get,ghost_owner));
+    put(a+0x0cU,uint32_t(7));
+    assert(excluded.excluded(get,ghost_owner)); // invocation-local snapshot
+    assert(!reflection_excluded_thing_owner(get,ghost_owner));
+    put(a+0x0cU,uint32_t(1));
+    assert(reflection_excluded_thing_owner(get,ghost_owner));
     // On-demand EnvMaps capture Cog 3DOs, including LEVELGEO and PATH.
     // Both the offscreen scan and main-camera fallback use this same test.
     put(c+0x0cU,uint32_t(7)); // Cog
