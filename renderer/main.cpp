@@ -9,6 +9,7 @@
 #include "renderer.hpp"
 #include "runtime_material.hpp"
 #include "global_env_capture.hpp"
+#include "color_lut_runtime.hpp"
 #include "camera_to_mat.hpp"
 #include "native_3do_profile.hpp"
 #include "native_simulation_profile.hpp"
@@ -4491,6 +4492,7 @@ namespace {
 
     void __cdecl HookedSithSpriteFreeWorld(void *world)
     {
+        jkgm::get_color_lut_controls().release_world(uint32_t(reinterpret_cast<uintptr_t>(world)));
         RealSithSpriteFreeWorld(world);
         release_sprite_variants(world);
     }
@@ -10933,6 +10935,57 @@ namespace {
         cog_push_float(ctx,jkgm::get_global_lod_bias());
     }
 
+    // COG literal strings are symbol references to type-4 values. Use the
+    // same verified stack/symbol layout as native_cog_vm_fast; do not guess
+    // the address of the executable's PopString helper.
+    std::string cog_pop_lut_name(void* ctx)
+    {
+        using namespace jkgm::engine_material_debug;
+        if(!matches_tested_executable()||!ctx)return {};
+        uintptr_t base=reinterpret_cast<uintptr_t>(ctx);
+        uint32_t depth=0;
+        if(!read_object(base+0x498U,depth)||depth<1||depth>64)return {};
+        jkgm::cog_vm_fast::value value{};
+        if(!read_object(base+0x98U+size_t(depth-1)*16U,value))return {};
+        --depth;
+        std::memcpy(reinterpret_cast<void*>(base+0x498U),&depth,4);
+        if(value.type!=1U)return {};
+        uint32_t id=value.bits,table=0,records=0,count=0;
+        if(id>=256U){id-=256U;if(!read_object(0x008b5368U,table))return {};}
+        else if(!read_object(base+0x94U,table))return {};
+        if(!table||!read_object(uintptr_t(table)+8U,count)||id>=count||
+           !read_object(uintptr_t(table),records)||!records||id>65535U||
+           !read_object(uintptr_t(records)+size_t(id)*28U+4U,value)||value.type!=4U||!value.bits)return {};
+        std::string name;
+        for(unsigned i=0;i<64;++i){
+            char ch=0;if(!read_object(uintptr_t(value.bits)+i,ch))return {};
+            if(!ch)return name;
+            name+=ch;
+        }
+        return {};
+    }
+    void queue_color_lut(jkgm::color_lut_command c)
+    {
+        uint32_t world=0;
+        if(!jkgm::engine_material_debug::matches_tested_executable()||
+           !jkgm::engine_material_debug::read_object(jkgm::engine_material_debug::current_world_global,world)||
+           !jkgm::get_color_lut_controls().request(world,std::move(c)))
+            LOG_WARNING("Color LUT command rejected: invalid name, fade, strength or world");
+    }
+    void __cdecl cog_set_color_lut(void* ctx){
+        float fade=cog_pop_float(ctx);
+        queue_color_lut({jkgm::color_lut_command_kind::select,cog_pop_lut_name(ctx),1.f,fade});
+    }
+    void __cdecl cog_clear_color_lut(void* ctx){
+        queue_color_lut({jkgm::color_lut_command_kind::clear,{},1.f,cog_pop_float(ctx)});
+    }
+    void __cdecl cog_reset_color_lut(void* ctx){
+        queue_color_lut({jkgm::color_lut_command_kind::reset,{},1.f,cog_pop_float(ctx)});
+    }
+    void __cdecl cog_set_color_lut_strength(void* ctx){
+        float fade=cog_pop_float(ctx),strength=cog_pop_float(ctx);
+        queue_color_lut({jkgm::color_lut_command_kind::strength,{},strength,fade});
+    }
     // SetRenderDistance(flex distance), in JKU; zero disables the cap.
     void __cdecl cog_set_render_distance(void *ctx)
     {
@@ -12270,6 +12323,10 @@ namespace {
         cog_verb_entry{"getrayhitdistance", cog_get_ray_hit_distance},
         cog_verb_entry{"setammobin", cog_set_ammo_bin},
         cog_verb_entry{"getammobin", cog_get_ammo_bin},
+        cog_verb_entry{"setcolorlut", cog_set_color_lut},
+        cog_verb_entry{"clearcolorlut", cog_clear_color_lut},
+        cog_verb_entry{"resetcolorlut", cog_reset_color_lut},
+        cog_verb_entry{"setcolorlutstrength", cog_set_color_lut_strength},
         cog_verb_entry{"setrenderdistance", cog_set_render_distance},
         cog_verb_entry{"getrenderdistance", cog_get_render_distance},
         cog_verb_entry{"setthinglodbias", cog_set_thing_lod_bias},

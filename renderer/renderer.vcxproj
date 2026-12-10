@@ -105,6 +105,7 @@
     <ClInclude Include="compressed_sound_read.hpp" />
     <ClInclude Include="color_grading.hpp" />
     <ClInclude Include="color_lut.hpp" />
+    <ClInclude Include="color_lut_runtime.hpp" />
     <ClInclude Include="renderer_ao.hpp" />
     <ClInclude Include="renderer_ao_basic.hpp" />
     <ClInclude Include="renderer_ao_ssao.hpp" />

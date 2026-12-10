@@ -5,7 +5,10 @@ uniform sampler2D exposure_image; // 1x1 adapted EV (linear scene metering)
 uniform int exposure_enabled;
 uniform int hdr_enabled; // HDR display transform independent of adaptation
 uniform sampler3D color_grading_lut;
-uniform int color_grading_size; // 0: no resource / disabled
+uniform int color_grading_size; // 0: identity endpoint
+uniform sampler3D color_grading_next;
+uniform int color_grading_next_size;
+uniform float color_grading_mix,color_grading_strength;
 uniform float hdr_exposure_compensation; // fixed EV offset
 uniform float hdr_shadow_softness; // 0 original ACES toe, 0.6 current softened toe
 uniform float hdr_color_crispness; // 0 hue-preserving, 1 old per-channel ACES
@@ -236,10 +239,24 @@ void main()
     // Apply the mod's grade after tone mapping and before scripted color
     // filters, vignette and grain. A missing LUT leaves all original math
     // untouched. Sample lattice points at texel centers, not texture edges.
-    if(color_grading_size>1) {
-        float n=float(color_grading_size);
-        vec3 uv=(lut_linear_to_srgb(color)*(n-1.0)+0.5)/n;
-        color=lut_srgb_to_linear(texture(color_grading_lut,uv).rgb);
+    if(color_grading_strength>0.0 && (color_grading_size>1 || color_grading_next_size>1)) {
+        vec3 bounded=clamp(color,0.0,1.0);
+        vec3 residual=color-bounded;
+        vec3 input_rgb=lut_linear_to_srgb(bounded);
+        vec3 graded=input_rgb;
+        if(color_grading_size>1) {
+            float n=float(color_grading_size);
+            graded=texture(color_grading_lut,(input_rgb*(n-1.0)+0.5)/n).rgb;
+        }
+        if(color_grading_mix>0.0) {
+            vec3 next_rgb=input_rgb;
+            if(color_grading_next_size>1) {
+                float n=float(color_grading_next_size);
+                next_rgb=texture(color_grading_next,(input_rgb*(n-1.0)+0.5)/n).rgb;
+            }
+            graded=mix(graded,next_rgb,color_grading_mix);
+        }
+        color=lut_srgb_to_linear(mix(input_rgb,graded,color_grading_strength))+residual;
     }
 
     // Apply color balancing

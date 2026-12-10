@@ -31,7 +31,7 @@ namespace color_grading_detail {
     }
 
     enum class resource_result { unavailable, missing, invalid, ready };
-    inline resource_result read_default(std::vector<uint8_t>& bytes)
+    inline resource_result read_resource(std::string const& name,std::vector<uint8_t>& bytes)
     {
         using namespace engine_material_debug;
         if(!supported())return resource_result::unavailable;
@@ -53,7 +53,8 @@ namespace color_grading_detail {
         auto const close=reinterpret_cast<close_fn>(uintptr_t(callbacks[1]));
         auto const read=reinterpret_cast<read_fn>(uintptr_t(callbacks[2]));
         // Native callbacks preserve JK's loose/mod/GOB search priority.
-        int const fd=open("misc\\lut\\dflt.lut","rb");
+        auto const path=std::string("misc\\lut\\")+name;
+        int const fd=open(path.c_str(),"rb");
         if(!fd)return resource_result::missing;
         struct file_guard {
             int fd;
@@ -66,76 +67,123 @@ namespace color_grading_detail {
             ?resource_result::ready:resource_result::invalid;
     }
 
-    // Distinct from 2D scene (0), bloom (1..5), exposure (6), and optional
-    // grain (7). Sampler types cannot alias even when their branch is off.
-    constexpr int lut_unit=8;
-
-    inline void load(opengl_state* ogs)
-    {
-        ogs->color_grading_attempted=true;
-        ogs->color_grading_size=0;
-        ogs->color_grading_texture.reset();
-        std::vector<uint8_t> bytes;
-        auto const status=read_default(bytes);
-        if(status==resource_result::missing)return;
-        if(status==resource_result::unavailable) {
-            static bool warned=false;
-            if(!warned) {
-                LOG_WARNING("Color grading: native resource callbacks unavailable; bypassing LUT");
-                warned=true;
-            }
-            return;
-        }
-        color_lut_data lut;
-        if(status!=resource_result::ready || !decode_color_lut(bytes,lut)) {
-            LOG_WARNING("Color grading: invalid misc/lut/dflt.lut; expected RGB(A) PNG strip");
-            return;
-        }
+    // Separate units from 2D scene/bloom/exposure/grain.
+    constexpr int lut_unit=8, next_lut_unit=9;
+    using resource=color_grading_state::resource;
+    inline resource upload(color_lut_data lut) {
         GLint max_size=0;
         glGetIntegerv(GL_MAX_3D_TEXTURE_SIZE,&max_size);
-        if(lut.size>max_size || !glTexImage3D) {
-            LOG_WARNING("Color grading: unsupported 3D texture size");
-            return;
-        }
-        ogs->color_grading_texture.emplace();
+        if(lut.size>max_size || !glTexImage3D)return {};
+        auto image=std::make_shared<color_grading_resource>();
+        image->data=std::move(lut);
+        int n=image->data.size;
         gl::set_active_texture_unit(lut_unit);
-        gl::bind_texture_raw(GL_TEXTURE_3D,*(*ogs->color_grading_texture));
-        // No color-space conversion or half-float rounding on upload.
-        glTexImage3D(GL_TEXTURE_3D,0,GL_RGBA16,lut.size,lut.size,lut.size,
-                     0,GL_RGBA,GL_UNSIGNED_SHORT,lut.rgba.data());
+        gl::bind_texture_raw(GL_TEXTURE_3D,*image->texture);
+        glTexImage3D(GL_TEXTURE_3D,0,GL_RGBA16,n,n,n,
+                     0,GL_RGBA,GL_UNSIGNED_SHORT,image->data.rgba.data());
         glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
         glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
         glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_WRAP_R,GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_MAX_LEVEL,0);
-        GLint uploaded=0;
-        glGetTexLevelParameteriv(GL_TEXTURE_3D,0,GL_TEXTURE_WIDTH,&uploaded);
+        GLint uploaded=0;glGetTexLevelParameteriv(GL_TEXTURE_3D,0,GL_TEXTURE_WIDTH,&uploaded);
         gl::set_active_texture_unit(0);
-        if(uploaded!=lut.size) {
-            ogs->color_grading_texture.reset();
-            LOG_WARNING("Color grading: 3D texture upload failed");
-            return;
-        }
-        ogs->color_grading_size=lut.size;
-        LOG_INFO("Color grading: loaded misc/lut/dflt.lut, size=",lut.size);
+        return uploaded==n?image:resource{};
     }
+    // Cache native resources (including failed lookups) for this level.
+    // Bound named cache to 4 volumes; active and interrupted endpoints
+    // may temporarily hold another two. Eviction never destroys live endpoints.
+    inline resource lookup(color_grading_state& state,std::string const& name) {
+        auto found=state.cache.find(name);
+        if(found!=state.cache.end()){found->second.used=++state.serial;return found->second.image;}
+        std::vector<uint8_t> bytes;
+        auto status=read_resource(name,bytes);
+        resource image;
+        color_lut_data lut;
+        if(status==resource_result::ready&&decode_color_lut(bytes,lut))image=upload(std::move(lut));
+        if(!image && (name!="dflt.lut" || status!=resource_result::missing))
+            LOG_WARNING("Color grading: cannot load misc/lut/",name);
+        if(image)LOG_INFO("Color grading: loaded misc/lut/",name,", size=",image->data.size);
+        if(state.cache.size()>=4){
+            auto oldest=state.cache.begin();
+            for(auto i=state.cache.begin();i!=state.cache.end();++i)
+                if(i->second.used<oldest->second.used)oldest=i;
+            state.cache.erase(oldest);
+        }
+        state.cache.emplace(name,color_grading_state::entry{image,++state.serial});
+        return image;
+    }
+    inline void settle(color_grading_state& s,double now) {
+        if(s.duration>0&&color_lut_fade(s.start,s.duration,now)>=1){
+            s.from.reset();s.duration=0;
+        }
+    }
+    inline bool transition(color_grading_state& s,resource target,float seconds,double now) {
+        settle(s,now);
+        if(seconds<=0){s.from.reset();s.to=std::move(target);s.duration=0;return true;}
+        if(target==s.to)return true;
+        resource origin=s.to;
+        if(s.duration>0){
+            float t=color_lut_fade(s.start,s.duration,now);
+            if(t<=0)origin=s.from;
+            else if(t<1){
+                origin=upload(blend_color_luts(s.from?&s.from->data:nullptr,s.to?&s.to->data:nullptr,t));
+                if(!origin){LOG_WARNING("Color grading: interrupted fade upload failed");return false;}
+            }
+        }
+        s.from=std::move(origin);s.to=std::move(target);s.start=now;s.duration=seconds;
+        return true;
+    }
+}
+inline void reset_color_grading_menu(opengl_state* ogs) {
+    uint32_t world=0;
+    if(engine_material_debug::matches_tested_executable())
+        engine_material_debug::read_object(engine_material_debug::current_world_global,world);
+    // Do not discard startup COG commands for a new world that is already
+    // initialized while menu rendering winds down.
+    if(!world){get_color_lut_controls().observe(0);ogs->color_grading={};}
 }
 inline void bind_color_grading(opengl_state* ogs)
 {
     using namespace color_grading_detail;
-    // Same gameplay-only / non-Retro condition as HDR, but independent of
-    // enable_hdr. Load only on the first eligible frame after a menu/context.
-    bool const enabled=ogs->enable_post && ogs->enable_color_grading &&
-                       ogs->auto_exposure_scene;
-    if(enabled && !ogs->color_grading_attempted)load(ogs);
-    int const n=enabled?ogs->color_grading_size:0;
-    // Always set the sampler to a separate unit, even on the disabled path.
-    ogs->post_to_srgb.set_color_grading(lut_unit,n);
-    if(n>1 && ogs->color_grading_texture) {
-        gl::set_active_texture_unit(lut_unit);
-        gl::bind_texture_raw(GL_TEXTURE_3D,*(*ogs->color_grading_texture));
-        gl::set_active_texture_unit(0);
+    auto& s=ogs->color_grading;
+    uint32_t world=0;
+    if(engine_material_debug::matches_tested_executable())
+        engine_material_debug::read_object(engine_material_debug::current_world_global,world);
+    bool const enabled=ogs->enable_post&&ogs->enable_color_grading&&
+                       ogs->auto_exposure_scene&&world!=0;
+    auto batch=get_color_lut_controls().consume(world,enabled);
+    if(s.generation!=batch.generation){s={};s.generation=batch.generation;}
+    double now=effect_clock_now();
+    if(enabled){
+        if(s.serial==0)s.to=lookup(s,"dflt.lut");
+        for(auto const& c:batch.commands){
+            switch(c.kind){
+            case color_lut_command_kind::select:{
+                auto target=lookup(s,c.name);
+                if(target)transition(s,target,c.seconds,now);
+                break;
+            }
+            case color_lut_command_kind::clear:transition(s,{},c.seconds,now);break;
+            case color_lut_command_kind::reset:
+                if(transition(s,lookup(s,"dflt.lut"),c.seconds,now))
+                    s.strength.fade_to({1.f},c.seconds,now);
+                break;
+            case color_lut_command_kind::strength:s.strength.fade_to({c.value},c.seconds,now);break;
+            }
+        }
     }
+    settle(s,now);
+    float strength=enabled?s.strength.value(now)[0]:0.f;
+    float t=s.duration>0?color_lut_fade(s.start,s.duration,now):1.f;
+    auto a=s.duration>0?s.from:s.to,b=s.duration>0?s.to:resource{};
+    if(s.duration<=0)t=0;
+    // Steady state: one sample. Identity endpoints need no texture sample.
+    int na=strength>0&&a?a->data.size:0,nb=strength>0&&b?b->data.size:0;
+    ogs->post_to_srgb.set_color_grading(lut_unit,na,next_lut_unit,nb,t,strength);
+    if(na){gl::set_active_texture_unit(lut_unit);gl::bind_texture_raw(GL_TEXTURE_3D,*a->texture);}
+    if(nb){gl::set_active_texture_unit(next_lut_unit);gl::bind_texture_raw(GL_TEXTURE_3D,*b->texture);}
+    gl::set_active_texture_unit(0);
 }
 }

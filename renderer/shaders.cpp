@@ -2682,6 +2682,10 @@ jkgm::shaders::post_to_srgb_shader::post_to_srgb_shader(
     , grain_noise_image(gl::get_uniform_location(the_program, "grain_noise_image"))
     , color_grading_lut(gl::get_uniform_location(the_program, "color_grading_lut"))
     , color_grading_size(gl::get_uniform_location(the_program, "color_grading_size"))
+    , color_grading_next(gl::get_uniform_location(the_program, "color_grading_next"))
+    , color_grading_next_size(gl::get_uniform_location(the_program, "color_grading_next_size"))
+    , color_grading_mix(gl::get_uniform_location(the_program, "color_grading_mix"))
+    , color_grading_strength(gl::get_uniform_location(the_program, "color_grading_strength"))
     , vignette_params(gl::get_uniform_location(the_program, "vignette_params"))
     , rgb_split_pixels(gl::get_uniform_location(the_program, "rgb_split_pixels"))
     , brightness(gl::get_uniform_location(the_program, "brightness"))
@@ -2745,10 +2749,14 @@ void jkgm::shaders::post_to_srgb_shader::set_film_grain(point<4, float> params)
     gl::set_uniform_vector(grain_params, params);
 }
 
-void jkgm::shaders::post_to_srgb_shader::set_color_grading(int sampler,int size)
+void jkgm::shaders::post_to_srgb_shader::set_color_grading(int sampler,int size,int next_sampler,int next_size,float mix,float strength)
 {
     gl::set_uniform_integer(color_grading_lut,sampler);
     gl::set_uniform_integer(color_grading_size,size);
+    gl::set_uniform_integer(color_grading_next,next_sampler);
+    gl::set_uniform_integer(color_grading_next_size,next_size);
+    gl::set_uniform_float(color_grading_mix,mix);
+    gl::set_uniform_float(color_grading_strength,strength);
 }
 
 void jkgm::shaders::post_to_srgb_shader::set_grain_noise_sampler(int sampler)

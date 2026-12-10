@@ -1,5 +1,5 @@
 #define STB_IMAGE_IMPLEMENTATION
-#include "renderer/color_lut.hpp"
+#include "renderer/color_lut_runtime.hpp"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "common/stb_image_write.h"
 #include <cassert>
@@ -41,5 +41,34 @@ int main()
     assert(!jkgm::decode_color_lut(data,lut) && lut.size==0);
     data[0]=0;
     assert(!jkgm::decode_color_lut(data,lut));
-    std::cout<<"Color LUT 8/16-bit decoding and layout OK\n";
+    using namespace jkgm;
+    assert(normalize_color_lut_name("Night")=="night.lut");
+    assert(normalize_color_lut_name("NIGHT.LUT")=="night.lut");
+    for(auto const* bad:{"","../night","a/b","a\\b","night.png",".lut","a b","C:night"})
+        assert(normalize_color_lut_name(bad).empty());
+    color_lut_controls controls;
+    assert(controls.request(1,{color_lut_command_kind::select,"night",1,2}));
+    assert(controls.request(1,{color_lut_command_kind::strength,"",.5f,1}));
+    auto deferred=controls.consume(1,false);
+    assert(deferred.commands.empty());
+    auto commands=controls.consume(1);
+    assert(commands.generation==deferred.generation&&commands.commands.size()==2);
+    assert(commands.commands[0].name=="night.lut"&&commands.commands[1].value==.5f);
+    assert(controls.request(1,{color_lut_command_kind::clear,"",1,0}));
+    auto changed=controls.consume(2);
+    assert(changed.generation!=commands.generation&&changed.commands.empty());
+    assert(controls.request(3,{color_lut_command_kind::reset,"",1,0}));
+    assert(controls.consume(3).commands.size()==1);
+    controls.release_world(3);
+    assert(controls.consume(3).generation!=changed.generation);
+    assert(!controls.request(3,{color_lut_command_kind::select,"../bad",1,0}));
+    assert(!controls.request(3,{color_lut_command_kind::clear,"",1,-1}));
+    assert(color_lut_fade(10,2,9)==0&&color_lut_fade(10,2,11)==.5f&&color_lut_fade(10,2,12)==1);
+    color_lut_data constant;constant.size=2;constant.rgba.resize(32);
+    for(size_t i=0;i<constant.rgba.size();i+=4){constant.rgba[i]=65535;constant.rgba[i+3]=65535;}
+    auto blended=blend_color_luts(nullptr,&constant,.5f);
+    auto c=sample_color_lut(&blended,{.2f,.6f,.8f});
+    assert(std::abs(c[0]-.6f)<.00003f&&std::abs(c[1]-.3f)<.00003f&&std::abs(c[2]-.4f)<.00003f);
+    assert(sample_color_lut(nullptr,{.2f,.6f,.8f})==(lut_rgb{.2f,.6f,.8f}));
+    std::cout<<"Color LUT decoding, controls, and transition blending OK\n";
 }

@@ -926,7 +926,7 @@ namespace jkgm {
         private:
             gl::uniform_location_id fbuf_image;
             gl::uniform_location_id grain_params,grain_noise_image;
-            gl::uniform_location_id color_grading_lut,color_grading_size;
+            gl::uniform_location_id color_grading_lut,color_grading_size,color_grading_next,color_grading_next_size,color_grading_mix,color_grading_strength;
             gl::uniform_location_id vignette_params;
             gl::uniform_location_id rgb_split_pixels;
             gl::uniform_location_id brightness;
@@ -952,7 +952,7 @@ namespace jkgm {
             // params = (amount, size in pixels, frame seed, unused)
             void set_film_grain(point<4, float> params);
             void set_grain_noise_sampler(int sampler);
-            void set_color_grading(int sampler,int size);
+            void set_color_grading(int sampler,int size,int next_sampler,int next_size,float mix,float strength);
 
             // params = (red, green, blue, strength)
             void set_vignette(point<4, float> params);
