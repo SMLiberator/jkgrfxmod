@@ -57,8 +57,7 @@
                    it->second.target->compact_surface()!=compact_surface ||
                    it->second.target->depth_filtered()!=depth_filtered)
                     it=impostor_atlases.erase(it);
-                else {used+=impostor_atlas_bytes(it->second.side,it->second.axis,depth,surface,
-                           it->second.target->emission_texture()!=0,compact_color,compact_surface);++it;}
+                else {used+=it->second.bytes;++it;}
             }
             // No useful candidate last scan: avoid continuously searching
             // an unchanged fully baked or over-budget scene. Active capture
@@ -123,7 +122,7 @@
                 if(!s){impostor_capture_reject(inst.id,"resolution");continue;}
                 uint64_t const bytes=impostor_atlas_bytes(s,axis,depth,surface,false,compact_color,compact_surface);
                 bool const partial=impostor_atlases.find(inst.id)!=impostor_atlases.end();
-                if(!partial && (bytes>budget || used>budget-bytes)) {
+                if(!partial && !the_config->impostor_adaptive_rectangles && (bytes>budget || used>budget-bytes)) {
                     if(report)++rejected["memory_budget"];
                     continue;
                 }
@@ -193,11 +192,45 @@
             }
             auto found=impostor_atlases.find(inst.id);
             if(found==impostor_atlases.end()) {
-                uint64_t const bytes=impostor_atlas_bytes(side,axis,depth,surface,emission,compact_color,compact_surface);
-                if(bytes>budget || used>budget-bytes) {
-                    impostor_capture_reject(inst.id,"emission_memory_budget");return;
-                }
                 impostor_atlas_entry entry{};
+                entry.layout=std::make_unique<impostor_layout_gpu>();
+                auto &layout=entry.layout->layout;
+                std::vector<impostor_rect> crops;
+                crops.reserve(layers);
+                if(the_config->impostor_adaptive_rectangles) {
+                    for(unsigned k=0;k<layers;++k) {
+                        auto const view=make_impostor_capture_view(lo,hi,k,axis,side,upper);
+                        if(!view.valid){impostor_capture_reject(inst.id,"bounds");return;}
+                        float xmin=1e20f,ymin=1e20f,xmax=-1e20f,ymax=-1e20f;
+                        for(auto const &v:inst.geometry->vertices) {
+                            auto const p=gpu_3do_native_transform_point(view.matrix,{{v.x,v.y,v.z}});
+                            float const x=(0.5f+p[0]/view.span)*side;
+                            float const y=(0.5f+p[2]/view.span)*side;
+                            if(!std::isfinite(x)||!std::isfinite(y)){
+                                impostor_capture_reject(inst.id,"bounds");return;
+                            }
+                            xmin=(std::min)(xmin,x);ymin=(std::min)(ymin,y);
+                            xmax=(std::max)(xmax,x);ymax=(std::max)(ymax,y);
+                        }
+                        crops.push_back(impostor_crop_rect(xmin,ymin,xmax,ymax,int(side),
+                            the_config->impostor_crop_padding));
+                    }
+                    GLint maximum=0;glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maximum);
+                    layout=impostor_choose_layout(crops,int(side),(std::min)(maximum,2048));
+                    entry.layout->packed=layout.side!=int(side) || layout.pages!=int(layers);
+                } else {
+                    layout.side=int(side);layout.pages=int(layers);
+                }
+                uint64_t const bytes=layout.pixels()*
+                    ((compact_color?2U:4U)+(depth?1U:0U)+
+                     (surface?(compact_surface?3U:4U):0U)+(emission?4U:0U));
+                if(bytes>budget || used>budget-bytes) {
+                    impostor_capture_reject(inst.id,"memory_budget");return;
+                }
+                entry.bytes=bytes;
+                if(!entry.layout->upload(int(side))){
+                    impostor_capture_reject(inst.id,"layout_buffer");return;
+                }
                 entry.source=inst.geometry;entry.side=side;entry.axis=axis;entry.upper=upper;
                 entry.whole_model=whole_model;
                 entry.metallic=metallic;
@@ -206,7 +239,7 @@
                 entry.runtime_revision=last_runtime_revision;
                 entry.shadow_generation=++impostor_shadow_generation;
                 entry.target=std::make_unique<reflection_probe_capture_target>();
-                if(!entry.target->ensure(int(side),int(layers),true,
+                if(!entry.target->ensure(layout.side,layout.pages,true,
                                          the_config->enable_texture_filtering,depth,surface,emission,
                                          compact_color,compact_surface,depth_filtered)) {
                     impostor_capture_reject(inst.id,"allocation");return;
@@ -222,7 +255,10 @@
                              " surface_bytes=",surface?uint64_t(side)*side*layers*(compact_surface?3U:4U):0ULL,
                              " emission_bytes=",emission?impostor_rgba8_bytes(side,axis):0ULL," atlas_bytes=",bytes,
                              " instances=",chosen_count," source_triangles=",inst.geometry->indices.size()/3U,
-                             " whole_model=",best_whole," upper_hemisphere=",upper);
+                             " whole_model=",best_whole," upper_hemisphere=",upper,
+                             " packed=",found->second.layout->packed,
+                             " page_side=",found->second.layout->layout.side,
+                             " pages=",found->second.layout->layout.pages);
             }
             auto &entry=found->second;
             // An emissive factor may change while baking. Keep allocation
@@ -246,6 +282,17 @@
                 // Preserve units 2..4 (metallic surface map and resolve)
                 // even when the atlas has only opaque/binary ranges.
                 impostor_composite_gl_scope composite_restore;
+                auto *bake_target=entry.target.get();
+                bool const packed=entry.layout->packed;
+                if(packed) {
+                    if(!impostor_packed_bake_target.ensure(int(side),1,true,
+                            the_config->enable_texture_filtering,depth,surface,emission,
+                            compact_color,compact_surface,depth_filtered)) {
+                        impostor_atlases.erase(inst.id);
+                        impostor_capture_reject(inst.id,"packed_scratch");return;
+                    }
+                    bake_target=&impostor_packed_bake_target;
+                }
                 if(composite) {
                     if(!impostor_composite_scratch)
                         impostor_composite_scratch=std::make_unique<impostor_composite_target>();
@@ -261,7 +308,7 @@
                     planar_capture_program=std::make_unique<planar_reflection_capture_shader>(
                         the_config->data_path);
                 auto &shader=*planar_capture_program;
-                glBindFramebuffer(GL_FRAMEBUFFER,entry.target->framebuffer());
+                glBindFramebuffer(GL_FRAMEBUFFER,bake_target->framebuffer());
                 glViewport(0,0,int(side),int(side));
                 glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);
                 glDisable(GL_POLYGON_OFFSET_FILL);glDisable(GL_FRAMEBUFFER_SRGB);
@@ -367,8 +414,8 @@
                     if(!capture.valid)break;
                     auto const projection=make_offscreen_capture_projection(int(side),int(side),
                         0.0f,capture.span,capture.far_plane);
-                    glBindFramebuffer(GL_FRAMEBUFFER,entry.target->framebuffer());
-                    if(!projection.valid || !entry.target->select_layer(int(entry.next_layer)))break;
+                    glBindFramebuffer(GL_FRAMEBUFFER,bake_target->framebuffer());
+                    if(!projection.valid || !bake_target->select_layer(packed?0:int(entry.next_layer)))break;
                     shader.use_program();
                     gl::bind_vertex_array(mesh->second->vao);
                     // Resolve leaves scratch textures on units 0..4. In
@@ -434,7 +481,7 @@
                         }
 
                         // Quantize once; preserve reserved alpha codes.
-                        glBindFramebuffer(GL_FRAMEBUFFER,entry.target->framebuffer());
+                        glBindFramebuffer(GL_FRAMEBUFFER,bake_target->framebuffer());
                         glDrawBuffers(4,atlas_draws);
                         glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);
                         glDisable(GL_CULL_FACE);glDepthMask(GL_FALSE);
@@ -445,6 +492,24 @@
                             glBindTexture(GL_TEXTURE_2D,scratch.texture(i));
                         }
                         glDrawArrays(GL_TRIANGLES,0,3);
+                        gl::invalidate_cached_state();
+                    }
+                    if(packed) {
+                        // Bake on the original pixel grid, then copy only
+                        // the crop. This also preserves composite resolve
+                        // gl_FragCoord addressing and exact attachment codes.
+                        auto const &v=entry.layout->layout.views[entry.next_layer];
+                        glBindFramebuffer(GL_FRAMEBUFFER,entry.target->framebuffer());
+                        if(!entry.target->select_layer(v.page))break;
+                        glBindFramebuffer(GL_READ_FRAMEBUFFER,bake_target->framebuffer());
+                        for(unsigned attachment=0;attachment<4;++attachment) {
+                            if(atlas_draws[attachment]==GL_NONE)continue;
+                            GLenum const slot=GL_COLOR_ATTACHMENT0+attachment;
+                            glReadBuffer(slot);glDrawBuffer(slot);
+                            glBlitFramebuffer(v.crop.x,v.crop.y,v.crop.x+v.crop.w,v.crop.y+v.crop.h,
+                                v.placed.x,v.placed.y,v.placed.x+v.placed.w,v.placed.y+v.placed.h,
+                                GL_COLOR_BUFFER_BIT,GL_NEAREST);
+                        }
                         gl::invalidate_cached_state();
                     }
                     entry.views.push_back(capture);
@@ -461,8 +526,7 @@
                 LOG_INFO("IMPOSTOR ready id=",inst.id," side=",side,
                          " views=",entry.next_layer," cpu_us=",entry.cpu_us,
                          " albedo_bytes=",uint64_t(side)*side*layers*(compact_color?2U:4U),
-                         " atlas_bytes=",impostor_atlas_bytes(side,axis,depth,surface,
-                             entry.target->emission_texture()!=0,compact_color,compact_surface));
+                         " atlas_bytes=",entry.bytes);
         }
 
         bool impostor_source_rejected(gpu_3do_instance const &inst) override
@@ -662,7 +726,7 @@
             if(enqueue)impostor_draw_jobs.push_back({b,entry.target->color_texture(),
                 entry.target->depth_texture(),entry.target->surface_texture(),
                 entry.target->emission_texture(),entry.binary_alpha,
-                entry.target->depth_texture()!=0 && !entry.target->depth_filtered()});
+                entry.target->depth_texture()!=0 && !entry.target->depth_filtered(),entry.layout->buffer});
             return true;
         }
         void draw_impostor_debug_jobs()
@@ -784,7 +848,9 @@
                     program.setup(std::tan(camera.camera.fov*0.008726646259971648f),
                         get<x>(internal_scr_res_f)/get<y>(internal_scr_res_f),camera.far_plane);
                 };
+                impostor_layout_binding_scope layout_restore;
                 auto bind_atlas=[&](impostor_draw_job const &job,bool use_instances) {
+                    glBindBufferBase(GL_UNIFORM_BUFFER,0,job.layout_buffer);
                     unsigned const v=variant_index(job);
                     auto *program=v?impostor_atlas_programs[v].get():&shader;
                     if(active!=program) {
