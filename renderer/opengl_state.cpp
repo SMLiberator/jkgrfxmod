@@ -398,7 +398,6 @@ jkgm::opengl_state::opengl_state::opengl_state(size<2, int> screen_res,
     : data_root(the_config->data_path)
     , enable_post(the_config->enable_post)
     , enable_color_grading(the_config->enable_color_grading)
-    , experimental_color_grading_fast(the_config->experimental_color_grading_fast)
     , enable_blur(the_config->enable_blur)
     , enable_trails(the_config->enable_trails)
     , enable_hdr(the_config->enable_hdr)

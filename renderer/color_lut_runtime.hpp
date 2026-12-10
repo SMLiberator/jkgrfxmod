@@ -78,43 +78,6 @@ inline lut_rgb sample_color_lut(color_lut_data const* lut,lut_rgb in) {
     }
     return out;
 }
-inline float lut_encode_srgb(float v) {
-    v=std::clamp(v,0.f,1.f);
-    return v<=.0031308f?12.92f*v:1.055f*std::pow(v,1.f/2.4f)-.055f;
-}
-inline float lut_decode_srgb(float v) {
-    v=std::clamp(v,0.f,1.f);
-    return v<=.04045f?v/12.92f:std::pow((v+.055f)/1.055f,2.4f);
-}
-inline int fast_color_lut_size(int source,int mode) {
-    // Bound the enlargement to 64^3; never downsample a larger source.
-    return (mode==2||mode==5)?(std::max)(source,(std::min)(64,source*2)):source;
-}
-// 1/2: sqrt-shaped input, 3: original sRGB input, 4/5: uniform
-// linear input. All store linear-light outputs. Interpolating converted
-// outputs is not identical to converting interpolated sRGB outputs.
-inline color_lut_data prepare_fast_color_lut(color_lut_data const& source,int n,int mode=1) {
-    if(mode==3 && n==source.size){
-        auto out=source;
-        for(size_t i=0;i<out.rgba.size();i+=4)
-            for(int k=0;k<3;++k)
-                out.rgba[i+k]=uint16_t(std::lround(lut_decode_srgb(float(source.rgba[i+k])/65535.f)*65535.f));
-        return out;
-    }
-    color_lut_data out;out.size=n;out.rgba.resize(size_t(n)*n*n*4);
-    std::vector<float> inputs(n);
-    for(int i=0;i<n;++i){
-        float x=float(i)/(n-1);
-        inputs[i]=mode==3?x:lut_encode_srgb(mode<=2?x*x:x);
-    }
-    for(int b=0;b<n;++b)for(int g=0;g<n;++g)for(int r=0;r<n;++r){
-        auto v=sample_color_lut(&source,{inputs[r],inputs[g],inputs[b]});
-        size_t i=(size_t(b)*n*n+g*n+r)*4;
-        for(int k=0;k<3;++k)out.rgba[i+k]=uint16_t(std::lround(lut_decode_srgb(v[k])*65535.f));
-        out.rgba[i+3]=65535;
-    }
-    return out;
-}
 // A rare interrupted fade is flattened once. Equal grids preserve the
 // trilinear blend up to UNORM16 rounding; differing grids are resampled.
 inline color_lut_data blend_color_luts(color_lut_data const* a,color_lut_data const* b,float t) {

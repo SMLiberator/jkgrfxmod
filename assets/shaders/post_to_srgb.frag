@@ -9,7 +9,6 @@ uniform int color_grading_size; // 0: identity endpoint
 uniform sampler3D color_grading_next;
 uniform int color_grading_next_size;
 uniform float color_grading_mix,color_grading_strength;
-uniform int color_grading_fast;
 uniform float hdr_exposure_compensation; // fixed EV offset
 uniform float hdr_shadow_softness; // 0 original ACES toe, 0.6 current softened toe
 uniform float hdr_color_crispness; // 0 hue-preserving, 1 old per-channel ACES
@@ -240,17 +239,7 @@ void main()
     // Apply the mod's grade after tone mapping and before scripted color
     // filters, vignette and grain. A missing LUT leaves all original math
     // untouched. Sample lattice points at texel centers, not texture edges.
-    if(color_grading_fast!=0) {
-        // All prepared volumes store linear output. The coordinate grid
-        // is selected uniformly: sqrt, original sRGB, or uniform linear.
-        vec3 bounded=clamp(color,0.0,1.0);
-        vec3 input_rgb=bounded;
-        if(color_grading_fast<=2)input_rgb=sqrt(bounded);
-        else if(color_grading_fast==3)input_rgb=lut_linear_to_srgb(bounded);
-        float n=float(color_grading_size);
-        vec3 graded=texture(color_grading_lut,(input_rgb*(n-1.0)+0.5)/n).rgb;
-        color=graded+(color-bounded);
-    } else if(color_grading_strength>0.0 && (color_grading_size>1 || color_grading_next_size>1)) {
+    if(color_grading_strength>0.0 && (color_grading_size>1 || color_grading_next_size>1)) {
         vec3 bounded=clamp(color,0.0,1.0);
         vec3 residual=color-bounded;
         vec3 input_rgb=lut_linear_to_srgb(bounded);

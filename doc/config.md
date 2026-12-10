@@ -98,7 +98,6 @@ These additional options are also accepted by the configuration parser.
 | `debug_reflection_mode` | Display the camera-centered reflection capture fullscreen: `off`, `cube` or `shared`. Missing capture pixels appear black. | `off` |
 | `enable_post` | Master switch for renderer post-processing effects. | `true` |
 | `enable_color_grading` | Apply the optional game resource `misc/lut/dflt.lut` (PNG-encoded 3D LUT); see [Color grading](color_grading.md). | `true` |
-| `experimental_color_grading_fast` | `0`: reference; `1/2`: sqrt-shaped input; `3`: output-only linearization (sRGB input); `4/5`: uniform linear input and output. Modes 2/5 double resolution up to 64³, never reducing larger sources. Full-strength steady state only. | `0` |
 | `enable_sun` | Enable additional COG-controlled directional sunlight; independent of `enable_sun_shadows`. | `true` |
 | `experimental_sun_caustics` | Project procedural sun caustics through eligible Fluid world and 3DO surfaces. Requires sunlight and sun shadows. | `false` |
 | `enable_blur` | Enable distance/peripheral spatial blur effects where configured by COG. | `true` |
