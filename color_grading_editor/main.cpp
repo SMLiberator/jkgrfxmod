@@ -417,6 +417,8 @@ class App{
                 if(ImGui::Button("New LUT"))attempt([&]{newLut();});
                 ImGui::SameLine();
                 ImGui::BeginDisabled(!doc());if(ImGui::Button("Delete"))attempt([&]{deleteSelected();});ImGui::EndDisabled();
+                // Only the file rows scroll; keep tabs, directory and actions fixed.
+                ImGui::BeginChild("LUT rows",ImVec2(0,0));
                 for(int i=0;i<int(entries.size());++i){
                     auto const& e=entries[i];if(e.deleted)continue;
                     bool outside=!e.path.empty()&&!samePath(e.path.parent_path(),folder);
@@ -426,6 +428,7 @@ class App{
                     if(ImGui::IsItemHovered()&&!e.path.empty())ImGui::SetTooltip("%s",e.path.u8string().c_str());
                     ImGui::PopID();
                 }
+                ImGui::EndChild();
                 ImGui::EndTabItem();
             }
             if(ImGui::BeginTabItem("Screenshots")){
@@ -437,12 +440,14 @@ class App{
                     if(ImGui::Button("Create preview folder"))attempt([&]{fs::create_directories(previewFolder);scanShots();});
                 }
                 ImGui::Separator();
+                ImGui::BeginChild("Screenshot rows",ImVec2(0,0));
                 for(size_t i=0;i<shots.size();++i){
                     ImGui::PushID(int(i));auto const& p=shots[i];
                     if(ImGui::Selectable(p.filename().u8string().c_str(),samePath(p,shotPath)))attempt([&]{loadShot(p);});
                     ImGui::PopID();
                 }
                 if(shots.empty())ImGui::TextWrapped("Add screenshots to this folder, then Refresh.");
+                ImGui::EndChild();
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();
@@ -559,7 +564,9 @@ public:
         if(!error.empty())ImGui::TextColored(ImVec4(1,.45f,.4f,1),"%s",error.c_str());
         float w=ImGui::GetContentRegionAvail().x;
         float left=std::clamp(w*.20f,150.f,300.f),right=std::clamp(w*.29f,240.f,390.f);
-        ImGui::BeginChild("LUT list",ImVec2(left,0),ImGuiChildFlags_Borders);list();ImGui::EndChild();
+        ImGui::BeginChild("LUT list",ImVec2(left,0),ImGuiChildFlags_Borders,
+                          ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+        list();ImGui::EndChild();
         ImGui::SameLine();
         ImGui::BeginChild("Screenshot",ImVec2(std::max(100.f,w-left-right-2*ImGui::GetStyle().ItemSpacing.x),0),ImGuiChildFlags_Borders);center();ImGui::EndChild();
         ImGui::SameLine();
