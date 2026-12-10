@@ -1,9 +1,60 @@
 #include "renderer/impostor_atlas.hpp"
+#include "renderer/impostor_packed_layout.hpp"
 #include "renderer/native_3do_direct_model.hpp"
 #include <cassert>
 #include <cmath>
 using namespace jkgm;
 int main() {
+    // Opposite upper octahedron faces meet on the anti-diagonal.
+    auto legacy=impostor_interpolated_views({{0,3,1}},5,true,0,false);
+    auto folded=impostor_interpolated_views({{0,3,1}},5,true,0,true);
+    assert(legacy.layers[0]==3U && legacy.layers[1]==9U);
+    assert((folded.layers[0]==4U && folded.layers[1]==8U) ||
+           (folded.layers[0]==8U && folded.layers[1]==4U));
+    for(unsigned axis=3;axis<=15;axis+=2)
+        for(int x=-8;x<=8;++x)for(int y=-8;y<=8;++y)for(int z=0;z<=8;++z){
+            if(!x&&!y&&!z)continue;
+            impostor_vec3 target{{float(x),float(y),float(z)}};
+            float l1=std::fabs(target[0])+std::fabs(target[1])+std::fabs(target[2]);
+            for(auto &v:target)v/=l1;
+            auto blend=impostor_interpolated_views(target,axis,true,0,true);
+            impostor_vec3 sum{};
+            for(unsigned k=0;k<3;++k) {
+                auto d=impostor_view_direction(blend.layers[k],axis,true);
+                float n=std::fabs(d[0])+std::fabs(d[1])+std::fabs(d[2]);
+                for(unsigned j=0;j<3;++j)sum[j]+=blend.weights[k]*d[j]/n;
+            }
+            for(unsigned j=0;j<3;++j)assert(std::fabs(sum[j]-target[j])<1e-5f);
+        }
+    {
+        std::vector<impostor_rect> crops(25,{3,5,16,8});
+        auto p=impostor_choose_layout(crops,32,128);
+        assert(p.views.size()==25 && p.pixels()<25U*32U*32U);
+        for(size_t i=0;i<p.views.size();++i){
+            auto const &v=p.views[i];
+            assert(v.crop.x==3 && v.crop.y==5 && v.crop.w==16 && v.crop.h==8);
+            assert(v.placed.w==v.crop.w && v.placed.h==v.crop.h);
+            assert(v.page>=0 && v.page<p.pages);
+            assert(impostor_rect_contains({0,0,p.side,p.side},v.placed));
+            for(size_t j=0;j<i;++j)if(p.views[j].page==v.page)
+                assert(!impostor_rect_overlaps(p.views[j].placed,v.placed));
+        }
+        auto r=impostor_crop_rect(3.1f,4.9f,17.3f,29.0f,32,0);
+        assert(r.x==3 && r.y==4 && r.w==15 && r.h==25);
+        auto guard=impostor_crop_rect(3.1f,4.9f,17.3f,29.0f,32,2);
+        assert(guard.x==1 && guard.y==2 && guard.w==19 && guard.h==29);
+    }
+    {
+        gpu_3do_matrix34 mv{{1,0,0,0,1,0,0,0,1,1,8,3}};
+        impostor_vec3 lo{{-2,-1,-0.4f}},hi{{2,1,0.4f}};
+        auto old=make_impostor_billboard(mv,lo,hi,5,64,true,nullptr,true,false,true,false,true,0,true,false);
+        auto tight=make_impostor_billboard(mv,lo,hi,5,64,true,nullptr,true,false,true,false,true,0,true,true);
+        assert(old.valid && tight.valid && old.uv_transforms==tight.uv_transforms);
+        assert(tight.uv_bounds[0]>=old.uv_bounds[0]-1e-5f);
+        assert(tight.uv_bounds[1]>=old.uv_bounds[1]-1e-5f);
+        assert(tight.uv_bounds[2]<=old.uv_bounds[2]+1e-5f);
+        assert(tight.uv_bounds[3]<=old.uv_bounds[3]+1e-5f);
+    }
     for(int mode=1;mode<=3;++mode)
         for(int rigid=0;rigid<=1;++rigid)
             for(int single=0;single<=1;++single)
