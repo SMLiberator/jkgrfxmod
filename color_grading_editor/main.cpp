@@ -1,6 +1,7 @@
 #include "glad.h"
 #include <GLFW/glfw3.h>
 #include "imgui.h"
+#include "misc/cpp/imgui_stdlib.h"
 #include "backends/imgui_impl_glfw.h"
 #include "backends/imgui_impl_opengl3.h"
 #include "editor_slider.hpp"
@@ -24,8 +25,10 @@
 namespace fs=std::filesystem;
 using namespace grading;
 namespace {
-fs::path pickFile(const wchar_t* filter,bool save=false,fs::path initial={}){
+fs::path pickFile(const wchar_t* filter,bool save=false,fs::path initial={},fs::path suggested={}){
     wchar_t path[32768]{};
+    auto name=suggested.wstring();
+    if(name.size()<std::size(path))std::copy(name.begin(),name.end(),path);
     OPENFILENAMEW d{};d.lStructSize=sizeof(d);d.lpstrFilter=filter;
     d.lpstrFile=path;d.nMaxFile=32768;
     d.lpstrInitialDir=initial.empty()?nullptr:initial.c_str();
@@ -141,7 +144,7 @@ bool field(char const* label,float& value,float lo,float hi,float def){
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Double-click for numeric entry; right-click to reset.");
     ImGui::PopID();return changed;
 }
-bool curveWidget(Curve& points,int channel,int& drag){
+bool curveWidget(Curve& points,int channel,int& drag,bool smooth){
     float w=std::max(100.f,ImGui::GetContentRegionAvail().x),h=180;
     ImVec2 p=ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("##curve",ImVec2(w,h));
@@ -177,7 +180,12 @@ bool curveWidget(Curve& points,int channel,int& drag){
     }
     draw->AddLine(ImVec2(p.x,p.y+h),ImVec2(p.x+w,p.y),IM_COL32(120,120,120,150));
     ImU32 colors[]={IM_COL32(230,230,230,255),IM_COL32(235,80,80,255),IM_COL32(80,215,110,255),IM_COL32(90,145,250,255)};
-    for(size_t i=1;i<points.size();++i)draw->AddLine(xy(points[i-1]),xy(points[i]),colors[channel],2);
+    // Use exactly the same evaluator as LUT baking.
+    for(int i=1;i<=160;++i){
+        float x0=(i-1)/160.f,x1=i/160.f;
+        draw->AddLine(xy(std::array<float,2>{x0,curve(points,x0,smooth)}),
+                      xy(std::array<float,2>{x1,curve(points,x1,smooth)}),colors[channel],2);
+    }
     for(auto v:points)draw->AddCircleFilled(xy(v),4,colors[channel]);
     return changed;
 }
@@ -190,7 +198,11 @@ class App{
     History history;
     uint64_t nextId=1,gestureId=0;
     int selected=-1,untitled=0,channel=0,drag=-1,compare=1;
-    float split=.5f,strength=1;
+    float split=.5f,strength=1,zoom=1;
+    ImVec2 pan{0,0};
+    bool actualPixels=false;
+    uint64_t renameId=0;
+    std::string renameText;
     bool bakePending=true,previewPending=true;
     std::optional<jkgm::color_lut_data> currentBake;
     Preview preview;
@@ -218,8 +230,84 @@ class App{
     }
     void newLut(){
         Document d;d.base=identity(32);d.dirty=true;
-        append({{},"Untitled "+std::to_string(++untitled),std::move(d)});
-        selected=int(entries.size())-1;invalidate();
+        std::string name;
+        do{name="Untitled "+std::to_string(++untitled)+".lut";}while(titleTaken(name));
+        append({{},name,std::move(d)});
+        selected=int(entries.size())-1;
+        history.push({Action::Kind::creation,entries[selected].id,{},{}});
+        invalidate();
+    }
+    bool titleTaken(std::string const& name,uint64_t except=0)const{
+        for(auto const& e:entries)
+            if(e.id!=except&&!e.deleted&&lower(e.title)==lower(name))return true;
+        return false;
+    }
+    bool hasDirty()const{
+        for(auto const& e:entries)if(!e.deleted&&e.doc&&e.doc->dirty)return true;
+        return false;
+    }
+    void duplicate(){
+        auto* d=doc();if(!d)return;
+        auto title=fs::u8path(entries[selected].title);
+        auto stem=title.stem().u8string()+" copy";
+        auto ext=title.extension().u8string();if(ext.empty())ext=".lut";
+        std::string name=stem+ext;
+        for(int i=2;titleTaken(name)||(!folder.empty()&&fs::exists(folder/fs::u8path(name)));++i)
+            name=stem+" "+std::to_string(i)+ext;
+        Document copy=*d;copy.dirty=true;
+        append({{},name,std::move(copy)});
+        selected=int(entries.size())-1;
+        history.push({Action::Kind::creation,entries[selected].id,{},{}});
+        invalidate();
+    }
+    void requestRename(){
+        if(!doc())return;
+        renameId=entries[selected].id;renameText=entries[selected].title;
+    }
+    void renameEntry(Entry& e,std::string const& name){
+        auto p=fs::u8path(name);
+        if(p.empty()||p.has_parent_path()||p.has_root_path()||name=="."||name==".."||
+           name.find_first_of("<>:\"/\\|?*")!=std::string::npos||name.back()==' '||name.back()=='.'||!lutFile(p))
+            throw std::runtime_error("Enter a valid .lut or .png filename (without a directory).");
+        if(e.title==name)return;
+        if(titleTaken(name,e.id))throw std::runtime_error("A LUT with that name is already open.");
+        if(!e.path.empty()){
+            auto dest=e.path.parent_path()/p;
+            int existing=find(dest);
+            if((existing>=0&&entries[existing].id!=e.id)||
+               (fs::exists(dest)&&!samePath(dest,e.path)))
+                throw std::runtime_error("That filename is already in use.");
+            if(!MoveFileExW(e.path.c_str(),dest.c_str(),MOVEFILE_WRITE_THROUGH))
+                throw std::runtime_error("Cannot rename LUT file.");
+            e.path=std::move(dest);
+        }
+        e.title=name;
+    }
+    void renameDialog(){
+        // OpenPopup must be issued in the same window/ID stack as BeginPopup.
+        if(renameId&&!ImGui::IsPopupOpen("Rename LUT"))ImGui::OpenPopup("Rename LUT");
+        if(ImGui::BeginPopupModal("Rename LUT",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+            ImGui::SetNextItemWidth(320);
+            ImGui::InputText("Filename",&renameText);
+            if(ImGui::Button("Rename")||ImGui::IsKeyPressed(ImGuiKey_Enter,false)){
+                try{
+                    int i=findId(renameId);
+                    if(i>=0&&!entries[i].deleted){
+                        auto& e=entries[i];auto old=e.title;
+                        auto name=fs::u8path(renameText);
+                        if(name.extension().empty())name+=L".lut";
+                        renameEntry(e,name.u8string());
+                        if(old!=e.title)history.push({Action::Kind::rename,e.id,{},{},old,e.title});
+                    }
+                    renameId=0;error.clear();ImGui::CloseCurrentPopup();
+                }catch(std::exception const& e){error=e.what();}
+            }
+            ImGui::SameLine();if(ImGui::Button("Cancel")||ImGui::IsKeyPressed(ImGuiKey_Escape,false)){
+                renameId=0;ImGui::CloseCurrentPopup();
+            }
+            if(!error.empty())ImGui::TextWrapped("%s",error.c_str());
+            ImGui::EndPopup();
+        }
     }
     static fs::path executableFolder(){
         wchar_t exe[32768]{};
@@ -303,7 +391,7 @@ class App{
     }
     void loadShot(fs::path const& p){
         if(samePath(p,shotPath))return;
-        preview.load(p);shotPath=p;previewPending=true;
+        preview.load(p);shotPath=p;previewPending=true;zoom=1;pan={0,0};actualPixels=false;
     }
     void record(EditState before,Document const& d,uint64_t id,bool coalesce=false){
         history.push({Action::Kind::edit,id,std::move(before),d.state()},coalesce);
@@ -349,6 +437,13 @@ class App{
         if(a.kind==Action::Kind::deletion){
             applyDeletion(e,redo);
             selected=redo?-1:i;
+        }else if(a.kind==Action::Kind::creation){
+            if(!e.path.empty())throw std::runtime_error("Cannot undo creation of a saved LUT.");
+            if(redo&&titleTaken(e.title,e.id))throw std::runtime_error("A LUT with that name is already open.");
+            e.deleted=!redo;selected=redo?i:-1;
+        }else if(a.kind==Action::Kind::rename){
+            if(e.deleted)throw std::runtime_error("Cannot rename a deleted LUT.");
+            renameEntry(e,redo?a.newName:a.oldName);selected=i;
         }else{
             if(e.deleted||!e.doc)throw std::runtime_error("Cannot edit a deleted LUT.");
             e.doc->restore(redo?a.after:a.before);selected=i;
@@ -356,11 +451,15 @@ class App{
         if(redo)history.didRedo();else history.didUndo();
         invalidate();
     }
-    void save(bool as){
-        auto* d=doc();if(!d)return;
+    bool save(bool as){
+        auto* d=doc();if(!d)return false;
         auto dest=entries[selected].path;
-        if(as||dest.empty())dest=pickFile(lutFilter,true,folder);
-        if(dest.empty())return;
+        if(as||dest.empty()){
+            auto suggested=fs::u8path(entries[selected].title);
+            if(suggested.extension().empty())suggested+=L".lut";
+            dest=pickFile(lutFilter,true,folder,suggested);
+        }
+        if(dest.empty())return false;
         if(dest.extension().empty())dest+=L".lut";
         if(!lutFile(dest))throw std::runtime_error("Use a .lut or .png filename.");
         int existing=find(dest);
@@ -377,7 +476,25 @@ class App{
             d->accept(std::move(value));entries[selected].path=dest;entries[selected].title=dest.filename().u8string();
             if(existing>=0&&existing!=selected){entries.erase(entries.begin()+existing);if(existing<selected)--selected;}
         }
-        invalidate();
+        invalidate();return true;
+    }
+    void saveAll(){
+        std::vector<uint64_t> ids;
+        uint64_t previous=selected>=0?entries[selected].id:0;
+        for(auto const& e:entries)if(!e.deleted&&e.doc&&e.doc->dirty)ids.push_back(e.id);
+        size_t count=0;
+        std::string failure;
+        for(auto id:ids){
+            try{
+                int i=findId(id);if(i<0)continue;
+                selected=i;
+                if(!save(false)){failure="Cancelled";break;}
+                ++count;
+            }catch(std::exception const& e){failure=e.what();break;}
+        }
+        selected=findId(previous);invalidate();
+        if(!failure.empty())throw std::runtime_error("Save All: saved "+std::to_string(count)+
+            " of "+std::to_string(ids.size())+". "+failure+". Remaining LUTs are unchanged.");
     }
     void discard(bool reload){
         auto* d=doc();if(!d)return;
@@ -402,8 +519,11 @@ class App{
                 if(ImGui::MenuItem("New LUT","Ctrl+N"))attempt([&]{newLut();});
                 if(ImGui::MenuItem("Save","Ctrl+S",false,doc()!=nullptr))attempt([&]{save(false);});
                 if(ImGui::MenuItem("Save As...","Ctrl+Shift+S",false,doc()!=nullptr))attempt([&]{save(true);});
+                if(ImGui::MenuItem("Save All","Ctrl+Alt+S",false,hasDirty()))attempt([&]{saveAll();});
                 if(ImGui::MenuItem("Revert from disk",nullptr,false,doc()&&!entries[selected].path.empty()))attempt([&]{discard(true);});
                 if(ImGui::MenuItem("Discard adjustments",nullptr,false,doc()!=nullptr))attempt([&]{discard(false);});
+                if(ImGui::MenuItem("Duplicate LUT",nullptr,false,doc()!=nullptr))attempt([&]{duplicate();});
+                if(ImGui::MenuItem("Rename LUT...","F2",false,doc()!=nullptr))requestRename();
                 if(ImGui::MenuItem("Delete LUT",nullptr,false,doc()!=nullptr))attempt([&]{deleteSelected();});
                 ImGui::Separator();
                 if(ImGui::MenuItem("Export identity LUT..."))attempt([&]{auto p=pickFile(lutFilter,true,folder);if(!p.empty()){if(find(p)>=0)throw std::runtime_error("Choose a filename not already in the working set.");auto* d=doc();writeAtomic(p,png(identity(d?d->resolution:32),d?d->bits:16));scan();}});
@@ -428,8 +548,9 @@ class App{
             if(ImGui::IsKeyPressed(ImGuiKey_O,false))attempt([&]{chooseFolder();});
             if(ImGui::IsKeyPressed(ImGuiKey_Z,false))attempt([&]{undoRedo(io.KeyShift);});
             if(ImGui::IsKeyPressed(ImGuiKey_Y,false))attempt([&]{undoRedo(true);});
-            if(ImGui::IsKeyPressed(ImGuiKey_S,false))attempt([&]{save(io.KeyShift);});
+            if(ImGui::IsKeyPressed(ImGuiKey_S,false))attempt([&]{if(io.KeyAlt)saveAll();else save(io.KeyShift);});
         }
+        if(!io.WantTextInput&&ImGui::IsKeyPressed(ImGuiKey_F2,false))requestRename();
     }
     void list(){
         if(ImGui::BeginTabBar("Browser")){
@@ -441,6 +562,10 @@ class App{
                 if(ImGui::Button("New LUT"))attempt([&]{newLut();});
                 ImGui::SameLine();
                 ImGui::BeginDisabled(!doc());if(ImGui::Button("Delete"))attempt([&]{deleteSelected();});ImGui::EndDisabled();
+                ImGui::BeginDisabled(!doc());
+                if(ImGui::Button("Duplicate"))attempt([&]{duplicate();});
+                ImGui::SameLine();if(ImGui::Button("Rename..."))requestRename();
+                ImGui::EndDisabled();
                 // Only the file rows scroll; keep tabs, directory and actions fixed.
                 ImGui::BeginChild("LUT rows",ImVec2(0,0));
                 for(int i=0;i<int(entries.size());++i){
@@ -508,7 +633,8 @@ class App{
         if(ImGui::CollapsingHeader("Curves",ImGuiTreeNodeFlags_DefaultOpen)){
             char const* names[]={"RGB","R","G","B"};
             for(int k=0;k<4;++k){if(k)ImGui::SameLine();if(ImGui::RadioButton(names[k],channel==k)){channel=k;drag=-1;}}
-            change|=curveWidget(a.curves[channel],channel,drag);
+            change|=ImGui::Checkbox("Smooth interpolation",&a.smoothCurves[channel]);
+            change|=curveWidget(a.curves[channel],channel,drag,a.smoothCurves[channel]);
             ImGui::TextWrapped("Click to add / drag points; right-click to remove.");
             if(ImGui::Button("Reset curve")){a.curves[channel]={{0,0},{1,1}};change=true;}
         }
@@ -548,19 +674,46 @@ class App{
         }
         if(previewPending){preview.refresh(currentBake?&*currentBake:nullptr,strength);previewPending=false;}
         if(preview.pixels.empty()){ImGui::TextWrapped("Load an ungraded screenshot to preview the selected LUT.");return;}
-        auto area=ImGui::GetContentRegionAvail();float w=std::max(1.f,area.x),h=std::max(1.f,area.y-110);
-        float scale=std::min(w/preview.w,h/preview.h);w=preview.w*scale;h=preview.h*scale;
-        ImVec2 p=ImGui::GetCursorScreenPos(),end(p.x+w,p.y+h);
-        ImGui::InvisibleButton("##preview",ImVec2(w,h));
+        if(ImGui::Button("Fit")){actualPixels=false;zoom=1;pan={0,0};}
+        ImGui::SameLine();if(ImGui::Button("Preview 1:1")){actualPixels=true;zoom=1;pan={0,0};}
+        ImGui::SameLine();ImGui::TextDisabled("Wheel: zoom | Middle drag: pan");
+        auto area=ImGui::GetContentRegionAvail();float cw=std::max(1.f,area.x),ch=std::max(1.f,area.y-110);
+        ImVec2 vp=ImGui::GetCursorScreenPos(),ve(vp.x+cw,vp.y+ch);
+        ImVec2 center(vp.x+cw*.5f,vp.y+ch*.5f);
+        ImGui::InvisibleButton("##preview",ImVec2(cw,ch),ImGuiButtonFlags_MouseButtonLeft|ImGuiButtonFlags_MouseButtonMiddle);
+        auto& io=ImGui::GetIO();
+        float fit=std::min(cw/preview.w,ch/preview.h);
+        float scale=(actualPixels?1.f:fit)*zoom;
+        if(ImGui::IsItemHovered()&&io.MouseWheel!=0){
+            float old=scale;
+            zoom=std::clamp(zoom*std::pow(1.2f,io.MouseWheel),.2f,16.f);
+            scale=(actualPixels?1.f:fit)*zoom;
+            // Keep the image location beneath the pointer stationary.
+            pan.x=io.MousePos.x-center.x-(io.MousePos.x-center.x-pan.x)*scale/old;
+            pan.y=io.MousePos.y-center.y-(io.MousePos.y-center.y-pan.y)*scale/old;
+        }
+        if(ImGui::IsItemActive()&&ImGui::IsMouseDown(ImGuiMouseButton_Middle)){
+            pan.x+=io.MouseDelta.x;pan.y+=io.MouseDelta.y;
+        }
+        float w=preview.w*scale,h=preview.h*scale;
+        // Constrain the view so the image cannot be panned entirely offscreen.
+        float maxX=std::max(0.f,(w-cw)*.5f),maxY=std::max(0.f,(h-ch)*.5f);
+        pan.x=std::clamp(pan.x,-maxX,maxX);pan.y=std::clamp(pan.y,-maxY,maxY);
+        ImVec2 p(center.x+pan.x-w*.5f,center.y+pan.y-h*.5f),end(p.x+w,p.y+h);
         auto* dl=ImGui::GetWindowDrawList();
         auto orig=(ImTextureID)(intptr_t)preview.original,graded=(ImTextureID)(intptr_t)preview.graded;
-        if(compare==1&&ImGui::IsItemActive())split=unit((ImGui::GetIO().MousePos.x-p.x)/w);
+        if(compare==1&&ImGui::IsItemActive()&&ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            split=unit((io.MousePos.x-vp.x)/cw);
+        dl->AddRectFilled(vp,ve,IM_COL32(20,21,24,255));
+        dl->PushClipRect(vp,ve,true);
         dl->AddImage(compare==2?graded:orig,p,end);
         if(compare==1){
-            float x=p.x+split*w;
-            dl->AddImage(graded,ImVec2(x,p.y),end,ImVec2(split,0),ImVec2(1,1));
-            dl->AddLine(ImVec2(x,p.y),ImVec2(x,end.y),IM_COL32_WHITE,2);
+            float x=vp.x+split*cw;
+            float from=std::clamp(x,p.x,end.x);
+            if(from<end.x)dl->AddImage(graded,ImVec2(from,p.y),end,ImVec2((from-p.x)/w,0),ImVec2(1,1));
+            dl->AddLine(ImVec2(x,vp.y),ImVec2(x,ve.y),IM_COL32_WHITE,2);
         }
+        dl->PopClipRect();
         ImGui::TextUnformatted("Graded RGB histogram");
         ImVec2 hp=ImGui::GetCursorScreenPos();float hw=std::max(1.f,ImGui::GetContentRegionAvail().x),hh=70;
         ImGui::Dummy(ImVec2(hw,hh));dl->AddRectFilled(hp,ImVec2(hp.x+hw,hp.y+hh),IM_COL32(25,27,31,255));
@@ -581,10 +734,11 @@ public:
     }
     void frame(GLFWwindow* window){
         auto* vp=ImGui::GetMainViewport();ImGui::SetNextWindowPos(vp->WorkPos);ImGui::SetNextWindowSize(vp->WorkSize);
-        ImGui::Begin("Color Grading Editor",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_MenuBar);
+        ImGui::Begin("Color Grading Editor",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_MenuBar|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
         menu(window);
         ImGui::BeginDisabled(!history.canUndo());if(ImGui::Button("Undo"))attempt([&]{undoRedo(false);});ImGui::EndDisabled();
         ImGui::SameLine();ImGui::BeginDisabled(!history.canRedo());if(ImGui::Button("Redo"))attempt([&]{undoRedo(true);});ImGui::EndDisabled();
+        ImGui::SameLine();ImGui::BeginDisabled(!hasDirty());if(ImGui::Button("Save All"))attempt([&]{saveAll();});ImGui::EndDisabled();
         if(!error.empty())ImGui::TextColored(ImVec4(1,.45f,.4f,1),"%s",error.c_str());
         float w=ImGui::GetContentRegionAvail().x;
         float left=std::clamp(w*.20f,150.f,300.f),right=std::clamp(w*.29f,240.f,390.f);
@@ -592,9 +746,10 @@ public:
                           ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
         list();ImGui::EndChild();
         ImGui::SameLine();
-        ImGui::BeginChild("Screenshot",ImVec2(std::max(100.f,w-left-right-2*ImGui::GetStyle().ItemSpacing.x),0),ImGuiChildFlags_Borders);center();ImGui::EndChild();
+        ImGui::BeginChild("Screenshot",ImVec2(std::max(100.f,w-left-right-2*ImGui::GetStyle().ItemSpacing.x),0),ImGuiChildFlags_Borders,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);center();ImGui::EndChild();
         ImGui::SameLine();
         ImGui::BeginChild("Adjustments",ImVec2(0,0),ImGuiChildFlags_Borders);controls();ImGui::EndChild();
+        renameDialog();
         ImGui::End();
     }
 };

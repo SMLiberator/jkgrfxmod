@@ -26,6 +26,15 @@ int main(){
     CHECK(b.base.rgba==saved.rgba);
     auto big=identity(32);jkgm::color_lut_data d;
     CHECK(jkgm::decode_color_lut(png(big,16),d)&&d.rgba==big.rgba);
+    Curve points{{0,0},{.25f,.1f},{.65f,.9f},{1,1}};
+    CHECK(std::abs(curve(points,.25f)-.1f)<.00001f);
+    CHECK(std::abs(curve(points,.65f)-.9f)<.00001f);
+    CHECK(std::abs(curve(points,.125f)-curve(points,.125f,false))>.001f);
+    float prev=0;
+    for(int i=0;i<=1000;++i){float v=curve(points,i/1000.f);CHECK(v>=prev-.00001f&&v>=0&&v<=1);prev=v;}
+    Curve hump{{0,0},{.5f,.7f},{1,.2f}};
+    for(int i=0;i<=1000;++i){float v=curve(hump,i/1000.f);CHECK(v>=0&&v<=.70001f);}
+    CHECK(std::abs(curve(Curve{{0,0},{1,1}},.42f)-.42f)<.00001f);
     History history;
     Document x,y;x.base=base;y.base=base;
     auto initial=x.state();x.adjustments.brightness=.1f;x.dirty=true;
@@ -45,5 +54,12 @@ int main(){
     history.forget(1);CHECK(!history.canRedo()&&history.undoAction().id==2);
     history.didUndo();history.push({Action::Kind::edit,3,{},{}});
     CHECK(!history.canRedo()&&history.undoAction().id==3);
+    auto state=x.state();x.adjustments.smoothCurves[0]=false;x.restore(state);
+    CHECK(x.adjustments.smoothCurves[0]);
+    Document duplicate=x;duplicate.adjustments.brightness=.4f;duplicate.dirty=true;
+    CHECK(x.adjustments.brightness!=duplicate.adjustments.brightness&&x.base.rgba==duplicate.base.rgba);
+    history.push({Action::Kind::rename,3,{},{},"old.lut","new.lut"});
+    CHECK(history.undoAction().oldName=="old.lut");history.didUndo();
+    CHECK(history.redoAction().newName=="new.lut");
     std::cout<<"LUT layout, precision, interpolation and edit state OK\n";
 }

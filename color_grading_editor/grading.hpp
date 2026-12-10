@@ -13,17 +13,36 @@ inline float unit(float x){return std::clamp(x,0.f,1.f);}
 inline float mix(float a,float b,float t){return a+(b-a)*t;}
 inline float luma(RGB c){return .2126f*c[0]+.7152f*c[1]+.0722f*c[2];}
 inline uint16_t quant(float x){return uint16_t(std::lround(unit(x)*65535.f));}
-inline float curve(Curve const& points,float x){
+// Shape-preserving cubic Hermite interpolation. The weighted harmonic
+// mean of adjacent secants is zero at a local extremum; the result never
+// overshoots the two endpoint values, even for non-monotonic curves.
+inline float curveSlope(Curve const& p,size_t i){
+    auto sec=[&](size_t j){return (p[j+1][1]-p[j][1])/std::max(p[j+1][0]-p[j][0],.00001f);};
+    if(i==0)return sec(0);
+    if(i+1==p.size())return sec(i-1);
+    float d0=sec(i-1),d1=sec(i);
+    if(d0*d1<=0)return 0;
+    float h0=p[i][0]-p[i-1][0],h1=p[i+1][0]-p[i][0];
+    float w0=2*h1+h0,w1=h1+2*h0;
+    return (w0+w1)/(w0/d0+w1/d1);
+}
+inline float curve(Curve const& points,float x,bool smooth=true){
     x=unit(x);
     for(size_t i=1;i<points.size();++i)if(x<=points[i][0]){
         auto const& a=points[i-1];auto const& b=points[i];
-        return mix(a[1],b[1],unit((x-a[0])/std::max(b[0]-a[0],.00001f)));
+        float h=std::max(b[0]-a[0],.00001f),t=unit((x-a[0])/h);
+        if(!smooth||points.size()==2)return mix(a[1],b[1],t);
+        float t2=t*t,t3=t2*t;
+        float y=(2*t3-3*t2+1)*a[1]+(t3-2*t2+t)*h*curveSlope(points,i-1)
+               +(-2*t3+3*t2)*b[1]+(t3-t2)*h*curveSlope(points,i);
+        return std::clamp(y,std::min(a[1],b[1]),std::max(a[1],b[1]));
     }
     return points.empty()?x:points.back()[1];
 }
 struct Adjustments {
     float brightness=0,contrast=1,saturation=1,vibrance=0,temperature=0,tint=0;
     RGB lift{0,0,0},gamma{1,1,1},gain{1,1,1};
+    std::array<bool,4> smoothCurves{{true,true,true,true}};
     std::array<Curve,4> curves{{{{0,0},{1,1}},{{0,0},{1,1}},{{0,0},{1,1}},{{0,0},{1,1}}}};
 };
 inline RGB adjust(RGB c,Adjustments const& a){
@@ -38,7 +57,7 @@ inline RGB adjust(RGB c,Adjustments const& a){
     float const y=luma(c);
     float const chroma=*std::max_element(c.begin(),c.end())-*std::min_element(c.begin(),c.end());
     float const sat=std::max(0.f,a.saturation+a.vibrance*(1.f-chroma));
-    for(int k=0;k<3;++k)c[k]=unit(curve(a.curves[k+1],curve(a.curves[0],mix(y,c[k],sat))));
+    for(int k=0;k<3;++k)c[k]=unit(curve(a.curves[k+1],curve(a.curves[0],mix(y,c[k],sat),a.smoothCurves[0]),a.smoothCurves[k+1]));
     return c;
 }
 inline jkgm::color_lut_data identity(int n){

@@ -21,7 +21,9 @@ runtime and numeric slider interaction. No game DLLs are required.
    baseline. Save As writes a new copy without discarding edits to the
    original. Discard adjustments restores the in-memory saved baseline;
    Revert from disk reloads the actual file. Exiting with unsaved work
-   prompts before discarding it.
+   prompts before discarding it. Save All (Ctrl+Alt+S) saves every dirty
+   loaded LUT, prompting for filenames of unsaved documents. Cancellation or
+   failure stops the batch and reports progress; remaining LUTs stay dirty.
 5. Undo/Redo (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z) follows edits across LUTs;
    a continuous slider/curve drag is grouped into one action. Discarding
    adjustments is undoable. Save and Revert from disk reset history for that
@@ -32,6 +34,12 @@ runtime and numeric slider interaction. No game DLLs are required.
    original name, undo refuses to overwrite it. Recovery backups remain on
    disk after exit or history eviction and can be renamed manually. Unsaved
    new LUTs can also be deleted/restored during the session.
+7. Duplicate copies the selected LUT's editable baseline, adjustments,
+   curves, resolution and precision into an independent unsaved document.
+   Rename (F2) changes an existing file in its directory, or the suggested
+   filename of an unsaved LUT. Creation, duplication and rename are undoable
+   until the corresponding document is saved/reloaded. Rename never replaces
+   another file.
 
 The ten most recent working directories and their preview folder choices
 are stored in the [JkGfxModColorGradingEditor][Config] section of imgui.ini
@@ -50,11 +58,17 @@ same baked, quantized LUT as export with trilinear interpolation on sRGB
 codes. For best correspondence use screenshots taken with grading disabled,
 neutral display gamma and other finishing effects disabled. CPU preview
 images are reduced to a maximum dimension of 960 pixels; high-resolution
-LUT bakes may defer until a drag ends.
+LUT bakes may defer until a drag ends. Use the mouse wheel to zoom about the
+pointer and middle-button drag to pan. Fit resets the view; Preview 1:1
+shows one processed preview pixel per display pixel (not the original full
+resolution when the image was downsampled). The split remains draggable
+with the left mouse button and the histogram stays visible.
 
 Controls: brightness, contrast, saturation, vibrance, temperature, tint,
-per-channel lift/gamma/gain, and independent RGB/R/G/B piecewise-linear
-curves. Click to add a curve point, drag to move it, right-click an interior
+per-channel lift/gamma/gain, and independent RGB/R/G/B curves with
+shape-preserving cubic interpolation by default. Each channel can switch
+to linear interpolation. The displayed curve uses the same evaluator as
+LUT baking, and changing interpolation is undoable. Click to add a curve point, drag to move it, right-click an interior
 point to remove it. Sliders share double-click numeric entry and right-click
 reset with the existing tools.
 

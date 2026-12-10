@@ -3,15 +3,17 @@
 #include <cstdint>
 #include <vector>
 #include <utility>
+#include <string>
 namespace grading {
 // History stores small editable settings, never copies of large LUT volumes.
 // A deleted entry stays in the working set under its stable ID; the UI owns
 // the reversible on-disk rename and only advances history after it succeeds.
 struct Action {
-    enum class Kind { edit, deletion };
+    enum class Kind { edit, deletion, creation, rename };
     Kind kind=Kind::edit;
     uint64_t id=0;
     EditState before,after;
+    std::string oldName,newName;
 };
 class History {
     std::vector<Action> actions;
