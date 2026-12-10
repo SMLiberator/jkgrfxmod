@@ -253,6 +253,7 @@ endif()
 add_executable(jkgm-color-grading-editor WIN32
   ../color_grading_editor/main.cpp ../color_grading_editor/grading.hpp
   ../color_grading_editor/lut_codec.hpp ../color_grading_editor/png_write.hpp
+  ../color_grading_editor/project.hpp ../color_grading_editor/cube.hpp
   editor_image.cpp ../glad/glad.cpp)
 target_include_directories(jkgm-color-grading-editor PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..

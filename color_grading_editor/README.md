@@ -112,7 +112,23 @@ Save writes each file atomically with rollback of the companion if the LUT
 write fails; an interruption between replacements may require manual recovery.
 The fingerprint detects such a mismatch. Rename and Delete move the pair
 together, with rollback on a failed second move.
-.cube interchange is a future feature.
+## CUBE interchange
+
+File > Import CUBE (Ctrl+I) loads a standard single 3D .cube table into
+a new unsaved 16-bit editable LUT at the source resolution (2–128).
+The source file is never modified. Save creates the usual PNG-backed
+.lut and JSON pair. File > Export CUBE exports the current baked grade,
+including master intensity and unsaved adjustments, without changing
+the document, saved comparison or history. RGB entries are ordered with
+red varying fastest and written at nine decimal places.
+
+TITLE, comments, DOMAIN_MIN/MAX and LUT_3D_INPUT_RANGE are supported.
+Non-unit input domains are resampled onto [0,1] and out-of-range output
+values clipped, with confirmation before importing either conversion.
+1D and combined 1D/3D shaper files are explicitly rejected. The format
+does not specify a color space reliably: supply display-referred sRGB
+grades, not log-camera, HDR or scene-linear transforms. Interchange is
+editor-only; the game still loads its existing PNG-strip LUT format.
 
 ## Build
 

@@ -2,6 +2,7 @@
 #include "png_write.hpp"
 #include "history.hpp"
 #include "project.hpp"
+#include "cube.hpp"
 #include <iostream>
 #define CHECK(x) do{if(!(x)){std::cerr<<"Failed: "<<#x<<" at "<<__LINE__<<"\n";return 1;}}while(false)
 int main(){
@@ -125,5 +126,27 @@ int main(){
     history.push({Action::Kind::rename,3,{},{},"old.lut","new.lut"});
     CHECK(history.undoAction().oldName=="old.lut");history.didUndo();
     CHECK(history.redoAction().newName=="new.lut");
+    // CUBE interchange preserves channel order and all 16-bit samples.
+    auto cubeBase=identity(5);cubeBase.rgba[0]=12345;cubeBase.rgba[7]=65535;
+    auto cubeText=exportCube(cubeBase);
+    auto cubeRoundtrip=importCube(cubeText);
+    CHECK(cubeRoundtrip.lut.rgba==cubeBase.rgba&&!cubeRoundtrip.clipped&&!cubeRoundtrip.remappedDomain);
+    auto channelOrder=importCube("# red fastest\nTITLE \"test # title\"\nLUT_3D_SIZE 2\n"
+        "0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n");
+    CHECK(channelOrder.lut.rgba==identity(2).rgba);
+    auto remapped=importCube("LUT_3D_SIZE 2\nDOMAIN_MIN -1 -1 -1\nDOMAIN_MAX 1 1 1\n"
+        "0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n");
+    CHECK(remapped.remappedDomain&&!remapped.clipped&&remapped.lut.rgba[0]==32768&&remapped.lut.rgba[1]==32768&&remapped.lut.rgba[2]==32768);
+    auto clipped=importCube("LUT_3D_SIZE 2\nLUT_3D_INPUT_RANGE 0 1\n"
+        "-.1 0 0\n1.1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n");
+    CHECK(clipped.clipped&&!clipped.remappedDomain&&clipped.lut.rgba[0]==0&&clipped.lut.rgba[4]==65535);
+    for(auto const& bad:std::vector<std::string>{
+        "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n",
+        "LUT_3D_SIZE 129\n","LUT_3D_SIZE 2\n0 0 0\n",
+        cubeText+"0 0 0\n", "LUT_3D_SIZE 2\nNaN 0 0\n",
+        "LUT_3D_SIZE 2\nDOMAIN_MIN 0 0 0\nDOMAIN_MIN 1 1 1\n",
+        "LUT_3D_SIZE 2\nLUT_1D_SIZE 2\n"}){
+        rejected=false;try{importCube(bad);}catch(std::exception const&){rejected=true;}CHECK(rejected);
+    }
     std::cout<<"LUT layout, precision, interpolation and edit state OK\n";
 }

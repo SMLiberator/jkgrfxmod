@@ -8,6 +8,7 @@
 #include "png_write.hpp"
 #include "history.hpp"
 #include "project.hpp"
+#include "cube.hpp"
 #include "editor_ini_settings.hpp"
 #include "shared_ini.hpp"
 #include <iomanip>
@@ -26,7 +27,7 @@
 namespace fs=std::filesystem;
 using namespace grading;
 namespace {
-fs::path pickFile(const wchar_t* filter,bool save=false,fs::path initial={},fs::path suggested={}){
+fs::path pickFile(const wchar_t* filter,bool save=false,fs::path initial={},fs::path suggested={},const wchar_t* defaultExt=L"lut"){
     wchar_t path[32768]{};
     auto name=suggested.wstring();
     if(name.size()<std::size(path))std::copy(name.begin(),name.end(),path);
@@ -34,7 +35,7 @@ fs::path pickFile(const wchar_t* filter,bool save=false,fs::path initial={},fs::
     d.lpstrFile=path;d.nMaxFile=32768;
     d.lpstrInitialDir=initial.empty()?nullptr:initial.c_str();
     d.Flags=OFN_EXPLORER|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
-    if(save)d.lpstrDefExt=L"lut";
+    if(save)d.lpstrDefExt=defaultExt;
     return (save?GetSaveFileNameW(&d):GetOpenFileNameW(&d))?fs::path(path):fs::path{};
 }
 fs::path pickFolder(){
@@ -354,6 +355,41 @@ class App{
         for(auto const& e:entries)if(!e.deleted&&e.doc&&e.doc->dirty)return true;
         return false;
     }
+    void importCubeFile(){
+        static constexpr wchar_t filter[]=L"3D CUBE LUT (*.cube)\0*.cube\0\0";
+        auto p=pickFile(filter,false,folder);
+        if(p.empty())return;
+        auto data=readBytes(p,256U*1024U*1024U);
+        auto imported=importCube(std::string(data.begin(),data.end()));
+        if(imported.clipped||imported.remappedDomain){
+            std::wstring message=L"The CUBE will be converted to JKGM's fixed [0,1] input/output LUT.\n";
+            if(imported.remappedDomain)message+=L"The input domain will be resampled at the source resolution.\n";
+            if(imported.clipped)message+=L"Output values outside [0,1] will be clipped.\n";
+            message+=L"Continue importing?";
+            if(MessageBoxW(nullptr,message.c_str(),L"Import CUBE",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES)return;
+        }
+        Document d;d.resolution=imported.lut.size;d.bits=16;
+        d.setBase(std::move(imported.lut));d.checkpoint=d.state();d.dirty=true;
+        auto stem=p.stem().u8string();auto name=stem+".lut";
+        auto reserved=[&](std::string const& title){
+            auto dest=folder/fs::u8path(title);auto sibling=dest;sibling.replace_extension(L".png");
+            return titleTaken(title)||(!folder.empty()&&(fs::exists(dest)||fs::exists(projectPath(dest))||fs::exists(sibling)));
+        };
+        for(int i=2;reserved(name);++i)name=stem+" "+std::to_string(i)+".lut";
+        append({{},name,std::move(d)});selected=int(entries.size())-1;
+        history.push({Action::Kind::creation,entries[selected].id,{},{}});
+        invalidate();
+    }
+    void exportCubeFile(){
+        auto* d=doc();if(!d)return;
+        static constexpr wchar_t filter[]=L"3D CUBE LUT (*.cube)\0*.cube\0\0";
+        auto suggested=fs::u8path(entries[selected].title);suggested.replace_extension(L".cube");
+        auto p=pickFile(filter,true,folder,suggested,L"cube");
+        if(p.empty())return;
+        if(lower(p.extension().u8string())!=".cube")throw std::runtime_error("Use a .cube filename.");
+        auto text=exportCube(d->baked());
+        writeAtomic(p,Bytes(text.begin(),text.end()));
+    }
     void duplicate(){
         auto* d=doc();if(!d)return;
         auto title=fs::u8path(entries[selected].title);
@@ -646,6 +682,8 @@ class App{
                 if(ImGui::MenuItem("Rename LUT...","F2",false,doc()!=nullptr))requestRename();
                 if(ImGui::MenuItem("Delete LUT",nullptr,false,doc()!=nullptr))attempt([&]{deleteSelected();});
                 ImGui::Separator();
+                if(ImGui::MenuItem("Import CUBE...","Ctrl+I"))attempt([&]{importCubeFile();});
+                if(ImGui::MenuItem("Export CUBE...",nullptr,false,doc()!=nullptr))attempt([&]{exportCubeFile();});
                 if(ImGui::MenuItem("Export identity LUT..."))attempt([&]{auto p=pickFile(lutFilter,true,folder);if(!p.empty()){if(find(p)>=0||fs::exists(projectPath(p)))throw std::runtime_error("Choose a filename not already in the working set or associated with a project.");auto* d=doc();writeAtomic(p,png(identity(d?d->resolution:32),d?d->bits:16));scan();}});
                 if(ImGui::MenuItem("Exit"))glfwSetWindowShouldClose(window,1);
                 ImGui::EndMenu();
@@ -666,6 +704,7 @@ class App{
         if(io.KeyCtrl&&!io.WantTextInput){
             if(ImGui::IsKeyPressed(ImGuiKey_N,false))attempt([&]{newLut();});
             if(ImGui::IsKeyPressed(ImGuiKey_O,false))attempt([&]{chooseFolder();});
+            if(ImGui::IsKeyPressed(ImGuiKey_I,false))attempt([&]{importCubeFile();});
             if(ImGui::IsKeyPressed(ImGuiKey_Z,false))attempt([&]{undoRedo(io.KeyShift);});
             if(ImGui::IsKeyPressed(ImGuiKey_Y,false))attempt([&]{undoRedo(true);});
             if(ImGui::IsKeyPressed(ImGuiKey_S,false))attempt([&]{if(io.KeyAlt)saveAll();else save(io.KeyShift);});
