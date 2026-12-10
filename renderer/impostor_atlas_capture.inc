@@ -621,7 +621,9 @@
                 if(the_config->profile_renderer)++impostor_preparation_misses;
                 b=make_impostor_billboard(modelview,entry.bounds_min,
                     entry.bounds_max,entry.axis,entry.side,interpolate,entry.views.data(),
-                    parallax,entry.upper,weighting,fragment_depth,correction,cutoff);
+                    parallax,entry.upper,weighting,fragment_depth,correction,cutoff,
+                    the_config->impostor_fold_aware,the_config->impostor_projected_aabb_bounds,
+                    the_config->impostor_billboard_padding);
                 if(prepared) {
                     prepared->billboard=b;prepared->billboard_ready=true;
                 }
@@ -777,6 +779,8 @@
                         ?the_config->impostor_parallax_hole_filling:0);
                     program.set_parallax_validation(the_config->impostor_parallax_validation,
                         the_config->impostor_parallax_refinement,the_config->impostor_parallax_coverage_recovery);
+                    program.set_validation_constants(the_config->impostor_validation_tolerance,
+                        the_config->impostor_refinement_iterations);
                     program.setup(std::tan(camera.camera.fov*0.008726646259971648f),
                         get<x>(internal_scr_res_f)/get<y>(internal_scr_res_f),camera.far_plane);
                 };
