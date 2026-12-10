@@ -114,6 +114,31 @@ namespace color_grading_detail {
         state.cache.emplace(name,color_grading_state::entry{image,++state.serial});
         return image;
     }
+    inline bool prepare_fast(color_grading_resource& image,int mode) {
+        if(image.fast_attempted)return image.fast_texture.has_value();
+        image.fast_attempted=true;
+        int n=fast_color_lut_size(image.data.size,mode);
+        GLint max_size=0;
+        glGetIntegerv(GL_MAX_3D_TEXTURE_SIZE,&max_size);
+        if(n>max_size || !glTexImage3D)return false;
+        auto data=prepare_fast_color_lut(image.data,n);
+        image.fast_texture.emplace();
+        gl::set_active_texture_unit(lut_unit);
+        gl::bind_texture_raw(GL_TEXTURE_3D,*(*image.fast_texture));
+        glTexImage3D(GL_TEXTURE_3D,0,GL_RGBA16,n,n,n,0,GL_RGBA,GL_UNSIGNED_SHORT,data.rgba.data());
+        glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_WRAP_R,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_MAX_LEVEL,0);
+        GLint uploaded=0;glGetTexLevelParameteriv(GL_TEXTURE_3D,0,GL_TEXTURE_WIDTH,&uploaded);
+        gl::set_active_texture_unit(0);
+        if(uploaded!=n){image.fast_texture.reset();LOG_WARNING("Color grading: fast LUT upload failed; using reference");return false;}
+        image.fast_size=n;
+        LOG_INFO("Color grading: prepared fast LUT, source=",image.data.size,", runtime=",n);
+        return true;
+    }
     inline void settle(color_grading_state& s,double now) {
         if(s.duration>0&&color_lut_fade(s.start,s.duration,now)>=1){
             s.from.reset();s.duration=0;
@@ -181,8 +206,14 @@ inline void bind_color_grading(opengl_state* ogs)
     if(s.duration<=0)t=0;
     // Steady state: one sample. Identity endpoints need no texture sample.
     int na=strength>0&&a?a->data.size:0,nb=strength>0&&b?b->data.size:0;
-    ogs->post_to_srgb.set_color_grading(lut_unit,na,next_lut_unit,nb,t,strength);
-    if(na){gl::set_active_texture_unit(lut_unit);gl::bind_texture_raw(GL_TEXTURE_3D,*a->texture);}
+    // Full-strength steady state is the common case. Keep the exact sRGB
+    // pipeline for transitions and fractional strengths, preserving their
+    // original interpolation semantics.
+    bool fast=ogs->experimental_color_grading_fast>0&&na&&s.duration<=0&&strength==1.f&&
+              prepare_fast(*a,ogs->experimental_color_grading_fast);
+    if(fast)na=a->fast_size;
+    ogs->post_to_srgb.set_color_grading(lut_unit,na,next_lut_unit,nb,t,strength,fast);
+    if(na){gl::set_active_texture_unit(lut_unit);gl::bind_texture_raw(GL_TEXTURE_3D,fast?*(*a->fast_texture):*a->texture);}
     if(nb){gl::set_active_texture_unit(next_lut_unit);gl::bind_texture_raw(GL_TEXTURE_3D,*b->texture);}
     gl::set_active_texture_unit(0);
 }

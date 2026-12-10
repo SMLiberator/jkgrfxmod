@@ -28,6 +28,7 @@ namespace jkgm {
         bool enable_fog = true;
         bool enable_post = true;
         bool enable_color_grading = true;
+        int experimental_color_grading_fast = 0; // 0 exact, 1 same-size, 2 higher-resolution linear-output LUT
         bool experimental_bloom_optimization = true; // Bilinear filters, hierarchical accumulation and packed buffers.
         bool enable_hdr = false; // strict master switch for tone mapping, auto exposure and HDR tuning
         float auto_exposure_sensitivity = 0.4f; // 0=fixed exposure, 0..2=adaptive

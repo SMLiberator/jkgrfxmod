@@ -9,6 +9,7 @@ uniform int color_grading_size; // 0: identity endpoint
 uniform sampler3D color_grading_next;
 uniform int color_grading_next_size;
 uniform float color_grading_mix,color_grading_strength;
+uniform int color_grading_fast;
 uniform float hdr_exposure_compensation; // fixed EV offset
 uniform float hdr_shadow_softness; // 0 original ACES toe, 0.6 current softened toe
 uniform float hdr_color_crispness; // 0 hue-preserving, 1 old per-channel ACES
@@ -239,7 +240,14 @@ void main()
     // Apply the mod's grade after tone mapping and before scripted color
     // filters, vignette and grain. A missing LUT leaves all original math
     // untouched. Sample lattice points at texel centers, not texture edges.
-    if(color_grading_strength>0.0 && (color_grading_size>1 || color_grading_next_size>1)) {
+    if(color_grading_fast!=0) {
+        // Preconverted linear output on a perceptually shaped input grid.
+        // No sRGB pow() conversions, blend, or second sampler in this path.
+        vec3 bounded=clamp(color,0.0,1.0);
+        float n=float(color_grading_size);
+        vec3 graded=texture(color_grading_lut,(sqrt(bounded)*(n-1.0)+0.5)/n).rgb;
+        color=graded+(color-bounded);
+    } else if(color_grading_strength>0.0 && (color_grading_size>1 || color_grading_next_size>1)) {
         vec3 bounded=clamp(color,0.0,1.0);
         vec3 residual=color-bounded;
         vec3 input_rgb=lut_linear_to_srgb(bounded);
@@ -256,7 +264,8 @@ void main()
             }
             graded=mix(graded,next_rgb,color_grading_mix);
         }
-        color=lut_srgb_to_linear(mix(input_rgb,graded,color_grading_strength))+residual;
+        if(color_grading_strength<1.0)graded=mix(input_rgb,graded,color_grading_strength);
+        color=lut_srgb_to_linear(graded)+residual;
     }
 
     // Apply color balancing

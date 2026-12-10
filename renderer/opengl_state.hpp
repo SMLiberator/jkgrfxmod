@@ -130,6 +130,9 @@ namespace jkgm {
     struct color_grading_resource {
         color_lut_data data;
         gl::texture texture;
+        std::optional<gl::texture> fast_texture;
+        int fast_size=0;
+        bool fast_attempted=false;
     };
     struct color_grading_state {
         using resource=std::shared_ptr<color_grading_resource>;
@@ -146,6 +149,7 @@ namespace jkgm {
         // Master optional post-processing switch (color-space conversion stays active).
         bool enable_post = true;
         bool enable_color_grading = true;
+        int experimental_color_grading_fast=0;
         color_grading_state color_grading;
         bool enable_blur = true;
         bool enable_trails = true;

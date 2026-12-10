@@ -70,5 +70,30 @@ int main()
     auto c=sample_color_lut(&blended,{.2f,.6f,.8f});
     assert(std::abs(c[0]-.6f)<.00003f&&std::abs(c[1]-.3f)<.00003f&&std::abs(c[2]-.4f)<.00003f);
     assert(sample_color_lut(nullptr,{.2f,.6f,.8f})==(lut_rgb{.2f,.6f,.8f}));
+    assert(fast_color_lut_size(32,1)==32&&fast_color_lut_size(32,2)==64);
+    assert(fast_color_lut_size(128,2)==128&&fast_color_lut_size(48,2)==64);
+    color_lut_data neutral;neutral.size=32;neutral.rgba.resize(32U*32U*32U*4U);
+    for(int b=0;b<32;++b)for(int g=0;g<32;++g)for(int r=0;r<32;++r){
+        size_t i=(size_t(b)*32*32+g*32+r)*4;
+        neutral.rgba[i]=uint16_t(std::lround(r/31.f*65535));
+        neutral.rgba[i+1]=uint16_t(std::lround(g/31.f*65535));
+        neutral.rgba[i+2]=uint16_t(std::lround(b/31.f*65535));
+        neutral.rgba[i+3]=65535;
+    }
+    auto fast=prepare_fast_color_lut(neutral,32);
+    auto finer=prepare_fast_color_lut(neutral,64);
+    float max_error=0,finer_error=0;
+    for(int i=0;i<=1024;++i){
+        float x=i/1024.f;
+        auto v=sample_color_lut(&fast,{std::sqrt(x),std::sqrt(x),std::sqrt(x)});
+        auto w=sample_color_lut(&finer,{std::sqrt(x),std::sqrt(x),std::sqrt(x)});
+        max_error=(std::max)(max_error,std::abs(v[0]-x));
+        finer_error=(std::max)(finer_error,std::abs(w[0]-x));
+    }
+    assert(max_error<.0004f&&finer_error<.00012f&&finer_error<max_error);
+    auto fast_constant=prepare_fast_color_lut(constant,8);
+    auto v=sample_color_lut(&fast_constant,{.2f,.4f,.6f});
+    assert(std::abs(v[0]-1)<.00001f&&v[1]==0&&v[2]==0);
+    std::cout<<"Fast neutral LUT max linear error: "<<max_error<<", finer: "<<finer_error<<"\n";
     std::cout<<"Color LUT decoding, controls, and transition blending OK\n";
 }

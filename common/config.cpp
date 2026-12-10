@@ -1,4 +1,5 @@
 #include <limits>
+#include <algorithm>
 #include "config.hpp"
 #include "base/file_stream.hpp"
 #include "base/log.hpp"
@@ -83,6 +84,10 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         }
         if(j.contains("enable_color_grading")) {
             j.at("enable_color_grading").get_to(rv->enable_color_grading);
+        }
+        if(j.contains("experimental_color_grading_fast")) {
+            j.at("experimental_color_grading_fast").get_to(rv->experimental_color_grading_fast);
+            rv->experimental_color_grading_fast=std::clamp(rv->experimental_color_grading_fast,0,2);
         }
         if(j.contains("experimental_bloom_optimization"))
             j.at("experimental_bloom_optimization").get_to(rv->experimental_bloom_optimization);

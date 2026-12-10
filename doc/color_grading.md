@@ -71,6 +71,22 @@ Context recreation also restores the default unless a command is pending.
 Native COG string extraction uses the verified 32-bit JKGM stack/symbol
 layout; quoted literals require in-game validation on the tested executable.
 
+## Experimental fast evaluation
+
+Set experimental_color_grading_fast to 1 or 2 to remove per-pixel sRGB
+power functions from full-strength steady-state grading. The original LUT
+is resampled once into a sqrt-shaped input lattice with linear-light output.
+The shader performs a square root and a single trilinear sample. The original
+resource remains available for exact sRGB interpolation during transitions
+and at fractional strength. Switching between these paths can produce small
+color differences. Mode 1 uses the original size; mode 2 doubles resolution
+up to 64 cubed, never reducing larger sources. Extra GPU memory is one
+RGBA16 volume per prepared cached LUT, and preparation is synchronous on
+the first full-strength use. Original resource files are unchanged. Sharp
+selective-color boundaries and very dark gradients should be checked against
+mode 0. No performance gain is guaranteed; compare the same scene with
+mode 0, 1, 2, and grading disabled.
+
 ## Testing
 
 Generate a horizontal identity strip, then apply global color adjustments
