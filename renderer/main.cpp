@@ -300,6 +300,36 @@ namespace {
         reinterpret_cast<native_face_func>(native_face_addr);
     jkgm::native_3do_sample native_totals;
 
+    // Diagnostic-only direct-render pose timings. Independent 120-sample
+    // windows avoid changing the existing renderer profile aggregation.
+    struct direct_pose_profile_bucket {
+        uint64_t visits=0, nodes=0, attempts=0, refreshes=0, failures=0,
+                 reused=0, refresh_nodes=0, accessor_ns=0, accessor_peak_ns=0;
+        void record(uint32_t node_count,bool stale,bool ok,uint64_t ns) {
+            ++visits; nodes+=node_count;
+            if(!stale){++reused;return;}
+            ++attempts; accessor_ns+=ns;
+            accessor_peak_ns=(std::max)(accessor_peak_ns,ns);
+            if(ok){++refreshes;refresh_nodes+=node_count;}else ++failures;
+        }
+    };
+    struct direct_pose_profile_window {
+        uint64_t frames=0, topology_ns=0, topology_calls=0,
+                 cuts_ns=0, matrix_validation_ns=0, stamp_ns=0,
+                 early_models=0, early_nodes=0, traversal_ns=0,
+                 queue_ns=0, queue_calls=0;
+        // Unknown, no puppet/animation pointers, puppet/animation present,
+        // camera/HUD. Presence is not proof that a track is playing.
+        std::array<direct_pose_profile_bucket,4> owners{};
+        // 1, 2-4, 5-12, 13+ hierarchy nodes.
+        std::array<direct_pose_profile_bucket,4> sizes{};
+        // Estimated fraction of horizontal viewport: <2.5%, <5%, <10%,
+        // >=10%, unavailable. This is an authored-sphere estimate only.
+        std::array<direct_pose_profile_bucket,5> projected{};
+        direct_pose_profile_bucket total{};
+    };
+    direct_pose_profile_window direct_pose_profile;
+
     // Verified native jk23.exe and jkgm.exe rdroid_SetMipDistances.
     // Four floats at 0x548258 control native MAT mip selection in rdCache.
     using native_set_mip_distances_fn=int (__cdecl *)(float const *);
@@ -1700,6 +1730,10 @@ namespace {
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now()-start).count());
     }
+    auto direct_pose_clock(bool profiling) {
+        return profiling?std::chrono::steady_clock::now():
+                         std::chrono::steady_clock::time_point{};
+    }
     // Native pose generation remains authoritative; prepare only the draw state.
     struct direct_model_draw_state {
         uint32_t rd=0,model=0;
@@ -1776,6 +1810,51 @@ namespace {
         a.modes=jkgm::predict_direct_model_modes(local,global,options,ambient);
         a.ambient=jkgm::clamp_authored_light(ambient,the_config->enable_baked_overbright);
         return true;
+    }
+    // Read the actual embedded rdThing owner, not the shadow-family owner.
+    // Unreadable or unusual owners are kept in an explicit unknown bucket.
+    size_t direct_pose_owner_class(uint32_t rd) {
+        if(active_native_model_camera_hud)return 3;
+        uint32_t owner=0,kind=0,signature=0,anim=0,puppet=0,rd_puppet=0;
+        if(!direct_model_read_value(rd+0x44U,owner) ||
+           owner<0x10000U || uintptr_t(owner)+0xc4U!=rd ||
+           !direct_model_read_value(owner+0x0cU,kind) || kind==0 || kind>15 ||
+           !direct_model_read_value(owner+0x74U,signature) || !signature ||
+           !direct_model_read_value(owner+0x128U,anim) ||
+           !direct_model_read_value(owner+0x12cU,puppet) ||
+           !direct_model_read_value(rd+0x14U,rd_puppet))return 0;
+        return anim||puppet||rd_puppet?2:1;
+    }
+    size_t direct_pose_projected_class() {
+        if(active_native_model_camera_hud ||
+           !active_native_model_world_position_valid ||
+           !active_native_model_lod_radius_valid)return 4;
+        // Diagnostic only: reuse the active camera within the render frame.
+        static uint64_t camera_frame=0;
+        static bool sampled=false;
+        static jkgm::engine_camera camera{};
+        if(!sampled || camera_frame!=gpu_frame_serial) {
+            camera=jkgm::read_active_render_camera();
+            camera_frame=gpu_frame_serial;sampled=true;
+        }
+        if(!camera.valid)return 4;
+        float depth=0;
+        for(size_t k=0;k<3;++k)
+            depth+=(active_native_model_world_position[k]-camera.position[k])*camera.forward[k];
+        float const radius=active_native_model_lod_radius;
+        float const tan_half=std::tan(camera.fov*0.5f*3.14159265358979f/180.0f);
+        if(!std::isfinite(depth)||!std::isfinite(tan_half)||tan_half<=0 ||
+           !std::isfinite(radius)||radius<=0)return 4;
+        if(depth<=radius)return 3;
+        float const fraction=radius/(depth*tan_half);
+        return fraction<0.025f?0:fraction<0.05f?1:fraction<0.1f?2:3;
+    }
+    void record_direct_pose(uint32_t rd,uint32_t nodes,bool stale,bool ok,uint64_t ns) {
+        auto &p=direct_pose_profile;
+        p.total.record(nodes,stale,ok,ns);
+        p.owners[direct_pose_owner_class(rd)].record(nodes,stale,ok,ns);
+        p.sizes[nodes==1?0:nodes<=4?1:nodes<=12?2:3].record(nodes,stale,ok,ns);
+        p.projected[direct_pose_projected_class()].record(nodes,stale,ok,ns);
     }
     jkgm::direct_model_topology_cache direct_model_topologies;
     void capture_static_sprite_decal_mesh(void *mesh,void *placement);
@@ -2023,6 +2102,7 @@ namespace {
             if(profiling)++native_totals.direct_rejected;
             return true;
         }
+        auto const topology_start=direct_pose_clock(profiling);
         direct_model_topologies.prepare(mesh_revision::current(),gpu_frame_serial,
                                          mesh_revision::active());
         bool hit=false;
@@ -2056,6 +2136,10 @@ namespace {
         };
         auto const *cached=direct_model_topologies.get(
             direct_model_read,state.rd,hit,force_lod0,model);
+        if(profiling) {
+            direct_pose_profile.topology_ns+=elapsed_native_ns(topology_start);
+            ++direct_pose_profile.topology_calls;
+        }
         if(!cached)return false;
         if(profiling) {
             if(hit)++native_totals.direct_topology_hits;
@@ -2064,12 +2148,15 @@ namespace {
         auto const &plan=*cached;
         uint32_t matrices=0,cuts_ptr=0;
         std::array<uint32_t,1024> cuts;
+        auto const cuts_start=direct_pose_clock(profiling);
         // The root is unconditional. A single-node hierarchy never
         // consults amputation flags, so avoid the pointer read and copy.
+        bool cuts_ok=true;
         if(plan.node_count==1U)cuts[0]=0U;
-        else if(!direct_model_read_value(state.rd+0x28,cuts_ptr) ||
-                !direct_model_read(cuts_ptr,cuts.data(),size_t(plan.node_count)*4))
-            return false;
+        else cuts_ok=direct_model_read_value(state.rd+0x28,cuts_ptr) &&
+                direct_model_read(cuts_ptr,cuts.data(),size_t(plan.node_count)*4);
+        if(profiling)direct_pose_profile.cuts_ns+=elapsed_native_ns(cuts_start);
+        if(!cuts_ok)return false;
         if(!gpu_span_readable(placement,48))return false;
         uint32_t early_last_mesh=0;
         uint64_t early_mesh_count=0;
@@ -2092,16 +2179,24 @@ namespace {
             result=1;
             if(profiling) {
                 ++native_totals.direct_drawn;
+                ++direct_pose_profile.early_models;
+                direct_pose_profile.early_nodes+=plan.node_count;
                 if(force_lod0)++native_totals.model_lod0_forced;
             }
             return true;
         }
         // A rejected source does not need another GeoSet 0 submission.
         if(source_rejected && !skip_whole && !authored_lod0())return false;
-        if(!direct_model_read_value(state.rd+0x20,matrices) ||
-           !jkgm::direct_model_span(matrices,uint64_t(plan.node_count)*48) ||
-           !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(matrices)),
-                              size_t(plan.node_count)*48))return false;
+        auto validate_matrices=[&] {
+            auto const begin=direct_pose_clock(profiling);
+            bool const valid=direct_model_read_value(state.rd+0x20,matrices) &&
+                jkgm::direct_model_span(matrices,uint64_t(plan.node_count)*48) &&
+                gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(matrices)),
+                                  size_t(plan.node_count)*48);
+            if(profiling)direct_pose_profile.matrix_validation_ns+=elapsed_native_ns(begin);
+            return valid;
+        };
+        if(!validate_matrices())return false;
         // Native accessor refreshes the full joint array on a stale frame.
         // Its entry is already used by the independent capture and collision
         // paths; validate the same executable signature before invoking it.
@@ -2117,20 +2212,25 @@ namespace {
         set_direct_model_global(0x73c1ecU,1U);
         set_direct_model_global(0x73a420U,plan.geoset_address);
         uint32_t pose_frame=0,frame=0;
-        if(!direct_model_read_value(state.rd+0x1c,pose_frame) ||
-           !direct_model_read_value(0x5703d8U,frame))return false;
+        auto const stamp_start=direct_pose_clock(profiling);
+        bool const stamp_ok=direct_model_read_value(state.rd+0x1c,pose_frame) &&
+                            direct_model_read_value(0x5703d8U,frame);
+        if(profiling)direct_pose_profile.stamp_ns+=elapsed_native_ns(stamp_start);
+        if(!stamp_ok)return false;
         bool const refreshed_pose=pose_frame!=frame;
         if(refreshed_pose) {
             using accessor_fn=int(__cdecl *)(void *,float const *,unsigned,float *);
             float root[12]{};
-            if(!reinterpret_cast<accessor_fn>(jkgm::jkgm_node_matrix_address)(
-                thing,static_cast<float const *>(placement),0U,root))return false;
-            if(profiling)++native_totals.direct_pose_refreshes;
-            if(!direct_model_read_value(state.rd+0x20,matrices) ||
-               !jkgm::direct_model_span(matrices,uint64_t(plan.node_count)*48) ||
-               !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(matrices)),
-                                  size_t(plan.node_count)*48))return false;
-        }
+            auto const pose_start=direct_pose_clock(profiling);
+            bool const pose_ok=reinterpret_cast<accessor_fn>(jkgm::jkgm_node_matrix_address)(
+                thing,static_cast<float const *>(placement),0U,root)!=0;
+            if(profiling) {
+                uint64_t const ns=elapsed_native_ns(pose_start);
+                record_direct_pose(state.rd,plan.node_count,true,pose_ok,ns);
+                if(pose_ok)++native_totals.direct_pose_refreshes;
+            }
+            if(!pose_ok || !validate_matrices())return false;
+        } else if(profiling)record_direct_pose(state.rd,plan.node_count,false,true,0);
         prepare_aux();
         set_direct_model_global(0x73a5d8U,uint32_t(state.modes.geo));
         set_direct_model_global(0x73c218U,uint32_t(state.modes.light));
@@ -2157,7 +2257,12 @@ namespace {
                 auto *mesh=reinterpret_cast<void *>(uintptr_t(node.mesh));
                 auto *matrix=reinterpret_cast<void *>(uintptr_t(matrices)+node.node*48U);
                 size_t const before=pending_gpu_instances.size();
+                auto const mesh_begin=direct_pose_clock(profiling);
                 bool const ok=jkgm::queue_gpu_3do_mesh(mesh,matrix);
+                if(profiling) {
+                    direct_pose_profile.queue_ns+=elapsed_native_ns(mesh_begin);
+                    ++direct_pose_profile.queue_calls;
+                }
                 if(!ok)return false;
                 if((whole || skip_whole) && pending_gpu_instances.size()>before) {
                     whole_key.push_back(node.node);
@@ -2167,7 +2272,11 @@ namespace {
                 ++meshes;
                 return true;
             });
-        if(profiling)native_totals.direct_queue_ns+=elapsed_native_ns(queue_start);
+        if(profiling) {
+            uint64_t const ns=elapsed_native_ns(queue_start);
+            native_totals.direct_queue_ns+=ns;
+            direct_pose_profile.traversal_ns+=ns;
+        }
         auto rollback=[&] {
             for(size_t i=pending_gpu_instances.size();i>first;--i) {
                 auto const &inst=pending_gpu_instances[i-1];
@@ -4197,6 +4306,7 @@ void jkgm::reset_gpu_3do_instances()
     gpu_mesh_cache.clear(); // level/renderer reset, never memory-pressure eviction
     gpu_offscreen_model_topology.clear(); // levels can recycle model pointers
     direct_model_topologies.clear();
+    direct_pose_profile={};
     clear_thing_opacity(); // levels may recycle Thing pointers/signatures
     gpu_mesh_cache_peak=0;
     gpu_mesh_cache_last_trim_frame=0;
@@ -4217,6 +4327,47 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
 {
     auto result = native_totals;
     native_totals = {};
+    if(the_config && the_config->profile_renderer) {
+        auto &p=direct_pose_profile;
+        if(++p.frames>=120U) {
+            auto const avg=[&](uint64_t ns){return double(ns)/1000.0/double(p.frames);};
+            auto const &t=p.total;
+            LOG_INFO("PERF direct_pose frames=",p.frames,
+                     " visits=",t.visits," refresh_attempts=",t.attempts,
+                     " refreshes=",t.refreshes," failures=",t.failures,
+                     " already_current=",t.reused," nodes=",t.nodes,
+                     " refreshed_hierarchy_nodes=",t.refresh_nodes,
+                     " early_models=",p.early_models," early_nodes=",p.early_nodes,
+                     " accessor_us_avg=",avg(t.accessor_ns),
+                     " accessor_us_per_attempt=",t.attempts?double(t.accessor_ns)/1000.0/double(t.attempts):0.0,
+                     " accessor_peak_us=",double(t.accessor_peak_ns)/1000.0,
+                     " NOTE=direct_path_only;counts_are_window_totals;nodes_are_declared_hierarchy_size");
+            LOG_INFO("PERF direct_pose_stages frames=",p.frames,
+                     " topology_calls=",p.topology_calls," topology_us_avg=",avg(p.topology_ns),
+                     " cuts_us_avg=",avg(p.cuts_ns)," matrix_validation_us_avg=",avg(p.matrix_validation_ns),
+                     " stamp_us_avg=",avg(p.stamp_ns)," traversal_queue_us_avg=",avg(p.traversal_ns),
+                     " mesh_queue_us_avg=",avg(p.queue_ns)," mesh_queue_calls=",p.queue_calls,
+                     " traversal_other_est_us_avg=",avg(p.traversal_ns>p.queue_ns?p.traversal_ns-p.queue_ns:0),
+                     " NOTE=CPU_wall;mesh_queue_nested_in_traversal;other_includes_timer_overhead");
+            auto const emit=[&](char const *group,char const *bucket,direct_pose_profile_bucket const &b) {
+                if(!b.visits)return;
+                LOG_INFO("PERF direct_pose_bucket group=",group," bucket=",bucket,
+                         " visits=",b.visits," nodes=",b.nodes," attempts=",b.attempts,
+                         " refreshes=",b.refreshes," failures=",b.failures," already_current=",b.reused,
+                         " refreshed_hierarchy_nodes=",b.refresh_nodes,
+                         " accessor_us_avg=",avg(b.accessor_ns),
+                         " accessor_us_per_attempt=",b.attempts?double(b.accessor_ns)/1000.0/double(b.attempts):0.0,
+                         " accessor_peak_us=",double(b.accessor_peak_ns)/1000.0);
+            };
+            char const *const owners[]={"unknown","no_puppet_pointers","puppet_or_animation_present","camera_hud"};
+            char const *const sizes[]={"1","2_4","5_12","13_plus"};
+            char const *const projected[]={"lt_2.5pct","2.5_5pct","5_10pct","ge_10pct","unknown"};
+            for(size_t i=0;i<p.owners.size();++i)emit("owner",owners[i],p.owners[i]);
+            for(size_t i=0;i<p.sizes.size();++i)emit("nodes",sizes[i],p.sizes[i]);
+            for(size_t i=0;i<p.projected.size();++i)emit("projected_width_est",projected[i],p.projected[i]);
+            p={};
+        }
+    } else direct_pose_profile={};
     return result;
 }
 bool jkgm::native_3do_available()
