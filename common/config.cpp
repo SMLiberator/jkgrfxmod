@@ -588,6 +588,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         impostor_integer("impostor_min_mesh_triangles",rv->impostor_min_mesh_triangles,1,1000000);
         impostor_integer("impostor_atlas_views",rv->impostor_atlas_views,2,16);
         impostor_float("impostor_alpha_threshold",rv->impostor_alpha_threshold,0.01f,1.0f);
+        if(j.contains("impostor_adaptive_rectangles"))j.at("impostor_adaptive_rectangles").get_to(rv->impostor_adaptive_rectangles);
+        impostor_integer("impostor_crop_padding",rv->impostor_crop_padding,0,8);
         impostor_integer("impostor_refinement_iterations",rv->impostor_refinement_iterations,1,8);
         impostor_float("impostor_validation_tolerance",rv->impostor_validation_tolerance,0.0f,8.0f);
         impostor_float("impostor_billboard_padding",rv->impostor_billboard_padding,0.0f,16.0f);
