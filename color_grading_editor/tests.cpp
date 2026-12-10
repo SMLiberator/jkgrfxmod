@@ -1,5 +1,6 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "png_write.hpp"
+#include "history.hpp"
 #include <iostream>
 #define CHECK(x) do{if(!(x)){std::cerr<<"Failed: "<<#x<<" at "<<__LINE__<<"\n";return 1;}}while(false)
 int main(){
@@ -25,5 +26,24 @@ int main(){
     CHECK(b.base.rgba==saved.rgba);
     auto big=identity(32);jkgm::color_lut_data d;
     CHECK(jkgm::decode_color_lut(png(big,16),d)&&d.rgba==big.rgba);
+    History history;
+    Document x,y;x.base=base;y.base=base;
+    auto initial=x.state();x.adjustments.brightness=.1f;x.dirty=true;
+    history.push({Action::Kind::edit,1,initial,x.state()});
+    auto intermediate=x.state();x.adjustments.brightness=.2f;
+    history.push({Action::Kind::edit,1,intermediate,x.state()},true);
+    CHECK(history.canUndo()&&!history.canRedo());
+    auto action=history.undoAction();x.restore(action.before);history.didUndo();
+    CHECK(!history.canUndo()&&history.canRedo()&&!x.dirty&&x.adjustments.brightness==0);
+    x.restore(history.redoAction().after);history.didRedo();
+    CHECK(x.dirty&&x.adjustments.brightness==.2f);
+    auto yBefore=y.state();y.adjustments.tint=.3f;y.dirty=true;
+    history.push({Action::Kind::edit,2,yBefore,y.state()});
+    history.push({Action::Kind::deletion,1,{},{}});
+    CHECK(history.undoAction().kind==Action::Kind::deletion);
+    history.didUndo();CHECK(history.canRedo());
+    history.forget(1);CHECK(!history.canRedo()&&history.undoAction().id==2);
+    history.didUndo();history.push({Action::Kind::edit,3,{},{}});
+    CHECK(!history.canRedo()&&history.undoAction().id==3);
     std::cout<<"LUT layout, precision, interpolation and edit state OK\n";
 }

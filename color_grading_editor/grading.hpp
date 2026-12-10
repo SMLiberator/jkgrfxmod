@@ -73,6 +73,11 @@ inline jkgm::color_lut_data bake(jkgm::color_lut_data const& base,Adjustments co
     }
     return out;
 }
+struct EditState {
+    Adjustments adjustments;
+    int resolution=32,bits=16;
+    bool dirty=false;
+};
 struct Document {
     jkgm::color_lut_data base;
     Adjustments adjustments;
@@ -80,6 +85,8 @@ struct Document {
     bool dirty=false;
     void revert(){adjustments={};resolution=base.size;bits=savedBits;dirty=false;}
     int savedBits=16;
+    EditState state()const{return {adjustments,resolution,bits,dirty};}
+    void restore(EditState const& s){adjustments=s.adjustments;resolution=s.resolution;bits=s.bits;dirty=s.dirty;}
     jkgm::color_lut_data baked()const{return bake(base,adjustments,resolution,bits);}
     void accept(jkgm::color_lut_data value){base=std::move(value);savedBits=bits;revert();}
 };

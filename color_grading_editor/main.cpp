@@ -5,6 +5,10 @@
 #include "backends/imgui_impl_opengl3.h"
 #include "editor_slider.hpp"
 #include "png_write.hpp"
+#include "history.hpp"
+#include <iomanip>
+#include <sstream>
+#include <iterator>
 #include <windows.h>
 #include <commdlg.h>
 #include <shlobj.h>
@@ -72,6 +76,11 @@ struct Entry{
     fs::path path;
     std::string title;
     std::optional<Document> doc;
+    uint64_t id=0;
+    bool deleted=false;
+    fs::path deletedBackup;
+    fs::file_time_type deletedTime{};
+    uintmax_t deletedSize=0;
 };
 struct Preview{
     GLuint original=0,graded=0;
@@ -171,8 +180,13 @@ bool curveWidget(Curve& points,int channel,int& drag){
     return changed;
 }
 class App{
-    fs::path folder,shotPath;
+    fs::path folder,shotPath,previewFolder;
+    std::vector<fs::path> shots;
+    struct Recent {fs::path folder,preview;};
+    std::vector<Recent> recent;
     std::vector<Entry> entries;
+    History history;
+    uint64_t nextId=1,gestureId=0;
     int selected=-1,untitled=0,channel=0,drag=-1,compare=1;
     float split=.5f,strength=1;
     bool bakePending=true,previewPending=true;
@@ -180,10 +194,13 @@ class App{
     Preview preview;
     std::string error;
     static constexpr wchar_t lutFilter[]=L"LUT / PNG (*.lut;*.png)\0*.lut;*.png\0All files\0*.*\0\0";
-    void invalidate(){bakePending=previewPending=true;drag=-1;}
-    Document* doc(){return selected>=0&&entries[selected].doc?&*entries[selected].doc:nullptr;}
+    void invalidate(){bakePending=previewPending=true;drag=-1;gestureId=0;}
+    void append(Entry e){e.id=nextId++;entries.push_back(std::move(e));}
+    int findId(uint64_t id){for(int i=0;i<int(entries.size());++i)if(entries[i].id==id)return i;return -1;}
+    Document* doc(){return selected>=0&&!entries[selected].deleted&&entries[selected].doc?&*entries[selected].doc:nullptr;}
     int find(fs::path const& p){for(int i=0;i<int(entries.size());++i)if(samePath(entries[i].path,p))return i;return -1;}
     void select(int i){
+        if(entries[i].deleted)return;
         if(i==selected&&entries[i].doc)return;
         if(!entries[i].doc)entries[i].doc=loadDoc(entries[i].path);
         selected=i;invalidate();
@@ -194,22 +211,126 @@ class App{
         for(auto const& item:fs::directory_iterator(folder))if(item.is_regular_file()&&lutFile(item.path()))paths.push_back(item.path());
         std::sort(paths.begin(),paths.end(),[](auto const& a,auto const& b){return lower(a.filename().u8string())<lower(b.filename().u8string());});
         // Loaded documents, especially dirty ones, are never dropped by scan.
-        for(int i=int(entries.size())-1;i>=0;--i)if(!entries[i].doc){entries.erase(entries.begin()+i);if(selected>i)--selected;}
-        for(auto const& p:paths)if(find(p)<0)entries.push_back({p,p.filename().u8string(),{}});
+        for(int i=int(entries.size())-1;i>=0;--i)if(!entries[i].doc&&!entries[i].deleted){entries.erase(entries.begin()+i);if(selected>i)--selected;}
+        for(auto const& p:paths)if(find(p)<0)append({p,p.filename().u8string(),{}});
     }
     void newLut(){
         Document d;d.base=identity(32);d.dirty=true;
-        entries.push_back({{},"Untitled "+std::to_string(++untitled),std::move(d)});
+        append({{},"Untitled "+std::to_string(++untitled),std::move(d)});
         selected=int(entries.size())-1;invalidate();
     }
-    void openLut(){
-        auto p=pickFile(lutFilter,false,folder);if(p.empty())return;
-        int i=find(p);if(i<0){auto d=loadDoc(p);entries.push_back({p,p.filename().u8string(),std::move(d)});i=int(entries.size())-1;}
-        select(i);
+    static fs::path settingsPath(){
+        wchar_t exe[32768]{};
+        DWORD n=GetModuleFileNameW(nullptr,exe,DWORD(std::size(exe)));
+        if(!n||n>=std::size(exe))return {};
+        return fs::path(exe).parent_path()/L"color-grading-editor-recent.txt";
     }
-    void loadShot(){
-        auto p=pickFile(L"Images (*.png;*.jpg;*.jpeg;*.bmp;*.tga)\0*.png;*.jpg;*.jpeg;*.bmp;*.tga\0All files\0*.*\0\0",false,folder);
-        if(p.empty())return;preview.load(p);shotPath=p;previewPending=true;
+    void persistRecent(){
+        try{
+            auto p=settingsPath();if(p.empty())return;
+            std::ostringstream out;
+            for(auto const& r:recent)out<<std::quoted(r.folder.u8string())<<' '<<std::quoted(r.preview.u8string())<<'\n';
+            auto str=out.str();writeAtomic(p,Bytes(str.begin(),str.end()));
+        }catch(std::exception const&){/* Portable/read-only installs still work in-session. */}
+    }
+    void readRecent(){
+        auto p=settingsPath();if(p.empty())return;
+        std::ifstream in(p,std::ios::binary);
+        std::string a,b;
+        while(recent.size()<10&&in>>std::quoted(a)>>std::quoted(b)){
+            if(!a.empty())recent.push_back({fs::u8path(a),fs::u8path(b)});
+        }
+    }
+    void remember(){
+        if(folder.empty())return;
+        recent.erase(std::remove_if(recent.begin(),recent.end(),[&](Recent const& r){return samePath(r.folder,folder);}),recent.end());
+        recent.insert(recent.begin(),{folder,previewFolder});
+        if(recent.size()>10)recent.resize(10);
+        persistRecent();
+    }
+    void scanShots(){
+        std::vector<fs::path> next;
+        if(!previewFolder.empty()&&fs::is_directory(previewFolder)){
+            for(auto const& item:fs::directory_iterator(previewFolder)){
+                if(!item.is_regular_file())continue;
+                auto ext=lower(item.path().extension().u8string());
+                if(ext==".png"||ext==".jpg"||ext==".jpeg"||ext==".bmp"||ext==".tga")
+                    next.push_back(item.path());
+            }
+        }
+        std::sort(next.begin(),next.end(),[](auto const& a,auto const& b){return lower(a.filename().u8string())<lower(b.filename().u8string());});
+        shots=std::move(next);
+        if(!shotPath.empty()&&std::none_of(shots.begin(),shots.end(),[&](auto const& p){return samePath(p,shotPath);})){
+            shotPath.clear();preview.pixels.clear();preview.output.clear();previewPending=true;
+        }
+    }
+    void setFolder(fs::path p){
+        if(p.empty())return;
+        if(!fs::is_directory(p))throw std::runtime_error("Working directory is unavailable.");
+        fs::path previews=p/L"preview";
+        for(auto const& r:recent)if(samePath(r.folder,p)&&!r.preview.empty()){previews=r.preview;break;}
+        folder=std::move(p);previewFolder=std::move(previews);
+        scan();scanShots();remember();
+    }
+    void chooseFolder(){setFolder(pickFolder());}
+    void choosePreview(){
+        auto p=pickFolder();if(p.empty())return;
+        previewFolder=p;scanShots();remember();
+    }
+    void loadShot(fs::path const& p){
+        if(samePath(p,shotPath))return;
+        preview.load(p);shotPath=p;previewPending=true;
+    }
+    void record(EditState before,Document const& d,uint64_t id,bool coalesce=false){
+        history.push({Action::Kind::edit,id,std::move(before),d.state()},coalesce);
+    }
+    void applyDeletion(Entry& e,bool remove){
+        if(e.deleted==remove)return;
+        if(!e.path.empty()){
+            if(remove){
+                if(!fs::is_regular_file(e.path))throw std::runtime_error("LUT file no longer exists.");
+                if(e.deletedBackup.empty()){
+                    e.deletedTime=fs::last_write_time(e.path);
+                    e.deletedSize=fs::file_size(e.path);
+                    e.deletedBackup=e.path;
+                    e.deletedBackup+=L".deleted."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(GetTickCount64())+L"."+std::to_wstring(e.id);
+                }else if(fs::last_write_time(e.path)!=e.deletedTime||fs::file_size(e.path)!=e.deletedSize)
+                    throw std::runtime_error("LUT changed on disk since deletion; redo refused.");
+                if(!MoveFileExW(e.path.c_str(),e.deletedBackup.c_str(),MOVEFILE_WRITE_THROUGH))
+                    throw std::runtime_error("Cannot move LUT to its recovery backup.");
+            }else{
+                if(fs::exists(e.path))throw std::runtime_error("A file now occupies the original LUT name; undo refused.");
+                if(!MoveFileExW(e.deletedBackup.c_str(),e.path.c_str(),MOVEFILE_WRITE_THROUGH))
+                    throw std::runtime_error("Cannot restore the LUT recovery backup.");
+            }
+        }
+        e.deleted=remove;
+    }
+    void deleteSelected(){
+        if(!doc())return;
+        auto& e=entries[selected];
+        if(MessageBoxW(nullptr,L"Delete the selected LUT? Undo can restore it and its unsaved edits.",L"Color Grading Editor",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES)return;
+        // A new explicit deletion starts a new recovery transaction. An
+        // earlier undone deletion is on the redo branch and will be dropped.
+        e.deletedBackup.clear();
+        applyDeletion(e,true);
+        history.push({Action::Kind::deletion,e.id,{},{}});
+        selected=-1;invalidate();
+    }
+    void undoRedo(bool redo){
+        if(redo?!history.canRedo():!history.canUndo())return;
+        Action a=redo?history.redoAction():history.undoAction();
+        int i=findId(a.id);if(i<0)throw std::runtime_error("History entry is no longer available.");
+        auto& e=entries[i];
+        if(a.kind==Action::Kind::deletion){
+            applyDeletion(e,redo);
+            selected=redo?-1:i;
+        }else{
+            if(e.deleted||!e.doc)throw std::runtime_error("Cannot edit a deleted LUT.");
+            e.doc->restore(redo?a.after:a.before);selected=i;
+        }
+        if(redo)history.didRedo();else history.didUndo();
+        invalidate();
     }
     void save(bool as){
         auto* d=doc();if(!d)return;
@@ -219,14 +340,16 @@ class App{
         if(dest.extension().empty())dest+=L".lut";
         if(!lutFile(dest))throw std::runtime_error("Use a .lut or .png filename.");
         int existing=find(dest);
-        if(existing>=0&&existing!=selected&&entries[existing].doc)throw std::runtime_error("That LUT is already open. Select it before overwriting, or choose another filename.");
+        if(existing>=0&&existing!=selected&&(entries[existing].doc||entries[existing].deleted))throw std::runtime_error("That LUT is already open or reserved for undo. Choose another filename.");
         auto value=d->baked();writeAtomic(dest,png(value,d->bits));
         if(as&&!entries[selected].path.empty()&&!samePath(dest,entries[selected].path)){
             // Save As creates a clean copy; original working edits survive.
             Document copy=*d;copy.accept(std::move(value));
-            if(existing<0){entries.push_back({dest,dest.filename().u8string(),std::move(copy)});selected=int(entries.size())-1;}
+            if(existing<0){append({dest,dest.filename().u8string(),std::move(copy)});selected=int(entries.size())-1;}
             else {entries[existing].doc=std::move(copy);selected=existing;}
         }else{
+            history.forget(entries[selected].id);
+            entries[selected].deletedBackup.clear();
             d->accept(std::move(value));entries[selected].path=dest;entries[selected].title=dest.filename().u8string();
             if(existing>=0&&existing!=selected){entries.erase(entries.begin()+existing);if(existing<selected)--selected;}
         }
@@ -235,30 +358,42 @@ class App{
     void discard(bool reload){
         auto* d=doc();if(!d)return;
         if(d->dirty&&MessageBoxW(nullptr,L"Discard the selected LUT's unsaved edits?",L"Color Grading Editor",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES)return;
-        if(reload&&!entries[selected].path.empty())*d=loadDoc(entries[selected].path);
-        else {d->revert();if(entries[selected].path.empty())d->dirty=true;}
+        auto id=entries[selected].id;
+        if(reload&&!entries[selected].path.empty()){auto next=loadDoc(entries[selected].path);history.forget(id);*d=std::move(next);}
+        else {auto before=d->state();d->revert();if(entries[selected].path.empty())d->dirty=true;record(std::move(before),*d,id); }
         invalidate();
     }
     template<class F> void attempt(F f){try{f();error.clear();}catch(std::exception const& e){error=e.what();}}
     void menu(GLFWwindow* window){
         if(ImGui::BeginMenuBar()){
             if(ImGui::BeginMenu("File")){
-                if(ImGui::MenuItem("Working directory..."))attempt([&]{auto p=pickFolder();if(!p.empty()){folder=p;scan();}});
-                if(ImGui::MenuItem("Refresh directory",nullptr,false,!folder.empty()))attempt([&]{scan();});
+                if(ImGui::MenuItem("Open working directory...","Ctrl+O"))attempt([&]{chooseFolder();});
+                if(ImGui::BeginMenu("Open Recent",!recent.empty())){
+                    for(size_t i=0;i<recent.size();++i){auto p=recent[i].folder;ImGui::PushID(int(i));bool chosen=ImGui::MenuItem(p.u8string().c_str());ImGui::PopID();if(chosen){attempt([&]{setFolder(p);});break;}}
+                    ImGui::Separator();if(ImGui::MenuItem("Clear recent")){recent.clear();persistRecent();}
+                    ImGui::EndMenu();
+                }
+                if(ImGui::MenuItem("Refresh directory",nullptr,false,!folder.empty()))attempt([&]{scan();scanShots();});
                 ImGui::Separator();
                 if(ImGui::MenuItem("New LUT","Ctrl+N"))attempt([&]{newLut();});
-                if(ImGui::MenuItem("Open LUT...","Ctrl+O"))attempt([&]{openLut();});
                 if(ImGui::MenuItem("Save","Ctrl+S",false,doc()!=nullptr))attempt([&]{save(false);});
                 if(ImGui::MenuItem("Save As...","Ctrl+Shift+S",false,doc()!=nullptr))attempt([&]{save(true);});
                 if(ImGui::MenuItem("Revert from disk",nullptr,false,doc()&&!entries[selected].path.empty()))attempt([&]{discard(true);});
                 if(ImGui::MenuItem("Discard adjustments",nullptr,false,doc()!=nullptr))attempt([&]{discard(false);});
+                if(ImGui::MenuItem("Delete LUT",nullptr,false,doc()!=nullptr))attempt([&]{deleteSelected();});
                 ImGui::Separator();
                 if(ImGui::MenuItem("Export identity LUT..."))attempt([&]{auto p=pickFile(lutFilter,true,folder);if(!p.empty()){if(find(p)>=0)throw std::runtime_error("Choose a filename not already in the working set.");auto* d=doc();writeAtomic(p,png(identity(d?d->resolution:32),d?d->bits:16));scan();}});
                 if(ImGui::MenuItem("Exit"))glfwSetWindowShouldClose(window,1);
                 ImGui::EndMenu();
             }
+            if(ImGui::BeginMenu("Edit")){
+                if(ImGui::MenuItem("Undo","Ctrl+Z",false,history.canUndo()))attempt([&]{undoRedo(false);});
+                if(ImGui::MenuItem("Redo","Ctrl+Y / Ctrl+Shift+Z",false,history.canRedo()))attempt([&]{undoRedo(true);});
+                ImGui::EndMenu();
+            }
             if(ImGui::BeginMenu("Preview")){
-                if(ImGui::MenuItem("Load screenshot..."))attempt([&]{loadShot();});
+                if(ImGui::MenuItem("Choose preview folder..."))attempt([&]{choosePreview();});
+                if(ImGui::MenuItem("Refresh screenshots"))attempt([&]{scanShots();});
                 ImGui::EndMenu();
             }
             ImGui::EndMenuBar();
@@ -266,32 +401,58 @@ class App{
         auto& io=ImGui::GetIO();
         if(io.KeyCtrl&&!io.WantTextInput){
             if(ImGui::IsKeyPressed(ImGuiKey_N,false))attempt([&]{newLut();});
-            if(ImGui::IsKeyPressed(ImGuiKey_O,false))attempt([&]{openLut();});
+            if(ImGui::IsKeyPressed(ImGuiKey_O,false))attempt([&]{chooseFolder();});
+            if(ImGui::IsKeyPressed(ImGuiKey_Z,false))attempt([&]{undoRedo(io.KeyShift);});
+            if(ImGui::IsKeyPressed(ImGuiKey_Y,false))attempt([&]{undoRedo(true);});
             if(ImGui::IsKeyPressed(ImGuiKey_S,false))attempt([&]{save(io.KeyShift);});
         }
     }
     void list(){
-        ImGui::TextUnformatted("LUTs");
-        if(ImGui::Button("Choose folder..."))attempt([&]{auto p=pickFolder();if(!p.empty()){folder=p;scan();}});
-        ImGui::SameLine();if(ImGui::Button("Refresh"))attempt([&]{scan();});
-        ImGui::TextWrapped("%s",folder.empty()?"No working directory":folder.u8string().c_str());
-        ImGui::Separator();
-        if(ImGui::Button("New LUT"))attempt([&]{newLut();});
-        ImGui::SameLine();if(ImGui::Button("Open..."))attempt([&]{openLut();});
-        for(int i=0;i<int(entries.size());++i){
-            auto const& e=entries[i];
-            bool outside=!e.path.empty()&&!samePath(e.path.parent_path(),folder);
-            std::string label=e.title+(e.doc&&e.doc->dirty?" *":"")+(outside?" [open]":"");
-            ImGui::PushID(i);
-            if(ImGui::Selectable(label.c_str(),selected==i))attempt([&]{select(i);});
-            if(ImGui::IsItemHovered()&&!e.path.empty())ImGui::SetTooltip("%s",e.path.u8string().c_str());
-            ImGui::PopID();
+        if(ImGui::BeginTabBar("Browser")){
+            if(ImGui::BeginTabItem("LUTs")){
+                if(ImGui::Button("Working directory..."))attempt([&]{chooseFolder();});
+                ImGui::SameLine();if(ImGui::Button("Refresh"))attempt([&]{scan();});
+                ImGui::TextWrapped("%s",folder.empty()?"No working directory":folder.u8string().c_str());
+                ImGui::Separator();
+                if(ImGui::Button("New LUT"))attempt([&]{newLut();});
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!doc());if(ImGui::Button("Delete"))attempt([&]{deleteSelected();});ImGui::EndDisabled();
+                for(int i=0;i<int(entries.size());++i){
+                    auto const& e=entries[i];if(e.deleted)continue;
+                    bool outside=!e.path.empty()&&!samePath(e.path.parent_path(),folder);
+                    std::string label=e.title+(e.doc&&e.doc->dirty?" *":"")+(outside?" [open]":"");
+                    ImGui::PushID(i);
+                    if(ImGui::Selectable(label.c_str(),selected==i))attempt([&]{select(i);});
+                    if(ImGui::IsItemHovered()&&!e.path.empty())ImGui::SetTooltip("%s",e.path.u8string().c_str());
+                    ImGui::PopID();
+                }
+                ImGui::EndTabItem();
+            }
+            if(ImGui::BeginTabItem("Screenshots")){
+                if(ImGui::Button("Preview folder..."))attempt([&]{choosePreview();});
+                ImGui::SameLine();if(ImGui::Button("Refresh"))attempt([&]{scanShots();});
+                ImGui::TextWrapped("%s",previewFolder.empty()?"No preview directory":previewFolder.u8string().c_str());
+                std::error_code previewError;
+                if(!previewFolder.empty()&&!fs::exists(previewFolder,previewError)&&!previewError){
+                    if(ImGui::Button("Create preview folder"))attempt([&]{fs::create_directories(previewFolder);scanShots();});
+                }
+                ImGui::Separator();
+                for(size_t i=0;i<shots.size();++i){
+                    ImGui::PushID(int(i));auto const& p=shots[i];
+                    if(ImGui::Selectable(p.filename().u8string().c_str(),samePath(p,shotPath)))attempt([&]{loadShot(p);});
+                    ImGui::PopID();
+                }
+                if(shots.empty())ImGui::TextWrapped("Add screenshots to this folder, then Refresh.");
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
         }
     }
     void controls(){
         ImGui::TextUnformatted("Color controls");
         auto* d=doc();
         if(!d){ImGui::TextWrapped("Select a LUT or create a new one.");return;}
+        auto before=d->state();auto id=entries[selected].id;
         bool change=false;auto& a=d->adjustments;
         if(ImGui::Button("Save")){attempt([&]{save(false);});return;}
         ImGui::SameLine();if(ImGui::Button("Save As")){attempt([&]{save(true);});return;}
@@ -329,11 +490,20 @@ class App{
             ImGui::SameLine();if(ImGui::RadioButton("16-bit RGB",d->bits==16)){d->bits=16;change=true;}
             ImGui::Text("%d x %d PNG",d->resolution*d->resolution,d->resolution);
         }
-        if(change){d->dirty=true;bakePending=previewPending=true;}
+        bool active=ImGui::IsAnyItemActive();
+        if(change){d->dirty=true;record(std::move(before),*d,id,gestureId==id);bakePending=previewPending=true;}
+        gestureId=active&&(change||gestureId==id)?id:0;
     }
     void center(){
-        if(ImGui::Button("Load screenshot..."))attempt([&]{loadShot();});
-        ImGui::SameLine();if(!shotPath.empty())ImGui::TextUnformatted(shotPath.filename().u8string().c_str());
+        if(!shotPath.empty())ImGui::TextUnformatted(shotPath.filename().u8string().c_str());
+        else ImGui::TextUnformatted("Choose a screenshot from the Screenshots tab.");
+        if(!shots.empty()){
+            int index=-1;for(int i=0;i<int(shots.size());++i)if(samePath(shots[i],shotPath)){index=i;break;}
+            ImGui::SameLine();ImGui::BeginDisabled(index<=0);
+            if(ImGui::Button("< Previous"))attempt([&]{loadShot(shots[index-1]);});ImGui::EndDisabled();
+            ImGui::SameLine();ImGui::BeginDisabled(index+1>=int(shots.size()));
+            if(ImGui::Button("Next >"))attempt([&]{loadShot(shots[index+1]);});ImGui::EndDisabled();
+        }
         if(ImGui::RadioButton("Original",compare==0))compare=0;ImGui::SameLine();
         if(ImGui::RadioButton("Split",compare==1))compare=1;ImGui::SameLine();
         if(ImGui::RadioButton("Graded",compare==2))compare=2;
@@ -373,8 +543,9 @@ class App{
         }
     }
 public:
+    App(){readRecent();}
     bool confirmExit(){
-        int dirty=0;for(auto const& e:entries)if(e.doc&&e.doc->dirty)++dirty;
+        int dirty=0;for(auto const& e:entries)if(!e.deleted&&e.doc&&e.doc->dirty)++dirty;
         if(!dirty)return true;
         auto msg=std::to_wstring(dirty)+L" LUT(s) have unsaved changes. Exit and discard them?";
         return MessageBoxW(nullptr,msg.c_str(),L"Color Grading Editor",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES;
@@ -383,6 +554,8 @@ public:
         auto* vp=ImGui::GetMainViewport();ImGui::SetNextWindowPos(vp->WorkPos);ImGui::SetNextWindowSize(vp->WorkSize);
         ImGui::Begin("Color Grading Editor",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_MenuBar);
         menu(window);
+        ImGui::BeginDisabled(!history.canUndo());if(ImGui::Button("Undo"))attempt([&]{undoRedo(false);});ImGui::EndDisabled();
+        ImGui::SameLine();ImGui::BeginDisabled(!history.canRedo());if(ImGui::Button("Redo"))attempt([&]{undoRedo(true);});ImGui::EndDisabled();
         if(!error.empty())ImGui::TextColored(ImVec4(1,.45f,.4f,1),"%s",error.c_str());
         float w=ImGui::GetContentRegionAvail().x;
         float left=std::clamp(w*.20f,150.f,300.f),right=std::clamp(w*.29f,240.f,390.f);
