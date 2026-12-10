@@ -1597,7 +1597,7 @@ void main() {
                 depth_sampler_,depth_enabled_,depth_shift01_,depth_shift2_,
                 depth_ray0_,depth_ray1_,depth_ray2_,surface_sampler_,surface_enabled_,
                 normal0_,normal1_,normal2_,light_cmp_,emission_sampler_,emission_enabled_,packing_,parallax_validation_,normal_reprojection_grid_,hole_filling_,
-                alpha_threshold_,debug_mode_,jk_filter_,jk_tint_,jk_add_fade_,jk_limit_,depth_nearest_;
+                alpha_threshold_,debug_mode_,jk_filter_,jk_tint_,jk_add_fade_,jk_limit_,depth_nearest_,validation_tolerance_,refinement_iterations_;
         public:
             gl::vertex_array vao;
             bool const writes_fragment_depth;
@@ -1646,6 +1646,8 @@ void main() {
                  jk_add_fade_(gl::get_uniform_location(the_program,"jk_color_add_fade")),
                  jk_limit_(gl::get_uniform_location(the_program,"jk_light_limit")),
                  depth_nearest_(gl::get_uniform_location(the_program,"depth_nearest")),
+                 validation_tolerance_(gl::get_uniform_location(the_program,"validation_tolerance")),
+                 refinement_iterations_(gl::get_uniform_location(the_program,"refinement_iterations")),
                  writes_fragment_depth(fragment_depth),specialization_key(key) {}
             void set_instanced(bool enabled) {
                 gl::set_uniform_integer(instanced_,enabled?1:0);
@@ -1681,6 +1683,10 @@ void main() {
                 // Bit flags: validation, optional retry, optional coverage recovery.
                 gl::set_uniform_integer(parallax_validation_,
                     enabled?(1|(refine?2:0)|(recover?4:0)):0);
+            }
+            void set_validation_constants(float tolerance,int iterations) {
+                gl::set_uniform_float(validation_tolerance_,tolerance);
+                gl::set_uniform_integer(refinement_iterations_,iterations);
             }
             void set_alpha_threshold(float value) {
                 gl::set_uniform_float(alpha_threshold_,value);
