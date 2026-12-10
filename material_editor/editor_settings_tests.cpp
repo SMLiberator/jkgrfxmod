@@ -1,4 +1,5 @@
 #include "editor_ini_settings.hpp"
+#include "shared_ini.hpp"
 #include "native_mat.hpp"
 #include "material_signatures.hpp"
 #include <chrono>
@@ -309,10 +310,39 @@ void testCompiledMatSignatures(const fs::path &base) {
     check(!noCmp.signatures("eight.mat",0,hashes,error),
           "8-bit signatures cannot use only the preview palette");
 }
+void testSharedIni(const fs::path &base) {
+    const auto file=base/"shared-imgui.ini";
+    const std::string original=
+        "; portable settings\r\n"
+        "[Window][Materials]\r\nPos=10,20\r\n\r\n"
+        "[Docking][Data]\r\nDockSpace ID=0x01\r\n\r\n"
+        "[JkGfxModEditor][Config]\r\nRoot=relative:assets\r\nPalette=relative:test.cmp\r\nRecent=relative:script.json\r\n\r\n"
+        "[FutureTool][Config]\r\nUnknown=value\r\n";
+    {std::ofstream out(file,std::ios::binary);out<<original;}
+    const std::string grade="[JkGfxModColorGradingEditor][Config]\nRecent=\"relative:misc/lut\" \"relative:shots\"\n\n";
+    shared_ini::save(file,grade,shared_ini::gradingOwns);
+    auto both=shared_ini::read(file);
+    check(both==original+grade,"Grading save must preserve material and unknown sections byte-for-byte");
+    const std::string updated="[Window][Materials]\nPos=30,40\n\n[JkGfxModEditor][Config]\nRoot=relative:newassets\n\n";
+    shared_ini::save(file,updated,shared_ini::materialOwns);
+    auto after=shared_ini::read(file);
+    check(after.find(grade)!=std::string::npos,"Material save lost grading configuration");
+    check(after.find("[FutureTool][Config]\r\nUnknown=value\r\n")!=std::string::npos,"Material save lost future tool configuration");
+    check(after.find("Pos=10,20")==std::string::npos&&after.find("Pos=30,40")!=std::string::npos,"Material sections were not replaced");
+    check(after.find("[Docking][Data]")==std::string::npos,"Removed material section survived replacement");
+    const std::string cleared="[JkGfxModColorGradingEditor][Config]\n\n";
+    shared_ini::save(file,cleared,shared_ini::gradingOwns);
+    auto final=shared_ini::read(file);
+    check(final.find("Recent=\"relative:misc/lut\"")==std::string::npos,"Clearing recent directories must remove old entries");
+    check(final.find(updated)!=std::string::npos,"Grading save changed material configuration");
+    check(final.find(cleared)!=std::string::npos,"Empty grading section must remain to prevent repeat migration");
+    check(shared_ini::filter(final,shared_ini::gradingOwns,true)==cleared,"Grading section extraction failed");
+}
 int main() {
     try {
         Sandbox temp;
         testPortableIni(temp.base);
+        testSharedIni(temp.base);
         testRecentPacks(temp.base);
         testRootPriority(temp.base);
         testCompiledMatSignatures(temp.base);

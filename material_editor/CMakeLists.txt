@@ -46,6 +46,7 @@ add_executable(jkgm-material-editor WIN32
   source_import.hpp
   albedo_layers.hpp
   editor_ini_settings.hpp
+  shared_ini.hpp
   ../glad/glad.cpp)
 # Embed compact 512x256 PNG previews, NOT their 1024x512 HDR sources.
 # ImageMagick runs only at build time; the Windows EXE stays standalone.

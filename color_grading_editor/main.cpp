@@ -6,6 +6,8 @@
 #include "editor_slider.hpp"
 #include "png_write.hpp"
 #include "history.hpp"
+#include "editor_ini_settings.hpp"
+#include "shared_ini.hpp"
 #include <iomanip>
 #include <sstream>
 #include <iterator>
@@ -219,27 +221,49 @@ class App{
         append({{},"Untitled "+std::to_string(++untitled),std::move(d)});
         selected=int(entries.size())-1;invalidate();
     }
-    static fs::path settingsPath(){
+    static fs::path executableFolder(){
         wchar_t exe[32768]{};
         DWORD n=GetModuleFileNameW(nullptr,exe,DWORD(std::size(exe)));
-        if(!n||n>=std::size(exe))return {};
-        return fs::path(exe).parent_path()/L"color-grading-editor-recent.txt";
+        if(!n||n>=std::size(exe))return fs::current_path();
+        return fs::path(exe).parent_path();
     }
     void persistRecent(){
-        try{
-            auto p=settingsPath();if(p.empty())return;
-            std::ostringstream out;
-            for(auto const& r:recent)out<<std::quoted(r.folder.u8string())<<' '<<std::quoted(r.preview.u8string())<<'\n';
-            auto str=out.str();writeAtomic(p,Bytes(str.begin(),str.end()));
-        }catch(std::exception const&){/* Portable/read-only installs still work in-session. */}
+        const auto directory=executableFolder();
+        std::ostringstream out;
+        out<<"[JkGfxModColorGradingEditor][Config]\n";
+        for(auto const& r:recent)
+            out<<"Recent="<<std::quoted(editor_ini::encodePath(directory,r.folder.u8string()))
+               <<' '<<std::quoted(editor_ini::encodePath(directory,r.preview.u8string()))<<'\n';
+        out<<'\n';
+        shared_ini::save(directory/L"imgui.ini",out.str(),shared_ini::gradingOwns);
+    }
+    void appendRecent(std::string const& a,std::string const& b,bool encoded){
+        if(a.empty()||recent.size()>=10)return;
+        auto directory=executableFolder();
+        auto root=fs::u8path(encoded?editor_ini::decodePath(directory,a):a);
+        auto previews=fs::u8path(encoded?editor_ini::decodePath(directory,b):b);
+        if(std::none_of(recent.begin(),recent.end(),[&](Recent const& r){return samePath(r.folder,root);}))
+            recent.push_back({std::move(root),std::move(previews)});
     }
     void readRecent(){
-        auto p=settingsPath();if(p.empty())return;
-        std::ifstream in(p,std::ios::binary);
+        const auto directory=executableFolder();
+        auto own=shared_ini::filter(shared_ini::read(directory/L"imgui.ini"),shared_ini::gradingOwns,true);
         std::string a,b;
-        while(recent.size()<10&&in>>std::quoted(a)>>std::quoted(b)){
-            if(!a.empty())recent.push_back({fs::u8path(a),fs::u8path(b)});
+        if(!own.empty()){
+            std::istringstream in(own);std::string line;
+            while(std::getline(in,line)&&recent.size()<10){
+                if(line.rfind("Recent=",0)!=0)continue;
+                std::istringstream row(line.substr(7));
+                if(row>>std::quoted(a)>>std::quoted(b))appendRecent(a,b,true);
+            }
+            return;
         }
+        // Import the former sidecar once. Keep it untouched as a backup.
+        std::ifstream old(directory/L"color-grading-editor-recent.txt",std::ios::binary);
+        if(!old)return;
+        while(recent.size()<10&&old>>std::quoted(a)>>std::quoted(b))
+            appendRecent(a,b,false);
+        try{persistRecent();}catch(std::exception const& e){error=e.what();}
     }
     void remember(){
         if(folder.empty())return;
@@ -370,7 +394,7 @@ class App{
                 if(ImGui::MenuItem("Open working directory...","Ctrl+O"))attempt([&]{chooseFolder();});
                 if(ImGui::BeginMenu("Open Recent",!recent.empty())){
                     for(size_t i=0;i<recent.size();++i){auto p=recent[i].folder;ImGui::PushID(int(i));bool chosen=ImGui::MenuItem(p.u8string().c_str());ImGui::PopID();if(chosen){attempt([&]{setFolder(p);});break;}}
-                    ImGui::Separator();if(ImGui::MenuItem("Clear recent")){recent.clear();persistRecent();}
+                    ImGui::Separator();if(ImGui::MenuItem("Clear recent"))attempt([&]{recent.clear();persistRecent();});
                     ImGui::EndMenu();
                 }
                 if(ImGui::MenuItem("Refresh directory",nullptr,false,!folder.empty()))attempt([&]{scan();scanShots();});

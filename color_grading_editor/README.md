@@ -34,7 +34,13 @@ runtime and numeric slider interaction. No game DLLs are required.
    new LUTs can also be deleted/restored during the session.
 
 The ten most recent working directories and their preview folder choices
-are stored beside the EXE in color-grading-editor-recent.txt when writable.
+are stored in the [JkGfxModColorGradingEditor][Config] section of imgui.ini
+beside the EXE. Paths under the executable directory are portable relative
+paths. If the section is absent, the old color-grading-editor-recent.txt
+is imported once and retained as a backup. Updated Material Editor builds
+share this INI without replacing the grading section; the grading editor
+likewise preserves material settings and layout. Use updated versions of
+both tools when sharing a directory.
 The history is limited to 256 actions and is session-local.
 
 The center panel provides original, graded and draggable split views, a

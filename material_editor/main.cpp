@@ -20,6 +20,7 @@
 #include "albedo_layers.hpp"
 #include "source_import.hpp"
 #include "editor_ini_settings.hpp"
+#include "shared_ini.hpp"
 #include <windows.h>
 #include <commdlg.h>
 #include <shlobj.h>
@@ -66,6 +67,19 @@ fs::path executableDirectory() {
         return fs::current_path();
     buffer.resize(length);
     return fs::path(buffer).parent_path();
+}
+bool saveMaterialIni(const fs::path &path) {
+    try {
+        size_t size=0;
+        const char *data=ImGui::SaveIniSettingsToMemory(&size);
+        shared_ini::save(path,std::string_view(data,size),shared_ini::materialOwns);
+        ImGui::GetIO().WantSaveIniSettings=false;
+        return true;
+    } catch(const std::exception &e) {
+        ImGui::GetIO().WantSaveIniSettings=false;
+        OutputDebugStringA(e.what());
+        return false;
+    }
 }
 std::string readableFileSize(std::uintmax_t bytes) {
     if(bytes>=1024*1024)
@@ -488,8 +502,8 @@ public:
         if(migrated) {
             settings_.hasIniSection=true;
             ImGui::MarkIniSettingsDirty();
-            ImGui::SaveIniSettingsToDisk(ImGui::GetIO().IniFilename);
-            status_="Migrated old game paths to portable imgui.ini.";
+            status_=saveMaterialIni(settings_.exeDirectory/L"imgui.ini")?
+                "Migrated old game paths to portable imgui.ini.":"Could not save migrated settings to imgui.ini.";
         }
     }
     void persistGameSettings(bool indexRoots=true) {
@@ -503,18 +517,17 @@ public:
         nativeStatus_.clear();
         if(loaded_)syncPreview();
         settings_.hasIniSection=true;
-        // Use Dear ImGui's own serializer; it retains docking/window/table
-        // state plus our custom [JkGfxModEditor][Config] section.
         ImGui::MarkIniSettingsDirty();
-        ImGui::SaveIniSettingsToDisk(ImGui::GetIO().IniFilename);
-        status_="Game asset settings saved to portable imgui.ini.";
+        status_=saveMaterialIni(settings_.exeDirectory/L"imgui.ini")?
+            "Game asset settings saved to portable imgui.ini.":"Could not save settings to imgui.ini.";
     }
     void persistRecent() {
         settings_.hasIniSection=true;
         // The portable imgui.ini already includes our game-asset settings,
         // window layout and docking information.
         ImGui::MarkIniSettingsDirty();
-        ImGui::SaveIniSettingsToDisk(ImGui::GetIO().IniFilename);
+        if(!saveMaterialIni(settings_.exeDirectory/L"imgui.ini"))
+            status_="Could not save recent packs to imgui.ini.";
     }
     void rememberOpenedPack(const std::string &path) {
         editor_ini::rememberRecent(settings_,path);
@@ -3003,8 +3016,9 @@ int runEditor() {
     editor_ini::Settings settings;
     settings.exeDirectory=executableDirectory();
     const fs::path iniPath=settings.exeDirectory/L"imgui.ini";
-    const std::string iniFile=iniPath.u8string();
-    io.IniFilename=iniFile.c_str();
+    // Disable ImGui's whole-file autosave; merge its serialized sections
+    // against the latest disk contents instead.
+    io.IniFilename=nullptr;
     // Preserve an existing cwd imgui.ini layout on first portable launch.
     std::error_code iniEc;
     if(!fs::exists(iniPath,iniEc)) {
@@ -3013,7 +3027,13 @@ int runEditor() {
             fs::copy_file(legacyLayout,iniPath,fs::copy_options::none,iniEc);
     }
     editor_ini::install(settings);
-    ImGui::LoadIniSettingsFromDisk(io.IniFilename);
+    try {
+        const auto ini=shared_ini::read(iniPath);
+        ImGui::LoadIniSettingsFromMemory(ini.c_str(),ini.size());
+    } catch(const std::exception &e) {
+        MessageBoxA(nullptr,e.what(),"Material editor",MB_ICONERROR);
+        ImGui::DestroyContext();glfwDestroyWindow(window);glfwTerminate();return 4;
+    }
     ImGui::StyleColorsDark();
     ImGui_ImplGlfw_InitForOpenGL(window,true);
     ImGui_ImplOpenGL3_Init("#version 330 core");
@@ -3031,6 +3051,7 @@ int runEditor() {
             ImGui::NewFrame();
             editor.frame();
             ImGui::Render();
+            if(io.WantSaveIniSettings)saveMaterialIni(iniPath);
             int w=0,h=0;glfwGetFramebufferSize(window,&w,&h);
             glBindFramebuffer(GL_FRAMEBUFFER,0);
             glViewport(0,0,w,h);
@@ -3041,6 +3062,8 @@ int runEditor() {
             glfwSwapBuffers(window);
         }
     }
+    if(!saveMaterialIni(iniPath))
+        MessageBoxW(nullptr,L"Could not save portable imgui.ini; existing settings were left intact.",L"Material editor",MB_ICONWARNING);
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();

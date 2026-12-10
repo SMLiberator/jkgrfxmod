@@ -110,7 +110,7 @@ Alpha is displayed against a checkerboard. The preview approximates game shading
 
 Under **File → Resources**, add one or more game asset folders and optionally select a CMP colormap. The editor indexes loose resources and MAT/CMP entries in GOB/GOO archives. Earlier folders take priority over later folders; loose files take priority within a folder. These resources are used for original MAT previews and signature generation.
 
-Editor settings, recent packs, and panel layout are stored in `imgui.ini` beside the executable. Move this file with the executable to preserve the portable configuration.
+Editor settings, recent packs, and panel layout are stored in `imgui.ini` beside the executable. Move this file with the executable to preserve the portable configuration. The Color Grading Editor can share it when both executables are in the same directory. Each updated tool saves only its own sections, preserving the other tool's settings. Older Material Editor builds that rewrite the whole INI should not be used with the shared file.
 
 ## Building
 
