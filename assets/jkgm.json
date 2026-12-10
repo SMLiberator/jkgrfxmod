@@ -83,6 +83,8 @@
     "impostor_fold_aware": true,
     "impostor_projected_aabb_bounds": true,
     "impostor_billboard_padding": 0.0,
+    "impostor_adaptive_rectangles": true,
+    "impostor_crop_padding": 0,
     "impostor_parallax_coverage_recovery": false,
     "impostor_parallax_hole_filling": 0,
     "impostor_alpha_threshold": 0.5,
