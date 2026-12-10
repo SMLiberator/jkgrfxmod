@@ -1,6 +1,33 @@
 #version 330 core
 #include "gbuffer_normal_packed.glsl"
 uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
+
+// Coordinates in all reconstruction math stay in the original square
+// capture. Only texture access is remapped to a packed page. The explicit
+// crop test and half-texel clamp prevent bleeding from adjacent views.
+layout(std140) uniform ImpostorAtlasLayout {
+    ivec4 layout_header; // reference side, physical page side, packed flag
+    ivec4 layout_crop[256];
+    ivec4 layout_place[256]; // x, y, page, unused
+};
+ivec2 atlas_reference_size(){return ivec2(layout_header.x);}
+vec4 atlas_sample(sampler2DArray source,vec3 uv,vec4 background){
+    if(layout_header.z==0)return textureLod(source,uv,0.0);
+    int layer=int(uv.z);
+    ivec4 crop=layout_crop[layer],place=layout_place[layer];
+    vec2 p=uv.xy*float(layout_header.x)-vec2(crop.xy);
+    if(any(lessThan(p,vec2(0.0))) || any(greaterThanEqual(p,vec2(crop.zw))))return background;
+    p=clamp(p,vec2(0.5),vec2(crop.zw)-0.5);
+    return textureLod(source,vec3((p+vec2(place.xy))/float(layout_header.y),float(place.z)),0.0);
+}
+vec4 atlas_fetch(sampler2DArray source,ivec3 at,vec4 background){
+    if(layout_header.z==0)return texelFetch(source,at,0);
+    ivec4 crop=layout_crop[at.z],place=layout_place[at.z];
+    ivec2 p=at.xy-crop.xy;
+    if(any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,crop.zw)))return background;
+    return texelFetch(source,ivec3(p+place.xy,place.z),0);
+}
+
 uniform int use_depth,use_surface,use_emission,atlas_packing,validate_parallax;
 uniform float alpha_threshold,validation_tolerance;
 uniform int refinement_iterations;
@@ -83,12 +110,12 @@ bool normal_reproject(vec2 seed,vec2 mapped,vec2 shift,vec3 ray,vec2 q,
                       int layer,bool perspective,out vec2 corrected) {
     if(normal_reprojection_grid==0 || use_surface==0)return false;
     if(any(lessThan(seed,vec2(0.0))) || any(greaterThan(seed,vec2(1.0))))return false;
-    ivec2 size=textureSize(atlas_depth,0).xy;
+    ivec2 size=atlas_reference_size();
     ivec2 at=clamp(ivec2(seed*vec2(size)),ivec2(0),size-1);
     ivec3 texel=ivec3(at,layer);
-    float z=texelFetch(atlas_depth,texel,0).r;
+    float z=atlas_fetch(atlas_depth,texel,vec4(1.0)).r;
     if(z>=1.0)return false;
-    vec3 local=decode_local_normal(texelFetch(atlas_surface,texel,0));
+    vec3 local=decode_local_normal(atlas_fetch(atlas_surface,texel,vec4(0.0)));
     vec3 n=transpose(normal_capture_basis(layer))*local;
     vec2 seed_center=(vec2(at)+0.5)/vec2(size);
     float h0=0.5-z*(255.0/254.0);
@@ -113,7 +140,7 @@ bool normal_reproject(vec2 seed,vec2 mapped,vec2 shift,vec3 ray,vec2 q,
     // Compare the predicted plane to the actual destination texel center,
     // allowing R8 quantization and a small texel-scale positional error.
     ivec2 dst=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
-    float measured=texelFetch(atlas_depth,ivec3(dst,layer),0).r;
+    float measured=atlas_fetch(atlas_depth,ivec3(dst,layer),vec4(1.0)).r;
     if(measured>=1.0)return false;
     vec2 dst_center=(vec2(dst)+0.5)/vec2(size);
     float actual_h=0.5-measured*(255.0/254.0);
@@ -162,7 +189,7 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         float z=1.0;
         vec2 seed_uv=uv;
         if(all(greaterThanEqual(uv,vec2(0.0))) && all(lessThanEqual(uv,vec2(1.0))))
-            z=textureLod(atlas_depth,vec3(uv,float(layer)),0.0).r;
+            z=atlas_sample(atlas_depth,vec3(uv,float(layer)),vec4(1.0)).r;
         if(z>=1.0) {
             // A magnified near silhouette may extend beyond the original
             // footprint. Try a near-plane seed only when the first misses.
@@ -170,7 +197,7 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
             float near_h=(0.5+near_scale*plane)/ray.z;
             vec2 seed=vec2(0.5)+mapped*near_scale+depth_shift*near_h;
             if(all(greaterThanEqual(seed,vec2(0.0))) && all(lessThanEqual(seed,vec2(1.0)))) {
-                z=textureLod(atlas_depth,vec3(seed,float(layer)),0.0).r;
+                z=atlas_sample(atlas_depth,vec3(seed,float(layer)),vec4(1.0)).r;
                 seed_uv=seed;
             }
         }
@@ -191,7 +218,7 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         }
         if(use_depth!=0 && v_depth_shift2.z>0.0) {
             // Original parallel-ray inverse warp.
-            float z=textureLod(atlas_depth,vec3(uv,float(layer)),0.0).r;
+            float z=atlas_sample(atlas_depth,vec3(uv,float(layer)),vec4(1.0)).r;
             if(z<1.0) {
                 vec2 seed_uv=uv;
                 uv+=(0.5-z*(255.0/254.0))*depth_shift;
@@ -205,7 +232,7 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
             } else seed_missing=true;
         }
     }
-    vec4 texel=textureLod(atlas_texture,vec3(uv,float(layer)),0.0);
+    vec4 texel=atlas_sample(atlas_texture,vec3(uv,float(layer)),vec4(0.0));
     bool need_ray_depth=v_depth_shift2.w>0.0;
     bool validate=(validate_parallax&1)!=0 && use_depth!=0 && v_depth_shift2.z>0.0;
     bool refine=validate && (validate_parallax&2)!=0;
@@ -216,7 +243,7 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         // Read depth at the final (possibly parallax-corrected) UV, not
         // at the initial guess. Convert to distance along the common
         // current-view ray, in units of the capture span. Positive is near.
-        float z=textureLod(atlas_depth,vec3(uv,float(layer)),0.0).r;
+        float z=atlas_sample(atlas_depth,vec3(uv,float(layer)),vec4(1.0)).r;
         if(validate) {
             // A color sample must agree with its own depth, not only
             // with the depth at the seed UV. Re-evaluate the same inverse
@@ -237,7 +264,7 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
             }
             // Allow configurable texel tolerance plus one R8 depth step. Near discontinuities
             // this intentionally prefers holes over duplicated surfaces.
-            vec2 tolerance=validation_tolerance/vec2(textureSize(atlas_texture,0).xy)
+            vec2 tolerance=validation_tolerance/vec2(atlas_reference_size())
                           +(abs(slope)+abs(depth_shift))/254.0;
             if(any(greaterThan(abs(expected-uv),tolerance))) {
                 // Only a covered candidate with a real depth that fails
@@ -257,7 +284,7 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
                     status=SAMPLE_BOUNDS;return vec4(0.0);
                 }
                 uv=expected;
-                z=textureLod(atlas_depth,vec3(uv,float(layer)),0.0).r;
+                z=atlas_sample(atlas_depth,vec3(uv,float(layer)),vec4(1.0)).r;
                 if(z>=1.0){status=SAMPLE_FINAL_DEPTH;return vec4(0.0);}
                 expected=parallax_expected_uv(mapped,depth_shift,ray,q,z,perspective);
                     if(!any(greaterThan(abs(expected-uv),tolerance))) {
@@ -265,7 +292,7 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
                     }
                 }
                 if(!converged){status=SAMPLE_VALIDATE;return vec4(0.0);}
-                texel=textureLod(atlas_texture,vec3(uv,float(layer)),0.0);
+                texel=atlas_sample(atlas_texture,vec3(uv,float(layer)),vec4(0.0));
                 retry|=4;
                 rejected=false;
             }
@@ -283,15 +310,15 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
         status=seed_missing?SAMPLE_SEED:SAMPLE_ALPHA;
         return texel;
     }
-    ivec2 size=textureSize(atlas_texture,0).xy;
+    ivec2 size=atlas_reference_size();
     ivec2 at=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
-    float alpha_code=texelFetch(atlas_texture,ivec3(at,layer),0).a;
+    float alpha_code=atlas_fetch(atlas_texture,ivec3(at,layer),vec4(0.0)).a;
     float levels=(atlas_packing&1)!=0?15.0:255.0;
     fractional=alpha_code>0.0 && alpha_code<(levels-0.5)/levels?texel.a:0.0;
     if(use_surface!=0 && alpha_code>0.0)
-        surface=texelFetch(atlas_surface,ivec3(at,layer),0);
+        surface=atlas_fetch(atlas_surface,ivec3(at,layer),vec4(0.0));
     if(use_emission!=0 && texel.a>0.0)
-        emission=textureLod(atlas_emission,vec3(uv,float(layer)),0.0).rgb;
+        emission=atlas_sample(atlas_emission,vec3(uv,float(layer)),vec4(0.0)).rgb;
     return texel;
 }
 // Soft pairwise occlusion: a nearer, well-supported surface suppresses
@@ -416,13 +443,13 @@ vec2 hole_uv(vec4 mapping,vec2 q) {
 }
 vec4 hole_color(vec2 uv,int layer) {
     if(!hole_uv_valid(uv))return vec4(0.0);
-    return textureLod(atlas_texture,vec3(uv,float(layer)),0.0);
+    return atlas_sample(atlas_texture,vec3(uv,float(layer)),vec4(0.0));
 }
 float hole_fraction(vec2 uv,int layer,float alpha) {
     if(alpha<=0.0 || !hole_uv_valid(uv))return 0.0;
-    ivec2 size=textureSize(atlas_texture,0).xy;
+    ivec2 size=atlas_reference_size();
     ivec2 at=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
-    float code=texelFetch(atlas_texture,ivec3(at,layer),0).a;
+    float code=atlas_fetch(atlas_texture,ivec3(at,layer),vec4(0.0)).a;
     float levels=(atlas_packing&1)!=0?15.0:255.0;
     return code>0.0 && code<(levels-0.5)/levels?alpha:0.0;
 }
@@ -431,18 +458,18 @@ hole_sample hole_read(vec2 uv,vec4 color,float depth_code,vec3 ray,vec2 q,int la
     if(color.a<=0.0 || !hole_uv_valid(uv))return result;
     result.color=color;
     result.cls=hole_fraction(uv,layer,color.a);
-    ivec2 size=textureSize(atlas_texture,0).xy;
+    ivec2 size=atlas_reference_size();
     ivec3 at=ivec3(clamp(ivec2(uv*vec2(size)),ivec2(0),size-1),layer);
-    if(use_surface!=0 && texelFetch(atlas_texture,at,0).a>0.0)
-        result.surface=texelFetch(atlas_surface,at,0);
+    if(use_surface!=0 && atlas_fetch(atlas_texture,at,vec4(0.0)).a>0.0)
+        result.surface=atlas_fetch(atlas_surface,at,vec4(0.0));
     if(use_emission!=0)
-        result.emission=textureLod(atlas_emission,vec3(uv,float(layer)),0.0).rgb;
+        result.emission=atlas_sample(atlas_emission,vec3(uv,float(layer)),vec4(0.0)).rgb;
     if(use_depth!=0 && (v_depth_shift2.w>0.0
 #ifdef JKGM_IMPOSTOR_FRAGMENT_DEPTH
         || v_depth_eye_ratio>0.0
 #endif
         )) {
-        float d=depth_code>=0.0?depth_code:texelFetch(atlas_depth,at,0).r;
+        float d=depth_code>=0.0?depth_code:atlas_fetch(atlas_depth,at,vec4(1.0)).r;
         float plane=dot(ray.xy,q);
         float denom=v_depth_shift2.z>1.5?1.0-v_depth_eye_ratio*plane:1.0;
         if(d<1.0 && denom>0.1) {
@@ -523,7 +550,7 @@ int fill_hole(vec2 q,float ordered,inout vec4 a,inout vec4 b,inout vec4 c,
     vec4 maps[3]=vec4[3](v_uv_map0,v_uv_map1,v_uv_map2);
     vec2 shifts[3]=vec2[3](v_depth_shift01.xy,v_depth_shift01.zw,v_depth_shift2.xy);
     vec3 rays[3]=vec3[3](v_depth_ray0,v_depth_ray1,v_depth_ray2);
-    vec2 step_uv=1.0/vec2(textureSize(atlas_texture,0).xy);
+    vec2 step_uv=1.0/vec2(atlas_reference_size());
     vec4 raw[3];vec3 raw_cls=vec3(0.0);
     for(int k=0;k<3;++k) {
         raw[k]=vec4(0.0);
