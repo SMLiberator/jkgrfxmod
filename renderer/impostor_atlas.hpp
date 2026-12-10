@@ -85,7 +85,7 @@ struct impostor_view_blend {
     impostor_vec3 weights{{1,0,0}};
 };
 inline impostor_view_blend impostor_interpolated_views(impostor_vec3 direction,unsigned axis,bool upper=false,
-                                                        float weight_cutoff=0.0f) {
+                                                        float weight_cutoff=0.0f,bool fold_aware=false) {
     impostor_view_blend out{};
     if(axis<2U || axis>16U)return out;
     if(upper)direction[2]=(std::max)(0.0f,direction[2]);
@@ -115,7 +115,17 @@ inline impostor_view_blend impostor_interpolated_views(impostor_vec3 direction,u
     // The same diagonal orientation in all cells is preserved under the
     // reflected seam mapping. In particular, all four virtual corner cells
     // meet at the same pair of layers at the south pole.
-    if(fx>=fy) {
+    // Upper-octahedron cells crossing u=-v must follow that crease.
+    // The even-grid center crosses both creases; retain its legacy diagonal.
+    if(fold_aware && upper && ix+iy==int(axis)-2 && ix!=iy) {
+        if(fx+fy<=1.0f) {
+            out.layers={{layer(ix,iy),layer(ix+1,iy),layer(ix,iy+1)}};
+            out.weights={{1.0f-fx-fy,fx,fy}};
+        } else {
+            out.layers={{layer(ix+1,iy),layer(ix+1,iy+1),layer(ix,iy+1)}};
+            out.weights={{1.0f-fy,fx+fy-1.0f,1.0f-fx}};
+        }
+    } else if(fx>=fy) {
         out.layers={{layer(ix,iy),
                      layer(ix+1,iy),
                      layer(ix+1,iy+1)}};
@@ -313,7 +323,8 @@ inline impostor_billboard make_impostor_billboard(
     impostor_vec3 const &hi,unsigned axis,unsigned side,bool interpolate=false,
     impostor_capture_view const *cached_views=nullptr,bool depth_parallax=false,
     bool upper=false,bool depth_weighting=false,bool fragment_depth=false,
-    bool perspective_correction=false,float weight_cutoff=0.0f) {
+    bool perspective_correction=false,float weight_cutoff=0.0f,
+    bool fold_aware=false,bool projected_aabb=false,float bounds_padding=0.0f) {
     perspective_correction=perspective_correction && depth_parallax;
     depth_weighting=depth_weighting && interpolate;
     impostor_billboard b{};
@@ -349,7 +360,7 @@ inline impostor_billboard make_impostor_billboard(
     // Reproject the selected capture even in nearest-view mode if a
     // depth feature needs its actual ray. No second view is sampled.
     if(interpolate || depth_parallax || fragment_depth) {
-        auto blend=interpolate?impostor_interpolated_views(d,axis,upper,weight_cutoff):b.blend;
+        auto blend=interpolate?impostor_interpolated_views(d,axis,upper,weight_cutoff,fold_aware):b.blend;
         std::array<std::array<float,4>,3> transforms{};
         std::array<float,4> bounds{{1,1,0,0}};
         impostor_view_blend usable{};
@@ -444,6 +455,24 @@ inline impostor_billboard make_impostor_billboard(
                     y+=std::fabs(up[k])*half;
                     if(perspective_correction)front+=std::fabs(d[k])*half;
                 }
+                if(projected_aabb) {
+                    // Exact projection of the eight corners onto the same
+                    // local billboard plane. Never rescale reconstruction UVs.
+                    float const pad=bounds_padding/float(side);
+                    std::array<float,4> tight{{1e20f,1e20f,-1e20f,-1e20f}};
+                    float const distance=std::sqrt(impostor_dot(eye,eye));
+                    for(unsigned q=0;q<8;++q) {
+                        impostor_vec3 p{};
+                        for(unsigned k=0;k<3;++k)p[k]=((q&(1U<<k))?hi[k]:lo[k])-center[k];
+                        float const denom=perspective_correction?1.0f-impostor_dot(p,d)/distance:1.0f;
+                        if(!(denom>0.1f))return {};
+                        float const u=0.5f+impostor_dot(p,right)/(v.span*denom);
+                        float const w=0.5f+impostor_dot(p,up)/(v.span*denom);
+                        tight[0]=(std::min)(tight[0],u);tight[1]=(std::min)(tight[1],w);
+                        tight[2]=(std::max)(tight[2],u);tight[3]=(std::max)(tight[3],w);
+                    }
+                    b.uv_bounds={{tight[0]-pad,tight[1]-pad,tight[2]+pad,tight[3]+pad}};
+                } else {
                 float scale=1.0f;
                 if(perspective_correction) {
                     // Every AABB point projects to Q/(1-depth/eye_distance).
@@ -455,6 +484,7 @@ inline impostor_billboard make_impostor_billboard(
                 float const pad=1.0f/side;
                 b.uv_bounds={{0.5f-x/v.span*scale-pad,0.5f-y/v.span*scale-pad,
                               0.5f+x/v.span*scale+pad,0.5f+y/v.span*scale+pad}};
+                }
             }
         }
     }
