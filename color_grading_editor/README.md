@@ -17,9 +17,9 @@ runtime and numeric slider interaction. No game DLLs are required.
    each loaded LUT retains its own unsaved adjustments and output settings.
    An asterisk marks a dirty entry. Refreshing or changing the directory
    retains loaded documents, including those outside the current folder.
-4. Save writes the selected LUT to disk and makes the baked result its new
-   baseline. Save As writes a new copy without discarding edits to the
-   original. Discard adjustments restores the in-memory saved baseline;
+4. Save writes the selected LUT and its same-basename .json project to disk.
+   The editable base and all adjustments remain available after saving. Save As writes a new copy without discarding edits to the
+   original. Discard adjustments restores the last saved controls;
    Revert from disk reloads the actual file. Exiting with unsaved work
    prompts before discarding it. Save All (Ctrl+Alt+S) saves every dirty
    loaded LUT, prompting for filenames of unsaved documents. Cancellation or
@@ -27,16 +27,16 @@ runtime and numeric slider interaction. No game DLLs are required.
 5. Undo/Redo (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z) follows edits across LUTs;
    a continuous slider/curve drag is grouped into one action. Discarding
    adjustments is undoable. Save and Revert from disk reset history for that
-   LUT only, because they replace its baseline.
+   LUT only, to keep dirty-state history consistent with the saved checkpoint.
 6. Delete removes a LUT from the list and renames its file to a unique
    sibling ending in .deleted.<id>. Undo restores the original filename and
-   working edits; redo removes it again. If an outside file occupies the
+   working edits and companion project; redo removes them again. If an outside file occupies the
    original name, undo refuses to overwrite it. Recovery backups remain on
    disk after exit or history eviction and can be renamed manually. Unsaved
    new LUTs can also be deleted/restored during the session.
 7. Duplicate copies the selected LUT's editable baseline, adjustments,
    curves, resolution and precision into an independent unsaved document.
-   Rename (F2) changes an existing file in its directory, or the suggested
+   Rename (F2) moves the LUT and its companion together in its directory, or the suggested
    filename of an unsaved LUT. Creation, duplication and rename are undoable
    until the corresponding document is saved/reloaded. Rename never replaces
    another file.
@@ -52,7 +52,7 @@ both tools when sharing a directory.
 The history is limited to 256 actions and is session-local.
 
 The center panel provides original, graded and draggable split views, a
-preview-only strength slider, and a graded RGB histogram. The screenshot
+preview-only strength slider, and a current RGB histogram. Enable Compare to saved LUT to use the last saved grade rather than the original screenshot as the A/B reference. The same strength, zoom and pan apply to both sides. New unsaved LUTs have no saved reference. The screenshot
 is shared across LUTs for consistent comparisons. The preview samples the
 same baked, quantized LUT as export with trilinear interpolation on sRGB
 codes. For best correspondence use screenshots taken with grading disabled,
@@ -69,7 +69,7 @@ per-channel lift/gamma/gain, and independent RGB/R/G/B curves with
 shape-preserving cubic interpolation by default. Each channel can switch
 to linear interpolation. The displayed curve uses the same evaluator as
 LUT baking, and changing interpolation is undoable. Click to add a curve point, drag to move it, right-click an interior
-point to remove it. Sliders share double-click numeric entry and right-click
+point to remove it. Endpoints can move horizontally and vertically without crossing adjacent points; the curve extends flat beyond them. Right-click an endpoint to restore its identity corner. Sliders share double-click numeric entry and right-click
 reset with the existing tools.
 
 ## File contract
@@ -82,9 +82,18 @@ dimensions (N*N by N); supported N is 2–128. Default: 32, 16-bit.
 Export Identity LUT creates a neutral strip for use with external editors.
 The PNG encoder uses stored DEFLATE blocks and retains full 16-bit samples.
 
-This first version retains editable adjustments for each loaded LUT during
-the session; saving a baked LUT intentionally establishes a fresh baseline.
-Persistent editable project files and .cube interchange are future features.
+Each saved LUT has an editable companion (e.g. night.lut and night.json).
+The project stores the original RGB16 base volume, all grading controls,
+curve modes, output size/precision and a fingerprint of the saved LUT.
+It is not needed by the game. LUTs without companions still open normally.
+A mismatched or invalid companion is rejected instead of silently applying
+outdated settings; move the JSON aside to open the baked image alone.
+A .png and .lut with the same basename cannot share a project filename.
+Save writes each file atomically with rollback of the companion if the LUT
+write fails; an interruption between replacements may require manual recovery.
+The fingerprint detects such a mismatch. Rename and Delete move the pair
+together, with rollback on a failed second move.
+.cube interchange is a future feature.
 
 ## Build
 

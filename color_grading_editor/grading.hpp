@@ -5,6 +5,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <utility>
+#include <optional>
 
 namespace grading {
 using RGB=std::array<float,3>;
@@ -28,6 +29,7 @@ inline float curveSlope(Curve const& p,size_t i){
 }
 inline float curve(Curve const& points,float x,bool smooth=true){
     x=unit(x);
+    if(!points.empty()&&x<=points.front()[0])return points.front()[1];
     for(size_t i=1;i<points.size();++i)if(x<=points[i][0]){
         auto const& a=points[i-1];auto const& b=points[i];
         float h=std::max(b[0]-a[0],.00001f),t=unit((x-a[0])/h);
@@ -102,11 +104,13 @@ struct Document {
     Adjustments adjustments;
     int resolution=32,bits=16;
     bool dirty=false;
-    void revert(){adjustments={};resolution=base.size;bits=savedBits;dirty=false;}
+    std::optional<EditState> checkpoint;
+    std::optional<jkgm::color_lut_data> savedLut;
+    void revert(){if(checkpoint)restore(*checkpoint);else {adjustments={};resolution=base.size;bits=savedBits;}dirty=false;}
     int savedBits=16;
     EditState state()const{return {adjustments,resolution,bits,dirty};}
     void restore(EditState const& s){adjustments=s.adjustments;resolution=s.resolution;bits=s.bits;dirty=s.dirty;}
     jkgm::color_lut_data baked()const{return bake(base,adjustments,resolution,bits);}
-    void accept(jkgm::color_lut_data value){base=std::move(value);savedBits=bits;revert();}
+    void accept(jkgm::color_lut_data value){savedLut=std::move(value);savedBits=bits;dirty=false;checkpoint=state();}
 };
 }

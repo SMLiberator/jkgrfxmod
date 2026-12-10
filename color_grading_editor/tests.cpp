@@ -1,6 +1,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "png_write.hpp"
 #include "history.hpp"
+#include "project.hpp"
 #include <iostream>
 #define CHECK(x) do{if(!(x)){std::cerr<<"Failed: "<<#x<<" at "<<__LINE__<<"\n";return 1;}}while(false)
 int main(){
@@ -22,8 +23,10 @@ int main(){
     auto gray=sample(a.baked(),{1,0,0});
     CHECK(std::abs(gray[0]-gray[1])<.00003f&&std::abs(gray[1]-gray[2])<.00003f);
     a.revert();CHECK(!a.dirty&&b.dirty&&b.adjustments.brightness==.1f);
-    auto saved=b.baked();b.accept(saved);CHECK(!b.dirty&&b.adjustments.brightness==0);
-    CHECK(b.base.rgba==saved.rgba);
+    auto saved=b.baked();b.accept(saved);CHECK(!b.dirty&&b.adjustments.brightness==.1f);
+    CHECK(b.base.rgba==base.rgba&&b.savedLut->rgba==saved.rgba);
+    b.adjustments.brightness=.2f;b.dirty=true;b.revert();
+    CHECK(!b.dirty&&b.adjustments.brightness==.1f&&b.baked().rgba==saved.rgba);
     auto big=identity(32);jkgm::color_lut_data d;
     CHECK(jkgm::decode_color_lut(png(big,16),d)&&d.rgba==big.rgba);
     Curve points{{0,0},{.25f,.1f},{.65f,.9f},{1,1}};
@@ -35,6 +38,28 @@ int main(){
     Curve hump{{0,0},{.5f,.7f},{1,.2f}};
     for(int i=0;i<=1000;++i){float v=curve(hump,i/1000.f);CHECK(v>=0&&v<=.70001f);}
     CHECK(std::abs(curve(Curve{{0,0},{1,1}},.42f)-.42f)<.00001f);
+    Curve inset{{.2f,.1f},{.8f,.9f}};
+    for(bool smooth:{false,true}){
+        CHECK(curve(inset,0,smooth)==.1f&&curve(inset,1,smooth)==.9f);
+        CHECK(std::abs(curve(inset,.5f,smooth)-.5f)<.00001f);
+    }
+    Document project;project.base=identity(5);project.base.rgba[0]=12345;
+    project.resolution=8;project.bits=8;project.adjustments.tint=.25f;
+    project.adjustments.curves[0]=inset;project.adjustments.smoothCurves[0]=false;
+    auto bakedProject=project.baked();
+    auto json=projectJson(project,bakedProject);
+    auto restored=loadProject(Json::parse(json.dump()),bakedProject,8);
+    CHECK(restored.base.rgba==project.base.rgba&&restored.bits==8&&restored.resolution==8);
+    CHECK(restored.adjustments.tint==.25f&&restored.adjustments.curves[0]==inset&&!restored.adjustments.smoothCurves[0]);
+    CHECK(!restored.dirty&&restored.savedLut->rgba==bakedProject.rgba&&restored.baked().rgba==bakedProject.rgba);
+    restored.adjustments.tint=.5f;restored.dirty=true;restored.revert();
+    CHECK(restored.adjustments.tint==.25f&&!restored.dirty);
+    auto stale=bakedProject;stale.rgba[0]^=1;
+    bool rejected=false;try{loadProject(json,stale,8);}catch(std::exception const&){rejected=true;}
+    CHECK(rejected);
+    json["adjustments"]["curves"][0]=Curve{{.8f,0},{.2f,1}};
+    rejected=false;try{loadProject(json,bakedProject,8);}catch(std::exception const&){rejected=true;}
+    CHECK(rejected);
     History history;
     Document x,y;x.base=base;y.base=base;
     auto initial=x.state();x.adjustments.brightness=.1f;x.dirty=true;

@@ -7,6 +7,7 @@
 #include "editor_slider.hpp"
 #include "png_write.hpp"
 #include "history.hpp"
+#include "project.hpp"
 #include "editor_ini_settings.hpp"
 #include "shared_ini.hpp"
 #include <iomanip>
@@ -71,11 +72,54 @@ bool samePath(fs::path const& a,fs::path const& b){
     return lower(a.lexically_normal().u8string())==lower(b.lexically_normal().u8string());
 }
 bool lutFile(fs::path const& p){auto ext=lower(p.extension().u8string());return ext==".lut"||ext==".png";}
+fs::path projectPath(fs::path p){return p.replace_extension(L".json");}
+constexpr size_t projectLimit=32U*1024U*1024U;
 Document loadDoc(fs::path const& p){
     auto bytes=readBytes(p,32U*1024U*1024U);
-    Document d;
-    if(!jkgm::decode_color_lut(bytes,d.base))throw std::runtime_error("Expected an RGB(A), 8/16-bit PNG LUT strip (width = height squared).");
-    d.savedBits=bytes[24];d.revert();return d;
+    jkgm::color_lut_data baked;
+    if(!jkgm::decode_color_lut(bytes,baked))throw std::runtime_error("Expected an RGB(A), 8/16-bit PNG LUT strip (width = height squared).");
+    auto side=projectPath(p);
+    if(fs::exists(side)){
+        auto data=readBytes(side,projectLimit);
+        return loadProject(Json::parse(data.begin(),data.end()),baked,bytes[24]);
+    }
+    Document d;d.base=baked;d.savedBits=bytes[24];d.revert();d.accept(std::move(baked));return d;
+}
+void checkCompanionDestination(fs::path const& dest,fs::path const& source={}){
+    // foo.png and foo.lut would otherwise share foo.json.
+    auto sibling=dest;sibling.replace_extension(lower(dest.extension().u8string())==".lut"?L".png":L".lut");
+    if(fs::exists(sibling)&&!samePath(sibling,source))
+        throw std::runtime_error("A different LUT already uses that project basename.");
+}
+void saveProjectPair(fs::path const& dest,Document const& d,jkgm::color_lut_data const& baked){
+    checkCompanionDestination(dest);
+    auto side=projectPath(dest);
+    std::optional<Bytes> old;
+    if(fs::exists(side)){
+        if(!fs::exists(dest))throw std::runtime_error("A JSON file already occupies the project filename.");
+        // Do not overwrite unrelated or stale companion files.
+        loadDoc(dest);
+        old=readBytes(side,projectLimit);
+    }
+    auto json=projectJson(d,baked).dump(2);
+    auto pngBytes=png(baked,d.bits);
+    writeAtomic(side,Bytes(json.begin(),json.end()));
+    try{writeAtomic(dest,pngBytes);}
+    catch(...){
+        try{if(old)writeAtomic(side,*old);else fs::remove(side);}
+        catch(...){throw std::runtime_error("LUT write failed and companion rollback failed. Check both files before retrying.");}
+        throw;
+    }
+}
+void movePair(fs::path const& from,fs::path const& to,fs::path const& fromSide,fs::path const& toSide,bool hasSide){
+    if(hasSide&&!samePath(fromSide,toSide)&&fs::exists(toSide))throw std::runtime_error("A JSON file already occupies the destination.");
+    if(!MoveFileExW(from.c_str(),to.c_str(),MOVEFILE_WRITE_THROUGH))
+        throw std::runtime_error("Cannot move LUT file.");
+    if(hasSide&&fromSide!=toSide&&!MoveFileExW(fromSide.c_str(),toSide.c_str(),MOVEFILE_WRITE_THROUGH)){
+        if(!MoveFileExW(to.c_str(),from.c_str(),MOVEFILE_WRITE_THROUGH))
+            throw std::runtime_error("Project move and LUT rollback failed. Check both filenames.");
+        throw std::runtime_error("Cannot move companion project; LUT move rolled back.");
+    }
 }
 struct Entry{
     fs::path path;
@@ -83,17 +127,18 @@ struct Entry{
     std::optional<Document> doc;
     uint64_t id=0;
     bool deleted=false;
-    fs::path deletedBackup;
+    fs::path deletedBackup,deletedProjectBackup;
+    bool deletedHasProject=false;
     fs::file_time_type deletedTime{};
     uintmax_t deletedSize=0;
 };
 struct Preview{
-    GLuint original=0,graded=0;
+    GLuint original=0,graded=0,saved=0;
     int w=0,h=0;
     Bytes pixels,output;
     std::array<std::array<unsigned,64>,3> hist{};
-    Preview(){glGenTextures(1,&original);glGenTextures(1,&graded);}
-    ~Preview(){glDeleteTextures(1,&original);glDeleteTextures(1,&graded);}
+    Preview(){glGenTextures(1,&original);glGenTextures(1,&graded);glGenTextures(1,&saved);}
+    ~Preview(){glDeleteTextures(1,&original);glDeleteTextures(1,&graded);glDeleteTextures(1,&saved);}
     static void upload(GLuint tex,int w,int h,Bytes const& data){
         glBindTexture(GL_TEXTURE_2D,tex);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
@@ -136,6 +181,16 @@ struct Preview{
         }
         upload(graded,w,h,output);
     }
+    void refreshSaved(jkgm::color_lut_data const& lut,float strength){
+        if(pixels.empty())return;
+        Bytes result=pixels;
+        for(size_t i=0;i<pixels.size();i+=4){
+            RGB c{pixels[i]/255.f,pixels[i+1]/255.f,pixels[i+2]/255.f};
+            RGB v=sample(lut,c);
+            for(int k=0;k<3;++k)result[i+k]=uint8_t(std::lround(unit(mix(c[k],v[k],strength))*255.f));
+        }
+        upload(saved,w,h,result);
+    }
 };
 bool field(char const* label,float& value,float lo,float hi,float def){
     ImGui::PushID(label);ImGui::TextUnformatted(label);ImGui::SetNextItemWidth(-1);
@@ -164,12 +219,18 @@ bool curveWidget(Curve& points,int channel,int& drag,bool smooth){
             }
         }
     }
-    if(ImGui::IsItemHovered()&&ImGui::IsMouseClicked(ImGuiMouseButton_Right)&&nearestPoint>0&&nearestPoint<int(points.size())-1){points.erase(points.begin()+nearestPoint);drag=-1;changed=true;}
+    if(ImGui::IsItemHovered()&&ImGui::IsMouseClicked(ImGuiMouseButton_Right)&&nearestPoint>=0){
+        if(nearestPoint==0)points.front()={0,0};
+        else if(nearestPoint==int(points.size())-1)points.back()={1,1};
+        else points.erase(points.begin()+nearestPoint);
+        drag=-1;changed=true;
+    }
     if(!ImGui::IsMouseDown(ImGuiMouseButton_Left))drag=-1;
     if(ImGui::IsItemActive()&&drag>=0&&drag<int(points.size())){
         auto v=val;
-        if(drag==0)v[0]=0;else if(drag==int(points.size())-1)v[0]=1;
-        else v[0]=std::clamp(v[0],points[drag-1][0]+.002f,points[drag+1][0]-.002f);
+        float lo=drag==0?0.f:points[drag-1][0]+.002f;
+        float hi=drag==int(points.size())-1?1.f:points[drag+1][0]-.002f;
+        if(lo<=hi)v[0]=std::clamp(v[0],lo,hi);else v[0]=points[drag][0];
         if(v!=points[drag]){points[drag]=v;changed=true;}
     }
     draw->AddRectFilled(p,ImVec2(p.x+w,p.y+h),IM_COL32(25,27,31,255));
@@ -203,12 +264,12 @@ class App{
     bool actualPixels=false;
     uint64_t renameId=0;
     std::string renameText;
-    bool bakePending=true,previewPending=true;
+    bool bakePending=true,previewPending=true,savedPreviewPending=true,compareSaved=false;
     std::optional<jkgm::color_lut_data> currentBake;
     Preview preview;
     std::string error;
     static constexpr wchar_t lutFilter[]=L"LUT / PNG (*.lut;*.png)\0*.lut;*.png\0All files\0*.*\0\0";
-    void invalidate(){bakePending=previewPending=true;drag=-1;gestureId=0;}
+    void invalidate(){bakePending=previewPending=savedPreviewPending=true;drag=-1;gestureId=0;}
     void append(Entry e){e.id=nextId++;entries.push_back(std::move(e));}
     int findId(uint64_t id){for(int i=0;i<int(entries.size());++i)if(entries[i].id==id)return i;return -1;}
     Document* doc(){return selected>=0&&!entries[selected].deleted&&entries[selected].doc?&*entries[selected].doc:nullptr;}
@@ -254,7 +315,7 @@ class App{
         std::string name=stem+ext;
         for(int i=2;titleTaken(name)||(!folder.empty()&&fs::exists(folder/fs::u8path(name)));++i)
             name=stem+" "+std::to_string(i)+ext;
-        Document copy=*d;copy.dirty=true;
+        Document copy=*d;copy.savedLut.reset();copy.dirty=false;copy.checkpoint=copy.state();copy.dirty=true;
         append({{},name,std::move(copy)});
         selected=int(entries.size())-1;
         history.push({Action::Kind::creation,entries[selected].id,{},{}});
@@ -277,8 +338,12 @@ class App{
             if((existing>=0&&entries[existing].id!=e.id)||
                (fs::exists(dest)&&!samePath(dest,e.path)))
                 throw std::runtime_error("That filename is already in use.");
-            if(!MoveFileExW(e.path.c_str(),dest.c_str(),MOVEFILE_WRITE_THROUGH))
-                throw std::runtime_error("Cannot rename LUT file.");
+            checkCompanionDestination(dest,e.path);
+            auto oldSide=projectPath(e.path),newSide=projectPath(dest);
+            bool hasSide=fs::exists(oldSide);
+            if(hasSide)loadDoc(e.path);
+            if(!samePath(oldSide,newSide)&&fs::exists(newSide))throw std::runtime_error("A JSON file already occupies the destination.");
+            movePair(e.path,dest,oldSide,newSide,hasSide);
             e.path=std::move(dest);
         }
         e.title=name;
@@ -391,7 +456,7 @@ class App{
     }
     void loadShot(fs::path const& p){
         if(samePath(p,shotPath))return;
-        preview.load(p);shotPath=p;previewPending=true;zoom=1;pan={0,0};actualPixels=false;
+        preview.load(p);shotPath=p;previewPending=savedPreviewPending=true;zoom=1;pan={0,0};actualPixels=false;
     }
     void record(EditState before,Document const& d,uint64_t id,bool coalesce=false){
         history.push({Action::Kind::edit,id,std::move(before),d.state()},coalesce);
@@ -401,19 +466,27 @@ class App{
         if(!e.path.empty()){
             if(remove){
                 if(!fs::is_regular_file(e.path))throw std::runtime_error("LUT file no longer exists.");
-                if(e.deletedBackup.empty()){
+                bool const firstDelete=e.deletedBackup.empty();
+                if(firstDelete){
                     e.deletedTime=fs::last_write_time(e.path);
                     e.deletedSize=fs::file_size(e.path);
                     e.deletedBackup=e.path;
                     e.deletedBackup+=L".deleted."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(GetTickCount64())+L"."+std::to_wstring(e.id);
                 }else if(fs::last_write_time(e.path)!=e.deletedTime||fs::file_size(e.path)!=e.deletedSize)
                     throw std::runtime_error("LUT changed on disk since deletion; redo refused.");
-                if(!MoveFileExW(e.path.c_str(),e.deletedBackup.c_str(),MOVEFILE_WRITE_THROUGH))
-                    throw std::runtime_error("Cannot move LUT to its recovery backup.");
+                auto side=projectPath(e.path);
+                if(firstDelete){
+                    e.deletedHasProject=fs::exists(side);
+                    if(e.deletedHasProject){loadDoc(e.path);e.deletedProjectBackup=e.deletedBackup;e.deletedProjectBackup+=L".json";}
+                }
+                if(fs::exists(side)!=e.deletedHasProject)throw std::runtime_error("Companion changed since deletion; redo refused.");
+                if(e.deletedHasProject)loadDoc(e.path);
+                movePair(e.path,e.deletedBackup,side,e.deletedProjectBackup,e.deletedHasProject);
             }else{
                 if(fs::exists(e.path))throw std::runtime_error("A file now occupies the original LUT name; undo refused.");
-                if(!MoveFileExW(e.deletedBackup.c_str(),e.path.c_str(),MOVEFILE_WRITE_THROUGH))
-                    throw std::runtime_error("Cannot restore the LUT recovery backup.");
+                auto side=projectPath(e.path);
+                if(fs::exists(side))throw std::runtime_error("A JSON file now occupies the original project name; undo refused.");
+                movePair(e.deletedBackup,e.path,e.deletedProjectBackup,side,e.deletedHasProject);
             }
         }
         e.deleted=remove;
@@ -424,7 +497,7 @@ class App{
         if(MessageBoxW(nullptr,L"Delete the selected LUT? Undo can restore it and its unsaved edits.",L"Color Grading Editor",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES)return;
         // A new explicit deletion starts a new recovery transaction. An
         // earlier undone deletion is on the redo branch and will be dropped.
-        e.deletedBackup.clear();
+        e.deletedBackup.clear();e.deletedProjectBackup.clear();e.deletedHasProject=false;
         applyDeletion(e,true);
         history.push({Action::Kind::deletion,e.id,{},{}});
         selected=-1;invalidate();
@@ -464,7 +537,7 @@ class App{
         if(!lutFile(dest))throw std::runtime_error("Use a .lut or .png filename.");
         int existing=find(dest);
         if(existing>=0&&existing!=selected&&(entries[existing].doc||entries[existing].deleted))throw std::runtime_error("That LUT is already open or reserved for undo. Choose another filename.");
-        auto value=d->baked();writeAtomic(dest,png(value,d->bits));
+        auto value=d->baked();saveProjectPair(dest,*d,value);
         if(as&&!entries[selected].path.empty()&&!samePath(dest,entries[selected].path)){
             // Save As creates a clean copy; original working edits survive.
             Document copy=*d;copy.accept(std::move(value));
@@ -472,7 +545,7 @@ class App{
             else {entries[existing].doc=std::move(copy);selected=existing;}
         }else{
             history.forget(entries[selected].id);
-            entries[selected].deletedBackup.clear();
+            entries[selected].deletedBackup.clear();entries[selected].deletedProjectBackup.clear();entries[selected].deletedHasProject=false;
             d->accept(std::move(value));entries[selected].path=dest;entries[selected].title=dest.filename().u8string();
             if(existing>=0&&existing!=selected){entries.erase(entries.begin()+existing);if(existing<selected)--selected;}
         }
@@ -526,7 +599,7 @@ class App{
                 if(ImGui::MenuItem("Rename LUT...","F2",false,doc()!=nullptr))requestRename();
                 if(ImGui::MenuItem("Delete LUT",nullptr,false,doc()!=nullptr))attempt([&]{deleteSelected();});
                 ImGui::Separator();
-                if(ImGui::MenuItem("Export identity LUT..."))attempt([&]{auto p=pickFile(lutFilter,true,folder);if(!p.empty()){if(find(p)>=0)throw std::runtime_error("Choose a filename not already in the working set.");auto* d=doc();writeAtomic(p,png(identity(d?d->resolution:32),d?d->bits:16));scan();}});
+                if(ImGui::MenuItem("Export identity LUT..."))attempt([&]{auto p=pickFile(lutFilter,true,folder);if(!p.empty()){if(find(p)>=0||fs::exists(projectPath(p)))throw std::runtime_error("Choose a filename not already in the working set or associated with a project.");auto* d=doc();writeAtomic(p,png(identity(d?d->resolution:32),d?d->bits:16));scan();}});
                 if(ImGui::MenuItem("Exit"))glfwSetWindowShouldClose(window,1);
                 ImGui::EndMenu();
             }
@@ -635,7 +708,7 @@ class App{
             for(int k=0;k<4;++k){if(k)ImGui::SameLine();if(ImGui::RadioButton(names[k],channel==k)){channel=k;drag=-1;}}
             change|=ImGui::Checkbox("Smooth interpolation",&a.smoothCurves[channel]);
             change|=curveWidget(a.curves[channel],channel,drag,a.smoothCurves[channel]);
-            ImGui::TextWrapped("Click to add / drag points; right-click to remove.");
+            ImGui::TextWrapped("Click to add / drag points. Right-click to remove interior points or reset endpoints.");
             if(ImGui::Button("Reset curve")){a.curves[channel]={{0,0},{1,1}};change=true;}
         }
         if(ImGui::CollapsingHeader("Output",ImGuiTreeNodeFlags_DefaultOpen)){
@@ -659,11 +732,17 @@ class App{
             ImGui::SameLine();ImGui::BeginDisabled(index+1>=int(shots.size()));
             if(ImGui::Button("Next >"))attempt([&]{loadShot(shots[index+1]);});ImGui::EndDisabled();
         }
-        if(ImGui::RadioButton("Original",compare==0))compare=0;ImGui::SameLine();
+        bool hasSaved=doc()&&doc()->savedLut.has_value();
+        if(!hasSaved)compareSaved=false;
+        ImGui::BeginDisabled(!hasSaved);
+        ImGui::Checkbox("Compare to saved LUT",&compareSaved);
+        ImGui::EndDisabled();
+        if(ImGui::RadioButton(compareSaved?"Saved":"Original",compare==0))compare=0;ImGui::SameLine();
         if(ImGui::RadioButton("Split",compare==1))compare=1;ImGui::SameLine();
-        if(ImGui::RadioButton("Graded",compare==2))compare=2;
+        if(ImGui::RadioButton("Current",compare==2))compare=2;
+        ImGui::SameLine();if(ImGui::Button("A/B"))compare=compare==2?0:2;
         ImGui::SetNextItemWidth(160);
-        if(ImGui::SliderFloat("Preview strength",&strength,0,1))previewPending=true;
+        if(ImGui::SliderFloat("Preview strength",&strength,0,1))previewPending=savedPreviewPending=true;
         if(bakePending){
             // A high-resolution bake can be deferred while dragging; the
             // normal 32^3 case updates immediately with exact export math.
@@ -673,6 +752,7 @@ class App{
             }
         }
         if(previewPending){preview.refresh(currentBake?&*currentBake:nullptr,strength);previewPending=false;}
+        if(compareSaved&&savedPreviewPending&&hasSaved){preview.refreshSaved(*doc()->savedLut,strength);savedPreviewPending=false;}
         if(preview.pixels.empty()){ImGui::TextWrapped("Load an ungraded screenshot to preview the selected LUT.");return;}
         if(ImGui::Button("Fit")){actualPixels=false;zoom=1;pan={0,0};}
         ImGui::SameLine();if(ImGui::Button("Preview 1:1")){actualPixels=true;zoom=1;pan={0,0};}
@@ -701,7 +781,7 @@ class App{
         pan.x=std::clamp(pan.x,-maxX,maxX);pan.y=std::clamp(pan.y,-maxY,maxY);
         ImVec2 p(center.x+pan.x-w*.5f,center.y+pan.y-h*.5f),end(p.x+w,p.y+h);
         auto* dl=ImGui::GetWindowDrawList();
-        auto orig=(ImTextureID)(intptr_t)preview.original,graded=(ImTextureID)(intptr_t)preview.graded;
+        auto orig=(ImTextureID)(intptr_t)(compareSaved?preview.saved:preview.original),graded=(ImTextureID)(intptr_t)preview.graded;
         if(compare==1&&ImGui::IsItemActive()&&ImGui::IsMouseDown(ImGuiMouseButton_Left))
             split=unit((io.MousePos.x-vp.x)/cw);
         dl->AddRectFilled(vp,ve,IM_COL32(20,21,24,255));
@@ -714,7 +794,7 @@ class App{
             dl->AddLine(ImVec2(x,vp.y),ImVec2(x,ve.y),IM_COL32_WHITE,2);
         }
         dl->PopClipRect();
-        ImGui::TextUnformatted("Graded RGB histogram");
+        ImGui::TextUnformatted("Current RGB histogram");
         ImVec2 hp=ImGui::GetCursorScreenPos();float hw=std::max(1.f,ImGui::GetContentRegionAvail().x),hh=70;
         ImGui::Dummy(ImVec2(hw,hh));dl->AddRectFilled(hp,ImVec2(hp.x+hw,hp.y+hh),IM_COL32(25,27,31,255));
         unsigned peak=1;for(auto const& c:preview.hist)for(auto v:c)peak=std::max(peak,v);
