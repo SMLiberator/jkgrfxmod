@@ -83,7 +83,7 @@ Document loadDoc(fs::path const& p){
         auto data=readBytes(side,projectLimit);
         return loadProject(Json::parse(data.begin(),data.end()),baked,bytes[24]);
     }
-    Document d;d.base=baked;d.savedBits=bytes[24];d.revert();d.accept(std::move(baked));return d;
+    Document d;d.setBase(baked);d.savedBits=bytes[24];d.revert();d.accept(std::move(baked));return d;
 }
 void checkCompanionDestination(fs::path const& dest,fs::path const& source={}){
     // foo.png and foo.lut would otherwise share foo.json.
@@ -199,6 +199,53 @@ bool field(char const* label,float& value,float lo,float hi,float def){
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Double-click for numeric entry; right-click to reset.");
     ImGui::PopID();return changed;
 }
+bool wheelWidget(char const* name,TonalWheel& wheel){
+    ImGui::PushID(name);
+    ImGui::TextUnformatted(name);
+    float const diameter=std::clamp(ImGui::GetContentRegionAvail().x*.35f,64.f,100.f);
+    float const radius=diameter*.5f-2.f;
+    ImVec2 p=ImGui::GetCursorScreenPos(),center(p.x+diameter*.5f,p.y+diameter*.5f);
+    ImGui::InvisibleButton("##wheel",ImVec2(diameter,diameter));
+    bool changed=false;
+    auto const& io=ImGui::GetIO();
+    if(ImGui::IsItemActive()&&ImGui::IsMouseDown(ImGuiMouseButton_Left)){
+        float x=(io.MousePos.x-center.x)/radius,y=(center.y-io.MousePos.y)/radius;
+        float magnitude=std::sqrt(x*x+y*y),strength=unit(magnitude);
+        float hue=wheel.hue;
+        if(magnitude>.001f){hue=std::atan2(y,x)/6.283185307179586f;if(hue<0)hue+=1.f;}
+        if(hue!=wheel.hue||strength!=wheel.strength){wheel.hue=hue;wheel.strength=strength;changed=true;}
+    }
+    if(ImGui::IsItemHovered()&&ImGui::IsMouseClicked(ImGuiMouseButton_Right)){
+        wheel={};changed=true;
+    }
+    if(ImGui::IsItemHovered())ImGui::SetTooltip("Drag to tint this tonal range; right-click to reset.");
+    auto* draw=ImGui::GetWindowDrawList();
+    // Colored concentric bands, with a neutral center. Hue increases
+    // counterclockwise, matching the opponent-color grading math.
+    constexpr int sectors=48,rings=6;
+    auto point=[&](float t,float r){float a=t*6.283185307179586f;return ImVec2(center.x+std::cos(a)*r,center.y-std::sin(a)*r);};
+    for(int ring=0;ring<rings;++ring){
+        float r0=radius*ring/rings,r1=radius*(ring+1)/rings;
+        for(int i=0;i<sectors;++i){
+            float t0=float(i)/sectors,t1=float(i+1)/sectors;
+            float red,green,blue;
+            ImGui::ColorConvertHSVtoRGB((t0+t1)*.5f,(ring+.5f)/rings,.85f,red,green,blue);
+            auto color=ImGui::ColorConvertFloat4ToU32(ImVec4(red,green,blue,1));
+            draw->AddQuadFilled(point(t0,r0),point(t0,r1),point(t1,r1),point(t1,r0),color);
+        }
+    }
+    draw->AddCircle(center,radius,IM_COL32(100,100,100,255),48);
+    auto marker=point(wheel.hue,wheel.strength*radius);
+    draw->AddCircle(marker,4.5f,IM_COL32(0,0,0,255),16,3.f);
+    draw->AddCircle(marker,4.5f,IM_COL32_WHITE,16,1.5f);
+    ImGui::SameLine();
+    ImGui::BeginGroup();
+    changed|=field("Strength",wheel.strength,0,1,0);
+    changed|=field("Luminance",wheel.luminance,-.25f,.25f,0);
+    ImGui::EndGroup();
+    ImGui::PopID();
+    return changed;
+}
 bool curveWidget(Curve& points,int channel,int& drag,bool smooth){
     float w=std::max(100.f,ImGui::GetContentRegionAvail().x),h=180;
     ImVec2 p=ImGui::GetCursorScreenPos();
@@ -290,7 +337,7 @@ class App{
         for(auto const& p:paths)if(find(p)<0)append({p,p.filename().u8string(),{}});
     }
     void newLut(){
-        Document d;d.base=identity(32);d.dirty=true;
+        Document d;d.setBase(identity(32));d.checkpoint=d.state();d.dirty=true;
         std::string name;
         do{name="Untitled "+std::to_string(++untitled)+".lut";}while(titleTaken(name));
         append({{},name,std::move(d)});
@@ -685,7 +732,15 @@ class App{
         ImGui::SameLine();if(ImGui::Button("Save As")){attempt([&]{save(true);});return;}
         ImGui::SameLine();if(ImGui::Button("Discard")){attempt([&]{discard(false);});return;}
         ImGui::TextWrapped("%s%s",entries[selected].title.c_str(),d->dirty?" (unsaved)":"");
-        if(ImGui::Button("Reset adjustments")){a={};change=true;}
+        if(ImGui::Button("Bake")){
+            attempt([&]{d->flatten();record(std::move(before),*d,id);invalidate();});return;
+        }
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("Flatten the current grade into the base LUT; keep its appearance. Undoable.");
+        ImGui::SameLine();if(ImGui::Button("Reset")){
+            a={};d->dirty=true;record(std::move(before),*d,id);invalidate();return;
+        }
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("Reset all grading controls, keeping the base LUT.");
+        change|=field("Master intensity",a.intensity,0,1,1);
         if(ImGui::CollapsingHeader("Basic",ImGuiTreeNodeFlags_DefaultOpen)){
             change|=field("Brightness",a.brightness,-.5f,.5f,0);
             change|=field("Contrast",a.contrast,0,2,1);
@@ -693,6 +748,10 @@ class App{
             change|=field("Vibrance",a.vibrance,-1,1,0);
             change|=field("Temperature",a.temperature,-1,1,0);
             change|=field("Tint",a.tint,-1,1,0);
+        }
+        if(ImGui::CollapsingHeader("Color wheels",ImGuiTreeNodeFlags_DefaultOpen)){
+            char const* names[]={"Shadows","Midtones","Highlights"};
+            for(int i=0;i<3;++i)change|=wheelWidget(names[i],a.wheels[i]);
         }
         if(ImGui::CollapsingHeader("Lift / Gamma / Gain")){
             char const* names[]={"Red","Green","Blue"};

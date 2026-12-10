@@ -36,10 +36,12 @@ inline jkgm::color_lut_data decodeBase(int n,std::string const& s){
 }
 inline Json projectJson(Document const& d,jkgm::color_lut_data const& baked){
     auto const& a=d.adjustments;
-    return Json{{"format","jkgm-color-grading"},{"version",1},{"resolution",d.resolution},{"bits",d.bits},
+    Json wheels=Json::array();
+    for(auto const& w:a.wheels)wheels.push_back({{"hue",w.hue},{"strength",w.strength},{"luminance",w.luminance}});
+    return Json{{"format","jkgm-color-grading"},{"version",2},{"resolution",d.resolution},{"bits",d.bits},
         {"baked_fingerprint",lutFingerprint(baked,d.bits)},
-        {"base_size",d.base.size},{"base_rgb16_hex",encodeBase(d.base)},
-        {"adjustments",{{"brightness",a.brightness},{"contrast",a.contrast},{"saturation",a.saturation},
+        {"base_size",d.base().size},{"base_rgb16_hex",encodeBase(d.base())},
+        {"adjustments",{{"intensity",a.intensity},{"wheels",wheels},{"brightness",a.brightness},{"contrast",a.contrast},{"saturation",a.saturation},
         {"vibrance",a.vibrance},{"temperature",a.temperature},{"tint",a.tint},
         {"lift",a.lift},{"gamma",a.gamma},{"gain",a.gain},{"curves",a.curves},{"smooth_curves",a.smoothCurves}}}};
 }
@@ -48,12 +50,24 @@ inline float checked(float v,float lo,float hi){
     return v;
 }
 inline Document loadProject(Json const& j,jkgm::color_lut_data const& baked,int bits){
-    if(j.at("format")!="jkgm-color-grading"||j.at("version")!=1)throw std::runtime_error("Unrecognized grading project.");
+    int version=j.at("version").get<int>();
+    if(j.at("format")!="jkgm-color-grading"||(version!=1&&version!=2))throw std::runtime_error("Unrecognized grading project.");
     if(j.at("baked_fingerprint")!=lutFingerprint(baked,bits))throw std::runtime_error("Project does not match the LUT on disk (possibly edited externally). Move the JSON aside to open the baked LUT.");
     Document d;d.resolution=j.at("resolution").get<int>();d.bits=j.at("bits").get<int>();
     if(d.resolution!=baked.size||d.bits!=bits)throw std::runtime_error("Project output settings do not match LUT.");
-    d.base=decodeBase(j.at("base_size").get<int>(),j.at("base_rgb16_hex").get<std::string>());
+    d.setBase(decodeBase(j.at("base_size").get<int>(),j.at("base_rgb16_hex").get<std::string>()));
     auto const& a=j.at("adjustments");auto& v=d.adjustments;
+    if(version>=2){
+        v.intensity=checked(a.at("intensity").get<float>(),0,1);
+        auto const& wheels=a.at("wheels");
+        if(!wheels.is_array()||wheels.size()!=3)throw std::runtime_error("Invalid color wheels.");
+        for(int i=0;i<3;++i){
+            auto const& w=wheels.at(i);
+            v.wheels[i]={checked(w.at("hue").get<float>(),0,1),
+                         checked(w.at("strength").get<float>(),0,1),
+                         checked(w.at("luminance").get<float>(),-.25f,.25f)};
+        }
+    }
     v.brightness=checked(a.at("brightness").get<float>(),-.5f,.5f);
     v.contrast=checked(a.at("contrast").get<float>(),0,2);
     v.saturation=checked(a.at("saturation").get<float>(),0,2);

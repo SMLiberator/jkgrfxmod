@@ -19,7 +19,7 @@ runtime and numeric slider interaction. No game DLLs are required.
    retains loaded documents, including those outside the current folder.
 4. Save writes the selected LUT and its same-basename .json project to disk.
    The editable base and all adjustments remain available after saving. Save As writes a new copy without discarding edits to the
-   original. Discard adjustments restores the last saved controls;
+   original. Discard adjustments restores the last saved base and controls;
    Revert from disk reloads the actual file. Exiting with unsaved work
    prompts before discarding it. Save All (Ctrl+Alt+S) saves every dirty
    loaded LUT, prompting for filenames of unsaved documents. Cancellation or
@@ -49,7 +49,9 @@ is imported once and retained as a backup. Updated Material Editor builds
 share this INI without replacing the grading section; the grading editor
 likewise preserves material settings and layout. Use updated versions of
 both tools when sharing a directory.
-The history is limited to 256 actions and is session-local.
+The history is session-local, limited to 256 actions and a 128 MiB budget
+for retained base LUT volumes. Immutable bases are shared across history
+and duplicate documents; only flattening or loading creates a new base.
 
 The center panel provides original, graded and draggable split views, a
 preview-only strength slider, and a current RGB histogram. Enable Compare to saved LUT to use the last saved grade rather than the original screenshot as the A/B reference. The same strength, zoom and pan apply to both sides. New unsaved LUTs have no saved reference. The screenshot
@@ -63,6 +65,21 @@ pointer and middle-button drag to pan. Fit resets the view; Preview 1:1
 shows one processed preview pixel per display pixel (not the original full
 resolution when the image was downsampled). The split remains draggable
 with the left mouse button and the histogram stays visible.
+
+Bake flattens the current grade into the base at the selected output
+resolution and bit depth, then resets the controls to neutral. Reset
+resets controls only. Both are undoable; neither changes the saved A/B
+reference until Save. Master intensity mixes the complete grade (including
+the imported base) against the identity LUT as the final operation; 0
+exports a neutral LUT and baking at 0 replaces the base with identity.
+Preview strength remains preview-only.
+
+Color wheels independently tint shadows, midtones and highlights, using
+overlapping luminance weights. Drag the wheel to choose hue and strength;
+right-click resets the wheel. Strength and luminance have numeric sliders.
+Tint removes its luminance component before clamping, while luminance
+deliberately brightens or darkens the selected tonal range. The wheels
+operate after lift/gamma/gain and before saturation and curves.
 
 Controls: brightness, contrast, saturation, vibrance, temperature, tint,
 per-channel lift/gamma/gain, and independent RGB/R/G/B curves with
@@ -83,7 +100,9 @@ Export Identity LUT creates a neutral strip for use with external editors.
 The PNG encoder uses stored DEFLATE blocks and retains full 16-bit samples.
 
 Each saved LUT has an editable companion (e.g. night.lut and night.json).
-The project stores the original RGB16 base volume, all grading controls,
+The project stores the current editable RGB16 base volume, all grading controls,
+including master intensity and the three wheels (version 2; version 1
+projects load with neutral defaults),
 curve modes, output size/precision and a fingerprint of the saved LUT.
 It is not needed by the game. LUTs without companions still open normally.
 A mismatched or invalid companion is rejected instead of silently applying
