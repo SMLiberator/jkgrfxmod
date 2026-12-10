@@ -2,7 +2,8 @@
 #include "gbuffer_normal_packed.glsl"
 uniform sampler2DArray atlas_texture,atlas_depth,atlas_surface,atlas_emission;
 uniform int use_depth,use_surface,use_emission,atlas_packing,validate_parallax;
-uniform float alpha_threshold;
+uniform float alpha_threshold,validation_tolerance;
+uniform int refinement_iterations;
 uniform int impostor_debug_mode;
 uniform int hole_filling;
 uniform int normal_reprojection_grid; // signed atlas axis, zero = off
@@ -120,7 +121,7 @@ bool normal_reproject(vec2 seed,vec2 mapped,vec2 shift,vec3 ray,vec2 q,
     float tolerance=2.0/254.0+dot(abs(n.xy),1.0/vec2(size));
     if(residual>tolerance)return false;
     vec2 expected=parallax_expected_uv(mapped,shift,ray,q,measured,perspective);
-    vec2 uv_tolerance=1.5/vec2(size)+(abs(slope)+abs(shift))/254.0;
+    vec2 uv_tolerance=validation_tolerance/vec2(size)+(abs(slope)+abs(shift))/254.0;
     if(any(greaterThan(abs(expected-uv),uv_tolerance)))return false;
     corrected=uv;
     return true;
@@ -234,9 +235,9 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
                 float denom=max(1.0-v_depth_eye_ratio*plane,0.1);
                 slope-=mapped*(v_depth_eye_ratio*ray.z/denom);
             }
-            // Allow 1.5 texels plus one R8 depth step. Near discontinuities
+            // Allow configurable texel tolerance plus one R8 depth step. Near discontinuities
             // this intentionally prefers holes over duplicated surfaces.
-            vec2 tolerance=1.5/vec2(textureSize(atlas_texture,0).xy)
+            vec2 tolerance=validation_tolerance/vec2(textureSize(atlas_texture,0).xy)
                           +(abs(slope)+abs(depth_shift))/254.0;
             if(any(greaterThan(abs(expected-uv),tolerance))) {
                 // Only a covered candidate with a real depth that fails
@@ -248,9 +249,9 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
                 }
                 if(!refine){status=SAMPLE_VALIDATE;return vec4(0.0);}
                 retry=1|(rejected?2:0);
-                // One extra fixed-point iteration, only on failed samples.
-                // Reuse the depth just read; sample the new UV's own depth
-                // before accepting its pigment, normals or emission.
+                // Retry only failed samples; stop immediately on convergence.
+                bool converged=false;
+                for(int iteration=0;iteration<refinement_iterations;++iteration) {
                 if(any(lessThan(expected,vec2(0.0))) ||
                    any(greaterThan(expected,vec2(1.0)))) {
                     status=SAMPLE_BOUNDS;return vec4(0.0);
@@ -259,9 +260,11 @@ vec4 view_sample(vec2 q,vec4 mapping,vec2 depth_shift,vec3 ray,int layer,
                 z=textureLod(atlas_depth,vec3(uv,float(layer)),0.0).r;
                 if(z>=1.0){status=SAMPLE_FINAL_DEPTH;return vec4(0.0);}
                 expected=parallax_expected_uv(mapped,depth_shift,ray,q,z,perspective);
-                if(any(greaterThan(abs(expected-uv),tolerance))) {
-                    status=SAMPLE_VALIDATE;return vec4(0.0);
+                    if(!any(greaterThan(abs(expected-uv),tolerance))) {
+                        converged=true;break;
+                    }
                 }
+                if(!converged){status=SAMPLE_VALIDATE;return vec4(0.0);}
                 texel=textureLod(atlas_texture,vec3(uv,float(layer)),0.0);
                 retry|=4;
                 rejected=false;
