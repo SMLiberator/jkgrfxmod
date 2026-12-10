@@ -73,19 +73,30 @@ layout; quoted literals require in-game validation on the tested executable.
 
 ## Experimental fast evaluation
 
-Set experimental_color_grading_fast to 1 or 2 to remove per-pixel sRGB
-power functions from full-strength steady-state grading. The original LUT
-is resampled once into a sqrt-shaped input lattice with linear-light output.
-The shader performs a square root and a single trilinear sample. The original
-resource remains available for exact sRGB interpolation during transitions
-and at fractional strength. Switching between these paths can produce small
-color differences. Mode 1 uses the original size; mode 2 doubles resolution
-up to 64 cubed, never reducing larger sources. Extra GPU memory is one
-RGBA16 volume per prepared cached LUT, and preparation is synchronous on
-the first full-strength use. Original resource files are unchanged. Sharp
-selective-color boundaries and very dark gradients should be checked against
-mode 0. No performance gain is guaranteed; compare the same scene with
-mode 0, 1, 2, and grading disabled.
+Set experimental_color_grading_fast to select a runtime LUT representation:
+
+| Mode | Input grid | Output | Runtime conversions | Size |
+| --- | --- | --- | --- | --- |
+| 0 | sRGB | sRGB | encode and decode | source |
+| 1 | sqrt-shaped linear | linear | sqrt | source |
+| 2 | sqrt-shaped linear | linear | sqrt | doubled |
+| 3 | sRGB | linear | encode only | source |
+| 4 | uniform linear | linear | none | source |
+| 5 | uniform linear | linear | none | doubled |
+
+Doubled modes cap enlargement at 64 cubed, never reducing larger sources.
+Mode 3 converts the original texels without moving their coordinates.
+It preserves the authored input lattice but is not exact between texels:
+linearizing before interpolation differs from linearizing after interpolation.
+Modes 4/5 resample onto a uniform linear grid, which may lose more detail
+in deep shadows than the sqrt-shaped grid of modes 1/2.
+
+All fast modes are used only in full-strength steady state. Transitions and
+fractional strengths retain reference evaluation. Small differences can
+appear when switching paths. Preparation happens once per cached resource
+on first full-strength use, storing one additional RGBA16 volume. The
+original LUT and editor format are unchanged. Compare visual quality and
+performance with mode 0 and grading disabled. No speedup is guaranteed.
 
 ## Testing
 

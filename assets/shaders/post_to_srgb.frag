@@ -241,11 +241,14 @@ void main()
     // filters, vignette and grain. A missing LUT leaves all original math
     // untouched. Sample lattice points at texel centers, not texture edges.
     if(color_grading_fast!=0) {
-        // Preconverted linear output on a perceptually shaped input grid.
-        // No sRGB pow() conversions, blend, or second sampler in this path.
+        // All prepared volumes store linear output. The coordinate grid
+        // is selected uniformly: sqrt, original sRGB, or uniform linear.
         vec3 bounded=clamp(color,0.0,1.0);
+        vec3 input_rgb=bounded;
+        if(color_grading_fast<=2)input_rgb=sqrt(bounded);
+        else if(color_grading_fast==3)input_rgb=lut_linear_to_srgb(bounded);
         float n=float(color_grading_size);
-        vec3 graded=texture(color_grading_lut,(sqrt(bounded)*(n-1.0)+0.5)/n).rgb;
+        vec3 graded=texture(color_grading_lut,(input_rgb*(n-1.0)+0.5)/n).rgb;
         color=graded+(color-bounded);
     } else if(color_grading_strength>0.0 && (color_grading_size>1 || color_grading_next_size>1)) {
         vec3 bounded=clamp(color,0.0,1.0);

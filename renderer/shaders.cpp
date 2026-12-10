@@ -2750,7 +2750,7 @@ void jkgm::shaders::post_to_srgb_shader::set_film_grain(point<4, float> params)
     gl::set_uniform_vector(grain_params, params);
 }
 
-void jkgm::shaders::post_to_srgb_shader::set_color_grading(int sampler,int size,int next_sampler,int next_size,float mix,float strength,bool fast)
+void jkgm::shaders::post_to_srgb_shader::set_color_grading(int sampler,int size,int next_sampler,int next_size,float mix,float strength,int fast_mode)
 {
     gl::set_uniform_integer(color_grading_lut,sampler);
     gl::set_uniform_integer(color_grading_size,size);
@@ -2758,7 +2758,7 @@ void jkgm::shaders::post_to_srgb_shader::set_color_grading(int sampler,int size,
     gl::set_uniform_integer(color_grading_next_size,next_size);
     gl::set_uniform_float(color_grading_mix,mix);
     gl::set_uniform_float(color_grading_strength,strength);
-    gl::set_uniform_integer(color_grading_fast,fast?1:0);
+    gl::set_uniform_integer(color_grading_fast,fast_mode);
 }
 
 void jkgm::shaders::post_to_srgb_shader::set_grain_noise_sampler(int sampler)

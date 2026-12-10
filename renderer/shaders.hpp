@@ -952,7 +952,7 @@ namespace jkgm {
             // params = (amount, size in pixels, frame seed, unused)
             void set_film_grain(point<4, float> params);
             void set_grain_noise_sampler(int sampler);
-            void set_color_grading(int sampler,int size,int next_sampler,int next_size,float mix,float strength,bool fast);
+            void set_color_grading(int sampler,int size,int next_sampler,int next_size,float mix,float strength,int fast_mode);
 
             // params = (red, green, blue, strength)
             void set_vignette(point<4, float> params);

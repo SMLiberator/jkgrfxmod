@@ -121,7 +121,7 @@ namespace color_grading_detail {
         GLint max_size=0;
         glGetIntegerv(GL_MAX_3D_TEXTURE_SIZE,&max_size);
         if(n>max_size || !glTexImage3D)return false;
-        auto data=prepare_fast_color_lut(image.data,n);
+        auto data=prepare_fast_color_lut(image.data,n,mode);
         image.fast_texture.emplace();
         gl::set_active_texture_unit(lut_unit);
         gl::bind_texture_raw(GL_TEXTURE_3D,*(*image.fast_texture));
@@ -136,7 +136,7 @@ namespace color_grading_detail {
         gl::set_active_texture_unit(0);
         if(uploaded!=n){image.fast_texture.reset();LOG_WARNING("Color grading: fast LUT upload failed; using reference");return false;}
         image.fast_size=n;
-        LOG_INFO("Color grading: prepared fast LUT, source=",image.data.size,", runtime=",n);
+        LOG_INFO("Color grading: prepared fast LUT, mode=",mode,", source=",image.data.size,", runtime=",n);
         return true;
     }
     inline void settle(color_grading_state& s,double now) {
@@ -212,7 +212,7 @@ inline void bind_color_grading(opengl_state* ogs)
     bool fast=ogs->experimental_color_grading_fast>0&&na&&s.duration<=0&&strength==1.f&&
               prepare_fast(*a,ogs->experimental_color_grading_fast);
     if(fast)na=a->fast_size;
-    ogs->post_to_srgb.set_color_grading(lut_unit,na,next_lut_unit,nb,t,strength,fast);
+    ogs->post_to_srgb.set_color_grading(lut_unit,na,next_lut_unit,nb,t,strength,fast?ogs->experimental_color_grading_fast:0);
     if(na){gl::set_active_texture_unit(lut_unit);gl::bind_texture_raw(GL_TEXTURE_3D,fast?*(*a->fast_texture):*a->texture);}
     if(nb){gl::set_active_texture_unit(next_lut_unit);gl::bind_texture_raw(GL_TEXTURE_3D,*b->texture);}
     gl::set_active_texture_unit(0);

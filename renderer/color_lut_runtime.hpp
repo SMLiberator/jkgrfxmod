@@ -88,15 +88,25 @@ inline float lut_decode_srgb(float v) {
 }
 inline int fast_color_lut_size(int source,int mode) {
     // Bound the enlargement to 64^3; never downsample a larger source.
-    return mode==2?(std::max)(source,(std::min)(64,source*2)):source;
+    return (mode==2||mode==5)?(std::max)(source,(std::min)(64,source*2)):source;
 }
-// Evaluate the authored sRGB LUT at a sqrt-shaped linear input grid,
-// then convert each output to linear light. The shader needs only sqrt
-// and one hardware-filtered sample. The transformed grid is approximate.
-inline color_lut_data prepare_fast_color_lut(color_lut_data const& source,int n) {
+// 1/2: sqrt-shaped input, 3: original sRGB input, 4/5: uniform
+// linear input. All store linear-light outputs. Interpolating converted
+// outputs is not identical to converting interpolated sRGB outputs.
+inline color_lut_data prepare_fast_color_lut(color_lut_data const& source,int n,int mode=1) {
+    if(mode==3 && n==source.size){
+        auto out=source;
+        for(size_t i=0;i<out.rgba.size();i+=4)
+            for(int k=0;k<3;++k)
+                out.rgba[i+k]=uint16_t(std::lround(lut_decode_srgb(float(source.rgba[i+k])/65535.f)*65535.f));
+        return out;
+    }
     color_lut_data out;out.size=n;out.rgba.resize(size_t(n)*n*n*4);
     std::vector<float> inputs(n);
-    for(int i=0;i<n;++i){float x=float(i)/(n-1);inputs[i]=lut_encode_srgb(x*x);}
+    for(int i=0;i<n;++i){
+        float x=float(i)/(n-1);
+        inputs[i]=mode==3?x:lut_encode_srgb(mode<=2?x*x:x);
+    }
     for(int b=0;b<n;++b)for(int g=0;g<n;++g)for(int r=0;r<n;++r){
         auto v=sample_color_lut(&source,{inputs[r],inputs[g],inputs[b]});
         size_t i=(size_t(b)*n*n+g*n+r)*4;

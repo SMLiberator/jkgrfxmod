@@ -87,7 +87,7 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         }
         if(j.contains("experimental_color_grading_fast")) {
             j.at("experimental_color_grading_fast").get_to(rv->experimental_color_grading_fast);
-            rv->experimental_color_grading_fast=std::clamp(rv->experimental_color_grading_fast,0,2);
+            rv->experimental_color_grading_fast=std::clamp(rv->experimental_color_grading_fast,0,5);
         }
         if(j.contains("experimental_bloom_optimization"))
             j.at("experimental_bloom_optimization").get_to(rv->experimental_bloom_optimization);
