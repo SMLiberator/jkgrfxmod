@@ -4,9 +4,11 @@ Working priorities for the experimental branch; not a release commitment or an e
 
 ## Current work
 
-1. Validate the COG compiler label expansion on the patched JK executable (startup signature checks, scripts exceeding the original label capacity, and ordinary script compatibility).
-2. Profile remaining native animated 3DO preparation with whole-model static skipping enabled in the normal baseline. Use the `PERF direct_pose_work` diagnostics to compare local pose evaluation and hierarchy accumulation; distinguish active, idle, paused and absent puppets and disconnected nodes.
-3. Based on measurements, investigate cross-frame reuse of unchanged poses, compact active track evaluation and selective node/subtree evaluation. Preserve native gameplay consumers and same-frame pose reuse. Do not duplicate existing static whole-model preparation skipping or cached root traversal.
+1. COG compiler label expansion initializes successfully on the patched executable; still validate scripts exceeding the original capacity and ordinary script compatibility.
+2. Native pose profiling completed: the animation stress test indicates that per-mesh submission overhead is a larger target than native pose evaluation. Retain native animation and gameplay behavior.
+3. Implement rigid articulated whole-model rendering: independent native poses per Thing, shared immutable mesh-local geometry where compatible, and one logical instance per model. Stage 1 CPU source/palette builder and regression tests precede renderer integration. Next: revision-aware source acquisition, joint-buffer upload and vertex shader parity; then joint-aware culling, lighting, alpha, reflection/shadow passes and early whole-model submission. Keep frozen-pose skipping unchanged.
+4. Investigate alpha rendering cost (submission, sorting, overdraw, range merging and visibility), separately from animation.
+5. Consider cloned-model geometry deduplication and optional visual pose-rate LOD only after full-fidelity articulated rendering. Do not share or quantize independent animation states, or introduce animated impostors. Native pose evaluator rewrites are deprioritized.
 
 ## Deferred: vertex material blending
 
