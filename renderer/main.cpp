@@ -3895,8 +3895,12 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
                                gpu_3do_matrix34 const &root,
                                gpu_3do_matrix34 &first)->bool {
             ++out.stats.pose_accessor_calls;
-            return accessor(reinterpret_cast<void *>(rdthing),
-                            root.data(),0U,first.data())!=0;
+            auto const begin=profiling?clock::now():clock::time_point{};
+            bool const ok=accessor(reinterpret_cast<void *>(rdthing),
+                                   root.data(),0U,first.data())!=0;
+            if(profiling)out.stats.pose_accessor_ns+=elapsed_native_ns(begin);
+            if(!ok)++out.stats.pose_accessor_failures;
+            return ok;
         };
         if(!collect_planar_reflection_native_nodes(
                read,thing,refresh,native_nodes,
@@ -4211,7 +4215,14 @@ jkgm::gpu_3do_native_stats jkgm::consume_gpu_3do_native_stats()
         window.light_records_skipped+=sample.light_records_skipped;
         window.nonrigid_lit_cached+=sample.nonrigid_lit_cached;
         if(frames>=120U) {
-            LOG_INFO("PERF GPU fallback taxonomy frames=",frames,
+            if(the_config->profile_renderer_verbose ||
+               window.geo_thing_not_full || window.geo_mesh_not_full ||
+               window.snapshot_source_rejected || window.snapshot_face_rejected ||
+               window.snapshot_triangulation_rejected || window.snapshot_other_rejected ||
+               window.material_native || window.lighting_native ||
+               window.light_budget_clipped_meshes || window.light_budget_dropped ||
+               window.light_records_skipped || window.nonrigid_lit_cached)
+                LOG_INFO("PERF GPU fallback taxonomy frames=",frames,
                      " geometry_thing=",window.geo_thing_not_full,
                      " geometry_mesh=",window.geo_mesh_not_full,
                      " snapshot_source=",window.snapshot_source_rejected,
@@ -4265,7 +4276,8 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
                 return early_impostor_blocked[size_t(reason)];
             };
             using block=early_impostor_block;
-            LOG_INFO("IMPOSTOR early blocked renderer=",count(block::renderer),
+            if(the_config->profile_renderer_verbose)
+                LOG_INFO("IMPOSTOR early blocked renderer=",count(block::renderer),
                      " revision=",count(block::revision)," source=",count(block::source),
                      " distance=",count(block::distance),
                      " camera_mat=",count(block::camera_mat)," owner=",count(block::owner),

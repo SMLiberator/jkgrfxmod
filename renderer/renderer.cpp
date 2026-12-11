@@ -2279,7 +2279,8 @@ void main() {
             uint64_t acquired_nodes=0,groups_checked=0,groups_selected=0;
             uint64_t acquire_pose_ns=0,acquire_sector_ns=0,acquire_mesh_ns=0,acquire_native_ns=0;
             uint64_t acquire_mesh_hits=0,acquire_mesh_entries=0,acquire_sector_hits=0;
-            uint64_t acquire_pose_accessor_calls=0;
+            uint64_t acquire_pose_accessor_calls=0,acquire_pose_accessor_ns=0,
+                     acquire_pose_accessor_failures=0;
             uint64_t model_batches=0,model_ranges=0;
             uint64_t world_batches=0,world_ranges=0;
             uint64_t whole_mesh_rejections=0,group_walks_avoided=0;
@@ -2396,7 +2397,7 @@ void main() {
                          " static_decal_skipped_avg=",
                          profile_window.native_static_decal_capture_skipped/frames); }
                 if(profile_window.native_direct_attempts)
-                    { if(the_config->profile_renderer_verbose) LOG_INFO("PERF native_3do direct_model_draw attempts=",
+                    { LOG_INFO("PERF native_3do direct_model_draw attempts=",
                              profile_window.native_direct_attempts,
                              " drawn=",profile_window.native_direct_drawn,
                              " rejected=",profile_window.native_direct_rejected,
@@ -2672,7 +2673,9 @@ void main() {
                 auto per_capture=[&](size_t stage)->uint64_t {
                     return s.attempts?(s.cpu_ns[stage]/1000U)/s.attempts:0U;
                 };
-                LOG_INFO("PERF shared_capture_gpu_us mode=cube",
+                if(shared_capture_gpu_samples_window || shared_capture_gpu_busy_window ||
+                   s.attempts || the_config->profile_renderer_verbose)
+                    LOG_INFO("PERF shared_capture_gpu_us mode=cube",
                          " capture_per_sample=",
                          shared_capture_gpu_samples_window
                            ?(shared_capture_gpu_ns_window/1000U)/
@@ -2683,7 +2686,8 @@ void main() {
                 shared_capture_gpu_ns_window=0U;
                 shared_capture_gpu_samples_window=0U;
                 shared_capture_gpu_busy_window=0U;
-                LOG_INFO("PERF shared_capture_cpu_us search_per_frame=",
+                if(s.attempts || s.search_frames || the_config->profile_renderer_verbose)
+                    LOG_INFO("PERF shared_capture_cpu_us search_per_frame=",
                          (s.search_ns/1000U)/frames,
                          " search_frames=",s.search_frames,
                          " portal_per_refresh=",per_capture(0),
@@ -2699,10 +2703,16 @@ void main() {
                     return s.attempts?ns/1000U/s.attempts:0U;
                 };
                 auto const accounted=s.acquire_pose_ns+s.acquire_sector_ns+s.acquire_mesh_ns;
-                LOG_INFO("PERF shared_capture_acquisition",
+                if(s.attempts || the_config->profile_renderer_verbose)
+                    LOG_INFO("PERF shared_capture_acquisition",
                          " scan_filter_sort_us=",acquisition_us(
                              s.cpu_ns[1]>s.acquire_native_ns?s.cpu_ns[1]-s.acquire_native_ns:0U),
                          " pose_us=",acquisition_us(s.acquire_pose_ns),
+                         " pose_accessor_us=",acquisition_us(s.acquire_pose_accessor_ns),
+                         " pose_accessor_calls=",s.acquire_pose_accessor_calls,
+                         " pose_accessor_failures=",s.acquire_pose_accessor_failures,
+                         " accessor_us_per_call=",s.acquire_pose_accessor_calls
+                             ?double(s.acquire_pose_accessor_ns)/1000.0/double(s.acquire_pose_accessor_calls):0.0,
                          " sector_and_opacity_us=",acquisition_us(s.acquire_sector_ns),
                          " mesh_and_instances_us=",acquisition_us(s.acquire_mesh_ns),
                          " native_other_us=",acquisition_us(
@@ -2710,8 +2720,9 @@ void main() {
                          " mesh_memo_hits=",s.attempts?s.acquire_mesh_hits/s.attempts:0U,
                          " mesh_memo_entries=",s.attempts?s.acquire_mesh_entries/s.attempts:0U,
                          " sector_memo_hits=",s.attempts?s.acquire_sector_hits/s.attempts:0U,
-                         " NOTE=per_refresh;pose_success_only;timed_CPU_wall");
-                LOG_INFO("PERF shared_capture_visibility enabled=",
+                         " NOTE=us_per_refresh_except_accessor_us_per_call;calls_and_failures_window_totals;pose_success_only;accessor_includes_failed_calls");
+                if(s.attempts || the_config->profile_renderer_verbose)
+                    LOG_INFO("PERF shared_capture_visibility enabled=",
                          (the_config->render_multithreading_mode>=1)?1:0,
                          " active_workers=",cpu_visibility_workers &&
                              cpu_visibility_workers->available()
@@ -2730,7 +2741,8 @@ void main() {
                          " dispatches=",s.visibility_dispatches,
                          " failures=",s.visibility_failures,
                          " NOTE=prepass_in_total_refresh;dispatch_in_prepass;not_in_models_per_refresh");
-                LOG_INFO("PERF shared_capture_gpu_groups_cpu_us",
+                if(s.attempts || the_config->profile_renderer_verbose)
+                    LOG_INFO("PERF shared_capture_gpu_groups_cpu_us",
                          " eligibility_per_refresh=",acquisition_us(s.gpu_group_eligibility_ns),
                          " plan_pack_per_refresh=",acquisition_us(s.gpu_group_plan_ns),
                          " upload_dispatch_per_refresh=",acquisition_us(s.gpu_group_dispatch_ns),

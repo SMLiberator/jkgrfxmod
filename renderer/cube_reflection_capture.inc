@@ -612,6 +612,8 @@
                     auto const &stats=capture_offscreen.stats;
                     diag.acquire_pose_ns+=stats.pose_ns;
                     diag.acquire_pose_accessor_calls+=stats.pose_accessor_calls;
+                    diag.acquire_pose_accessor_ns+=stats.pose_accessor_ns;
+                    diag.acquire_pose_accessor_failures+=stats.pose_accessor_failures;
                     diag.acquire_sector_ns+=stats.sector_ns;
                     diag.acquire_mesh_ns+=stats.mesh_ns;
                     diag.acquire_native_ns+=stats.acquire_ns;

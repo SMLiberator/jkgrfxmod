@@ -23,6 +23,8 @@ namespace jkgm {
         size_t mesh_memo_hits=0,mesh_memo_entries=0,sector_memo_hits=0;
         size_t pose_accessor_calls=0;
         uint64_t pose_ns=0,sector_ns=0,mesh_ns=0,acquire_ns=0;
+        uint64_t pose_accessor_ns=0;
+        size_t pose_accessor_failures=0;
         size_t initial_node_capacity=0,final_node_capacity=0;
     };
     // Recycle allocation capacity only, never live scene contents.
