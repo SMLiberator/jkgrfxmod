@@ -2300,7 +2300,10 @@ namespace {
         // and collector support that policy explicitly.
         auto const header=active_model_mesh_state->light_header.get(read_native_camera_light_header);
         if(!header.camera || header.count!=0) {++p.whole_light_rejects;return false;}
-        auto const camera=active_model_mesh_state->camera.get(read_active_render_camera);
+        auto const camera=active_model_mesh_state->camera.get([] {
+            if(the_config->profile_renderer)++native_totals.mesh_camera_reads;
+            return jkgm::read_active_render_camera();
+        });
         if(!camera.valid)return reject();
         auto const &frustum=active_model_mesh_state->frustum.get_ref(read_native_mesh_frustum);
         auto &cache=*prepared.source_cache;
