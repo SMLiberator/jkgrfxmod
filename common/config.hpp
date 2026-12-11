@@ -84,6 +84,7 @@ namespace jkgm {
         int experimental_gl_version = 0; // 0 auto, 33 legacy, 43..46 maximum requested core context
         double fps_limit = 0.0; // gameplay cap, 0 = disabled
         bool profile_renderer = false; // opt-in CPU and async GPU frame timings
+        bool profile_articulated_3do = false; // shadow CPU source/palette acquisition; no draw changes
         bool experimental_collision_broadphase = false; // fast native sphere misses
         bool experimental_collision_plane_fast = false; // fast native plane misses
         bool experimental_collision_mesh_fast = false; // ordered mesh face traversal
