@@ -299,6 +299,9 @@
     <ClInclude Include="gpu_3do_preview.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="gpu_3do_articulated.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="gpu_3do_index_coalescing.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
