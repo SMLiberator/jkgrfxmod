@@ -46,12 +46,27 @@ inline void install() {
     if(clear_count.active)return;
     // Verify entire instruction encodings before any writes.
     patch<10> const init{0x004fccb4U,{0xc7,0x05,0x60,0xc8,0x54,0x00,0x01,0x00,0x00,0x00}};
-    patch<8> const yy{0x0050c1d0U,{0x51,0x53,0x55,0x56,0x57,0x83,0xcf,0xff}};
-    bool ok=reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))==0x00400000U &&
-        init.matches(init.original)&&yy.matches(yy.original)&&
-        clear_count.matches(clear_count.original)&&clear_base.matches(clear_base.original)&&
-        parser_call.matches(parser_call.original);
-    for(auto const &p:references)ok=ok&&p.matches(p.original);
+    // Actual JKGM(5) prologue has no PUSH EBP. Include the next complete
+    // instruction to retain a strong executable signature.
+    patch<12> const yy{0x0050c1d0U,{0x51,0x53,0x56,0x57,0x83,0xcf,0xff,
+                                    0xba,0x80,0x9e,0x88,0x00}};
+    bool ok=reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))==0x00400000U;
+    if(!ok)
+        LOG_WARNING("COG compiler label expansion: unexpected executable base (expected 0x00400000)");
+    // Report every mismatch, rather than short-circuiting after the first.
+    auto verify=[&](auto const &p,char const* name) {
+        if(!p.matches(p.original)) {
+            LOG_WARNING("COG compiler label expansion signature mismatch: ",name,
+                        " address(decimal)=",p.address);
+            ok=false;
+        }
+    };
+    verify(init,"label counter initialization (0x004fccb4)");
+    verify(yy,"parser entry (0x0050c1d0)");
+    verify(clear_count,"label clear count (0x004fcc9e)");
+    verify(clear_base,"label clear base (0x004fcca6)");
+    verify(parser_call,"parser call (0x004fd048)");
+    for(auto const &p:references)verify(p,"indexed label table access");
     if(!ok) {
         LOG_WARNING("COG compiler label expansion skipped: unsupported executable");
         return;
