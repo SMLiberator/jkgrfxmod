@@ -24,6 +24,9 @@ struct articulated_3do_source {
     // Palette slot -> original native node ID. A single immutable source
     // can be shared by any number of Things with independent poses.
     std::vector<uint32_t> native_nodes;
+    std::vector<uint32_t> joint_index_offsets; // combined EBO bases
+    uint64_t id=0; // filled by live cache, not builder
+    std::vector<uint64_t> mesh_ids;
 };
 struct articulated_3do_limits {
     size_t vertices=65536U,indices=262144U,groups=262144U,planes=262144U;
@@ -65,6 +68,7 @@ inline bool build_articulated_3do_source(
         uint32_t const ib=uint32_t(fresh.indices.size());
         uint32_t const pb=uint32_t(fresh.face_planes.size());
         fresh.native_nodes.push_back(part.native_node);
+        fresh.joint_index_offsets.push_back(ib);
         // Preserve original positions, normal magnitudes, diffuse-light
         // anchors, UVs and vertex tint. No pose-dependent baking.
         fresh.vertices.insert(fresh.vertices.end(),g.vertices.begin(),g.vertices.end());
@@ -111,12 +115,21 @@ inline articulated_3do_joint pack_articulated_3do_joint(gpu_3do_matrix34 const &
             {{m[1],m[4],m[7],m[10]}},
             {{m[2],m[5],m[8],m[11]}}};
 }
+inline gpu_3do_matrix34 unpack_articulated_3do_joint(articulated_3do_joint const &j) {
+    return {{j.x[0],j.y[0],j.z[0],j.x[1],j.y[1],j.z[1],
+             j.x[2],j.y[2],j.z[2],j.x[3],j.y[3],j.z[3]}};
+}
 // Per-Thing palette, separate from the source and from simulation state.
 // Read only active nodes (amputated subtrees may have stale matrices).
 // Inactive slots are zeroed and MUST be excluded by future submission.
 struct articulated_3do_pose {
     std::vector<articulated_3do_joint> joints;
     std::vector<uint8_t> active;
+};
+// Shared only by this Thing's mesh draws. Deferred queues retain ownership.
+struct articulated_3do_draw_state {
+    std::shared_ptr<articulated_3do_source const> source;
+    articulated_3do_pose pose;
 };
 template<class Read>
 bool build_articulated_3do_pose(articulated_3do_source const &source,

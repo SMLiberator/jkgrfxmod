@@ -37,6 +37,7 @@ int main() {
     assert((source.vertex_joints==std::vector<uint16_t>{0,0,0,1,1,1}));
     assert((source.group_joints==std::vector<uint16_t>{0,1}));
     assert((source.indices==std::vector<uint32_t>{0,1,2,3,4,5}));
+    assert((source.joint_index_offsets==std::vector<uint32_t>{0,3}));
     assert(source.vertices[3].x==1 && source.vertices[3].fax==2 &&
            source.vertices[3].lnz==0.75f && source.vertices[3].cr==0.25f);
     assert(source.groups[1].offset==3 && source.groups[1].plane_start==1 &&
@@ -74,6 +75,11 @@ int main() {
     assert((a.joints[0].y==std::array<float,4>{{0,3,0,6}}));
     assert((a.joints[0].z==std::array<float,4>{{0,0,4,7}}));
     assert(a.joints[1].x[3]==14);
+    auto native=m;native[9]+=9;
+    assert(unpack_articulated_3do_joint(a.joints[1])==native);
+    gpu_3do_matrix34 camera{{0,1,0,-1,0,0,0,0,1,20,30,40}};
+    auto view=gpu_3do_native_modelview(camera,native);
+    assert(unpack_articulated_3do_joint(pack_articulated_3do_joint(view))==view);
     m[9]=100;
     assert(build_articulated_3do_pose(source,active,read,b));
     assert(b.joints[0].x[3]==103 && a.joints[0].x[3]==8);

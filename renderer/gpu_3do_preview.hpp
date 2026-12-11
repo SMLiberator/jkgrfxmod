@@ -451,10 +451,14 @@ namespace jkgm {
         uint64_t decal_receiver_revision=0;
         uint32_t decal_receiver_occurrence=0;
     };
+    struct articulated_3do_draw_state;
     struct gpu_3do_instance {
         uint64_t id=0;
         std::shared_ptr<gpu_3do_geometry const> geometry;
         std::array<float,12> transform{}; // 3DO node matrix
+        // Optional GPU parity bridge; ordinary mesh state remains authoritative.
+        std::shared_ptr<articulated_3do_draw_state const> articulated;
+        uint32_t articulated_joint=0;
         // JK's rdCamera light list is Thing-dependent: snapshot when the mesh
         // hook runs, NOT at present(), after another Thing changes it.
         float ambient=1.0f, attenuation=0.0f;

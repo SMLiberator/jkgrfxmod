@@ -52,6 +52,7 @@
     "render_worker_threads": 5,
     "profile_renderer": false,
     "profile_articulated_3do": false,
+    "experimental_articulated_3do": false,
     "experimental_cog_thing_in_view_fast": false,
     "profile_audio": false,
     "use_gpu_cache": true,

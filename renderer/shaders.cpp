@@ -201,6 +201,8 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
                 if(type==gl::shader_type::vertex) {
                     source.insert(source.find('\n')+1U,"#define JKGM_INSTANCE_SSBO 1\n");
                     if(opaque_mdi)source.insert(source.find('\n')+1U,"#define JKGM_OPAQUE_GROUP_MDI 1\n");
+                    if(modern_gl::articulated_joint_ssbo && source.find("JKGM_ARTICULATED_JOINTS")!=std::string::npos)
+                        source.insert(source.find('\n')+1U,"#define JKGM_ARTICULATED_JOINTS 1\n");
                 }
             }
             if(fused_ssao && type==gl::shader_type::fragment)
@@ -993,6 +995,7 @@ jkgm::shaders::gpu_3do_preview_shader::gpu_3do_preview_shader(
           the_program,"sprite_instance_matrix[0]"))
     , buffered_instance_offset(gl::get_uniform_location(
           the_program,"buffered_instance_offset"))
+    , articulated_pose_base(gl::get_uniform_location(the_program,"articulated_pose_base"))
     , rigid_normal_transform(gl::get_uniform_location(
           the_program,"rigid_normal_transform"))
     , procedural_sprite(gl::get_uniform_location(the_program,"procedural_sprite"))
@@ -1249,6 +1252,10 @@ void jkgm::shaders::gpu_3do_preview_shader::set_sprite_instances(
 void jkgm::shaders::gpu_3do_preview_shader::set_buffered_instances(int texel_offset)
 {
     gl::set_uniform_integer(buffered_instance_offset,texel_offset);
+}
+void jkgm::shaders::gpu_3do_preview_shader::set_articulated_pose_base(int base_plus_one)
+{
+    gl::set_uniform_integer(articulated_pose_base,base_plus_one);
 }
 void jkgm::shaders::gpu_3do_preview_shader::set_rigid_normal_transform(bool enabled)
 {

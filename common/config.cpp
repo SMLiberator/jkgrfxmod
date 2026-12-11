@@ -379,6 +379,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                 throw std::runtime_error("fps_limit must be 0 (disabled) or between 10 and 1000 FPS");
             rv->fps_limit=limit;
         }
+        if(j.contains("experimental_articulated_3do"))
+            j.at("experimental_articulated_3do").get_to(rv->experimental_articulated_3do);
         if(j.contains("profile_articulated_3do"))
             j.at("profile_articulated_3do").get_to(rv->profile_articulated_3do);
         if(j.contains("profile_renderer")) {

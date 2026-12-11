@@ -11,6 +11,13 @@ layout(location=5) in vec3 local_face_anchor;
 layout(location=6) in float local_extra_light;
 layout(location=7) in float local_light_mode;
 layout(location=8) in vec3 local_vertex_rgb;
+#ifdef JKGM_ARTICULATED_JOINTS
+layout(location=9) in uint local_joint;
+layout(std430,binding=12) readonly buffer ArticulatedJointStorage {
+    vec4 articulated_joint_rows[];
+};
+uniform int articulated_pose_base; // zero = ordinary transform
+#endif
 uniform int packed_vertex_format;
 uniform float ambient_light;
 uniform float jk_light_limit; // authored cap; 1 restores vanilla saturation
@@ -175,6 +182,18 @@ void main() {
     vec4 model_forward=view_forward;
     vec4 model_up=view_up;
     vec4 model_origin=view_origin;
+    #ifdef JKGM_ARTICULATED_JOINTS
+    if(articulated_pose_base>0) {
+        int base=(articulated_pose_base-1+int(local_joint))*3;
+        vec4 r0=articulated_joint_rows[base];
+        vec4 r1=articulated_joint_rows[base+1];
+        vec4 r2=articulated_joint_rows[base+2];
+        model_right=vec4(r0.x,r1.x,r2.x,0.0);
+        model_forward=vec4(r0.y,r1.y,r2.y,0.0);
+        model_up=vec4(r0.z,r1.z,r2.z,0.0);
+        model_origin=vec4(r0.w,r1.w,r2.w,1.0);
+    } else
+    #endif
     if(buffered_instance_offset>=0) {
         int membership_offset=buffered_instance_offset;
 #ifdef JKGM_OPAQUE_GROUP_MDI

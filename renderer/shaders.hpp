@@ -353,7 +353,7 @@ namespace jkgm {
         class gpu_3do_preview_shader : public opengl_shader {
             gl::uniform_location_id view_right,view_forward,view_up,view_origin;
             gl::uniform_location_id sprite_instance_count,sprite_instance_matrix;
-            gl::uniform_location_id buffered_instance_offset,rigid_normal_transform;
+            gl::uniform_location_id buffered_instance_offset,articulated_pose_base,rigid_normal_transform;
             gl::uniform_location_id procedural_sprite,procedural_sprite_uv,
                                     procedural_sprite_light;
             gl::uniform_location_id projection;
@@ -444,6 +444,7 @@ namespace jkgm {
                 std::array<std::array<float,12>,max_sprite_instances> const &models,
                 size_t count);
             void set_buffered_instances(int texel_offset);
+            void set_articulated_pose_base(int base_plus_one);
             void set_rigid_normal_transform(bool enabled);
             void set_projection(point<4,float> projection_params);
             void set_packed_vertex_format(int format);

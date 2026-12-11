@@ -184,6 +184,18 @@ inline std::array<int,2> hiz_footprint(int i,int source,int destination) {
 inline constexpr GLuint model_instance_binding=0;
 inline constexpr GLuint capture_instance_binding=1;
 inline size_t instance_ssbo_bytes=0;
+// Separate from ordinary instance storage and compute bindings 0..7.
+inline constexpr GLuint articulated_joint_binding=12;
+inline bool articulated_joint_ssbo=false;
+inline void configure_articulated_joint_ssbo(bool requested) {
+    articulated_joint_ssbo=false;
+    if(!requested || !instance_ssbo_bytes || !glVertexAttribIPointer || !glBindBufferBase)return;
+    GLint blocks=0,bindings=0,combined=0;
+    glGetIntegerv(0x90D6,&blocks);
+    glGetIntegerv(max_shader_storage_buffer_bindings,&bindings);
+    glGetIntegerv(0x90DC,&combined);
+    articulated_joint_ssbo=blocks>=2 && combined>=2 && bindings>int(articulated_joint_binding);
+}
 // Selected before preview shaders are linked; only GL 4.6 core supports
 // the draw-parameter variant without relying on optional extensions.
 inline bool opaque_group_mdi=false;

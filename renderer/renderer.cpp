@@ -15,6 +15,7 @@
 #include "reflection_capture_parallel_visibility.hpp"
 #include "cpu_render_workers.hpp"
 #include "gpu_3do_packed_vertex.hpp"
+#include "gpu_3do_articulated.hpp"
 #include "gpu_3do_index_packing.hpp"
 #include "gpu_3do_auto_lod.hpp"
 #include "impostor_atlas.hpp"
@@ -576,6 +577,7 @@ namespace jkgm {
         gl::vertex_array vao;
         gl::buffer vertices;
         gl::buffer indices;
+        std::unique_ptr<gl::buffer> joint_indices;
         unsigned num_indices = 0;
         uint64_t vertex_count = 0;
         bool packed_vertex_format = false;
@@ -662,7 +664,8 @@ namespace jkgm {
         }
         explicit gpu_3do_gl_mesh(gpu_3do_geometry const &source,
                                  gpu_3do_pack_profile *pack_profile=nullptr,
-                                 gpu_3do_geometry_pool *pool=nullptr)
+                                 gpu_3do_geometry_pool *pool=nullptr,
+                                 std::vector<uint16_t> const *joints=nullptr)
         {
             num_indices=static_cast<unsigned>(source.indices.size());
             vertex_count=uint64_t(source.vertices.size());
@@ -706,6 +709,14 @@ namespace jkgm {
                     make_span(source.vertices).as_const_bytes(),gl::buffer_usage::static_draw);
             }
             configure_attributes(packed_vertex_format,vertex_offset);
+            if(joints) {
+                joint_indices=std::make_unique<gl::buffer>();
+                gl::bind_buffer(gl::buffer_bind_target::array,*joint_indices);
+                gl::buffer_data(gl::buffer_bind_target::array,
+                    make_span(*joints).as_const_bytes(),gl::buffer_usage::static_draw);
+                glEnableVertexAttribArray(9U);
+                glVertexAttribIPointer(9U,1,GL_UNSIGNED_SHORT,sizeof(uint16_t),nullptr);
+            }
             gl::bind_buffer(gl::buffer_bind_target::element_array,pooled.page?
                 gl::buffer_view(pooled.page->buffers[1]):gl::buffer_view(indices));
             if(pooled.page)return;
@@ -1281,6 +1292,10 @@ void main() {
         GLuint sector_crossing_plane_texture=0;
         GLuint sector_crossing_plane_buffer=0;
         GLuint model_instance_texture=0,model_instance_buffer=0;
+        GLuint articulated_joint_buffer=0;
+        uint64_t articulated_draws=0,articulated_indices=0,articulated_uploads=0,
+                 articulated_upload_bytes=0,articulated_upload_failures=0,
+                 articulated_geometry_uploads=0,articulated_geometry_failures=0;
         modern_gl::hiz_depth_pyramid hiz_depth;
         modern_gl::gpu_visibility_audit visibility_audit;
         modern_gl::gpu_opaque_group_compute opaque_group_compute;
@@ -3088,6 +3103,7 @@ void main() {
             if(hGLRC && wglGetCurrentContext()==hGLRC) {
                 if(model_instance_texture)glDeleteTextures(1,&model_instance_texture);
                 if(model_instance_buffer)glDeleteBuffers(1,&model_instance_buffer);
+                if(articulated_joint_buffer)glDeleteBuffers(1,&articulated_joint_buffer);
                 persistent_instance_stream.release();
                 capture_instance_stream.release();
                 if(capture_instance_buffer)glDeleteBuffers(1,&capture_instance_buffer);
@@ -3498,6 +3514,10 @@ void main() {
             LOG_INFO("GL_MATERIAL_SAMPLING mipmaps=",the_config->enable_texture_mipmaps,
                 " bias=",the_config->texture_mip_bias," normal_bias_add=",the_config->normal_map_mip_bias);
             modern_gl::configure_instance_ssbo(the_config->experimental_ssbo_instance_buffer);
+            modern_gl::configure_articulated_joint_ssbo(the_config->experimental_articulated_3do);
+            if(the_config->experimental_articulated_3do)
+                LOG_INFO("GL_ARTICULATED_3DO enabled=",modern_gl::articulated_joint_ssbo,
+                         " NOTE=combined_geometry_joint_SSBO_parity;ordinary_unbatched_draws_only");
             modern_gl::opaque_group_mdi=the_config->experimental_gpu_opaque_groups &&
                 the_config->experimental_gpu_opaque_group_mdi && modern_gl::instance_ssbo_bytes!=0 &&
                 modern_gl::api.caps.draw_parameters && modern_gl::api.caps.multi_draw_indirect;
@@ -6433,6 +6453,7 @@ void main() {
             prog.use_program();
             prog.set_smoke_half_resolution(false);
             prog.set_rigid_normal_transform(false);
+            if(modern_gl::articulated_joint_ssbo)prog.set_articulated_pose_base(0);
             prog.set_light_brightness_limit(
                 authored_light_limit(the_config->enable_baked_overbright));
             // Persistent GL program: reset instancing before every draw pass,
@@ -8011,6 +8032,55 @@ void main() {
             static thread_local std::vector<gpu_3do_index_run> index_runs;
             auto const submit_begin=gpu_profiling
                 ?profile_clock::now():profile_clock::time_point{};
+            // Per-camera upload, one palette for each independent Thing.
+            // The existing collector remains authoritative in this parity stage.
+            std::unordered_map<articulated_3do_draw_state const *,int> articulated_offsets;
+            if(ordinary_pass && modern_gl::articulated_joint_ssbo &&
+               the_config->experimental_articulated_3do) {
+                static thread_local std::vector<articulated_3do_joint> palette;
+                palette.clear();
+                size_t const cap=std::min<size_t>(modern_gl::instance_ssbo_bytes,8U*1024U*1024U)/sizeof(articulated_3do_joint);
+                for(auto const &inst:instances) {
+                    auto const *state=inst.articulated.get();
+                    if(!state || !state->source || articulated_offsets.count(state))continue;
+                    auto const &pose=state->pose;
+                    if(pose.joints.empty() || pose.joints.size()!=pose.active.size() ||
+                       pose.joints.size()>cap-palette.size())continue;
+                    size_t const first=palette.size();
+                    bool valid=true;
+                    for(size_t k=0;k<pose.joints.size();++k) {
+                        articulated_3do_joint joint{};
+                        if(pose.active[k]) {
+                            auto const mv=gpu_3do_native_modelview(native_view,unpack_articulated_3do_joint(pose.joints[k]));
+                            if(!gpu_3do_matrix_finite(mv)){valid=false;break;}
+                            joint=pack_articulated_3do_joint(mv);
+                        }
+                        palette.push_back(joint);
+                    }
+                    if(!valid){palette.resize(first);continue;}
+                    articulated_offsets.emplace(state,int(first)+1);
+                }
+                if(!palette.empty()) {
+                    modern_gl::instance_stream::clear_errors();
+                    GLint previous=0;
+                    glGetIntegerv(0x90D3,&previous);
+                    if(!articulated_joint_buffer)glGenBuffers(1,&articulated_joint_buffer);
+                    bool uploaded=false;
+                    if(articulated_joint_buffer) {
+                        glBindBuffer(modern_gl::shader_storage_buffer,articulated_joint_buffer);
+                        glBufferData(modern_gl::shader_storage_buffer,
+                            GLsizeiptr(palette.size()*sizeof(articulated_3do_joint)),palette.data(),GL_STREAM_DRAW);
+                        if(glGetError()==GL_NO_ERROR) {
+                            glBindBufferBase(modern_gl::shader_storage_buffer,modern_gl::articulated_joint_binding,articulated_joint_buffer);
+                            uploaded=glGetError()==GL_NO_ERROR;
+                        }
+                    }
+                    glBindBuffer(modern_gl::shader_storage_buffer,GLuint(previous));
+                    if(uploaded){++articulated_uploads;articulated_upload_bytes+=palette.size()*sizeof(articulated_3do_joint);}
+                    else {++articulated_upload_failures;articulated_offsets.clear();}
+                }
+            }
+            int active_articulated_base=0;
             auto submit_draws=[&] {
             size_t compact_offset=0U;
             for(size_t draw_start=0;draw_start<draws.size();) {
@@ -8311,8 +8381,46 @@ void main() {
                     context.mesh=it->second.get();
                     gpu_3do_last_drawn[mesh_key]=gpu_3do_present_serial;
                 }
-                auto &gpu_mesh=*context.mesh;
-                if(active_instance!=draw.instance) {
+                gpu_3do_gl_mesh *selected_mesh=context.mesh;
+                uint32_t articulated_index_base=0;
+                int articulated_base=0;
+                // Existing instanced/MDI commands address the original EBO.
+                if(!compact_members && !model_batch_count && !sprite_batch_count &&
+                   !inst.is_sprite_quad && !inst.is_projected_decal && !inst.transient_procedural &&
+                   inst.articulated && !articulated_offsets.empty()) {
+                    auto const &state=*inst.articulated;
+                    auto const &src=*state.source;
+                    size_t const slot=inst.articulated_joint;
+                    auto const offset=articulated_offsets.find(&state);
+                    if(offset!=articulated_offsets.end() && slot<src.mesh_ids.size() &&
+                       slot<src.joint_index_offsets.size() && slot<state.pose.joints.size() &&
+                       state.pose.active[slot] && src.mesh_ids[slot]==inst.id &&
+                       inst.transform==unpack_articulated_3do_joint(state.pose.joints[slot])) {
+                        auto it=gpu_3do_gl_cache.find(src.id);
+                        if(it==gpu_3do_gl_cache.end()) {
+                            modern_gl::instance_stream::clear_errors();
+                            gpu_3do_geometry upload;
+                            upload.vertices=src.vertices;upload.indices=src.indices;
+                            auto ptr=std::make_unique<gpu_3do_gl_mesh>(upload,nullptr,nullptr,&src.vertex_joints);
+                            if(glGetError()==GL_NO_ERROR) {
+                                it=gpu_3do_gl_cache.emplace(src.id,std::move(ptr)).first;
+                                ++articulated_geometry_uploads;
+                            } else {++articulated_geometry_failures;active_instance=nullptr;}
+                        }
+                        if(it!=gpu_3do_gl_cache.end()) {
+                            selected_mesh=it->second.get();
+                            articulated_index_base=src.joint_index_offsets[slot];
+                            articulated_base=offset->second;
+                            gpu_3do_last_drawn[src.id]=gpu_3do_present_serial;
+                            ++articulated_draws;articulated_indices+=group.count;
+                        }
+                    }
+                }
+                auto &gpu_mesh=*selected_mesh;
+                if(active_instance!=draw.instance || active_articulated_base!=articulated_base) {
+                    if(modern_gl::articulated_joint_ssbo)
+                        prog.set_articulated_pose_base(articulated_base);
+                    active_articulated_base=articulated_base;
                     // Probe selection is per material below, not per Thing:
                     // a single model may mix shared and locally captured MATs.
                     // Multiple cars can instance the same cached mesh ID with
@@ -8781,7 +8889,7 @@ void main() {
                     gl::draw_elements(gl::element_type::triangles,group.count,
                                       gpu_mesh.gl_index_type(),
                                       static_cast<ptrdiff_t>(
-                                          gpu_mesh.index_offset(group.offset)));
+                                          gpu_mesh.index_offset(uint64_t(group.offset)+articulated_index_base)));
                 } else {
                     // MultiDraw groups share one VAO and state. Preserve
                     // authored index order (including alpha depth order) as
@@ -8791,7 +8899,7 @@ void main() {
                     index_runs.reserve(draw_end-draw_start);
                     for(size_t n=draw_start;n<draw_end;++n) {
                         auto const &g=*draws[n].group;
-                        append_gpu_3do_index_run(index_runs,g.offset,g.count);
+                        append_gpu_3do_index_run(index_runs,g.offset+articulated_index_base,g.count);
                     }
                     emitted_subranges=index_runs.size();
                     if(index_runs.size()==1U) {
@@ -8925,6 +9033,13 @@ void main() {
             };
             if(gpu_groups_active)gpu_group_lease.bind_commands();
             submit_draws();
+            if(ordinary_pass && modern_gl::articulated_joint_ssbo && gpu_profiling &&
+               gpu_3do_present_serial%120U==0U && transparent)
+                LOG_INFO("PERF articulated_3do_gpu draws=",articulated_draws,
+                    " first_range_indices=",articulated_indices," palette_uploads=",articulated_uploads,
+                    " palette_bytes=",articulated_upload_bytes," palette_failures=",articulated_upload_failures,
+                    " geometry_uploads=",articulated_geometry_uploads," geometry_failures=",articulated_geometry_failures,
+                    " NOTE=cumulative;ordinary_unbatched_draws_only;legacy_collection_retained");
             if((simple_program || diffuse_program || ggx_program) && gpu_profiling &&
                gpu_3do_present_serial%120U==0U)
                 LOG_INFO(decals_only?"PERF simple_decal_shader sample simple_draws=":
