@@ -1,0 +1,141 @@
+#pragma once
+// Stage 1: CPU representation of a rigid articulated 3DO. No GL state or
+// native memory ownership. Keep the ordinary mesh format and a separate
+// integer joint stream so non-articulated vertices retain their stride.
+#include "gpu_3do_preview.hpp"
+#include "gpu_3do_modelview.hpp"
+#include <limits>
+
+namespace jkgm {
+struct articulated_3do_part {
+    uint32_t native_node=0;
+    gpu_3do_geometry const *geometry=nullptr;
+};
+struct articulated_3do_source {
+    // Intentionally not submitted as ordinary gpu_3do_geometry: its
+    // groups and planes live in DIFFERENT joint-local coordinate spaces.
+    std::vector<gpu_3do_vertex> vertices;
+    std::vector<uint32_t> indices;
+    std::vector<uint16_t> vertex_joints;
+    std::vector<gpu_3do_group> groups;
+    std::vector<uint16_t> group_joints;
+    std::vector<gpu_3do_face_plane> face_planes;
+    std::vector<std::pair<uintptr_t,int32_t>> material_refs,solid_material_refs;
+    // Palette slot -> original native node ID. A single immutable source
+    // can be shared by any number of Things with independent poses.
+    std::vector<uint32_t> native_nodes;
+};
+struct articulated_3do_limits {
+    size_t vertices=65536U,indices=262144U,groups=262144U,planes=262144U;
+};
+inline bool articulated_3do_fits(size_t old,size_t added,size_t limit) {
+    return old<=limit && added<=limit-old;
+}
+// The caller must supply complete, validated cached meshes in topology
+// order, not a visibility-filtered subset of the current camera's draws.
+// Empty/dummy/disconnected nodes need no palette slot. No native pointers
+// are retained. A failed build does not replace the caller's previous source.
+inline bool build_articulated_3do_source(
+    std::vector<articulated_3do_part> const &parts,uint32_t declared_nodes,
+    articulated_3do_source &out,articulated_3do_limits limits={}) {
+    if(!declared_nodes || declared_nodes>1024U)return false;
+    articulated_3do_source fresh;
+    std::vector<uint8_t> seen(declared_nodes,0);
+    auto fits=[](size_t old,size_t added,size_t limit) {
+        return articulated_3do_fits(old,added,limit) &&
+               articulated_3do_fits(old,added,std::numeric_limits<uint32_t>::max());
+    };
+    for(auto const &part:parts) {
+        if(part.native_node>=declared_nodes || seen[part.native_node] ||
+           !part.geometry)return false;
+        seen[part.native_node]=1;
+        auto const &g=*part.geometry;
+        if(g.procedural_sprite)return false;
+        if(g.groups.empty()) {
+            if(!g.indices.empty())return false;
+            continue;
+        }
+        if(g.vertices.empty() || g.indices.empty() || g.indices.size()%3U ||
+           !fits(fresh.vertices.size(),g.vertices.size(),limits.vertices) ||
+           !fits(fresh.indices.size(),g.indices.size(),limits.indices) ||
+           !fits(fresh.groups.size(),g.groups.size(),limits.groups) ||
+           !fits(fresh.face_planes.size(),g.face_planes.size(),limits.planes))return false;
+        uint16_t const joint=uint16_t(fresh.native_nodes.size());
+        uint32_t const vb=uint32_t(fresh.vertices.size());
+        uint32_t const ib=uint32_t(fresh.indices.size());
+        uint32_t const pb=uint32_t(fresh.face_planes.size());
+        fresh.native_nodes.push_back(part.native_node);
+        // Preserve original positions, normal magnitudes, diffuse-light
+        // anchors, UVs and vertex tint. No pose-dependent baking.
+        fresh.vertices.insert(fresh.vertices.end(),g.vertices.begin(),g.vertices.end());
+        fresh.vertex_joints.insert(fresh.vertex_joints.end(),g.vertices.size(),joint);
+        for(auto idx:g.indices) {
+            if(idx>=g.vertices.size())return false;
+            fresh.indices.push_back(vb+idx);
+        }
+        fresh.face_planes.insert(fresh.face_planes.end(),g.face_planes.begin(),g.face_planes.end());
+        for(auto group:g.groups) {
+            if(group.offset>g.indices.size() ||
+               group.count>g.indices.size()-group.offset ||
+               group.offset%3U || !group.count || group.count%3U ||
+               (group.plane_count && (group.plane_start>g.face_planes.size() ||
+                group.plane_count>g.face_planes.size()-group.plane_start)))return false;
+            group.offset+=ib;
+            group.plane_start=group.plane_count?group.plane_start+pb:0U;
+            // Keep original winding, group flags, bounds and centroid in
+            // joint-local space. Per-pose winding must be handled at draw time.
+            fresh.groups.push_back(group);
+            fresh.group_joints.push_back(joint);
+        }
+        fresh.material_refs.insert(fresh.material_refs.end(),g.material_refs.begin(),g.material_refs.end());
+        fresh.solid_material_refs.insert(fresh.solid_material_refs.end(),g.solid_material_refs.begin(),g.solid_material_refs.end());
+    }
+    if(fresh.groups.empty())return false;
+    auto dedup=[](auto &refs) {
+        std::sort(refs.begin(),refs.end());
+        refs.erase(std::unique(refs.begin(),refs.end()),refs.end());
+    };
+    dedup(fresh.material_refs);dedup(fresh.solid_material_refs);
+    out=std::move(fresh);
+    return true;
+}
+// Explicit std430 rows, not GLSL mat4x3 (whose column alignment would
+// expand to 64 bytes). Preserve arbitrary finite affine transformations.
+struct alignas(16) articulated_3do_joint {
+    std::array<float,4> x{},y{},z{};
+};
+static_assert(sizeof(articulated_3do_joint)==48 && alignof(articulated_3do_joint)==16,
+              "Articulated joint SSBO layout changed");
+inline articulated_3do_joint pack_articulated_3do_joint(gpu_3do_matrix34 const &m) {
+    return {{{m[0],m[3],m[6],m[9]}},
+            {{m[1],m[4],m[7],m[10]}},
+            {{m[2],m[5],m[8],m[11]}}};
+}
+// Per-Thing palette, separate from the source and from simulation state.
+// Read only active nodes (amputated subtrees may have stale matrices).
+// Inactive slots are zeroed and MUST be excluded by future submission.
+struct articulated_3do_pose {
+    std::vector<articulated_3do_joint> joints;
+    std::vector<uint8_t> active;
+};
+template<class Read>
+bool build_articulated_3do_pose(articulated_3do_source const &source,
+                               std::vector<uint8_t> const &active_nodes,
+                               Read const &read,articulated_3do_pose &out) {
+    if(source.native_nodes.empty() || active_nodes.empty())return false;
+    articulated_3do_pose fresh;
+    fresh.joints.resize(source.native_nodes.size());
+    fresh.active.resize(source.native_nodes.size());
+    for(size_t i=0;i<source.native_nodes.size();++i) {
+        auto const node=source.native_nodes[i];
+        if(node>=active_nodes.size())return false;
+        if(!active_nodes[node])continue;
+        gpu_3do_matrix34 m{};
+        if(!read(node,m) || !gpu_3do_matrix_finite(m))return false;
+        fresh.joints[i]=pack_articulated_3do_joint(m);
+        fresh.active[i]=1;
+    }
+    out=std::move(fresh);
+    return true;
+}
+}
