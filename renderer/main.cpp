@@ -1978,13 +1978,32 @@ namespace {
         uint64_t last_used=0,bytes=0;
     };
     std::map<std::vector<uint64_t>,articulated_profile_source> articulated_sources;
+    // Draw-local validation results. Never retained beyond this native
+    // model invocation: cache entries can be replaced by later callbacks.
+    struct articulated_prepared_mesh {
+        native_mesh header{};
+        cached_gpu_mesh *cache=nullptr;
+    };
+    struct articulated_prepared_queue {
+        std::array<uint16_t,1024> by_node{};
+        std::vector<articulated_prepared_mesh> meshes;
+        articulated_prepared_mesh const *find(uint32_t node) const {
+            if(node>=by_node.size() || !by_node[node])return nullptr;
+            return &meshes[by_node[node]-1U];
+        }
+    };
+    bool native_mesh_overlaps_shadow_light(native_mesh const &,void const *);
+    bool submit_gpu_3do_instance(void const *,native_mesh const &,void const *,int32_t,
+                                 bool,bool,uint64_t,uint64_t,
+                                 std::shared_ptr<jkgm::gpu_3do_geometry const> const &);
     uint64_t articulated_source_bytes=0;
     struct articulated_profile_totals {
         uint64_t attempts=0,revision_rejects=0,cache_rejects=0,single_rejects=0,
             build_rejects=0,budget_rejects=0,pose_rejects=0,hits=0,builds=0,
             ready=0,declared=0,joints=0,active_joints=0,groups=0,
             mirrored=0,nonuniform=0,pose_bytes=0,mesh_records=0,
-            acquire_ns=0,build_ns=0,pose_ns=0,total_ns=0;
+            acquire_ns=0,build_ns=0,pose_ns=0,total_ns=0,
+            evictions=0,fast_models=0,fast_meshes=0,fast_queue_ns=0;
     } articulated_profile;
     constexpr uint64_t articulated_profile_budget=64ULL*1024U*1024U;
     uint64_t articulated_owned_bytes(jkgm::articulated_3do_source const &s) {
@@ -2006,9 +2025,29 @@ namespace {
             } else ++it;
         }
     }
+    bool make_articulated_source_room(uint64_t bytes) {
+        if(bytes>articulated_profile_budget)return false;
+        while(bytes>articulated_profile_budget-articulated_source_bytes) {
+            auto victim=articulated_sources.end();
+            for(auto it=articulated_sources.begin();it!=articulated_sources.end();++it) {
+                // Do not evict a source already referenced by this frame's
+                // draws or retained by a deferred queue. No same-frame churn.
+                if(it->second.last_used==gpu_frame_serial ||
+                   it->second.geometry.use_count()!=1)continue;
+                if(victim==articulated_sources.end() ||
+                   it->second.last_used<victim->second.last_used)victim=it;
+            }
+            if(victim==articulated_sources.end())return false;
+            articulated_source_bytes-=victim->second.bytes;
+            articulated_sources.erase(victim);
+            ++articulated_profile.evictions;
+        }
+        return true;
+    }
     std::shared_ptr<jkgm::articulated_3do_draw_state const> profile_articulated_source(jkgm::direct_model_plan const &plan,
                                     uint32_t const *cuts,uint32_t model,
-                                    uint32_t matrices) {
+                                    uint32_t matrices,
+                                    articulated_prepared_queue *prepared=nullptr) {
         using namespace jkgm;
         auto &p=articulated_profile;
         ++p.attempts;
@@ -2028,6 +2067,7 @@ namespace {
         std::vector<articulated_3do_part> parts;
         key.reserve(3U+plan.nodes.size()*2U);
         parts.reserve(plan.nodes.size());
+        if(prepared)prepared->meshes.reserve(plan.nodes.size());
         key.push_back(model);key.push_back(plan.geoset);key.push_back(plan.node_count);
         // ALL root-reachable drawable nodes, including amputated subtrees.
         // Reuse validated immutable mesh snapshots; no camera-frustum
@@ -2037,12 +2077,18 @@ namespace {
             if(!node.mesh)continue;
             native_mesh m{};
             if(!direct_model_read(node.mesh,&m,sizeof(m))) {complete=false;break;}
-            if(m.num_vertices<=0 || m.num_faces<=0)continue;
+            if(m.num_vertices<=0 || m.num_faces<=0) {
+                if(prepared) {
+                    prepared->meshes.push_back({m,nullptr});
+                    prepared->by_node[node.node]=uint16_t(prepared->meshes.size());
+                }
+                continue;
+            }
             if(m.geometry_mode!=4) {complete=false;break;}
             auto const found=gpu_mesh_cache.find(
                 reinterpret_cast<void const *>(uintptr_t(node.mesh)));
             if(found==gpu_mesh_cache.end()) {complete=false;break;}
-            auto const &e=found->second;
+            auto &e=found->second;
             float const *rgb=nullptr;
             if((rgb_extension && !direct_model_read_value(node.mesh+0x6cU,rgb)) ||
                !e.id || !e.geometry || e.source_checked_generation!=sr ||
@@ -2054,6 +2100,10 @@ namespace {
                e.num_uvs!=m.num_uvs || e.lighting_mode!=m.lighting_mode) {
                 complete=false;break;
             }
+            if(prepared) {
+                prepared->meshes.push_back({m,&e});
+                prepared->by_node[node.node]=uint16_t(prepared->meshes.size());
+            }
             if(e.geometry->groups.empty())continue;
             key.push_back(node.node);key.push_back(e.id);
             parts.push_back({node.node,e.geometry.get()});
@@ -2063,10 +2113,6 @@ namespace {
         if(parts.size()<2U) {++p.single_rejects;p.total_ns+=elapsed_native_ns(start);return {};}
         auto it=articulated_sources.find(key);
         if(it==articulated_sources.end()) {
-            if(articulated_sources.size()>=256U ||
-               articulated_source_bytes>=articulated_profile_budget) {
-                ++p.budget_rejects;p.total_ns+=elapsed_native_ns(start);return {};
-            }
             auto const build_start=std::chrono::steady_clock::now();
             articulated_profile_source entry{};
             auto geometry=std::make_shared<articulated_3do_source>();
@@ -2079,7 +2125,7 @@ namespace {
             entry.geometry=geometry;
             entry.bytes=articulated_owned_bytes(*geometry)+
                 uint64_t(key.capacity())*sizeof(uint64_t);
-            if(entry.bytes>articulated_profile_budget-articulated_source_bytes) {
+            if(!make_articulated_source_room(entry.bytes)) {
                 ++p.budget_rejects;p.total_ns+=elapsed_native_ns(start);return {};
             }
             auto inserted=articulated_sources.emplace(std::move(key),std::move(entry));
@@ -2122,6 +2168,63 @@ namespace {
         result->source=it->second.geometry;
         result->pose=std::move(pose);
         return result;
+    }
+    // Same culling, residency and instance assembly as queue_gpu_3do_mesh,
+    // but source identity and revision checks were completed once by
+    // profile_articulated_source. No second native header read/cache lookup.
+    // A rejection rolls back the model through the normal direct path.
+    bool queue_prepared_articulated_mesh(articulated_prepared_mesh const &part,
+                                        void const *mesh,void const *matrix) {
+        using namespace jkgm;
+        auto const &m=part.header;
+        bool const profiling=the_config->profile_renderer;
+        if(pending_gpu_instances.size()>=16384U)return false;
+        if(m.num_vertices<=0 || m.num_faces<=0) {
+            if(profiling)++gpu_native_stats.empty_mesh_native;
+            return true;
+        }
+        if(profiling)++gpu_native_stats.attempted;
+        auto const camera=native_draw_read(active_model_mesh_state,
+            &native_model_mesh_state::camera,[] {
+                if(the_config->profile_renderer)++native_totals.mesh_camera_reads;
+                return read_active_render_camera();
+            });
+        if(!camera.valid)return false;
+        bool const shadow_enabled=the_config->enable_sun_shadows ||
+            (the_config->enable_spotlights && the_config->enable_spotlight_shadows);
+        bool const near_shadow=shadow_enabled &&
+            native_mesh_overlaps_shadow_light(m,matrix);
+        if(gpu_mesh_outside_native_frustum(m,matrix,camera) && !near_shadow) {
+            if(profiling)++gpu_native_stats.culled;
+            return true;
+        }
+        auto *entry=part.cache;
+        if(!entry || !entry->geometry || !entry->id ||
+           entry->source_checked_generation!=mesh_revision::source_current() ||
+           entry->material_checked_generation!=mesh_revision::material_current())return false;
+        entry->last_used_frame=gpu_frame_serial;
+        if(profiling)++gpu_native_stats.cache_hits;
+        if(entry->geometry->groups.empty())return true;
+        auto const upload=native_mat_upload_generation.load(std::memory_order_relaxed);
+        if(gpu_mat_mesh_needs_recheck(entry->ready_checked_frame,
+            entry->ready_checked_generation,gpu_frame_serial,upload)) {
+            auto const begin=direct_pose_clock(profiling);
+            if(profiling) {
+                ++gpu_native_stats.ready_checks;
+                gpu_native_stats.ready_material_refs+=entry->geometry->material_refs.size();
+            }
+            entry->ready_for_frame=gpu_mesh_materials_ready(*entry->geometry);
+            entry->ready_checked_frame=gpu_frame_serial;
+            entry->ready_checked_generation=upload;
+            if(profiling)gpu_native_stats.ready_ns+=elapsed_native_ns(begin);
+        }
+        if(!entry->ready_for_frame) {
+            if(profiling)++gpu_native_stats.material_native;
+            return false;
+        }
+        return submit_gpu_3do_instance(mesh,m,matrix,4,false,
+            thing_casts_sun_shadows(active_native_model_thing_flags),
+            entry->id,entry->source_signature,entry->geometry);
     }
     void capture_static_sprite_decal_mesh(void *mesh,void *placement);
     // RealNativeModel initializes these globals before the pose builder and
@@ -2506,11 +2609,18 @@ namespace {
             if(!pose_ok || !validate_matrices())return false;
         } else if(profiling)record_direct_pose(state.rd,plan.node_count,false,true,0);
         std::shared_ptr<jkgm::articulated_3do_draw_state const> articulated;
+        articulated_prepared_queue prepared_queue;
+        // Preserve the established frozen/impostor paths, including their
+        // source completeness checks and GeoSet decisions.
+        bool const fast_queue=the_config->experimental_articulated_3do &&
+            the_config->experimental_articulated_3do_fast_queue && !whole && !skip_whole;
         if(((profiling && the_config->profile_articulated_3do) ||
             the_config->experimental_articulated_3do) &&
            state.modes.geo==4 && !active_native_model_camera_hud &&
            the_config->use_gpu_cache && !auto_lod)
-            articulated=profile_articulated_source(plan,cuts.data(),model,matrices);
+            articulated=profile_articulated_source(plan,cuts.data(),model,matrices,
+                fast_queue?&prepared_queue:nullptr);
+        bool const use_prepared=fast_queue && bool(articulated);
         prepare_aux();
         set_direct_model_global(0x73a5d8U,uint32_t(state.modes.geo));
         set_direct_model_global(0x73c218U,uint32_t(state.modes.light));
@@ -2538,7 +2648,14 @@ namespace {
                 auto *matrix=reinterpret_cast<void *>(uintptr_t(matrices)+node.node*48U);
                 size_t const before=pending_gpu_instances.size();
                 auto const mesh_begin=direct_pose_clock(profiling);
-                bool const ok=jkgm::queue_gpu_3do_mesh(mesh,matrix);
+                auto const *part=use_prepared?prepared_queue.find(node.node):nullptr;
+                // A complete source guarantees every reachable mesh was
+                // validated. Never mix a cache-mutating queue call with
+                // borrowed cache pointers inside this prepared invocation.
+                bool const ok=use_prepared
+                    ?part && queue_prepared_articulated_mesh(*part,mesh,matrix)
+                    :jkgm::queue_gpu_3do_mesh(mesh,matrix);
+                if(profiling && use_prepared)++articulated_profile.fast_meshes;
                 if(profiling) {
                     direct_pose_profile.queue_ns+=elapsed_native_ns(mesh_begin);
                     ++direct_pose_profile.queue_calls;
@@ -2572,6 +2689,7 @@ namespace {
             uint64_t const ns=elapsed_native_ns(queue_start);
             native_totals.direct_queue_ns+=ns;
             direct_pose_profile.traversal_ns+=ns;
+            if(use_prepared)articulated_profile.fast_queue_ns+=ns;
         }
         auto rollback=[&] {
             for(size_t i=pending_gpu_instances.size();i>first;--i) {
@@ -2589,6 +2707,7 @@ namespace {
             rollback();
             return false;
         }
+        if(profiling && use_prepared)++articulated_profile.fast_models;
         // A representative pose must contain every active drawable node.
         // A native mesh-frustum rejection is not an empty hierarchy node.
         if(whole && !skip_whole) {
@@ -4710,9 +4829,12 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                     " pose_bytes=",a.pose_bytes," theoretical_mesh_records=",a.mesh_records,
                     " acquire_us_avg=",avg(a.acquire_ns)," build_us_avg=",avg(a.build_ns),
                     " pose_us_avg=",avg(a.pose_ns)," total_us_avg=",avg(a.total_ns),
+                    " budget_evictions=",a.evictions,
+                    " fast_models=",a.fast_models," fast_meshes=",a.fast_meshes,
+                    " fast_queue_us_avg=",avg(a.fast_queue_ns),
                     " cached_sources=",articulated_sources.size(),
                     " cached_payload_bytes=",articulated_source_bytes,
-                    " NOTE=CPU_source_and_pose_only;before_normal_mesh_queue;early_skips_excluded;counts_window_totals;GL_reported_separately;pose_timing_includes_affine_audit");
+                    " NOTE=CPU_source_and_pose_plus_prepared_queue;fast_queue_is_subset_of_traversal;early_skips_excluded;counts_window_totals;GL_reported_separately;pose_timing_includes_affine_audit");
                 trim_articulated_profile_sources();
             }
             articulated_profile={};
