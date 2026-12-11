@@ -315,6 +315,75 @@ namespace {
             if(ok){++refreshes;refresh_nodes+=node_count;}else ++failures;
         }
     };
+    // Optional timing at two verified native CALL sites. The hierarchy
+    // wrapper sees only the outer invocation, not its recursive child calls.
+    // A thread-local scope limits measurement to direct-render pose refreshes.
+    struct direct_native_pose_timing {
+        uint64_t builder_ns=0, hierarchy_ns=0, builder_calls=0, hierarchy_calls=0;
+    };
+    thread_local direct_native_pose_timing *direct_native_pose_scope=nullptr;
+    jkgm::cog_vm_fast::patch<5> direct_pose_builder_call{
+        0x00445ff9U,{0xe8,0x62,0x91,0xff,0xff}};
+    jkgm::cog_vm_fast::patch<5> direct_pose_hierarchy_call{
+        0x0043f983U,{0xe8,0x88,0xee,0xff,0xff}};
+    void __cdecl profile_direct_pose_builder(void *rd,void *placement) {
+        using fn=void(__cdecl *)(void *,void *);
+        auto native=reinterpret_cast<fn>(0x0043f160U);
+        auto *sample=direct_native_pose_scope;
+        if(!sample){native(rd,placement);return;}
+        auto const start=std::chrono::steady_clock::now();
+        native(rd,placement);
+        sample->builder_ns+=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now()-start).count());
+        ++sample->builder_calls;
+    }
+    void __cdecl profile_direct_pose_hierarchy(void *rd,void *node,void *placement) {
+        using fn=void(__cdecl *)(void *,void *,void *);
+        auto native=reinterpret_cast<fn>(0x0043e810U);
+        auto *sample=direct_native_pose_scope;
+        if(!sample){native(rd,node,placement);return;}
+        auto const start=std::chrono::steady_clock::now();
+        native(rd,node,placement);
+        sample->hierarchy_ns+=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now()-start).count());
+        ++sample->hierarchy_calls;
+    }
+    void uninstall_direct_pose_timing() {
+        direct_pose_builder_call.uninstall();
+        direct_pose_hierarchy_call.uninstall();
+    }
+    void install_direct_pose_timing() {
+        using jkgm::cog_vm_fast::patch;
+        patch<8> const builder{0x0043f160U,{0x83,0xec,0x70,0x8b,0x4c,0x24,0x74,0x56}};
+        patch<8> const hierarchy{0x0043e810U,{0x83,0xec,0x3c,0x8d,0x4c,0x24,0x0c,0x53}};
+        if(reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))!=0x00400000U ||
+           !builder.matches(builder.original) || !hierarchy.matches(hierarchy.original) ||
+           !direct_pose_builder_call.matches(direct_pose_builder_call.original) ||
+           !direct_pose_hierarchy_call.matches(direct_pose_hierarchy_call.original)) {
+            LOG_WARNING("Direct pose stage timing skipped: unsupported executable");
+            return;
+        }
+        auto prepare=[](auto &p,uintptr_t target) {
+            p.replacement=p.original;
+            uint32_t const rel=uint32_t(target-(p.address+5U));
+            std::memcpy(p.replacement.data()+1,&rel,4);
+        };
+        prepare(direct_pose_builder_call,reinterpret_cast<uintptr_t>(&profile_direct_pose_builder));
+        prepare(direct_pose_hierarchy_call,reinterpret_cast<uintptr_t>(&profile_direct_pose_hierarchy));
+        if(!direct_pose_hierarchy_call.install() || !direct_pose_builder_call.install()) {
+            uninstall_direct_pose_timing();
+            LOG_WARNING("Direct pose stage timing installation failed");
+            return;
+        }
+        LOG_INFO("Direct pose stage timing enabled: verified builder and root hierarchy calls");
+    }
+    struct direct_pose_work_bucket {
+        uint64_t refreshes=0, declared=0, reachable=0, drawable=0,
+                 active_tracks=0, cursor_tracks=0, cursor_joint_records=0,
+                 accessor_ns=0, builder_ns=0, hierarchy_ns=0,
+                 builder_calls=0, hierarchy_calls=0, timed_refreshes=0,
+                 timed_accessor_ns=0;
+    };
     struct direct_pose_profile_window {
         uint64_t frames=0, topology_ns=0, topology_calls=0,
                  cuts_ns=0, matrix_validation_ns=0, stamp_ns=0,
@@ -329,6 +398,8 @@ namespace {
         // >=10%, unavailable. This is an authored-sphere estimate only.
         std::array<direct_pose_profile_bucket,5> projected{};
         direct_pose_profile_bucket total{};
+        // no puppet, paused, idle, active, unreadable/unverified
+        std::array<direct_pose_work_bucket,5> work{};
     };
     direct_pose_profile_window direct_pose_profile;
 
@@ -1858,6 +1929,47 @@ namespace {
         p.sizes[nodes==1?0:nodes<=4?1:nodes<=12?2:3].record(nodes,stale,ok,ns);
         p.projected[direct_pose_projected_class()].record(nodes,stale,ok,ns);
     }
+    // Read only after the timed accessor has returned. Status and keyframe
+    // offsets verified in JKGM(5) at 0x43f1a2, 0x43f1ab and 0x43f30b.
+    // Cursor records are a workload estimate, NOT actual advanced cursors.
+    void record_direct_pose_work(uint32_t rd,jkgm::direct_model_plan const &plan,
+                                 uint64_t ns,direct_native_pose_timing const &timing) {
+        uint32_t puppet=0,paused=0;
+        uint64_t active=0,cursor=0,joints=0;
+        size_t cls=4;
+        if(direct_model_read_value(rd+0x14U,puppet)) {
+            if(!puppet)cls=0;
+            else if(direct_model_read_value(puppet,paused)) {
+                if(paused)cls=1;
+                else {
+                    bool valid=true;
+                    for(unsigned i=0;i<4U && valid;++i) {
+                        uintptr_t const track=uintptr_t(puppet)+8U+i*0x134U;
+                        uint32_t status=0,key=0,count=0;
+                        valid=direct_model_read_value(track,status) &&
+                              direct_model_read_value(track+0x128U,key);
+                        if(!valid || !status)continue;
+                        if(!key || !direct_model_read_value(key+0x38U,count)) {
+                            valid=false;break;
+                        }
+                        ++cursor;joints+=count;
+                        if(status&2U)++active;
+                    }
+                    if(valid)cls=active?3:2;
+                }
+            }
+        }
+        auto &b=direct_pose_profile.work[cls];
+        ++b.refreshes;b.declared+=plan.node_count;b.reachable+=plan.nodes.size();
+        for(auto const &node:plan.nodes)if(node.mesh)++b.drawable;
+        if(cls!=4){b.active_tracks+=active;b.cursor_tracks+=cursor;b.cursor_joint_records+=joints;}
+        b.accessor_ns+=ns;
+        if(timing.builder_calls==1U && timing.hierarchy_calls==1U) {
+            ++b.timed_refreshes;b.timed_accessor_ns+=ns;
+            b.builder_ns+=timing.builder_ns;b.hierarchy_ns+=timing.hierarchy_ns;
+        }
+        b.builder_calls+=timing.builder_calls;b.hierarchy_calls+=timing.hierarchy_calls;
+    }
     jkgm::direct_model_topology_cache direct_model_topologies;
     void capture_static_sprite_decal_mesh(void *mesh,void *placement);
     // RealNativeModel initializes these globals before the pose builder and
@@ -2223,13 +2335,21 @@ namespace {
         if(refreshed_pose) {
             using accessor_fn=int(__cdecl *)(void *,float const *,unsigned,float *);
             float root[12]{};
+            direct_native_pose_timing timing{};
+            auto *const previous_scope=direct_native_pose_scope;
+            if(profiling && direct_pose_builder_call.active && direct_pose_hierarchy_call.active)
+                direct_native_pose_scope=&timing;
             auto const pose_start=direct_pose_clock(profiling);
             bool const pose_ok=reinterpret_cast<accessor_fn>(jkgm::jkgm_node_matrix_address)(
                 thing,static_cast<float const *>(placement),0U,root)!=0;
             if(profiling) {
                 uint64_t const ns=elapsed_native_ns(pose_start);
+                direct_native_pose_scope=previous_scope;
                 record_direct_pose(state.rd,plan.node_count,true,pose_ok,ns);
-                if(pose_ok)++native_totals.direct_pose_refreshes;
+                if(pose_ok) {
+                    ++native_totals.direct_pose_refreshes;
+                    record_direct_pose_work(state.rd,plan,ns,timing);
+                }
             }
             if(!pose_ok || !validate_matrices())return false;
         } else if(profiling)record_direct_pose(state.rd,plan.node_count,false,true,0);
@@ -4379,6 +4499,26 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
             for(size_t i=0;i<p.owners.size();++i)emit("owner",owners[i],p.owners[i]);
             for(size_t i=0;i<p.sizes.size();++i)emit("nodes",sizes[i],p.sizes[i]);
             for(size_t i=0;i<p.projected.size();++i)emit("projected_width_est",projected[i],p.projected[i]);
+            char const *const work_names[]={"no_puppet","paused","idle","active","unknown"};
+            for(size_t i=0;i<p.work.size();++i) {
+                auto const &b=p.work[i];
+                if(!b.refreshes)continue;
+                LOG_INFO("PERF direct_pose_work class=",work_names[i]," frames=",p.frames,
+                    " refreshes=",b.refreshes," declared_nodes=",b.declared,
+                    " reachable_nodes=",b.reachable," disconnected_nodes=",
+                    b.declared>=b.reachable?b.declared-b.reachable:0,
+                    " reachable_drawable_nodes=",b.drawable," active_tracks=",b.active_tracks,
+                    " cursor_tracks=",b.cursor_tracks," cursor_joint_records_est=",b.cursor_joint_records,
+                    " accessor_us_avg=",avg(b.accessor_ns),
+                    " timed_refreshes=",b.timed_refreshes,
+                    " builder_calls=",b.builder_calls," hierarchy_calls=",b.hierarchy_calls,
+                    " timed_accessor_us_avg=",avg(b.timed_accessor_ns),
+                    " builder_us_avg=",avg(b.builder_ns),
+                    " hierarchy_us_avg=",avg(b.hierarchy_ns),
+                    " builder_local_other_us_avg=",avg(b.builder_ns>=b.hierarchy_ns?b.builder_ns-b.hierarchy_ns:0),
+                    " accessor_other_us_avg=",avg(b.timed_accessor_ns>=b.builder_ns?b.timed_accessor_ns-b.builder_ns:0),
+                    " NOTE=successful_direct_refreshes_only;topology_before_amputation;local_other_includes_cursor_blend_matrix_and_timing_overhead");
+            }
             p={};
         }
     } else direct_pose_profile={};
@@ -13466,6 +13606,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpRese
             the_config->experimental_cog_thing_in_view_fast,
             the_config->experimental_simulation_profiling);
         jkgm::native_cog_labels::install();
+        if(the_config->profile_renderer)install_direct_pose_timing();
         jkgm::native_cog_strings::install();
         jkgm::cog_vm_fast::install(the_config->experimental_cog_vm_fast,
                                    the_config->experimental_cog_vm_direct_dispatch);
@@ -13499,6 +13640,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpRese
         jkgm::native_simulation_profile::uninstall();
         jkgm::cog_vm_fast::uninstall();
         jkgm::native_cog_strings::uninstall();
+        uninstall_direct_pose_timing();
         jkgm::native_cog_labels::uninstall();
         jkgm::collision_fast::uninstall_sector();
         jkgm::collision_fast::uninstall();
