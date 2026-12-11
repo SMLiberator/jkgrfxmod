@@ -1,0 +1,31 @@
+# Development roadmap
+
+Working priorities for the experimental branch; not a release commitment or an exhaustive feature list.
+
+## Current work
+
+1. Validate the COG compiler label expansion on the patched JK executable (startup signature checks, scripts exceeding the original label capacity, and ordinary script compatibility).
+2. Profile remaining native animated 3DO preparation with whole-model static skipping enabled in the normal baseline. Use the `PERF direct_pose_work` diagnostics to compare local pose evaluation and hierarchy accumulation; distinguish active, idle, paused and absent puppets and disconnected nodes.
+3. Based on measurements, investigate cross-frame reuse of unchanged poses, compact active track evaluation and selective node/subtree evaluation. Preserve native gameplay consumers and same-frame pose reuse. Do not duplicate existing static whole-model preparation skipping or cached root traversal.
+
+## Deferred: vertex material blending
+
+Add an optional trailing 3DO extension using existing materials and geometric vertices, without external layered material definitions, additional control textures or authored weights:
+
+```text
+SECTION: BLEND
+MESH 1
+8: 3
+```
+
+Vertex 8 of mesh 1 uses material index 3 wherever it occurs; unlisted vertices inherit each face's original material. Derive interpolated blend weights automatically. Investigate optional `GEOSET` selection, defaulting to 0. Place the extension after the hierarchy and verify that vanilla JK ignores it.
+
+Implementation considerations:
+
+- Keep metadata outside native mesh structures; handle model loading, cloning, lifetime and mesh revision invalidation.
+- Resolve effective corner materials during triangulation/cache construction. A triangle has at most three distinct materials; interpolate weights, not IDs. Leave single-material triangles and unpainted assets on the existing path.
+- Evaluate material combination batching and binding strategies to protect instancing and submission performance. Reuse existing face UVs and per-material mapping/scale settings.
+- Start with opaque albedo blending; consider compatible normal and surface properties afterward, with reflection and impostor capture parity. Keep IJIM vertex colors independent.
+- Verify GeoSets, triangulation seams, vanilla fallback, CloneModel, and performance on the target integrated GPU.
+
+Runtime COG overrides, masked/translucent combinations, explicit weights and other blend sources are possible follow-ups, not initial requirements.
