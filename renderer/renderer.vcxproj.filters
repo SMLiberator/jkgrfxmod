@@ -422,6 +422,15 @@
     <ClInclude Include="native_cog_vm_fast_hook.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="native_cog_labels.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="native_cog_strings.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="cog_string_state.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="native_collision_fast.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>

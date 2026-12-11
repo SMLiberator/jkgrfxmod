@@ -190,6 +190,9 @@
     <ClInclude Include="native_visibility_simple.hpp" />
     <ClInclude Include="native_cog_vm_fast.hpp" />
     <ClInclude Include="native_cog_vm_fast_hook.hpp" />
+    <ClInclude Include="native_cog_labels.hpp" />
+    <ClInclude Include="native_cog_strings.hpp" />
+    <ClInclude Include="cog_string_state.hpp" />
     <ClInclude Include="native_collision_fast.hpp" />
     <ClInclude Include="native_collision_fast_hook.hpp" />
     <ClInclude Include="native_3do_lod_override.hpp" />
