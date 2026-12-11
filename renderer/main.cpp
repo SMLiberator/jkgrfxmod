@@ -17,6 +17,7 @@
 #include "native_thing_view.hpp"
 #include "native_cog_vm_fast_hook.hpp"
 #include "native_cog_labels.hpp"
+#include "native_cog_strings.hpp"
 #include "native_collision_fast_hook.hpp"
 #include "native_3do_draw_memo.hpp"
 #include "native_3do_direct_model.hpp"
@@ -11113,13 +11114,15 @@ namespace {
         if(!read_object(base+0x98U+size_t(depth-1)*16U,value))return {};
         --depth;
         std::memcpy(reinterpret_cast<void*>(base+0x498U),&depth,4);
-        if(value.type!=1U)return {};
-        uint32_t id=value.bits,table=0,records=0,count=0;
-        if(id>=256U){id-=256U;if(!read_object(0x008b5368U,table))return {};}
-        else if(!read_object(base+0x94U,table))return {};
-        if(!table||!read_object(uintptr_t(table)+8U,count)||id>=count||
-           !read_object(uintptr_t(table),records)||!records||id>65535U||
-           !read_object(uintptr_t(records)+size_t(id)*28U+4U,value)||value.type!=4U||!value.bits)return {};
+        if(value.type==1U) {
+            uint32_t id=value.bits,table=0,records=0,count=0;
+            if(id>=256U){id-=256U;if(!read_object(0x008b5368U,table))return {};}
+            else if(!read_object(base+0x94U,table))return {};
+            if(!table||!read_object(uintptr_t(table)+8U,count)||id>=count||
+               !read_object(uintptr_t(table),records)||!records||id>65535U||
+               !read_object(uintptr_t(records)+size_t(id)*28U+4U,value))return {};
+        }
+        if(value.type!=4U||!value.bits)return {};
         std::string name;
         for(unsigned i=0;i<64;++i){
             char ch=0;if(!read_object(uintptr_t(value.bits)+i,ch))return {};
@@ -12702,6 +12705,11 @@ namespace {
             return;
         }
 
+        if(register_verb && jkgm::native_cog_strings::available()) {
+            register_verb(ctx,jkgm::native_cog_strings::get_concat,"jkgetconcatstring");
+            register_verb(ctx,jkgm::native_cog_strings::get_uni,"getunistring");
+        }
+
         if(!native_detach_attached_things_supported())
             LOG_WARNING("DetachAttachedThings unavailable: JKGM native "
                         "function signature mismatch");
@@ -13458,6 +13466,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpRese
             the_config->experimental_cog_thing_in_view_fast,
             the_config->experimental_simulation_profiling);
         jkgm::native_cog_labels::install();
+        jkgm::native_cog_strings::install();
         jkgm::cog_vm_fast::install(the_config->experimental_cog_vm_fast,
                                    the_config->experimental_cog_vm_direct_dispatch);
         if(the_config->experimental_simulation_profiling)
@@ -13489,6 +13498,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpRese
         jkgm::native_thing_view::uninstall();
         jkgm::native_simulation_profile::uninstall();
         jkgm::cog_vm_fast::uninstall();
+        jkgm::native_cog_strings::uninstall();
         jkgm::native_cog_labels::uninstall();
         jkgm::collision_fast::uninstall_sector();
         jkgm::collision_fast::uninstall();

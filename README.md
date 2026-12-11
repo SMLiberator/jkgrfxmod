@@ -49,6 +49,8 @@ See [material layer details](doc/material_layers.md), [material compiler documen
 
 ## COG extensions
 
+See [runtime COG strings and compiler labels](doc/cog_runtime_strings.md) for the expanded label budget, string snapshots and localized string returns.
+
 The patched game and associated JK.dll expose additional controls. The table below highlights the JkGRfxMod additions; it is not a replacement for the original Jedi Knight COG reference.
 
 | Purpose | COG API |
