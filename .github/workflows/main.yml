@@ -62,6 +62,8 @@ jobs:
         sprite_procedural_quad_test.exe || exit /b 1
         cl.exe /nologo /EHsc /std:c++17 /I. tests\gpu_3do_index_packing.cpp /Fe:gpu_3do_index_packing_test.exe || exit /b 1
         gpu_3do_index_packing_test.exe || exit /b 1
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\gpu_3do_articulated.cpp /Fe:gpu_3do_articulated_test.exe || exit /b 1
+        gpu_3do_articulated_test.exe || exit /b 1
 
     - name: CameraToMat live material API regressions
       shell: cmd
