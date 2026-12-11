@@ -8034,13 +8034,19 @@ void main() {
                 ?profile_clock::now():profile_clock::time_point{};
             // Per-camera upload, one palette for each independent Thing.
             // The existing collector remains authoritative in this parity stage.
-            std::unordered_map<articulated_3do_draw_state const *,int> articulated_offsets;
-            if(ordinary_pass && modern_gl::articulated_joint_ssbo &&
-               the_config->experimental_articulated_3do) {
+            static thread_local std::unordered_map<articulated_3do_draw_state const *,int> articulated_offsets;
+            static thread_local uint64_t articulated_palette_serial=0;
+            bool const articulated_pass=ordinary_pass && modern_gl::articulated_joint_ssbo &&
+               the_config->experimental_articulated_3do;
+            if(articulated_pass && (!reuse_alpha || articulated_palette_serial!=gpu_3do_present_serial)) {
+                articulated_offsets.clear();articulated_palette_serial=0;
                 static thread_local std::vector<articulated_3do_joint> palette;
                 palette.clear();
                 size_t const cap=std::min<size_t>(modern_gl::instance_ssbo_bytes,8U*1024U*1024U)/sizeof(articulated_3do_joint);
-                for(auto const &inst:instances) {
+                auto collect_palette=[&](auto const &ranges) {
+                for(auto const &draw:ranges) {
+                    if(draw.model_batch_group || draw.sprite_batch_group || draw.gpu_job)continue;
+                    auto const &inst=*draw.instance;
                     auto const *state=inst.articulated.get();
                     if(!state || !state->source || articulated_offsets.count(state))continue;
                     auto const &pose=state->pose;
@@ -8060,6 +8066,9 @@ void main() {
                     if(!valid){palette.resize(first);continue;}
                     articulated_offsets.emplace(state,int(first)+1);
                 }
+                };
+                collect_palette(draws);
+                if(prepare_both)collect_palette(ordinary_alpha_draws);
                 if(!palette.empty()) {
                     modern_gl::instance_stream::clear_errors();
                     GLint previous=0;
@@ -8079,6 +8088,7 @@ void main() {
                     if(uploaded){++articulated_uploads;articulated_upload_bytes+=palette.size()*sizeof(articulated_3do_joint);}
                     else {++articulated_upload_failures;articulated_offsets.clear();}
                 }
+                articulated_palette_serial=gpu_3do_present_serial;
             }
             int active_articulated_base=0;
             auto submit_draws=[&] {
@@ -8387,7 +8397,7 @@ void main() {
                 // Existing instanced/MDI commands address the original EBO.
                 if(!compact_members && !model_batch_count && !sprite_batch_count &&
                    !inst.is_sprite_quad && !inst.is_projected_decal && !inst.transient_procedural &&
-                   inst.articulated && !articulated_offsets.empty()) {
+                   articulated_pass && inst.articulated && !articulated_offsets.empty()) {
                     auto const &state=*inst.articulated;
                     auto const &src=*state.source;
                     size_t const slot=inst.articulated_joint;
@@ -9039,7 +9049,7 @@ void main() {
                     " first_range_indices=",articulated_indices," palette_uploads=",articulated_uploads,
                     " palette_bytes=",articulated_upload_bytes," palette_failures=",articulated_upload_failures,
                     " geometry_uploads=",articulated_geometry_uploads," geometry_failures=",articulated_geometry_failures,
-                    " NOTE=cumulative;ordinary_unbatched_draws_only;legacy_collection_retained");
+                    " NOTE=cumulative;ordinary_unbatched_draws_only;shared_opaque_alpha_palette;compatibility_collection");
             if((simple_program || diffuse_program || ggx_program) && gpu_profiling &&
                gpu_3do_present_serial%120U==0U)
                 LOG_INFO(decals_only?"PERF simple_decal_shader sample simple_draws=":

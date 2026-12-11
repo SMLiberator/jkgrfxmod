@@ -86,7 +86,8 @@ namespace jkgm {
         bool profile_renderer = false; // opt-in CPU and async GPU frame timings
         bool profile_articulated_3do = false; // shadow CPU source/palette acquisition
         bool experimental_articulated_3do = false; // combined geometry and joint SSBO parity path
-        bool experimental_articulated_3do_fast_queue = false; // reuse validated native mesh headers
+        bool experimental_articulated_3do_fast_queue = false; // reuse validated native mesh headers on fallback
+        bool experimental_articulated_3do_whole_model = true; // compact native queue, compatibility expansion at present
         bool experimental_collision_broadphase = false; // fast native sphere misses
         bool experimental_collision_plane_fast = false; // fast native plane misses
         bool experimental_collision_mesh_fast = false; // ordered mesh face traversal

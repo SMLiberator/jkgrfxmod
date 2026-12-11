@@ -479,6 +479,20 @@ namespace {
     uint64_t gpu_mesh_cache_last_trim_frame=0;
     size_t gpu_mesh_cache_peak=0;
     std::vector<jkgm::gpu_3do_instance> pending_gpu_instances;
+    struct pending_articulated_model {
+        size_t insertion=0;
+        jkgm::gpu_3do_instance common;
+        std::vector<uint16_t> visible;
+        // Only present when moving-decal ownership is active.
+        std::vector<uint32_t> occurrences;
+        uintptr_t decal_model=0;
+        uint32_t geoset=0;
+    };
+    std::vector<pending_articulated_model> pending_articulated_models;
+    size_t pending_articulated_joint_count=0;
+    size_t pending_gpu_expanded_count() {
+        return pending_gpu_instances.size()+pending_articulated_joint_count;
+    }
     struct cached_gpu_sprite_quad {
         jkgm::sprite_decal_resource resource{};
         uint32_t flags=0,geometry_mode=4,lighting_mode=0;
@@ -983,19 +997,10 @@ namespace {
         return result;
     }
 
-    bool gpu_mesh_outside_native_frustum(native_mesh const &m,void const *matrix,
-                                         jkgm::engine_camera const &camera)
-    {
-        if(!gpu_span_readable(matrix,12*sizeof(float))) return false;
-        // Bind directly to the draw-local snapshot when available.
-        // The separate fallback storage lives until this mesh test returns.
-        native_mesh_frustum_state fallback;
-        auto const &state=active_model_mesh_state
-            ?active_model_mesh_state->frustum.get_ref(read_native_mesh_frustum)
-            :(fallback=read_native_mesh_frustum());
+    bool gpu_mesh_outside_prepared_frustum(float radius,float const *world,
+                                           jkgm::engine_camera const &camera,
+                                           native_mesh_frustum_state const &state) {
         if(!state.valid)return false;
-        float world[12];
-        std::memcpy(world,matrix,sizeof(world));
         float const dx=world[9]-camera.position[0];
         float const dy=world[10]-camera.position[1];
         float const dz=world[11]-camera.position[2];
@@ -1013,7 +1018,23 @@ namespace {
             if(std::isfinite(scale)) max_axis_scale=std::max(max_axis_scale,scale);
         }
         return jkgm::gpu_3do_sphere_outside(
-            state.frustum,state.project_type==1,x,y,z,m.radius*max_axis_scale+0.02f);
+            state.frustum,state.project_type==1,x,y,z,radius*max_axis_scale+0.02f);
+    }
+
+    bool gpu_mesh_outside_native_frustum(native_mesh const &m,void const *matrix,
+                                         jkgm::engine_camera const &camera)
+    {
+        if(!gpu_span_readable(matrix,12*sizeof(float))) return false;
+        // Bind directly to the draw-local snapshot when available.
+        // The separate fallback storage lives until this mesh test returns.
+        native_mesh_frustum_state fallback;
+        auto const &state=active_model_mesh_state
+            ?active_model_mesh_state->frustum.get_ref(read_native_mesh_frustum)
+            :(fallback=read_native_mesh_frustum());
+        if(!state.valid)return false;
+        float world[12];
+        std::memcpy(world,matrix,sizeof(world));
+        return gpu_mesh_outside_prepared_frustum(m.radius,world,camera,state);
     }
 
     // Local positions are used for per-vertex illumination, so they travel
@@ -1021,11 +1042,7 @@ namespace {
     // The inverse works for the reflected/mirrored R/F/U bases JK permits.
     // A 17th light never rejects the mesh. The shader still uses its fixed
     // 16-light budget; select the most influential of up to 64 camera lights.
-    bool snapshot_gpu_3do_lighting(native_mesh const &m,
-                                    float const *placement,
-                                    jkgm::gpu_3do_instance &instance)
-    {
-        auto read_header=[] {
+    native_camera_light_header read_native_camera_light_header() {
             native_camera_light_header h{};
             constexpr uintptr_t camera_global=0x0073A418U;
             if(!gpu_span_readable(reinterpret_cast<void const *>(camera_global),4))
@@ -1040,11 +1057,15 @@ namespace {
             std::memcpy(&h.count,reinterpret_cast<void const *>(camera+0x58),4);
             std::memcpy(&h.attenuation,reinterpret_cast<void const *>(camera+0x45c),4);
             return h;
-        };
+    }
+    bool snapshot_gpu_3do_lighting(native_mesh const &m,
+                                    float const *placement,
+                                    jkgm::gpu_3do_instance &instance)
+    {
         bool const share=active_model_mesh_state &&
             active_model_mesh_state->share_direct_lighting;
         auto const header=share
-            ?active_model_mesh_state->light_header.get(read_header):read_header();
+            ?active_model_mesh_state->light_header.get(read_native_camera_light_header):read_native_camera_light_header();
         uintptr_t const camera=header.camera;
         if(!camera)return false;
         float ambient=header.ambient,attenuation=header.attenuation;
@@ -1683,7 +1704,8 @@ namespace {
     // Native JK must warm MATs before a GPU-cached 3DO can draw them.
     // The experimental in-frame rdMaterial_AddToTextureCache call crashed
     // inside the std3D texture uploader during level loading.
-    bool gpu_mesh_materials_ready(jkgm::gpu_3do_geometry const &g,
+    template<class Geometry>
+    bool gpu_mesh_materials_ready(Geometry const &g,
                                   bool all_solid=false,
                                   std::string *detail=nullptr)
     {
@@ -1976,6 +1998,8 @@ namespace {
     struct articulated_profile_source {
         std::shared_ptr<jkgm::articulated_3do_source const> geometry;
         uint64_t last_used=0,bytes=0;
+        uint64_t ready_frame=0,ready_upload=0;
+        bool materials_ready=false;
     };
     std::map<std::vector<uint64_t>,articulated_profile_source> articulated_sources;
     // Draw-local validation results. Never retained beyond this native
@@ -1987,12 +2011,14 @@ namespace {
     struct articulated_prepared_queue {
         std::array<uint16_t,1024> by_node{};
         std::vector<articulated_prepared_mesh> meshes;
+        articulated_profile_source *source_cache=nullptr;
         articulated_prepared_mesh const *find(uint32_t node) const {
             if(node>=by_node.size() || !by_node[node])return nullptr;
             return &meshes[by_node[node]-1U];
         }
     };
     bool native_mesh_overlaps_shadow_light(native_mesh const &,void const *);
+    bool assemble_gpu_3do_instance(jkgm::gpu_3do_instance &,native_mesh const &,void const *,int32_t,bool,bool);
     bool submit_gpu_3do_instance(void const *,native_mesh const &,void const *,int32_t,
                                  bool,bool,uint64_t,uint64_t,
                                  std::shared_ptr<jkgm::gpu_3do_geometry const> const &);
@@ -2003,7 +2029,9 @@ namespace {
             ready=0,declared=0,joints=0,active_joints=0,groups=0,
             mirrored=0,nonuniform=0,pose_bytes=0,mesh_records=0,
             acquire_ns=0,build_ns=0,pose_ns=0,total_ns=0,
-            evictions=0,fast_models=0,fast_meshes=0,fast_queue_ns=0;
+            evictions=0,fast_models=0,fast_meshes=0,fast_queue_ns=0,
+            whole_models=0,whole_joints=0,whole_light_rejects=0,whole_other_rejects=0,
+            whole_queue_ns=0,expanded_joints=0,expand_ns=0;
     } articulated_profile;
     constexpr uint64_t articulated_profile_budget=64ULL*1024U*1024U;
     uint64_t articulated_owned_bytes(jkgm::articulated_3do_source const &s) {
@@ -2013,7 +2041,9 @@ namespace {
             uint64_t(s.groups.capacity())*sizeof(jkgm::gpu_3do_group)+
             uint64_t(s.face_planes.capacity())*sizeof(jkgm::gpu_3do_face_plane)+
             uint64_t(s.native_nodes.capacity()+s.joint_index_offsets.capacity())*sizeof(uint32_t)+
-            uint64_t(s.mesh_ids.capacity())*sizeof(uint64_t)+
+            uint64_t(s.mesh_ids.capacity()+s.mesh_revisions.capacity())*sizeof(uint64_t)+
+            uint64_t(s.mesh_addresses.capacity())*sizeof(uintptr_t)+
+            uint64_t(s.mesh_geometry.capacity())*sizeof(std::shared_ptr<jkgm::gpu_3do_geometry const>)+
             uint64_t(s.material_refs.capacity()+s.solid_material_refs.capacity())*
                 sizeof(std::pair<uintptr_t,int32_t>);
     }
@@ -2122,6 +2152,22 @@ namespace {
             geometry->id=next_gpu_id++;
             for(size_t k=4;k<key.size();k+=2)geometry->mesh_ids.push_back(key[k]);
             if(geometry->mesh_ids.size()!=geometry->native_nodes.size()) {++p.build_rejects;return {};}
+            // Store original joint-local immutable snapshots once per
+            // source, not once per Thing. IDs distinguish geometry revisions.
+            for(size_t k=0;k<geometry->native_nodes.size();++k) {
+                auto const node=geometry->native_nodes[k];
+                auto const n=std::find_if(plan.nodes.begin(),plan.nodes.end(),
+                    [node](direct_model_node const &v){return v.node==node;});
+                if(n==plan.nodes.end()){++p.build_rejects;return {};}
+                auto const mesh=reinterpret_cast<void const *>(uintptr_t(n->mesh));
+                auto const found=gpu_mesh_cache.find(mesh);
+                if(found==gpu_mesh_cache.end() || found->second.id!=geometry->mesh_ids[k]){
+                    ++p.build_rejects;return {};
+                }
+                geometry->mesh_geometry.push_back(found->second.geometry);
+                geometry->mesh_addresses.push_back(uintptr_t(n->mesh));
+                geometry->mesh_revisions.push_back(found->second.source_signature);
+            }
             entry.geometry=geometry;
             entry.bytes=articulated_owned_bytes(*geometry)+
                 uint64_t(key.capacity())*sizeof(uint64_t);
@@ -2134,6 +2180,7 @@ namespace {
             ++p.builds;
         } else ++p.hits;
         it->second.last_used=gpu_frame_serial;
+        if(prepared)prepared->source_cache=&it->second;
         auto const &source=*it->second.geometry;
         auto const pose_start=std::chrono::steady_clock::now();
         std::vector<uint8_t> active(plan.node_count,0);
@@ -2178,7 +2225,7 @@ namespace {
         using namespace jkgm;
         auto const &m=part.header;
         bool const profiling=the_config->profile_renderer;
-        if(pending_gpu_instances.size()>=16384U)return false;
+        if(pending_gpu_expanded_count()>=16384U)return false;
         if(m.num_vertices<=0 || m.num_faces<=0) {
             if(profiling)++gpu_native_stats.empty_mesh_native;
             return true;
@@ -2225,6 +2272,148 @@ namespace {
         return submit_gpu_3do_instance(mesh,m,matrix,4,false,
             thing_casts_sun_shadows(active_native_model_thing_flags),
             entry->id,entry->source_signature,entry->geometry);
+    }
+    // Native submission now admits a model as ONE packet. No ordinary
+    // mesh queue or per-joint instance construction on a successful admission.
+    // The original draw collector still needs joint-local compatibility
+    // views; those are materialized at the frame boundary below.
+    bool queue_articulated_model(
+        std::shared_ptr<jkgm::articulated_3do_draw_state const> const &state,
+        articulated_prepared_queue const &prepared,uint32_t geoset) {
+        using namespace jkgm;
+        auto &p=articulated_profile;
+        auto const started=direct_pose_clock(the_config->profile_renderer);
+        auto reject=[&] {++p.whole_other_rejects;return false;};
+        if(!state || !state->source || !prepared.source_cache ||
+           !active_model_mesh_state || !active_native_shadow_owner ||
+           !active_native_impostor_owner)return reject();
+        auto const &source=*state->source;
+        auto const &pose=state->pose;
+        if(source.native_nodes.size()!=pose.joints.size() ||
+           pose.active.size()!=pose.joints.size() ||
+           source.mesh_geometry.size()!=pose.joints.size() ||
+           source.mesh_addresses.size()!=pose.joints.size() ||
+           source.mesh_revisions.size()!=pose.joints.size() ||
+           source.mesh_ids.size()!=pose.joints.size())return reject();
+        // Native point-light influence/selection is joint-local. Do not
+        // approximate it with a model-wide light list until the new shader
+        // and collector support that policy explicitly.
+        auto const header=active_model_mesh_state->light_header.get(read_native_camera_light_header);
+        if(!header.camera || header.count!=0) {++p.whole_light_rejects;return false;}
+        auto const camera=active_model_mesh_state->camera.get(read_active_render_camera);
+        if(!camera.valid)return reject();
+        auto const &frustum=active_model_mesh_state->frustum.get_ref(read_native_mesh_frustum);
+        auto &cache=*prepared.source_cache;
+        auto const upload=native_mat_upload_generation.load(std::memory_order_relaxed);
+        if(gpu_mat_mesh_needs_recheck(cache.ready_frame,cache.ready_upload,gpu_frame_serial,upload)) {
+            auto const begin=direct_pose_clock(the_config->profile_renderer);
+            if(the_config->profile_renderer) {
+                ++gpu_native_stats.ready_checks;
+                gpu_native_stats.ready_material_refs+=source.material_refs.size();
+            }
+            cache.materials_ready=gpu_mesh_materials_ready(source);
+            cache.ready_frame=gpu_frame_serial;cache.ready_upload=upload;
+            if(the_config->profile_renderer)gpu_native_stats.ready_ns+=elapsed_native_ns(begin);
+        }
+        if(!cache.materials_ready)return reject();
+        pending_articulated_model packet{};
+        packet.insertion=pending_gpu_instances.size();
+        packet.common.articulated=state;
+        packet.visible.reserve(pose.joints.size());
+        auto const sr=mesh_revision::source_current(),mr=mesh_revision::material_current();
+        bool const sun=the_config->enable_sun_shadows;
+        bool const spots=the_config->enable_spotlights && the_config->enable_spotlight_shadows;
+        uint64_t culled=0;
+        for(size_t k=0;k<pose.joints.size();++k) {
+            if(!pose.active[k])continue;
+            auto const *part=prepared.find(source.native_nodes[k]);
+            if(!part || !part->cache || part->cache->id!=source.mesh_ids[k] ||
+               part->cache->source_checked_generation!=sr ||
+               part->cache->material_checked_generation!=mr)return reject();
+            auto matrix=unpack_articulated_3do_joint(pose.joints[k]);
+            bool const outside=!sun && gpu_mesh_outside_prepared_frustum(
+                part->header.radius,matrix.data(),camera,frustum);
+            if(outside && !(spots && native_mesh_overlaps_shadow_light(part->header,matrix.data()))) {
+                ++culled;continue;
+            }
+            packet.visible.push_back(uint16_t(k));
+        }
+        if(packet.visible.size()>16384U-std::min<size_t>(16384U,pending_gpu_expanded_count()))
+            return reject();
+        if(!packet.visible.empty()) {
+            auto const slot=packet.visible.front();
+            auto const *part=prepared.find(source.native_nodes[slot]);
+            auto matrix=unpack_articulated_3do_joint(pose.joints[slot]);
+            if(!assemble_gpu_3do_instance(packet.common,part->header,matrix.data(),4,false,
+                thing_casts_sun_shadows(active_native_model_thing_flags)))return reject();
+            if(packet.common.num_lights)return reject();
+            // Preserve the same occurrence numbering as the ordinary mesh
+            // path, including repeated native mesh identities in a hierarchy.
+            if(active_native_decal_receiver && active_native_decal_model) {
+                packet.decal_model=active_native_decal_model;
+                packet.geoset=geoset;
+                packet.occurrences.reserve(packet.visible.size());
+                for(auto k:packet.visible)
+                    packet.occurrences.push_back(++moving_mesh_occurrences[
+                        {active_native_shadow_owner,source.mesh_addresses[k]}]);
+            }
+            for(auto k:packet.visible)
+                prepared.find(source.native_nodes[k])->cache->last_used_frame=gpu_frame_serial;
+            auto const count=packet.visible.size();
+            pending_articulated_models.emplace_back(std::move(packet));
+            pending_articulated_joint_count+=count;
+            p.whole_joints+=count;
+            if(the_config->profile_renderer) {
+                gpu_native_stats.queued+=count;
+                gpu_native_stats.cache_hits+=count;
+                gpu_native_stats.attempted+=count+culled;
+                gpu_native_stats.culled+=culled;
+            }
+        }
+        ++p.whole_models;
+        if(the_config->profile_renderer)p.whole_queue_ns+=elapsed_native_ns(started);
+        return true;
+    }
+    void expand_articulated_models() {
+        using namespace jkgm;
+        if(pending_articulated_models.empty())return;
+        auto const started=direct_pose_clock(the_config->profile_renderer);
+        std::vector<gpu_3do_instance> expanded;
+        expanded.reserve(pending_gpu_expanded_count());
+        size_t cursor=0;
+        for(auto const &packet:pending_articulated_models) {
+            // Retain original submission order for alpha ties and receivers.
+            while(cursor<packet.insertion && cursor<pending_gpu_instances.size())
+                expanded.emplace_back(std::move(pending_gpu_instances[cursor++]));
+            auto const &state=*packet.common.articulated;
+            auto const &src=*state.source;
+            for(size_t i=0;i<packet.visible.size();++i) {
+                auto const k=packet.visible[i];
+                auto inst=packet.common;
+                inst.id=src.mesh_ids[k];
+                inst.geometry=src.mesh_geometry[k];
+                inst.transform=unpack_articulated_3do_joint(state.pose.joints[k]);
+                inst.articulated_joint=k;
+                if(packet.decal_model) {
+                    gpu_3do_decal_receiver_state receiver{};
+                    receiver.decal_receiver_thing=inst.shadow_owner;
+                    receiver.decal_receiver_model=packet.decal_model;
+                    receiver.decal_receiver_mesh=src.mesh_addresses[k];
+                    receiver.decal_receiver_revision=src.mesh_revisions[k];
+                    receiver.decal_receiver_geoset=packet.geoset;
+                    receiver.decal_receiver_occurrence=packet.occurrences[i];
+                    inst.decal_receiver=std::make_shared<gpu_3do_decal_receiver_state const>(receiver);
+                }
+                expanded.emplace_back(std::move(inst));
+            }
+        }
+        while(cursor<pending_gpu_instances.size())
+            expanded.emplace_back(std::move(pending_gpu_instances[cursor++]));
+        articulated_profile.expanded_joints+=pending_articulated_joint_count;
+        pending_gpu_instances.swap(expanded);
+        pending_articulated_models.clear();
+        pending_articulated_joint_count=0;
+        if(the_config->profile_renderer)articulated_profile.expand_ns+=elapsed_native_ns(started);
     }
     void capture_static_sprite_decal_mesh(void *mesh,void *placement);
     // RealNativeModel initializes these globals before the pose builder and
@@ -2283,7 +2472,7 @@ namespace {
         }
         if(get_camera_to_mat_controls().has_requests())return blocked(block::camera_mat);
         if(!thing_casts_sun_shadows(active_native_model_thing_flags))return blocked(block::owner);
-        if(pending_gpu_instances.size()>=16384U || pending_impostor_models.size()>=16384U)
+        if(pending_gpu_expanded_count()>=16384U || pending_impostor_models.size()>=16384U)
             return blocked(block::capacity);
         if(!geometry_only && the_config->profile_renderer)++early_impostor_attempts;
         uint64_t const source_revision=mesh_revision::source_current();
@@ -2612,6 +2801,8 @@ namespace {
         articulated_prepared_queue prepared_queue;
         // Preserve the established frozen/impostor paths, including their
         // source completeness checks and GeoSet decisions.
+        bool const whole_articulated=the_config->experimental_articulated_3do &&
+            the_config->experimental_articulated_3do_whole_model && !whole && !skip_whole;
         bool const fast_queue=the_config->experimental_articulated_3do &&
             the_config->experimental_articulated_3do_fast_queue && !whole && !skip_whole;
         if(((profiling && the_config->profile_articulated_3do) ||
@@ -2619,7 +2810,7 @@ namespace {
            state.modes.geo==4 && !active_native_model_camera_hud &&
            the_config->use_gpu_cache && !auto_lod)
             articulated=profile_articulated_source(plan,cuts.data(),model,matrices,
-                fast_queue?&prepared_queue:nullptr);
+                (fast_queue || whole_articulated)?&prepared_queue:nullptr);
         bool const use_prepared=fast_queue && bool(articulated);
         prepare_aux();
         set_direct_model_global(0x73a5d8U,uint32_t(state.modes.geo));
@@ -2642,7 +2833,12 @@ namespace {
                   whole_key.push_back(model);whole_key.push_back(uint64_t(plan.geoset)|(skip_whole && !static_pose?skip_animated_key:0U));}
         auto const queue_start=profiling?std::chrono::steady_clock::now():
                                         std::chrono::steady_clock::time_point{};
-        bool const queued=jkgm::visit_direct_model_meshes(plan,cuts.data(),
+        bool const submitted_whole=whole_articulated && articulated &&
+            queue_articulated_model(articulated,prepared_queue,plan.geoset);
+        bool const queued=submitted_whole?jkgm::visit_direct_model_meshes(plan,cuts.data(),
+            [&](jkgm::direct_model_node const &node) {
+                last_mesh=node.mesh;++meshes;return true;
+            }):jkgm::visit_direct_model_meshes(plan,cuts.data(),
             [&](jkgm::direct_model_node const &node) {
                 auto *mesh=reinterpret_cast<void *>(uintptr_t(node.mesh));
                 auto *matrix=reinterpret_cast<void *>(uintptr_t(matrices)+node.node*48U);
@@ -2662,7 +2858,7 @@ namespace {
                 }
                 if(!ok)return false;
                 // Tag only exact unmodified cached mesh draws.
-                if(articulated && pending_gpu_instances.size()==before+1U) {
+                if(articulated && !whole_articulated && pending_gpu_instances.size()==before+1U) {
                     auto &inst=pending_gpu_instances.back();
                     auto const &src=*articulated->source;
                     auto const found=std::find(src.native_nodes.begin(),src.native_nodes.end(),node.node);
@@ -2689,7 +2885,7 @@ namespace {
             uint64_t const ns=elapsed_native_ns(queue_start);
             native_totals.direct_queue_ns+=ns;
             direct_pose_profile.traversal_ns+=ns;
-            if(use_prepared)articulated_profile.fast_queue_ns+=ns;
+            if(use_prepared && !submitted_whole)articulated_profile.fast_queue_ns+=ns;
         }
         auto rollback=[&] {
             for(size_t i=pending_gpu_instances.size();i>first;--i) {
@@ -2707,7 +2903,7 @@ namespace {
             rollback();
             return false;
         }
-        if(profiling && use_prepared)++articulated_profile.fast_models;
+        if(profiling && use_prepared && !submitted_whole)++articulated_profile.fast_models;
         // A representative pose must contain every active drawable node.
         // A native mesh-frustum rejection is not an empty hierarchy node.
         if(whole && !skip_whole) {
@@ -3708,16 +3904,11 @@ bool native_mesh_overlaps_shadow_light(native_mesh const &mesh,
     return false;
 }
 
-// One assembly path for prepared and legacy queue submissions.
-bool submit_gpu_3do_instance(void const *mesh,native_mesh const &m,
-                             void const *matrix,int32_t current_geo_mode,
-                             bool shadow_only,bool casts_sun_shadows,
-                             uint64_t id,uint64_t source_signature,
-                             std::shared_ptr<jkgm::gpu_3do_geometry const> const &geometry)
+// Shared metadata/lighting assembly for an ordinary mesh or a compact model.
+bool assemble_gpu_3do_instance(jkgm::gpu_3do_instance &inst,native_mesh const &m,
+                               void const *matrix,int32_t current_geo_mode,
+                               bool shadow_only,bool casts_sun_shadows)
 {
-    jkgm::gpu_3do_instance inst;
-    inst.id=id;
-    inst.geometry=geometry;
     // Copied once per owning Thing in rdModel3_Draw, not per mesh callback.
     inst.thing_opacity=active_native_thing_opacity.opacity;
     inst.thing_dither=active_native_thing_opacity.dither;
@@ -3791,6 +3982,19 @@ bool submit_gpu_3do_instance(void const *mesh,native_mesh const &m,
             return false;
         }
     }
+    return true;
+}
+bool submit_gpu_3do_instance(void const *mesh,native_mesh const &m,
+                             void const *matrix,int32_t current_geo_mode,
+                             bool shadow_only,bool casts_sun_shadows,
+                             uint64_t id,uint64_t source_signature,
+                             std::shared_ptr<jkgm::gpu_3do_geometry const> const &geometry)
+{
+    jkgm::gpu_3do_instance inst;
+    inst.id=id;
+    inst.geometry=geometry;
+    if(!assemble_gpu_3do_instance(inst,m,matrix,current_geo_mode,shadow_only,casts_sun_shadows))
+        return false;
     // Register identity only for a successfully enqueued visible mesh;
     // native fallback/invalid lighting must not consume node occurrences.
     if(!shadow_only && active_native_decal_receiver &&
@@ -3859,7 +4063,7 @@ bool jkgm::queue_gpu_3do_mesh(void const *mesh,void const *matrix,
     // render normally through JK or the visible GPU 3DO path.
     if(shadow_only && (!casts_sun_shadows || active_native_model_ghost))return false;
     if(!the_config || (!the_config->use_gpu_cache && !shadow_only) ||
-       !mesh || !matrix || pending_gpu_instances.size()>=16384 ||
+       !mesh || !matrix || pending_gpu_expanded_count()>=16384 ||
        // Single VirtualQuery per candidate, including the optional RGB
        // field; thousands of calls happen on busy scenes.
        !gpu_span_readable(mesh,has_rgb_mesh_extension?0x70U:sizeof(native_mesh)) ||
@@ -4661,6 +4865,8 @@ jkgm::gpu_3do_native_stats jkgm::consume_gpu_3do_native_stats()
 std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_3do_instances()
 {
     std::vector<gpu_3do_instance> out;
+    // Expand before any frame-end receiver lookup or secondary consumer.
+    expand_articulated_models();
     append_moving_sprite_decals();
     // Static SPRs can be submitted before their receiving Thing. Resolve
     // receiver-specific fragments only after the full native snapshot exists.
@@ -4727,6 +4933,7 @@ void jkgm::reset_gpu_3do_instances()
     skip_geometry_attempts=skip_geometry_hits=skip_geometry_nodes=skip_geometry_sources=0;
     skip_geometry_size_rejects=skip_geometry_decal_rejects=0;
     pending_gpu_instances.clear();
+    pending_articulated_models.clear();pending_articulated_joint_count=0;
     moving_mesh_occurrences.clear();
     native_moving_decal_receivers.clear();
     native_decal_following=false;
@@ -4832,9 +5039,13 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                     " budget_evictions=",a.evictions,
                     " fast_models=",a.fast_models," fast_meshes=",a.fast_meshes,
                     " fast_queue_us_avg=",avg(a.fast_queue_ns),
+                    " whole_models=",a.whole_models," whole_joints=",a.whole_joints,
+                    " whole_light_rejects=",a.whole_light_rejects," whole_other_rejects=",a.whole_other_rejects,
+                    " whole_queue_us_avg=",avg(a.whole_queue_ns),
+                    " expanded_joints=",a.expanded_joints," expand_us_avg=",avg(a.expand_ns),
                     " cached_sources=",articulated_sources.size(),
                     " cached_payload_bytes=",articulated_source_bytes,
-                    " NOTE=CPU_source_and_pose_plus_prepared_queue;fast_queue_is_subset_of_traversal;early_skips_excluded;counts_window_totals;GL_reported_separately;pose_timing_includes_affine_audit");
+                    " NOTE=whole_packet_and_compatibility_expansion;queue_timings_nested_in_traversal;counts_window_totals;expansion_at_frame_boundary;early_skips_excluded");
                 trim_articulated_profile_sources();
             }
             articulated_profile={};
@@ -6003,7 +6214,7 @@ namespace {
         // replays the unmodified native draw to warm the MAT safely.
         jkgm::gpu_3do_matrix34 view{},inverse{};
         bool const eligible=the_config && the_config->use_gpu_cache &&
-            pending_gpu_instances.size()<16384U &&
+            pending_gpu_expanded_count()<16384U &&
             jkgm::read_active_rd_camera_view(view) &&
             jkgm::gpu_polyline_inverse_view(view,inverse);
         if(!eligible || active_gpu_polyline)
@@ -6260,7 +6471,7 @@ namespace {
     {
         if(!the_config || !the_config->use_gpu_cache ||
            !rdthing || !orientation ||
-           pending_gpu_instances.size()>=16384U ||
+           pending_gpu_expanded_count()>=16384U ||
            !gpu_span_readable(rdthing,8U) ||
            !gpu_span_readable(orientation,sizeof(float)*12U))
             return false;
@@ -8298,7 +8509,7 @@ namespace {
         if(!gpu_span_readable(rd,0x48U) ||
            !gpu_span_readable(orientation,12*sizeof(float)))
             return reject(0);
-        if(pending_gpu_instances.size()>=16384U)return reject(7);
+        if(pending_gpu_expanded_count()>=16384U)return reject(7);
         uintptr_t sprite=0;
         std::memcpy(&sprite,static_cast<uint8_t const *>(rd)+4,sizeof(sprite));
         if(!gpu_span_readable(reinterpret_cast<void const *>(sprite),0xacU))
@@ -8524,7 +8735,7 @@ namespace {
            info.opacity>=0.999f && (flags&2U)==0U &&
            !instance.is_sprite_flare &&
            !instance.world_lighting_exempt && !instance.ghost_thing &&
-           pending_gpu_instances.size()+1U<16384U) {
+           pending_gpu_expanded_count()+1U<16384U) {
             uint32_t signature=0,move_type=0,attach_flags=0;
             bool const identified=owner>=0x10000U &&
                 uintptr_t(owner)+0xc4U==reinterpret_cast<uintptr_t>(rd) &&
