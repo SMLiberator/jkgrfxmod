@@ -136,6 +136,69 @@ struct articulated_3do_draw_state {
     std::shared_ptr<articulated_3do_source const> source;
     articulated_3do_pose pose;
 };
+// Renderer-facing joint reference. Common Thing state and immutable mesh
+// snapshots stay in the model packet. Only the matrix is unpacked once per
+// joint; no per-joint shared_ptr/vector ownership or 280-byte instance copy.
+struct articulated_render_ref {
+    gpu_3do_instance const *common=nullptr;
+    uint32_t slot=0xffffffffU;
+    gpu_3do_matrix34 matrix{};
+    explicit articulated_render_ref(gpu_3do_instance const &inst)
+        : common(&inst) {}
+    articulated_render_ref(gpu_3do_articulated_packet const &packet,uint16_t joint)
+        : common(&packet.common),slot(joint),
+          matrix(unpack_articulated_3do_joint(packet.common.articulated->pose.joints[joint])) {}
+    bool compact() const {return slot!=0xffffffffU;}
+};
+static_assert(sizeof(articulated_render_ref)<=64U,"Compact renderer joint reference grew");
+inline gpu_3do_instance const &articulated_render_base(gpu_3do_instance const &i) {return i;}
+inline gpu_3do_instance const &articulated_render_base(articulated_render_ref const &i) {return *i.common;}
+inline uint64_t articulated_render_id(gpu_3do_instance const &i) {return i.id;}
+inline uint64_t articulated_render_id(articulated_render_ref const &i) {
+    return i.compact()?i.common->articulated->source->mesh_ids[i.slot]:i.common->id;
+}
+inline std::shared_ptr<gpu_3do_geometry const> const &articulated_render_geometry(gpu_3do_instance const &i) {return i.geometry;}
+inline std::shared_ptr<gpu_3do_geometry const> const &articulated_render_geometry(articulated_render_ref const &i) {
+    return i.compact()?i.common->articulated->source->mesh_geometry[i.slot]:i.common->geometry;
+}
+inline gpu_3do_matrix34 const &articulated_render_transform(gpu_3do_instance const &i) {return i.transform;}
+inline gpu_3do_matrix34 const &articulated_render_transform(articulated_render_ref const &i) {
+    return i.compact()?i.matrix:i.common->transform;
+}
+inline uint32_t articulated_render_joint(gpu_3do_instance const &i) {return i.articulated_joint;}
+inline uint32_t articulated_render_joint(articulated_render_ref const &i) {
+    return i.compact()?i.slot:i.common->articulated_joint;
+}
+// Only for legacy helpers needing a complete value, not collection/storage.
+inline gpu_3do_instance const &articulated_render_legacy(gpu_3do_instance const &i) {return i;}
+inline gpu_3do_instance articulated_render_legacy(articulated_render_ref const &i) {
+    auto out=*i.common;
+    if(i.compact()) {
+        out.id=articulated_render_id(i);
+        out.geometry=articulated_render_geometry(i);
+        out.transform=i.matrix;
+        out.articulated_joint=i.slot;
+    }
+    return out;
+}
+inline void build_articulated_render_refs(
+    std::vector<gpu_3do_instance> const &ordinary,
+    std::vector<gpu_3do_articulated_packet> const &packets,
+    std::vector<articulated_render_ref> &out) {
+    out.clear();
+    size_t count=ordinary.size();
+    for(auto const &packet:packets)count+=packet.visible.size();
+    out.reserve(count);
+    size_t cursor=0;
+    // Native insertion order is authoritative, including equal-depth alpha
+    // ties, repeated native meshes and multiple packets at one insertion.
+    for(auto const &packet:packets) {
+        while(cursor<packet.insertion && cursor<ordinary.size())
+            out.emplace_back(ordinary[cursor++]);
+        for(auto slot:packet.visible)out.emplace_back(packet,slot);
+    }
+    while(cursor<ordinary.size())out.emplace_back(ordinary[cursor++]);
+}
 template<class Read>
 bool build_articulated_3do_pose(articulated_3do_source const &source,
                                std::vector<uint8_t> const &active_nodes,

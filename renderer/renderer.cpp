@@ -1260,6 +1260,11 @@ void main() {
         // cels, freed/reused objects or mid-animation upload transitions.
         std::unordered_map<uint64_t,gpu_3do_texture> deferred_gpu_hud_material_cache;
         std::vector<gpu_3do_instance> frame_gpu_3do_instances;
+        std::vector<gpu_3do_articulated_packet> frame_articulated_packets;
+        std::vector<articulated_render_ref> frame_articulated_refs;
+        uint64_t articulated_direct_frames=0,articulated_direct_models=0,
+                 articulated_direct_joints=0,articulated_direct_build_ns=0,
+                 articulated_direct_blocked_frames=0;
         std::vector<gpu_3do_instance> frame_impostor_models;
         // Exact pointer + signature identities of native-skipped Things in this snapshot.
         std::unordered_set<uint64_t> frame_early_impostor_owners;
@@ -3244,6 +3249,8 @@ void main() {
             world_frame_material_cache.clear();
             world_frame_material_hits=world_frame_material_misses=0;
             world_frame_lights={};
+                    frame_articulated_refs.clear();
+                    frame_articulated_packets.clear();
                     frame_gpu_3do_instances.clear();
             frame_impostor_models.clear();
                 }
@@ -6353,13 +6360,35 @@ void main() {
             if(!frame_camera.valid)return;
             if(!transparent && !post_exempt && !decals_only)
                 prepare_impostor_crossfades(frame_camera);
-            auto const &instances=post_exempt ? deferred_gpu_3do_instances
-                : (!decals_only && !frame_impostor_crossfade_instances.empty()
-                    ?frame_impostor_crossfade_instances:frame_gpu_3do_instances);
+            if(!post_exempt && !decals_only && !frame_articulated_packets.empty()) {
+                draw_gpu_3do_preview_instances(frame_articulated_refs,frame_camera,
+                    transparent,post_exempt,decals_only,gpu_profiling,pass_index);
+            } else {
+                auto const &instances=post_exempt ? deferred_gpu_3do_instances
+                    : (!decals_only && !frame_impostor_crossfade_instances.empty()
+                        ?frame_impostor_crossfade_instances:frame_gpu_3do_instances);
+                draw_gpu_3do_preview_instances(instances,frame_camera,
+                    transparent,post_exempt,decals_only,gpu_profiling,pass_index);
+            }
+        }
+        // Single authoritative collector. The legacy vector and compact
+        // references retain identical joint geometry, ordering, visibility,
+        // batching and material decisions; no duplicated drawing policy.
+        template<class Instances>
+        void draw_gpu_3do_preview_instances(Instances const &instances,
+            gpu_preview_frame_camera const &frame_camera,bool transparent,
+            bool post_exempt,bool decals_only,bool gpu_profiling,size_t pass_index)
+        {
+            using render_instance_type=typename Instances::value_type;
+            auto instance_candidate=[](auto const &inst) {
+                return gpu_3do_instancing_instance_candidate(
+                    articulated_render_base(inst),articulated_render_id(inst),
+                    !!articulated_render_geometry(inst));
+            };
             if(instances.empty())return;
             if(decals_only &&
                std::none_of(instances.begin(),instances.end(),
-                   [](gpu_3do_instance const &inst){return inst.is_projected_decal;}))
+                   [](auto const &inst){return articulated_render_base(inst).is_projected_decal;}))
                 return;
             // Projected SPR decals retain their receiver-preference offset;
             // authored per-material bias is applied in addition to it. The
@@ -6435,10 +6464,10 @@ void main() {
                gpu_3do_present_serial%120U==0U) {
                 size_t valid=0,eligible=0;
                 for(auto const &inst:instances) {
-                    if(inst.shadow_only || inst.camera_hud ||
-                       inst.is_projected_decal)continue;
+                    if(articulated_render_base(inst).shadow_only || articulated_render_base(inst).camera_hud ||
+                       articulated_render_base(inst).is_projected_decal)continue;
                     ++eligible;
-                    if(inst.sector_tint_valid)++valid;
+                    if(articulated_render_base(inst).sector_tint_valid)++valid;
                 }
                 LOG_INFO("THING SECTOR TINT bridge_mode=",
                          sector_palette_mode,
@@ -6561,7 +6590,7 @@ void main() {
                 gpu_3do_gl_mesh *mesh=nullptr;
             };
             struct pending_draw {
-                gpu_3do_instance const *instance;
+                render_instance_type const *instance;
                 gpu_3do_group const *group;
                 // Borrow the material from the pass-local frame cache.
                 // unordered_map element addresses survive rehash; both
@@ -6671,10 +6700,10 @@ void main() {
             static thread_local std::vector<std::vector<indexed_model_member>> gpu_deferred;
             if(gpu_group_draws)for(auto& v:gpu_deferred)v.clear();
             auto instancing_material_rejections=[&](
-                gpu_3do_instance const &inst,gpu_3do_texture const &material) {
+                auto const &inst,gpu_3do_texture const &material) {
                 bool const default_spec_eligible=
-                    !inst.camera_hud && !inst.is_projected_decal &&
-                    !inst.is_sprite_quad && !inst.world_lighting_exempt &&
+                    !articulated_render_base(inst).camera_hud && !articulated_render_base(inst).is_projected_decal &&
+                    !articulated_render_base(inst).is_sprite_quad && !articulated_render_base(inst).world_lighting_exempt &&
                     !material.solid_fullbright &&
                     !material.emissive_only &&
                     material.albedo_source!=0 &&
@@ -6748,13 +6777,13 @@ void main() {
                 };
                 for(size_t i=0;i<instances.size();++i) {
                     auto const& inst=instances[i];
-                    if(!inst.geometry || inst.shadow_only || inst.camera_hud ||
-                       inst.skybox_vertex_lighting || inst.is_projected_decal!=decals_only)
+                    if(!articulated_render_geometry(inst) || articulated_render_base(inst).shadow_only || articulated_render_base(inst).camera_hud ||
+                       articulated_render_base(inst).skybox_vertex_lighting || articulated_render_base(inst).is_projected_decal!=decals_only)
                         continue;
                     // Projected decals use the original SPR's flags, but
                     // their actual geometry and current receiver transform.
-                    uint64_t const owner_key=inst.is_projected_decal
-                        ?inst.decal_source_owner:inst.shadow_owner;
+                    uint64_t const owner_key=articulated_render_base(inst).is_projected_decal
+                        ?articulated_render_base(inst).decal_source_owner:articulated_render_base(inst).shadow_owner;
                     if(!owner_key)continue;
                     auto it=owner_eligible.find(owner_key);
                     if(it==owner_eligible.end()) {
@@ -6769,17 +6798,17 @@ void main() {
                     }
                     if(!it->second)continue;
                     bool hidden=false;
-                    if(!inst.is_projected_decal && !inst.is_sprite_quad &&
-                       !inst.transient_procedural && inst.owning_thing_world_position_valid &&
-                       inst.owning_thing_lod_radius_valid)
+                    if(!articulated_render_base(inst).is_projected_decal && !articulated_render_base(inst).is_sprite_quad &&
+                       !articulated_render_base(inst).transient_procedural && articulated_render_base(inst).owning_thing_world_position_valid &&
+                       articulated_render_base(inst).owning_thing_lod_radius_valid)
                         hidden=reflection_probe_sphere_outside_range(
-                            inst.owning_thing_world_position,inst.owning_thing_lod_radius,
+                            articulated_render_base(inst).owning_thing_world_position,articulated_render_base(inst).owning_thing_lod_radius,
                             cam.position,render_distance);
                     else {
                         std::array<float,3> lo{},hi{};
-                        if(inst.geometry->cached_group_bounds(lo,hi))
+                        if(articulated_render_geometry(inst)->cached_group_bounds(lo,hi))
                             hidden=reflection_probe_bounds_outside_range(
-                                gpu_3do_native_modelview(native_view,inst.transform),
+                                gpu_3do_native_modelview(native_view,articulated_render_transform(inst)),
                                 lo,hi,render_distance);
                     }
                     if(hidden){distance_hidden[i]=1U;++distance_rejected;}
@@ -6795,13 +6824,13 @@ void main() {
                 for(size_t i=0;i<instances.size();++i) {
                     auto const &candidate=instances[i];
                     if((!distance_hidden.empty() && distance_hidden[i]) ||
-                       !candidate.geometry || candidate.shadow_only ||
-                       candidate.camera_hud || candidate.is_sprite_quad ||
-                       candidate.is_projected_decal ||
-                       candidate.transient_procedural ||
-                       candidate.thing_opacity<=0.0f)continue;
+                       !articulated_render_geometry(candidate) || articulated_render_base(candidate).shadow_only ||
+                       articulated_render_base(candidate).camera_hud || articulated_render_base(candidate).is_sprite_quad ||
+                       articulated_render_base(candidate).is_projected_decal ||
+                       articulated_render_base(candidate).transient_procedural ||
+                       articulated_render_base(candidate).thing_opacity<=0.0f)continue;
                     prepared_indices.push_back(i);
-                    group_work+=candidate.geometry->groups.size();
+                    group_work+=articulated_render_geometry(candidate)->groups.size();
                 }
                 // Thread wakeup/barrier costs outweigh small workloads.
                 if(prepared_indices.size()>=48U && group_work>=256U) {
@@ -6830,7 +6859,7 @@ void main() {
                             for(size_t k=lane;k<indices->size();k+=active_lanes) {
                                 size_t const index=(*indices)[k];
                                 prepare_gpu_3do_parallel_visibility(
-                                    instances[index],native_view,native_frustum,
+                                    articulated_render_legacy(instances[index]),native_view,native_frustum,
                                     have_perspective_frustum,
                                     (*visibility)[index],accept_mesh,compact,compact_visibility);
                                 ++count;
@@ -6871,40 +6900,40 @@ void main() {
             owner_visibility const *previous_visibility=nullptr;
             if(!reuse_alpha) for(auto const &inst:instances) {
                 if((!distance_hidden.empty() && distance_hidden[size_t(&inst-instances.data())]) ||
-                   !inst.geometry || inst.shadow_only ||
-                   (!inst.is_sprite_quad && !inst.is_projected_decal &&
-                    inst.thing_opacity<=0.0f) ||
-                   (!post_exempt && inst.is_projected_decal!=decals_only))
+                   !articulated_render_geometry(inst) || articulated_render_base(inst).shadow_only ||
+                   (!articulated_render_base(inst).is_sprite_quad && !articulated_render_base(inst).is_projected_decal &&
+                    articulated_render_base(inst).thing_opacity<=0.0f) ||
+                   (!post_exempt && articulated_render_base(inst).is_projected_decal!=decals_only))
                     continue;
                 // Only skip MAIN view GPU draw setup, never native JK
                 // traversal, reflected cameras, sun/shadow atlases or
                 // projected decals. Unusable/stale query records fail open.
                 bool const sprite_occlusion_eligible=
-                    inst.is_sprite_quad && !inst.is_sprite_flare &&
-                    inst.sprite_depth_bias==0.0f &&
-                    inst.sprite_proxy_state().sprite_occlusion_resource &&
-                    !inst.world_lighting_exempt;
+                    articulated_render_base(inst).is_sprite_quad && !articulated_render_base(inst).is_sprite_flare &&
+                    articulated_render_base(inst).sprite_depth_bias==0.0f &&
+                    articulated_render_base(inst).sprite_proxy_state().sprite_occlusion_resource &&
+                    !articulated_render_base(inst).world_lighting_exempt;
                 bool const occlusion_eligible=ordinary_pass &&
                     !decals_only && the_config->experimental_3do_occlusion_culling &&
-                    thing_occlusion_queries && inst.shadow_owner &&
+                    thing_occlusion_queries && articulated_render_base(inst).shadow_owner &&
                     (sprite_occlusion_eligible ||
-                     (!inst.is_sprite_quad &&
-                      inst.owning_thing_world_position_valid)) &&
-                    !inst.camera_hud && !inst.skybox_vertex_lighting &&
-                    !inst.transient_procedural && !inst.saber_trail_active;
+                     (!articulated_render_base(inst).is_sprite_quad &&
+                      articulated_render_base(inst).owning_thing_world_position_valid)) &&
+                    !articulated_render_base(inst).camera_hud && !articulated_render_base(inst).skybox_vertex_lighting &&
+                    !articulated_render_base(inst).transient_procedural && !articulated_render_base(inst).saber_trail_active;
                 if(occlusion_eligible) {
                     bool occluded=false;
                     owner_visibility const *known=nullptr;
                     if(!sprite_occlusion_eligible) {
-                        if(previous_visibility_owner!=inst.shadow_owner) {
-                            previous_visibility_owner=inst.shadow_owner;
-                            auto const found=owner_visibility_cache.find(inst.shadow_owner);
+                        if(previous_visibility_owner!=articulated_render_base(inst).shadow_owner) {
+                            previous_visibility_owner=articulated_render_base(inst).shadow_owner;
+                            auto const found=owner_visibility_cache.find(articulated_render_base(inst).shadow_owner);
                             previous_visibility=found==owner_visibility_cache.end()
                                 ?nullptr:&found->second;
                         }
                         known=previous_visibility;
                     }
-                    if(known && known->center==inst.owning_thing_world_position) {
+                    if(known && known->center==articulated_render_base(inst).owning_thing_world_position) {
                         occluded=known->hidden;
                     } else {
                         auto const visibility_start=gpu_profiling
@@ -6912,18 +6941,18 @@ void main() {
                             :std::chrono::steady_clock::time_point{};
                         occluded=sprite_occlusion_eligible
                             ?thing_occlusion_queries->hidden(
-                                inst.shadow_owner,
-                                gpu_sprite_occlusion_bound(inst.transform),
+                                articulated_render_base(inst).shadow_owner,
+                                gpu_sprite_occlusion_bound(articulated_render_transform(inst)),
                                 cam,gpu_3do_present_serial,
-                                uint32_t(inst.sprite_proxy_state().sprite_occlusion_resource),
-                                &inst.transform)
+                                uint32_t(articulated_render_base(inst).sprite_proxy_state().sprite_occlusion_resource),
+                                &articulated_render_transform(inst))
                             :thing_occlusion_queries->hidden(
-                                inst.shadow_owner,inst.owning_thing_world_position,
+                                articulated_render_base(inst).shadow_owner,articulated_render_base(inst).owning_thing_world_position,
                                 cam,gpu_3do_present_serial);
                         if(!sprite_occlusion_eligible)
                             previous_visibility=&owner_visibility_cache.insert_or_assign(
-                                inst.shadow_owner,owner_visibility{
-                                    inst.owning_thing_world_position,occluded}).first->second;
+                                articulated_render_base(inst).shadow_owner,owner_visibility{
+                                    articulated_render_base(inst).owning_thing_world_position,occluded}).first->second;
                         if(gpu_profiling) {
                             thing_occlusion_visibility_ns_window+=uint64_t(
                                 std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -6942,9 +6971,9 @@ void main() {
                 // Whole-model decisions are shared by all nodes of the
                 // native model draw. Keep originals available to other passes.
                 if(prepare_both && the_config->impostor_whole_model &&
-                   inst.impostor_model_slot &&
-                   inst.impostor_model_slot<=frame_impostor_models.size()) {
-                    size_t const slot=inst.impostor_model_slot-1U;
+                   articulated_render_base(inst).impostor_model_slot &&
+                   articulated_render_base(inst).impostor_model_slot<=frame_impostor_models.size()) {
+                    size_t const slot=articulated_render_base(inst).impostor_model_slot-1U;
                     auto &decision=frame_impostor_model_decisions[slot];
                     if(!decision) {
                         auto const &proxy=frame_impostor_display_models.empty()
@@ -6985,12 +7014,12 @@ void main() {
                     prepared_visibility[instance_index].ready
                     ? &prepared_visibility[instance_index]:nullptr;
                 auto const modelview=parallel ?parallel->modelview:
-                    gpu_3do_native_modelview(native_view,inst.transform);
+                    gpu_3do_native_modelview(native_view,articulated_render_transform(inst));
                 std::array<float,3> mesh_min{},mesh_max{};
                 bool mesh_inside=parallel && parallel->mesh_inside;
                 if((parallel && parallel->mesh_outside) ||
                    (!parallel && have_perspective_frustum &&
-                    inst.geometry->cached_group_bounds(mesh_min,mesh_max) &&
+                    articulated_render_geometry(inst)->cached_group_bounds(mesh_min,mesh_max) &&
                     gpu_3do_batch_outside_frustum(
                         native_frustum,modelview,mesh_min,mesh_max,
                         &mesh_inside))) {
@@ -6999,9 +7028,9 @@ void main() {
                     // material range. No GPU uploads or uniforms are needed.
                     if(the_config->profile_renderer) {
                         profile_frame.gpu_groups_considered+=
-                            inst.geometry->groups.size();
+                            articulated_render_geometry(inst)->groups.size();
                         profile_frame.gpu_groups_frustum_culled+=
-                            inst.geometry->groups.size();
+                            articulated_render_geometry(inst)->groups.size();
                     }
                     continue;
                 }
@@ -7014,7 +7043,7 @@ void main() {
                 if(prepare_both && the_config->experimental_impostors &&
                    !the_config->impostor_whole_model) {
                     auto const started=gpu_profiling?profile_clock::now():profile_clock::time_point{};
-                    bool const replaced=queue_impostor_debug_draw(inst,modelview,
+                    bool const replaced=queue_impostor_debug_draw(articulated_render_legacy(inst),modelview,
                         have_perspective_frustum,tan_half_fov);
                     if(gpu_profiling) {
                         ++impostor_queue_calls;
@@ -7032,30 +7061,29 @@ void main() {
                     context.has_local_eye=gpu_3do_local_eye(
                         context.modelview,context.local_eye);
                     context.reversed_winding=
-                        gpu_3do_reversed_winding(inst.transform);
+                        gpu_3do_reversed_winding(articulated_render_transform(inst));
                 }
                 bool const can_cpu_cull=context.has_local_eye;
                 auto const &local_eye=context.local_eye;
                 auto const plane_test=prepare_gpu_3do_face_plane_test(
-                    *inst.geometry,local_eye,false);
+                    *articulated_render_geometry(inst),local_eye,false);
                 // Opaque grouping is identical across instances of this
                 // immutable geometry. Use the cached index permutation
                 // instead of sorting pending ranges for every Thing.
                 // The original group index remains the alpha tie key.
-                auto const &groups=inst.geometry->groups;
-                auto const &submission=inst.geometry->cached_group_submissions();
+                auto const &groups=articulated_render_geometry(inst)->groups;
+                auto const &submission=articulated_render_geometry(inst)->cached_group_submissions();
                 auto const *opaque_order=transparent ? nullptr
-                    : &inst.geometry->cached_opaque_group_order();
+                    : &articulated_render_geometry(inst)->cached_opaque_group_order();
                 size_t model_class=0U;
                 // The shared state is captured once, before visiting groups.
                 // The strict candidate predicate is still checked for each
                 // visible range before it may enter a slot.
                 std::array<uint32_t,11> model_state{};
                 bool const indexed_state_valid=collect_model_batches &&
-                    inst.id!=0U && !inst.is_sprite_quad &&
-                    !inst.camera_hud && !inst.is_projected_decal &&
-                    gpu_3do_instancing_capture_state(
-                        inst,context.reversed_winding,model_state);
+                    articulated_render_id(inst)!=0U && !articulated_render_base(inst).is_sprite_quad &&
+                    !articulated_render_base(inst).camera_hud && !articulated_render_base(inst).is_projected_decal &&
+                    gpu_3do_instancing_capture_state(articulated_render_base(inst),context.reversed_winding,model_state);
                 bool model_class_ready=false;
                 // All omitted state is instance-invariant for this strict
                 // candidate subset. The class includes exact geometry,
@@ -7065,10 +7093,10 @@ void main() {
                     indexed_model_member>::collection_range;
                 collection_range *layout_ranges=nullptr;
                 if(share_model_layout && indexed_state_valid &&
-                   !inst.is_sprite_flare &&
-                   gpu_3do_instancing_instance_candidate(inst)) {
+                   !articulated_render_base(inst).is_sprite_flare &&
+                   instance_candidate(inst)) {
                     model_class=model_collector.classify(
-                        inst.id,reinterpret_cast<uintptr_t>(inst.geometry.get()),
+                        articulated_render_id(inst),reinterpret_cast<uintptr_t>(articulated_render_geometry(inst).get()),
                         model_state,groups.size());
                     model_class_ready=true;
                     layout_ranges=model_collector.collection_layout(model_class).data();
@@ -7089,7 +7117,7 @@ void main() {
                     // decisions instead of running a second backface pass.
                     constexpr bool use_simd=false;
                     auto const &fast=model_collector.fast_layout(
-                        model_class,*inst.geometry,*opaque_order,use_simd);
+                        model_class,*articulated_render_geometry(inst),*opaque_order,use_simd);
                     if(gpu_group_draws && !parallel && !fast.anchored.empty()) {
                         // Once a slot has an anchor, a later fully contained
                         // member needs only one class-list entry, not N appends.
@@ -7099,7 +7127,7 @@ void main() {
                     } else if(!fast.anchored.empty()) {
                         fast_failed.clear();
                         size_t rejected=0U,frustum_rejected=0U,inserted=0U;
-                        auto const &planes=inst.geometry->face_planes;
+                        auto const &planes=articulated_render_geometry(inst)->face_planes;
                         auto insert_range=[&](auto const &range) {
                             if(model_collector.append(range.slot,
                                 {instance_index,&context}))++inserted;
@@ -7109,7 +7137,7 @@ void main() {
                             if(can_cpu_cull && range.plane_count!=0U) {
                                 auto const &group=groups[range.group_index];
                                 if(!gpu_3do_group_has_facing_plane(
-                                    *inst.geometry,group,local_eye,plane_test)) {
+                                    *articulated_render_geometry(inst),group,local_eye,plane_test)) {
                                     ++rejected;return;
                                 }
                             }
@@ -7277,9 +7305,9 @@ void main() {
                     if(!parallel && can_cpu_cull && !(group.face_type&0x1U) &&
                        group.plane_count>0 &&
                        group.plane_start+group.plane_count<=
-                           inst.geometry->face_planes.size()) {
+                           articulated_render_geometry(inst)->face_planes.size()) {
                         if(!gpu_3do_group_has_facing_plane(
-                            *inst.geometry,group,local_eye,plane_test)) {
+                            *articulated_render_geometry(inst),group,local_eye,plane_test)) {
                             if(the_config->profile_renderer)
                                 ++profile_frame.gpu_groups_backface_culled;
                             continue;
@@ -7289,8 +7317,8 @@ void main() {
                     // policy becomes per-instance. Never reuse or overwrite
                     // a source-wide opaque layout with this transient policy.
                     bool const transition_dither=
-                        inst.impostor_model_slot && inst.thing_dither &&
-                        inst.thing_opacity<0.999f;
+                        articulated_render_base(inst).impostor_model_slot && articulated_render_base(inst).thing_dither &&
+                        articulated_render_base(inst).thing_opacity<0.999f;
                     auto *layout=!transition_dither && layout_ranges
                         ?&layout_ranges[group_index]:nullptr;
                     bool const layout_hit=layout && layout->material!=0U;
@@ -7316,7 +7344,7 @@ void main() {
                         // Cache MAT resolution per material/cel for the complete
                         // frame. Multiple cars using the same MAT no longer
                         // trigger thousands of redundant VirtualQuery lookups.
-                        bool const solid=inst.effective_geometry_mode==3 ||
+                        bool const solid=articulated_render_base(inst).effective_geometry_mode==3 ||
                             group.solid_color;
                         // Reserve two high bits of the per-frame material key
                         // for solid-mode and Camera HUD identity-CMP palette.
@@ -7324,7 +7352,7 @@ void main() {
                         uint64_t const mat_key=
                             meta.main_material_key |
                             (solid?(uint64_t(1)<<63):0U) |
-                            (solid && inst.camera_hud?(uint64_t(1)<<62):0U);
+                            (solid && articulated_render_base(inst).camera_hud?(uint64_t(1)<<62):0U);
                         auto &mat_cache=post_exempt
                             ? deferred_gpu_hud_material_cache
                             : gpu_frame_material_cache;
@@ -7336,7 +7364,7 @@ void main() {
                             // scene pass, so skip instead of making a late lookup.
                             if(post_exempt) continue;
                             auto item=solid
-                                ?resolve_gpu_3do_solid_material(group,inst.camera_hud)
+                                ?resolve_gpu_3do_solid_material(group,articulated_render_base(inst).camera_hud)
                                 :resolve_gpu_3do_material(group);
                             found=mat_cache.emplace(mat_key,std::move(item)).first;
                             if(the_config->profile_renderer)
@@ -7352,27 +7380,27 @@ void main() {
                             continue;
                         // Camera Things are an instance-level HUD layer. The
                         // same 3DO and MAT on an ordinary Thing remain in-scene.
-                        if(!post_exempt && inst.camera_hud)
+                        if(!post_exempt && articulated_render_base(inst).camera_hud)
                             frame_has_exempt_gpu=true;
-                        if(inst.camera_hud!=post_exempt) continue;
+                        if(articulated_render_base(inst).camera_hud!=post_exempt) continue;
                         // Projected SPRs are always alpha-composited over
                         // the existing opaque architecture and depth-tested.
                         // The MAT may be fully opaque; its native SPR instance
                         // opacity (including SetSpriteInfo) is independent.
-                        bool const fading_3do=!inst.is_sprite_quad &&
-                            !inst.is_projected_decal &&
-                            inst.thing_opacity<0.999f;
+                        bool const fading_3do=!articulated_render_base(inst).is_sprite_quad &&
+                            !articulated_render_base(inst).is_projected_decal &&
+                            articulated_render_base(inst).thing_opacity<0.999f;
                         auto const material_policy=
-                            (inst.is_projected_decal || inst.is_sprite_flare)
+                            (articulated_render_base(inst).is_projected_decal || articulated_render_base(inst).is_sprite_flare)
                             ? gpu_3do_alpha_mode::blend_only
                             : choose_gpu_3do_alpha_mode(
                                 (group.face_type&0x2U)!=0 ||
-                                    (inst.is_sprite_quad && inst.sprite_opacity<0.999f) ||
-                                    (fading_3do && !inst.thing_dither),
+                                    (articulated_render_base(inst).is_sprite_quad && articulated_render_base(inst).sprite_opacity<0.999f) ||
+                                    (fading_3do && !articulated_render_base(inst).thing_dither),
                                 tex.alpha,tex.masked,
                                 tex.special||tex.emissive_only,
                                 tex.opacity,tex.dithered ||
-                                    (fading_3do && inst.thing_dither));
+                                    (fading_3do && articulated_render_base(inst).thing_dither));
                         // A live saber SideMat can contain fully opaque core
                         // texels. The ordinary "mixed" route writes those to
                         // the opaque depth buffer, which then rejects the final
@@ -7382,7 +7410,7 @@ void main() {
                         // but no saber-to-saber depth writes. The 3D fan can now
                         // reliably cover both blades and the tip bridge.
                         policy=gpu_3do_trail_alpha_mode(
-                            material_policy,inst.saber_trail_active);
+                            material_policy,articulated_render_base(inst).saber_trail_active);
                         if(layout) {
                             layout->material=reinterpret_cast<uintptr_t>(resolved_texture);
                             layout->policy=policy;
@@ -7402,7 +7430,7 @@ void main() {
                         continue;
                     float depth=0.0f;
                     if(transparent || alpha_eligible) {
-                        auto const &m=inst.transform;
+                        auto const &m=articulated_render_transform(inst);
                         auto const &c=group.centroid;
                         float const wx=m[9]+m[0]*c[0]+m[3]*c[1]+m[6]*c[2];
                         float const wy=m[10]+m[1]*c[0]+m[4]*c[1]+m[7]*c[2];
@@ -7410,7 +7438,7 @@ void main() {
                         depth=(wx-cam.position[0])*cam.forward[0]+
                               (wy-cam.position[1])*cam.forward[1]+
                               (wz-cam.position[2])*cam.forward[2];
-                        depth+=inst.sprite_depth_bias;
+                        depth+=articulated_render_base(inst).sprite_depth_bias;
                     }
                     size_t const source_order=opaque_order
                         ?instance_order_base+group_index:next_draw_order++;
@@ -7423,12 +7451,12 @@ void main() {
                     // on the original draw list; only compatible opaque
                     // sprite quads are collected in dedicated buckets.
                     bool const batchable_sprite=collect_sprite_batches &&
-                        inst.is_sprite_quad && !inst.camera_hud &&
-                        !inst.is_sprite_flare &&
-                        inst.sprite_depth_bias==0.0f &&
-                        !inst.is_projected_decal && !inst.shadow_only &&
-                        !inst.transient_procedural &&
-                        inst.num_lights==0U && !inst.crossing_lighting &&
+                        articulated_render_base(inst).is_sprite_quad && !articulated_render_base(inst).camera_hud &&
+                        !articulated_render_base(inst).is_sprite_flare &&
+                        articulated_render_base(inst).sprite_depth_bias==0.0f &&
+                        !articulated_render_base(inst).is_projected_decal && !articulated_render_base(inst).shadow_only &&
+                        !articulated_render_base(inst).transient_procedural &&
+                        articulated_render_base(inst).num_lights==0U && !articulated_render_base(inst).crossing_lighting &&
                         !tex.has_environment && !tex.has_environment2 &&
                         !tex.has_normal && !tex.has_normal2 &&
                         !tex.has_surface &&
@@ -7441,15 +7469,15 @@ void main() {
                         // Include attenuation and skybox state too, since
                         // their uniforms must match within an instance draw.
                         sprite_batch_key key{
-                            inst.id,reinterpret_cast<uintptr_t>(&group),
-                            static_cast<int>(policy),inst.ambient,
-                            inst.attenuation,inst.sprite_opacity,
-                            inst.effective_light_mode,
-                            inst.effective_geometry_mode,
-                            inst.world_lighting_exempt,
-                            inst.skybox_vertex_lighting,
-                            inst.sector_tint_valid,inst.sector_tint,
-                            inst.colormap_tint,
+                            articulated_render_id(inst),reinterpret_cast<uintptr_t>(&group),
+                            static_cast<int>(policy),articulated_render_base(inst).ambient,
+                            articulated_render_base(inst).attenuation,articulated_render_base(inst).sprite_opacity,
+                            articulated_render_base(inst).effective_light_mode,
+                            articulated_render_base(inst).effective_geometry_mode,
+                            articulated_render_base(inst).world_lighting_exempt,
+                            articulated_render_base(inst).skybox_vertex_lighting,
+                            articulated_render_base(inst).sector_tint_valid,articulated_render_base(inst).sector_tint,
+                            articulated_render_base(inst).colormap_tint,
                             context.reversed_winding};
                         auto found=sprite_lookup.find(key);
                         size_t index;
@@ -7470,15 +7498,15 @@ void main() {
                         sprite_buckets[index].draws.push_back(
                             std::move(candidate));
                     } else if(!layout_hit && indexed_state_valid &&
-                        gpu_3do_instancing_conservative_candidate(
-                            inst,group,policy,false)) {
+                        instance_candidate(inst) && gpu_3do_instancing_opaque_policy(policy) &&
+                        (group.face_type&0x2U)==0U) {
                         // A compatible class shares the exact snapshot,
                         // geometry and draw-wide lighting state. Resolve
                         // material eligibility only for a new range variant.
                         if(!model_class_ready) {
                             model_class=model_collector.classify(
-                                inst.id,reinterpret_cast<uintptr_t>(
-                                    inst.geometry.get()),model_state,groups.size());
+                                articulated_render_id(inst),reinterpret_cast<uintptr_t>(
+                                    articulated_render_geometry(inst).get()),model_state,groups.size());
                             model_class_ready=true;
                         }
                         size_t const slot=model_collector.find_range(
@@ -7529,7 +7557,7 @@ void main() {
             };
             auto restore_deferred=[&](pending_draw const& anchor) {
                 auto& members=model_collector.range(anchor.model_batch_group).members;
-                auto const& geo=*anchor.instance->geometry;
+                auto const& geo=*articulated_render_geometry(*anchor.instance);
                 auto const& g=*anchor.group;
                 auto const& list=gpu_deferred[anchor.gpu_class];
                 for(auto i=deferred_begin(anchor);i!=list.end();++i) {
@@ -7566,9 +7594,9 @@ void main() {
                     auto const first=deferred_begin(anchor);
                     if(first==list.end())continue;
                     auto const& members=model_collector.range(anchor.model_batch_group).members;
-                    auto const& geo=*anchor.instance->geometry;
+                    auto const& geo=*articulated_render_geometry(*anchor.instance);
                     auto const& g=*anchor.group;
-                    auto const mesh=gpu_3do_gl_cache.find(anchor.instance->id);
+                    auto const mesh=gpu_3do_gl_cache.find(articulated_render_id(*anchor.instance));
                     uint32_t first_index=0;
                     // Main mesh VAOs already include the vertex offset;
                     // indirect baseVertex must therefore be zero.
@@ -7586,7 +7614,7 @@ void main() {
                         g.plane_count<=geo.face_planes.size()-g.plane_start)?g.plane_count:0U;
                     uint32_t plane_offset=uint32_t(gpu_planes.size());
                     if(cache_gpu_planes) {
-                        if(!opaque_group_compute.cached_plane_range(anchor.instance->geometry,g.plane_start,plane_count,plane_offset)) {
+                        if(!opaque_group_compute.cached_plane_range(articulated_render_geometry(*anchor.instance),g.plane_start,plane_count,plane_offset)) {
                             restore_deferred(anchor);continue;
                         }
                     } else if(plane_count>1048576U-gpu_planes.size()){restore_deferred(anchor);continue;}
@@ -7694,7 +7722,7 @@ void main() {
             for(unsigned layer=0;layer<2U;++layer) {
                 for(size_t i=0;i<draws.size();++i) {
                     auto const &candidate=draws[i];
-                    if(!candidate.instance->saber_trail_active)continue;
+                    if(!articulated_render_base(*candidate.instance).saber_trail_active)continue;
                     bool const selected=layer==0U
                         ?candidate.group->saber_trail_tip_bridge
                         :candidate.group->saber_trail_join;
@@ -7972,10 +8000,10 @@ void main() {
                 size_t write=0;
                 for(size_t read=0;read<draws.size();++read) {
                     auto &candidate=draws[read];
-                    bool const fluid_sprite=candidate.instance->is_sprite_quad &&
-                        !candidate.instance->is_sprite_flare &&
-                        !candidate.instance->camera_hud &&
-                        !candidate.instance->is_projected_decal &&
+                    bool const fluid_sprite=articulated_render_base(*candidate.instance).is_sprite_quad &&
+                        !articulated_render_base(*candidate.instance).is_sprite_flare &&
+                        !articulated_render_base(*candidate.instance).camera_hud &&
+                        !articulated_render_base(*candidate.instance).is_projected_decal &&
                         candidate.texture->blend==material_blend_mode::fluid;
                     if(fluid_sprite)
                         smoke_draws.push_back(std::move(candidate));
@@ -7986,7 +8014,7 @@ void main() {
                 }
                 draws.resize(write);
             }
-            gpu_3do_instance const *active_instance=nullptr;
+            render_instance_type const *active_instance=nullptr;
             bool prev_specular_active=false;
             bool prev_albedo_transition=false;
             bool prev_advanced_material=false;
@@ -8047,7 +8075,7 @@ void main() {
                 for(auto const &draw:ranges) {
                     if(draw.model_batch_group || draw.sprite_batch_group || draw.gpu_job)continue;
                     auto const &inst=*draw.instance;
-                    auto const *state=inst.articulated.get();
+                    auto const *state=articulated_render_base(inst).articulated.get();
                     if(!state || !state->source || articulated_offsets.count(state))continue;
                     auto const &pose=state->pose;
                     if(pose.joints.empty() || pose.joints.size()!=pose.active.size() ||
@@ -8117,17 +8145,17 @@ void main() {
                 // flare, receiver-decal or Fluid depth policy. Keep all
                 // draw ordering and batch membership unchanged.
                 bool const fluid=material.blend==material_blend_mode::fluid;
-                auto *candidate_program=inst.is_sprite_flare
+                auto *candidate_program=articulated_render_base(inst).is_sprite_flare
                     ?simple_flare_program:(fluid?simple_fluid_program:simple_program);
                 bool const simple_eligible=
-                    (!inst.is_sprite_quad || transparent) &&
-                    (inst.is_sprite_flare || inst.sprite_depth_bias==0.0f) &&
-                    !inst.camera_hud &&
-                    inst.is_projected_decal==decals_only &&
-                    (!inst.transient_procedural || inst.is_sprite_quad ||
-                        inst.is_projected_decal) &&
+                    (!articulated_render_base(inst).is_sprite_quad || transparent) &&
+                    (articulated_render_base(inst).is_sprite_flare || articulated_render_base(inst).sprite_depth_bias==0.0f) &&
+                    !articulated_render_base(inst).camera_hud &&
+                    articulated_render_base(inst).is_projected_decal==decals_only &&
+                    (!articulated_render_base(inst).transient_procedural || articulated_render_base(inst).is_sprite_quad ||
+                        articulated_render_base(inst).is_projected_decal) &&
                     (transparent || material.blend==material_blend_mode::normal) &&
-                    !(fluid && (inst.is_sprite_flare || inst.is_projected_decal)) &&
+                    !(fluid && (articulated_render_base(inst).is_sprite_flare || articulated_render_base(inst).is_projected_decal)) &&
                     material.reflection_mode==0 &&
                     !material.has_environment && !material.has_environment2 &&
                     !material.has_normal && !material.has_normal2 &&
@@ -8138,8 +8166,8 @@ void main() {
                 // direct-light dielectric response. Keep VFX, sprites,
                 // Camera HUD, skybox flags, fully-bright CMP and decals out.
                 bool const default_eligible=
-                    !inst.camera_hud && !inst.is_projected_decal &&
-                    !inst.is_sprite_quad && !inst.world_lighting_exempt &&
+                    !articulated_render_base(inst).camera_hud && !articulated_render_base(inst).is_projected_decal &&
+                    !articulated_render_base(inst).is_sprite_quad && !articulated_render_base(inst).world_lighting_exempt &&
                     !material.solid_fullbright &&
                     !material.emissive_only &&
                     material.albedo_source!=0 &&
@@ -8148,14 +8176,14 @@ void main() {
                 auto const specular=gpu_specular_parameters(
                     material,default_eligible);
                 bool const point_specular_active=
-                    !inst.camera_hud && !inst.skybox_vertex_lighting &&
+                    !articulated_render_base(inst).camera_hud && !articulated_render_base(inst).skybox_vertex_lighting &&
                     the_config->enable_reflections &&
                     the_config->enable_dynamic_light_specular &&
-                    !inst.is_projected_decal && inst.num_lights>0U;
+                    !articulated_render_base(inst).is_projected_decal && articulated_render_base(inst).num_lights>0U;
                 bool const pixel_lighting=the_config->gpu_pixel_lighting &&
-                    !inst.skybox_vertex_lighting &&
-                    !inst.camera_hud && !inst.is_projected_decal &&
-                    inst.num_lights>0U;
+                    !articulated_render_base(inst).skybox_vertex_lighting &&
+                    !articulated_render_base(inst).camera_hud && !articulated_render_base(inst).is_projected_decal &&
+                    articulated_render_base(inst).num_lights>0U;
                 // All members of an existing instance bucket share the
                 // material and draw-wide lighting state. Never split or
                 // reorder those buckets just to select a shader.
@@ -8163,7 +8191,7 @@ void main() {
                 // only remove pixel lighting and multi-sector interpolation
                 // when they are not used by this draw.
                 bool const vertex_lit_single_sector=simple_eligible && !fluid &&
-                    !inst.is_sprite_flare && !inst.crossing_lighting &&
+                    !articulated_render_base(inst).is_sprite_flare && !articulated_render_base(inst).crossing_lighting &&
                     !pixel_lighting;
                 bool const direct_specular=specular.first>0.0f &&
                     (sun_active || point_specular_active);
@@ -8174,14 +8202,14 @@ void main() {
                         candidate_program=ggx_program;
                 }
                 bool const unlit_emission=emission_program && simple_eligible &&
-                    !inst.is_sprite_flare && !inst.is_projected_decal &&
+                    !articulated_render_base(inst).is_sprite_flare && !articulated_render_base(inst).is_projected_decal &&
                     material.emissive_only && material.opacity==0.0f &&
                     get<3>(material.tint)==0.0f &&
                     (material.blend==material_blend_mode::normal ||
                      material.blend==material_blend_mode::additive) &&
                     !(specular.first>0.0f && (sun_active || point_specular_active));
-                bool const unlit_hud=hud_program && inst.camera_hud &&
-                    !inst.is_sprite_flare && !inst.is_projected_decal;
+                bool const unlit_hud=hud_program && articulated_render_base(inst).camera_hud &&
+                    !articulated_render_base(inst).is_sprite_flare && !articulated_render_base(inst).is_projected_decal;
                 bool const simple=candidate_program && simple_eligible;
                 auto *selected_program=unlit_hud?hud_program:
                     unlit_emission?emission_program:
@@ -8244,12 +8272,12 @@ void main() {
                 bool const sprite_batch_eligible=
                     transparent && the_config->enable_gpu_instancing &&
                     !post_exempt && !decals_only &&
-                    inst.is_sprite_quad && !inst.camera_hud &&
-                    !inst.is_sprite_flare &&
-                    inst.sprite_depth_bias==0.0f &&
-                    !inst.is_projected_decal && !inst.shadow_only &&
-                    !inst.transient_procedural &&
-                    inst.num_lights==0U && !inst.crossing_lighting &&
+                    articulated_render_base(inst).is_sprite_quad && !articulated_render_base(inst).camera_hud &&
+                    !articulated_render_base(inst).is_sprite_flare &&
+                    articulated_render_base(inst).sprite_depth_bias==0.0f &&
+                    !articulated_render_base(inst).is_projected_decal && !articulated_render_base(inst).shadow_only &&
+                    !articulated_render_base(inst).transient_procedural &&
+                    articulated_render_base(inst).num_lights==0U && !articulated_render_base(inst).crossing_lighting &&
                     !material.has_environment &&
                     !material.has_environment2 &&
                     !material.has_normal &&
@@ -8271,13 +8299,13 @@ void main() {
                 // materials, fades, per-Thing lights, or special effects.
                 if(transparent && !post_exempt && !decals_only &&
                    the_config->enable_gpu_instancing &&
-                   !inst.is_sprite_quad && simple_eligible &&
+                   !articulated_render_base(inst).is_sprite_quad && simple_eligible &&
                    material.blend==material_blend_mode::normal &&
                    !(specular.first>0.0f && (sun_active || point_specular_active)) &&
-                   gpu_3do_instancing_instance_candidate(inst) &&
+                   instance_candidate(inst) &&
                    !group.saber_trail_join && !group.saber_trail_tip_bridge) {
                     std::array<uint32_t,11> state{};
-                    if(gpu_3do_instancing_capture_state(inst,
+                    if(gpu_3do_instancing_capture_state(articulated_render_base(inst),
                            draw.context->reversed_winding,state)) {
                         size_t end=draw_start+1;
                         while(end<draws.size() &&
@@ -8285,12 +8313,12 @@ void main() {
                             auto const &next=draws[end];
                             auto const &other=*next.instance;
                             std::array<uint32_t,11> other_state{};
-                            if(other.id!=inst.id || other.geometry.get()!=inst.geometry.get() ||
+                            if(articulated_render_id(other)!=articulated_render_id(inst) || articulated_render_geometry(other).get()!=articulated_render_geometry(inst).get() ||
                                next.group!=draw.group || next.texture!=draw.texture ||
                                next.policy!=draw.policy || next.instance==draw.instance ||
-                               !gpu_3do_instancing_instance_candidate(other) ||
-                               other.sprite_depth_bias!=0.0f ||
-                               !gpu_3do_instancing_capture_state(other,
+                               !instance_candidate(other) ||
+                               articulated_render_base(other).sprite_depth_bias!=0.0f ||
+                               !gpu_3do_instancing_capture_state(articulated_render_base(other),
                                    next.context->reversed_winding,other_state) ||
                                other_state!=state)break;
                             ++end;
@@ -8320,20 +8348,20 @@ void main() {
                             shaders::gpu_3do_preview_shader::max_sprite_instances) {
                         auto const &next=draws[end];
                         auto const &other=*next.instance;
-                        if(!other.is_sprite_quad || other.camera_hud ||
-                           other.is_sprite_flare ||
-                           other.sprite_depth_bias!=0.0f ||
-                           other.num_lights!=0U || other.crossing_lighting ||
-                           other.id!=inst.id || next.group!=draw.group ||
+                        if(!articulated_render_base(other).is_sprite_quad || articulated_render_base(other).camera_hud ||
+                           articulated_render_base(other).is_sprite_flare ||
+                           articulated_render_base(other).sprite_depth_bias!=0.0f ||
+                           articulated_render_base(other).num_lights!=0U || articulated_render_base(other).crossing_lighting ||
+                           articulated_render_id(other)!=articulated_render_id(inst) || next.group!=draw.group ||
                            next.policy!=draw.policy ||
-                           other.ambient!=inst.ambient ||
-                           other.sprite_opacity!=inst.sprite_opacity ||
-                           other.effective_light_mode!=inst.effective_light_mode ||
-                           other.effective_geometry_mode!=inst.effective_geometry_mode ||
-                           other.world_lighting_exempt!=inst.world_lighting_exempt ||
-                           other.sector_tint_valid!=inst.sector_tint_valid ||
-                           other.sector_tint!=inst.sector_tint ||
-                           other.colormap_tint!=inst.colormap_tint ||
+                           articulated_render_base(other).ambient!=articulated_render_base(inst).ambient ||
+                           articulated_render_base(other).sprite_opacity!=articulated_render_base(inst).sprite_opacity ||
+                           articulated_render_base(other).effective_light_mode!=articulated_render_base(inst).effective_light_mode ||
+                           articulated_render_base(other).effective_geometry_mode!=articulated_render_base(inst).effective_geometry_mode ||
+                           articulated_render_base(other).world_lighting_exempt!=articulated_render_base(inst).world_lighting_exempt ||
+                           articulated_render_base(other).sector_tint_valid!=articulated_render_base(inst).sector_tint_valid ||
+                           articulated_render_base(other).sector_tint!=articulated_render_base(inst).sector_tint ||
+                           articulated_render_base(other).colormap_tint!=articulated_render_base(inst).colormap_tint ||
                            next.context->reversed_winding!=reversed)
                             break;
                         ++end;
@@ -8374,15 +8402,15 @@ void main() {
                 if(!context.mesh) {
                     // One GL mesh for all procedural sprite descriptors.
                     // Preserve distinct instance IDs for MAT/occlusion state.
-                    uint64_t const mesh_key=inst.geometry->procedural_sprite
-                        ?UINT64_MAX:inst.id;
+                    uint64_t const mesh_key=articulated_render_geometry(inst)->procedural_sprite
+                        ?UINT64_MAX:articulated_render_id(inst);
                     auto it=gpu_3do_gl_cache.find(mesh_key);
                     if(it==gpu_3do_gl_cache.end()) {
                         auto ptr=std::make_unique<gpu_3do_gl_mesh>(
-                            *inst.geometry,
+                            *articulated_render_geometry(inst),
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr,
-                            pool_for(inst));
+                            pool_for(articulated_render_base(inst)));
                         if(the_config->profile_renderer)
                             ++profile_frame.gpu_uploads;
                         it=gpu_3do_gl_cache.emplace(
@@ -8396,16 +8424,16 @@ void main() {
                 int articulated_base=0;
                 // Existing instanced/MDI commands address the original EBO.
                 if(!compact_members && !model_batch_count && !sprite_batch_count &&
-                   !inst.is_sprite_quad && !inst.is_projected_decal && !inst.transient_procedural &&
-                   articulated_pass && inst.articulated && !articulated_offsets.empty()) {
-                    auto const &state=*inst.articulated;
+                   !articulated_render_base(inst).is_sprite_quad && !articulated_render_base(inst).is_projected_decal && !articulated_render_base(inst).transient_procedural &&
+                   articulated_pass && articulated_render_base(inst).articulated && !articulated_offsets.empty()) {
+                    auto const &state=*articulated_render_base(inst).articulated;
                     auto const &src=*state.source;
-                    size_t const slot=inst.articulated_joint;
+                    size_t const slot=articulated_render_joint(inst);
                     auto const offset=articulated_offsets.find(&state);
                     if(offset!=articulated_offsets.end() && slot<src.mesh_ids.size() &&
                        slot<src.joint_index_offsets.size() && slot<state.pose.joints.size() &&
-                       state.pose.active[slot] && src.mesh_ids[slot]==inst.id &&
-                       inst.transform==unpack_articulated_3do_joint(state.pose.joints[slot])) {
+                       state.pose.active[slot] && src.mesh_ids[slot]==articulated_render_id(inst) &&
+                       articulated_render_transform(inst)==unpack_articulated_3do_joint(state.pose.joints[slot])) {
                         auto it=gpu_3do_gl_cache.find(src.id);
                         if(it==gpu_3do_gl_cache.end()) {
                             modern_gl::instance_stream::clear_errors();
@@ -8445,7 +8473,7 @@ void main() {
                                          make_point(m[9],m[10],m[11],1.0f));
                     gl::bind_vertex_array(gpu_mesh.vao);
                     prog.set_packed_vertex_format(gpu_mesh.vertex_format);
-                    auto const &quad=*inst.geometry;
+                    auto const &quad=*articulated_render_geometry(inst);
                     prog.set_procedural_sprite(quad.procedural_sprite,
                         make_point(quad.procedural_sprite_uv[0],
                                    quad.procedural_sprite_uv[1],
@@ -8457,46 +8485,46 @@ void main() {
                     // vertex dynamic-light loop; ordinary GPU 3DOs keep their
                     // per-fragment point lights. This is an instance choice,
                     // not a property of the shared mesh or material.
-                    prog.set_lighting(inst,pixel_lighting,
+                    prog.set_lighting(articulated_render_legacy(inst),pixel_lighting,
                         frame_saber_light_colors.colors,
                         frame_saber_light_colors.valid);
                     // An authored skybox receives no per-pixel Thing-light
                     // GGX either, even when its MAT has an EnvMap. EnvMap
                     // reflections themselves remain as before.
                     prog.set_dynamic_light_specular(
-                        !inst.skybox_vertex_lighting &&
+                        !articulated_render_base(inst).skybox_vertex_lighting &&
                         the_config->enable_reflections &&
                         the_config->enable_dynamic_light_specular);
                     prog.set_camera_hud_thing(
-                        inst.camera_hud,inst.camera_hud_world_depth);
+                        articulated_render_base(inst).camera_hud,articulated_render_base(inst).camera_hud_world_depth);
                     // 0x20 suppresses JkGRfxMod light-reception effects on
                     // GPU-cached 3DOs, not the authored JK vertex lighting.
                     // Native D3D triangles do not carry per-Thing flags here.
-                    prog.set_world_lighting_exempt(inst.world_lighting_exempt);
-                    prog.set_sprite_receiver(inst.is_sprite_quad);
-                    prog.set_sprite_depth_bias(inst.sprite_depth_bias);
+                    prog.set_world_lighting_exempt(articulated_render_base(inst).world_lighting_exempt);
+                    prog.set_sprite_receiver(articulated_render_base(inst).is_sprite_quad);
+                    prog.set_sprite_depth_bias(articulated_render_base(inst).sprite_depth_bias);
                     // Cached flares keep their visual center but apply
                     // authored Y to the center-only depth comparison.
-                    if(inst.is_sprite_flare && transparent && !post_exempt) {
+                    if(articulated_render_base(inst).is_sprite_flare && transparent && !post_exempt) {
                         sprite_flare_center center{};
                         std::array<float,3> const origin{{
-                            inst.transform[9],inst.transform[10],
-                            inst.transform[11]}};
+                            articulated_render_transform(inst)[9],articulated_render_transform(inst)[10],
+                            articulated_render_transform(inst)[11]}};
                         bool const valid=project_gpu_sprite_flare_center(
                             origin,native_view,tan_half_fov,aspect,
                             // GPU preview vertices project into the full
                             // framebuffer viewport, unlike native D3D XY.
                             {{float(get<x>(conf_scr_res)),
                               float(get<y>(conf_scr_res))}},
-                            inst.sprite_depth_bias,center);
+                            articulated_render_base(inst).sprite_depth_bias,center);
                         if(gpu_profiling) {
                             static unsigned flare_center_samples=0;
                             if(flare_center_samples++<16U)
                                 LOG_INFO("SPR flare stage=gpu_center valid=",valid?1:0,
                                     " pixel=",center.pixel[0],",",center.pixel[1],
                                     " depth=",center.view_depth,
-                                    " bias=",inst.sprite_depth_bias,
-                                    " opacity=",inst.sprite_opacity,
+                                    " bias=",articulated_render_base(inst).sprite_depth_bias,
+                                    " opacity=",articulated_render_base(inst).sprite_opacity,
                                     " procedural=",quad.procedural_sprite?1:0);
                         }
                         prog.set_sprite_flare(valid
@@ -8508,16 +8536,16 @@ void main() {
                     }
                     // 0x20 skyboxes keep JK vertex lighting, not the sector's
                     // CMP colors, tint, or opt-in crossing-based lighting.
-                    bool const allow_sector_effects=!inst.skybox_vertex_lighting;
+                    bool const allow_sector_effects=!articulated_render_base(inst).skybox_vertex_lighting;
                     prog.set_colormap_tint(allow_sector_effects
-                        ? inst.colormap_tint
+                        ? articulated_render_base(inst).colormap_tint
                         : std::array<float,3>{{1.0f,1.0f,1.0f}});
                     // Zero sector count preserves the existing fast path.
                     if(crossing_buffer_ready)
-                        prog.set_sector_crossing(inst.crossing_lighting.get(),
+                        prog.set_sector_crossing(articulated_render_base(inst).crossing_lighting.get(),
                             allow_sector_effects &&
-                            !inst.camera_hud && !inst.is_projected_decal &&
-                            !inst.is_sprite_quad,
+                            !articulated_render_base(inst).camera_hud && !articulated_render_base(inst).is_projected_decal &&
+                            !articulated_render_base(inst).is_sprite_quad,
                             can_replace_sector_tint,
                             the_config->experimental_sector_crossing_vertex);
                     // Shared 3DO geometry can have several instances in
@@ -8525,8 +8553,8 @@ void main() {
                     // material/mesh. Invalid native pointers preserve JK.
                     std::array<float,3> tint_delta{};
                     if(can_replace_sector_tint && allow_sector_effects &&
-                       inst.sector_tint_valid && !inst.camera_hud)
-                        tint_delta=inst.sector_tint;
+                       articulated_render_base(inst).sector_tint_valid && !articulated_render_base(inst).camera_hud)
+                        tint_delta=articulated_render_base(inst).sector_tint;
                     prog.set_thing_sector_tint_delta(tint_delta);
                     prog.set_local_eye(context.has_local_eye
                         ?context.local_eye
@@ -8549,10 +8577,10 @@ void main() {
                 }
                 // The native translucent face flag forces alpha even when
                 // its MAT texture is fully opaque (JK uses alpha=90/255).
-                float const face_opacity=inst.is_projected_decal
-                    ? inst.decal_opacity
-                    : (inst.is_sprite_quad ? inst.sprite_opacity :
-                        inst.thing_opacity) *
+                float const face_opacity=articulated_render_base(inst).is_projected_decal
+                    ? articulated_render_base(inst).decal_opacity
+                    : (articulated_render_base(inst).is_sprite_quad ? articulated_render_base(inst).sprite_opacity :
+                        articulated_render_base(inst).thing_opacity) *
                       ((group.face_type&0x2U)!=0 ? 90.0f/255.0f : 1.0f);
                 if(transparent) {
                     switch(material.blend) {
@@ -8575,8 +8603,8 @@ void main() {
                 }
                 bind_preview_color(material.texture,0,material.filtered);
                 bind_preview_color(material.emission,1,material.filtered);
-                bool const layer_allowed=!inst.camera_hud && !inst.is_sprite_quad &&
-                    !inst.is_projected_decal && !inst.skybox_vertex_lighting;
+                bool const layer_allowed=!articulated_render_base(inst).camera_hud && !articulated_render_base(inst).is_sprite_quad &&
+                    !articulated_render_base(inst).is_projected_decal && !articulated_render_base(inst).skybox_vertex_lighting;
                 int const secondary=layer_allowed?material.authored_secondary_mode:0;
                 if(secondary)
                     bind_preview_color(material.authored_albedo2,
@@ -8588,7 +8616,7 @@ void main() {
                 bool const indexed_fullbright=
                     the_config->restore_cmp_lights &&
                     material.has_palette_fullbright &&
-                    !inst.is_projected_decal && !inst.camera_hud;
+                    !articulated_render_base(inst).is_projected_decal && !articulated_render_base(inst).camera_hud;
                 if(indexed_fullbright)
                     bind_preview_color(material.palette_fullbright_mask,
                                        11,material.filtered);
@@ -8605,7 +8633,7 @@ void main() {
                 prev_albedo_transition=has_albedo_transition;
                 // Projected SPR decals always use receiver-plane depth
                 // clipping; shared MAT material flags cannot disable it.
-                bool const clip_decal=transparent && inst.is_projected_decal;
+                bool const clip_decal=transparent && articulated_render_base(inst).is_projected_decal;
                 bool const advanced=clip_decal ||
                     (transparent &&
                      material.blend==material_blend_mode::fluid);
@@ -8618,8 +8646,8 @@ void main() {
                 // Unit 9 is also used by receiver lighting for projected
                 // decals. Never overwrite it with a displacement MAT on
                 // the decal-only draw path.
-                bool const parallax=!inst.camera_hud &&
-                    !inst.is_projected_decal &&
+                bool const parallax=!articulated_render_base(inst).camera_hud &&
+                    !articulated_render_base(inst).is_projected_decal &&
                     material.displacement_factor!=0.0f;
                 if(parallax) {
                     gl::set_active_texture_unit(9);
@@ -8638,7 +8666,7 @@ void main() {
                     material.reflection_mode);
                 auto const probe_it=reflection_mode==7
                     ?reflection_probes.find(shared_reflection_owner_key)
-                    :reflection_probes.find(inst.shadow_owner);
+                    :reflection_probes.find(articulated_render_base(inst).shadow_owner);
                 bool const probe_active=
                     (reflection_mode==6 || reflection_mode==7) &&
                     probe_it!=reflection_probes.end() &&
@@ -8646,8 +8674,8 @@ void main() {
                     probe_it->second.mode==reflection_mode &&
                     probe_it->second.seen_frame==gpu_3do_present_serial &&
                     probe_it->second.target && probe_it->second.target->ready() &&
-                    !post_exempt && !decals_only && !inst.camera_hud &&
-                    !inst.is_sprite_quad && !inst.is_projected_decal;
+                    !post_exempt && !decals_only && !articulated_render_base(inst).camera_hud &&
+                    !articulated_render_base(inst).is_sprite_quad && !articulated_render_base(inst).is_projected_decal;
                 auto const *active_probe=probe_active?&probe_it->second:nullptr;
                 if(active_probe) {
                     gl::set_active_texture_unit(23);
@@ -8659,25 +8687,25 @@ void main() {
                 bool const coat_active=clearcoat_available() &&
                     the_config->enable_reflections &&
                     get<0>(material.clearcoat_params)>0.0f &&
-                    !post_exempt && !decals_only && !inst.camera_hud &&
-                    !inst.is_sprite_quad && !inst.is_projected_decal &&
-                    !inst.world_lighting_exempt && !material.solid_fullbright &&
+                    !post_exempt && !decals_only && !articulated_render_base(inst).camera_hud &&
+                    !articulated_render_base(inst).is_sprite_quad && !articulated_render_base(inst).is_projected_decal &&
+                    !articulated_render_base(inst).world_lighting_exempt && !material.solid_fullbright &&
                     material.albedo_source!=0;
-                bool const spec_active=!inst.camera_hud &&
+                bool const spec_active=!articulated_render_base(inst).camera_hud &&
                     specular.first>0.0f &&
                     (material.has_environment ||
                      material.has_environment2 || probe_active ||
                      sun_active || point_specular_active);
                 bool const diffuse_mapping=
                     the_config->enable_normal_mapped_diffuse &&
-                    !inst.camera_hud && !inst.is_projected_decal &&
-                    !inst.is_sprite_quad && !inst.world_lighting_exempt &&
+                    !articulated_render_base(inst).camera_hud && !articulated_render_base(inst).is_projected_decal &&
+                    !articulated_render_base(inst).is_sprite_quad && !articulated_render_base(inst).world_lighting_exempt &&
                     !group.solid_color && !material.solid_fullbright &&
                     (material.has_normal || material.has_normal2);
                 bool const matcap_active=matcap_available() &&
                     material.has_matcap && !post_exempt && !decals_only &&
-                    !inst.camera_hud && !inst.is_sprite_quad &&
-                    !inst.is_projected_decal && !inst.world_lighting_exempt &&
+                    !articulated_render_base(inst).camera_hud && !articulated_render_base(inst).is_sprite_quad &&
+                    !articulated_render_base(inst).is_projected_decal && !articulated_render_base(inst).world_lighting_exempt &&
                     material.albedo_source!=0;
                 bool const material_normals_active=
                     spec_active || diffuse_mapping || matcap_active ||
@@ -8769,10 +8797,10 @@ void main() {
                 // the same UV span covers one complete texture.
                 // Type-3 SPR decal UVs come from rdSprite and must continue
                 // to use their original native dimensions.
-                float const uv_width=(inst.is_projected_decal || inst.is_sprite_quad)
+                float const uv_width=(articulated_render_base(inst).is_projected_decal || articulated_render_base(inst).is_sprite_quad)
                     ? material.width
                     : gpu_3do_model_uv_extent(material.width);
-                float const uv_height=(inst.is_projected_decal || inst.is_sprite_quad)
+                float const uv_height=(articulated_render_base(inst).is_projected_decal || articulated_render_base(inst).is_sprite_quad)
                     ? material.height
                     : gpu_3do_model_uv_extent(material.height);
                 prog.set_solid_fullbright(material.solid_fullbright);
@@ -8781,10 +8809,10 @@ void main() {
                 // thing_opacity field. Keep emission independent of MAT
                 // albedo alpha, and do not double-fade dithered 3DO pixels.
                 prog.set_thing_opacity(
-                    inst.is_sprite_quad ? inst.sprite_opacity :
-                    (inst.thing_dither &&
+                    articulated_render_base(inst).is_sprite_quad ? articulated_render_base(inst).sprite_opacity :
+                    (articulated_render_base(inst).thing_dither &&
                      draw.policy==gpu_3do_alpha_mode::dithered
-                        ? 1.0f : inst.thing_opacity));
+                        ? 1.0f : articulated_render_base(inst).thing_opacity));
                 prog.set_surface(material.albedo_source,uv_width,
                                  uv_height,transparent,
                                  static_cast<int>(material.blend),
@@ -8797,7 +8825,7 @@ void main() {
                                   material.emissive_scroll);
                 // A flare's edges must never use per-fragment world Z.
                 // Its shader accepts/rejects the entire quad at its center.
-                if(inst.is_sprite_flare) {
+                if(articulated_render_base(inst).is_sprite_flare) {
                     // Reassert the completed opaque depth sampler at the
                     // flare submission boundary.
                     gl::set_active_texture_unit(8);
@@ -8825,8 +8853,8 @@ void main() {
                         // and the exact first CPU member used by submission.
                         size_t end=draw_start+1U;
                         if(command_offset && !transparent && ordinary_pass &&
-                           compact_offset==0U && !inst.is_sprite_quad &&
-                           !inst.is_projected_decal && !inst.saber_trail_active) {
+                           compact_offset==0U && !articulated_render_base(inst).is_sprite_quad &&
+                           !articulated_render_base(inst).is_projected_decal && !articulated_render_base(inst).saber_trail_active) {
                             while(end<draws.size() && end-draw_start<256U) {
                                 auto const& next=draws[end];
                                 if(!next.model_batch_group ||
@@ -8935,7 +8963,7 @@ void main() {
                                             static_cast<GLsizei>(multidraw_counts.size()));
                     }
                 }
-                if(inst.is_sprite_flare) {
+                if(articulated_render_base(inst).is_sprite_flare) {
                     gl::enable(gl::capability::depth_test);
                     if(gpu_profiling) {
                         static unsigned flare_draw_samples=0;
@@ -8948,10 +8976,10 @@ void main() {
                 }
                 // Creation of a procedural trail doesn't prove the extra
                 // triangles survived to an actual OpenGL material draw.
-                if(the_config->profile_renderer && inst.saber_trail_active &&
-                   group.count>=9U && inst.geometry &&
-                   inst.geometry->groups.size()>=3U &&
-                   group.material==inst.geometry->groups[0].material) {
+                if(the_config->profile_renderer && articulated_render_base(inst).saber_trail_active &&
+                   group.count>=9U && articulated_render_geometry(inst) &&
+                   articulated_render_geometry(inst)->groups.size()>=3U &&
+                   group.material==articulated_render_geometry(inst)->groups[0].material) {
                     static unsigned trail_draw_logs=0;
                     if(trail_draw_logs++<16U)
                         LOG_INFO("GPU SABER TRAIL: GL draw",
@@ -8962,13 +8990,13 @@ void main() {
                                  " tex_px=",material.width,"x",material.height);
                 }
                 if(the_config->profile_renderer &&
-                   transparent && draw.instance->is_projected_decal) {
+                   transparent && articulated_render_base(*draw.instance).is_projected_decal) {
                     static unsigned decal_gpu_draw_logs=0;
                     if(decal_gpu_draw_logs++<12U) {
                         std::ostringstream msg;
                         msg<<"SPR decal GPU stage=draw triangles="
                            <<(group.count/3U)
-                           <<" alpha="<<draw.instance->decal_opacity;
+                           <<" alpha="<<articulated_render_base(*draw.instance).decal_opacity;
                         LOG_INFO(msg.str());
                     }
                 }
@@ -9021,12 +9049,12 @@ void main() {
                         profile_frame.gpu_draw_triangles+=triangles;
                         if(post_exempt || decals_only)continue;
                         if(transparent) {
-                            if(item.instance->is_sprite_quad) {
+                            if(articulated_render_base(*item.instance).is_sprite_quad) {
                                 if(item.texture->blend==material_blend_mode::fluid)
                                     ++profile_frame.gpu_alpha_fluid_sprite_ranges;
                                 else ++profile_frame.gpu_alpha_other_sprite_ranges;
                             } else ++profile_frame.gpu_alpha_model_ranges;
-                        } else if(item.instance->is_sprite_quad &&
+                        } else if(articulated_render_base(*item.instance).is_sprite_quad &&
                                   (item.policy==gpu_3do_alpha_mode::masked ||
                                    item.policy==gpu_3do_alpha_mode::dithered)) {
                             ++profile_frame.gpu_opaque_cutout_sprite_ranges;
@@ -17509,7 +17537,51 @@ void main() {
             global_env_retired.clear();
             world_frame_material_hits=world_frame_material_misses=0;
             world_frame_lights={};
-            frame_gpu_3do_instances=consume_gpu_3do_instances();
+            frame_articulated_refs.clear();
+            frame_articulated_packets.clear();
+            // Secondary consumers still expect stable full mesh instances.
+            // Keep their exact old snapshot until each is ported; the new
+            // direct experiment is deliberately fail-open for those features.
+            bool const direct_requested=the_config->experimental_articulated_3do &&
+                the_config->experimental_articulated_3do_whole_model &&
+                the_config->experimental_articulated_3do_direct;
+            bool const direct_allowed=direct_requested &&
+                !the_config->experimental_impostors &&
+                !the_config->experimental_auto_3do_lod &&
+                !the_config->enable_decals &&
+                !the_config->enable_sector_crossing_lighting &&
+                !the_config->enable_sun_shadows &&
+                !the_config->experimental_sun_caustics &&
+                !(the_config->enable_spotlights && the_config->enable_spotlight_shadows) &&
+                !the_config->experimental_3do_occlusion_culling &&
+                !the_config->experimental_gpu_visibility_audit &&
+                !the_config->enable_reflection_capture &&
+                !get_camera_to_mat_controls().has_requests() &&
+                !get_global_env_capture_controls().snapshot();
+            frame_gpu_3do_instances=consume_gpu_3do_instances(
+                direct_allowed?&frame_articulated_packets:nullptr);
+            if(!frame_articulated_packets.empty()) {
+                auto const begin=profiling?profile_clock::now():profile_clock::time_point{};
+                build_articulated_render_refs(frame_gpu_3do_instances,
+                    frame_articulated_packets,frame_articulated_refs);
+                if(profiling) {
+                    ++articulated_direct_frames;
+                    articulated_direct_models+=frame_articulated_packets.size();
+                    articulated_direct_joints+=frame_articulated_refs.size()-frame_gpu_3do_instances.size();
+                    articulated_direct_build_ns+=elapsed_profile_ns(begin,profile_clock::now());
+                }
+            } else if(profiling && direct_requested && !direct_allowed)
+                ++articulated_direct_blocked_frames;
+            if(profiling && direct_requested && (gpu_3do_present_serial+1U)%120U==0U) {
+                LOG_INFO("PERF articulated_direct frames=",articulated_direct_frames,
+                    " models=",articulated_direct_models," joints=",articulated_direct_joints,
+                    " blocked_frames=",articulated_direct_blocked_frames,
+                    " ref_bytes=",sizeof(articulated_render_ref),
+                    " ref_build_us_avg=",double(articulated_direct_build_ns)/120000.0,
+                    " NOTE=window_totals;main_camera_only;secondary_features_use_legacy");
+                articulated_direct_frames=articulated_direct_models=articulated_direct_joints=
+                    articulated_direct_build_ns=articulated_direct_blocked_frames=0;
+            }
             frame_impostor_models=consume_gpu_impostor_models();
             frame_early_impostor_owners.clear();
             frame_impostor_crossfade_instances.clear();
@@ -17876,6 +17948,8 @@ void main() {
 
             // Reset state:
             ++impostor_preparation_epoch;
+            frame_articulated_refs.clear();
+            frame_articulated_packets.clear();
             frame_gpu_3do_instances.clear();
             frame_impostor_models.clear();
             is_gun = false;

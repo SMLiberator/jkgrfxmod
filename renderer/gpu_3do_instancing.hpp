@@ -65,9 +65,10 @@ inline uint32_t gpu_3do_instancing_float_bits(float x) {
 }
 // Solid or masked opaque model draws without per-Thing lights or
 // view-dependent state.
-inline bool gpu_3do_instancing_instance_candidate(gpu_3do_instance const &inst)
+inline bool gpu_3do_instancing_instance_candidate(
+    gpu_3do_instance const &inst,uint64_t id,bool has_geometry)
 {
-    return inst.id!=0 && !!inst.geometry &&
+    return id!=0 && has_geometry &&
         !inst.shadow_only && !inst.is_projected_decal &&
         !inst.is_sprite_quad && !inst.transient_procedural &&
         !inst.saber_trail_active && !inst.camera_hud &&
@@ -75,6 +76,10 @@ inline bool gpu_3do_instancing_instance_candidate(gpu_3do_instance const &inst)
         !inst.thing_dither && inst.thing_opacity==1.0f &&
         inst.num_lights==0U && !inst.crossing_lighting &&
         !inst.nonrigid_light_transform;
+}
+inline bool gpu_3do_instancing_instance_candidate(gpu_3do_instance const &inst)
+{
+    return gpu_3do_instancing_instance_candidate(inst,inst.id,!!inst.geometry);
 }
 inline bool gpu_3do_instancing_conservative_candidate(
     gpu_3do_instance const &inst,gpu_3do_group const &group,

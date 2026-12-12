@@ -55,6 +55,7 @@
     "experimental_articulated_3do": false,
     "experimental_articulated_3do_fast_queue": false,
     "experimental_articulated_3do_whole_model": true,
+    "experimental_articulated_3do_direct": false,
     "experimental_cog_thing_in_view_fast": false,
     "profile_audio": false,
     "use_gpu_cache": true,

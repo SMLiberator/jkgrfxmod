@@ -99,6 +99,35 @@ int main() {
     assert(!build_articulated_3do_pose(source,active,
         [](uint32_t,gpu_3do_matrix34 &){return false;},b));
 
+    // Compact frame references preserve alpha tie order and model packet
+    // ownership without cloning Thing metadata or geometry snapshots.
+    auto shared_source=std::make_shared<articulated_3do_source>(source);
+    shared_source->mesh_ids={17,18};
+    auto shared_mesh=std::make_shared<gpu_3do_geometry const>(g);
+    shared_source->mesh_geometry={shared_mesh,shared_mesh};
+    auto state=std::make_shared<articulated_3do_draw_state>();
+    state->source=shared_source;state->pose=a;
+    std::vector<gpu_3do_instance> ordinary(2);
+    ordinary[0].id=100;ordinary[1].id=101;
+    std::vector<gpu_3do_articulated_packet> packets(2);
+    packets[0].insertion=0;packets[0].common.articulated=state;
+    packets[0].common.ambient=0.25f;packets[0].visible={1,0};
+    packets[1].insertion=1;packets[1].common.articulated=state;
+    packets[1].common.ambient=0.75f;packets[1].visible={0};
+    std::vector<articulated_render_ref> refs;
+    build_articulated_render_refs(ordinary,packets,refs);
+    assert(refs.size()==5);
+    assert(articulated_render_id(refs[0])==18 && articulated_render_id(refs[1])==17 &&
+           articulated_render_id(refs[2])==100 && articulated_render_id(refs[3])==17 &&
+           articulated_render_id(refs[4])==101);
+    assert(&articulated_render_base(refs[0])==&packets[0].common &&
+           &articulated_render_base(refs[1])==&packets[0].common &&
+           &articulated_render_base(refs[3])==&packets[1].common);
+    assert(articulated_render_geometry(refs[0])==shared_mesh);
+    assert(articulated_render_transform(refs[0])==unpack_articulated_3do_joint(a.joints[1]));
+    auto legacy=articulated_render_legacy(refs[3]);
+    assert(legacy.id==17 && legacy.articulated_joint==0 && legacy.ambient==0.75f &&
+           legacy.geometry==shared_mesh && legacy.articulated==state);
     // Transactional source rejection: malformed indices, ranges, node
     // identities, and size caps must not replace a valid source.
     auto invalid=g;invalid.indices[2]=3;

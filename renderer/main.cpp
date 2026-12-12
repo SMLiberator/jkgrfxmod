@@ -479,15 +479,7 @@ namespace {
     uint64_t gpu_mesh_cache_last_trim_frame=0;
     size_t gpu_mesh_cache_peak=0;
     std::vector<jkgm::gpu_3do_instance> pending_gpu_instances;
-    struct pending_articulated_model {
-        size_t insertion=0;
-        jkgm::gpu_3do_instance common;
-        std::vector<uint16_t> visible;
-        // Only present when moving-decal ownership is active.
-        std::vector<uint32_t> occurrences;
-        uintptr_t decal_model=0;
-        uint32_t geoset=0;
-    };
+    using pending_articulated_model=jkgm::gpu_3do_articulated_packet;
     std::vector<pending_articulated_model> pending_articulated_models;
     size_t pending_articulated_joint_count=0;
     size_t pending_gpu_expanded_count() {
@@ -4865,11 +4857,20 @@ jkgm::gpu_3do_native_stats jkgm::consume_gpu_3do_native_stats()
     }
     return sample;
 }
-std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_3do_instances()
+std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_3do_instances(
+    std::vector<gpu_3do_articulated_packet> *direct_packets)
 {
     std::vector<gpu_3do_instance> out;
-    // Expand before any frame-end receiver lookup or secondary consumer.
-    expand_articulated_models();
+    if(direct_packets)direct_packets->clear();
+    // A receiver-bearing packet still requires the legacy full instance
+    // for frame-end decal resolution. Never partially transfer a frame.
+    bool const direct=direct_packets && pending_early_impostor_owners.empty() &&
+        std::none_of(pending_articulated_models.begin(),pending_articulated_models.end(),
+            [](gpu_3do_articulated_packet const &p){return p.decal_model!=0;});
+    if(direct) {
+        direct_packets->swap(pending_articulated_models);
+        pending_articulated_joint_count=0;
+    } else expand_articulated_models();
     append_moving_sprite_decals();
     // Static SPRs can be submitted before their receiving Thing. Resolve
     // receiver-specific fragments only after the full native snapshot exists.

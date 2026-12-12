@@ -535,6 +535,16 @@ namespace jkgm {
             num_lights=count;
         }
     };
+    // One common native submission plus the visible source joint slots.
+    // The frame owns these packets until both main-camera passes finish.
+    struct gpu_3do_articulated_packet {
+        size_t insertion=0;
+        gpu_3do_instance common;
+        std::vector<uint16_t> visible;
+        std::vector<uint32_t> occurrences;
+        uintptr_t decal_model=0;
+        uint32_t geoset=0;
+    };
     struct gpu_3do_native_stats {
         uint64_t attempted=0,culled=0,queued=0,snapshots=0,ready_checks=0;
         uint64_t source_checks=0,source_ns=0,source_invalidations=0;
@@ -570,7 +580,8 @@ namespace jkgm {
     // depth-only caster, including when the normal GPU render path falls back.
     bool queue_gpu_3do_mesh(void const *mesh,void const *matrix,
                             bool force_shadow_only=false);
-    std::vector<gpu_3do_instance> consume_gpu_3do_instances();
+    std::vector<gpu_3do_instance> consume_gpu_3do_instances(
+        std::vector<gpu_3do_articulated_packet> *direct_packets=nullptr);
     std::vector<gpu_3do_instance> consume_gpu_impostor_models();
     void reset_gpu_3do_instances();
     // Called after any D3D texture upload, including native MAT cel warm-up.
