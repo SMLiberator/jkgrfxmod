@@ -1,4 +1,5 @@
 #include "renderer/gpu_3do_modelview.hpp"
+#include "renderer/articulated_pose_audit.hpp"
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -156,5 +157,24 @@ int main()
     assert(gpu_3do_invert_placement(affine,inverse));
     gpu_3do_matrix34 recovered{};
     assert(!gpu_3do_extract_local_joint(affine,inverse,invalid,recovered));
+    // Stable anchor catches drift that per-frame delta misses. Geometry
+    // revision is deliberately not a model pose revision; the caller
+    // separately resets on a source/mapping change or restored cut.
+    pose_audit_state audit;
+    using outcome=pose_audit_outcome;
+    assert(audit.observe(100,1,2,3,true,false,false,false,0,0,true)==outcome::waiting);
+    assert(audit.observe(3099,1,2,3,true,false,true,true,0,0,true)==outcome::waiting);
+    assert(audit.observe(3100,1,2,3,true,false,true,true,0,0,true)==outcome::armed);
+    assert(audit.observe(3101,1,2,3,true,false,true,true,0.00001,0.00002,true)==outcome::matched);
+    assert(audit.observe(3102,1,2,3,true,false,true,true,0.00001,0.001,true)==outcome::mismatch);
+    assert(audit.observe(6102,1,2,3,true,false,true,true,0,0,true)==outcome::armed);
+    assert(audit.observe(6103,4,2,3,true,false,true,true,0,1,false)==outcome::waiting);
+    assert(!audit.anchored);
+    assert(audit.observe(9103,4,2,3,true,false,true,true,0,0,true)==outcome::armed);
+    assert(audit.observe(9104,4,2,4,true,true,true,true,0,1,true)==outcome::waiting);
+    assert(audit.observe(9105,4,2,5,true,false,true,true,0,0,true)==outcome::waiting);
+    assert(audit.observe(12105,4,2,5,true,false,true,true,0,0,true)==outcome::armed);
+    assert(audit.observe(12106,4,2,5,true,false,true,false,0,1,true)==outcome::waiting);
+    assert(!audit.anchored);
     return 0;
 }

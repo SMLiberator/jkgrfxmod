@@ -42,7 +42,10 @@ namespace mesh_revision {
     using registrar = void(__cdecl *)(void *,handler,char const *);
 
     void __cdecl register_mutator(void *ctx,handler fn,char const *name);
-    void begin(registrar fn);
+    void begin(registrar fn,bool observe_pose=false);
+    uint64_t pose_events(); // global diagnostic hint, not a mesh/source epoch
+    uint64_t pose_pyr_events();
+    uint32_t pose_registered_mask();
     void finish();
     bool active();
     uint64_t current(); // unchanged global generation for collision caches
