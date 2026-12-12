@@ -42,7 +42,21 @@ namespace mesh_revision {
     using registrar = void(__cdecl *)(void *,handler,char const *);
 
     void __cdecl register_mutator(void *ctx,handler fn,char const *name);
-    void begin(registrar fn,bool observe_pose=false);
+    using pose_reader=bool(*)(uintptr_t,void*,size_t);
+    void begin(registrar fn,bool observe_pose=false,pose_reader read=nullptr);
+    struct pose_target_revision {
+        uint64_t revision=0,changes=0,last_change_ms=0;
+    };
+    struct pose_target_stats {
+        uint64_t calls=0,resolved=0,changed=0,unchanged=0,
+            stack_rejects=0,target_rejects=0,after_rejects=0,capacity_rejects=0;
+        std::array<uint64_t,9> verb_calls{},verb_resolved{},verb_changed{};
+        uint32_t rlu_argc_mask=0;
+    };
+    pose_target_revision targeted_pose(uint32_t model,uint32_t hierarchy);
+    pose_target_stats take_pose_target_stats();
+    size_t pose_target_count();
+    void clear_pose_targets();
     uint64_t pose_events(); // global diagnostic hint, not a mesh/source epoch
     uint64_t pose_pyr_events();
     uint32_t pose_registered_mask();

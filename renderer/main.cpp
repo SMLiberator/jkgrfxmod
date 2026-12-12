@@ -2067,6 +2067,8 @@ namespace {
     struct articulated_model_observation {
         uint64_t frame=0,hints=0,mesh_epoch=0,last_change_ms=0;
         uint64_t pose_hash=0,layout_hash=0,pose_revision=0,layout_revision=0;
+        uint32_t targeted_hierarchy=0;
+        mesh_revision::pose_target_revision targeted{};
         bool valid=false;
     };
     std::map<uint32_t,articulated_model_observation> articulated_model_observations;
@@ -2079,7 +2081,10 @@ namespace {
             no_puppet=0,paused=0,idle=0,busy=0,unknown=0,
             activity_changes=0,mask_changes=0,source_changes=0,
             local_changes=0,settling=0,armed=0,predicted=0,matches=0,mismatches=0,
-            model_waits=0,model_invalidations=0,audit_ns=0,model_scan_ns=0;
+            model_waits=0,model_invalidations=0,audit_ns=0,model_scan_ns=0,
+            target_matches=0,target_misses=0,target_misses_mesh_epoch=0,
+            target_only=0,target_changes_observed=0,target_change_intervals=0,
+            target_identity_changes=0;
         double max_mismatch=0;
     } articulated_mutation_profile;
     bool articulated_mutation_audit_enabled() {
@@ -2131,6 +2136,26 @@ namespace {
                 pose=pose_audit_hash_word(pose,fields[k]);
         }
         if(ok) {
+            // Independent full-model fingerprint remains authoritative.
+            // Audit targeted stamps against consecutive observations of
+            // the same model/hierarchy allocation, not global verb hints.
+            auto const target=mesh_revision::targeted_pose(model,header[1]);
+            if(entry.valid && entry.targeted_hierarchy==header[1] &&
+               entry.layout_hash==layout) {
+                bool const target_changed=target.revision!=entry.targeted.revision;
+                bool const pose_changed=entry.pose_hash!=pose;
+                if(target_changed) {
+                    ++p.target_change_intervals;
+                    if(target.changes>=entry.targeted.changes)
+                        p.target_changes_observed+=target.changes-entry.targeted.changes;
+                }
+                if(pose_changed && target_changed)++p.target_matches;
+                else if(pose_changed) {
+                    ++p.target_misses;
+                    if(entry.mesh_epoch!=mesh_epoch)++p.target_misses_mesh_epoch;
+                } else if(target_changed)++p.target_only;
+            } else if(entry.valid)++p.target_identity_changes;
+            entry.targeted_hierarchy=header[1];entry.targeted=target;
             if(!entry.valid) {
                 ++p.model_initial;
                 entry.pose_revision=++articulated_model_revision_serial;
@@ -5303,6 +5328,7 @@ void jkgm::reset_gpu_3do_instances()
     articulated_sources.clear();articulated_source_bytes=0;articulated_profile={};
     articulated_local_poses.clear();articulated_local_bytes=0;articulated_local_profile={};
     articulated_model_observations.clear();articulated_mutation_profile={};
+    mesh_revision::clear_pose_targets();
     articulated_audit_last_events=mesh_revision::pose_events();
     articulated_audit_last_pyr=mesh_revision::pose_pyr_events();
     std::vector<jkgm::articulated_3do_joint>().swap(articulated_local_rebuilt);
@@ -5458,6 +5484,27 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                         " max_mismatch=",a.max_mismatch," model_scan_us_avg=",avg(a.model_scan_ns),
                         " audit_us_avg=",avg(a.audit_ns)," retained_models=",articulated_model_observations.size(),
                         " NOTE=diagnostic_only;3000ms_wall_clock;full_rate_native;stable_anchor;model_fingerprint_not_targeted_hook");
+                    auto const target=mesh_revision::take_pose_target_stats();
+                    LOG_INFO("PERF articulated_pose_targets frames=",p.frames,
+                        " calls=",target.calls," resolved=",target.resolved,
+                        " changed=",target.changed," unchanged=",target.unchanged,
+                        " stack_rejects=",target.stack_rejects," target_rejects=",target.target_rejects,
+                        " after_rejects=",target.after_rejects," capacity_rejects=",target.capacity_rejects,
+                        " pyr_calls=",target.verb_calls[0]," pyr_resolved=",target.verb_resolved[0],
+                        " pyr_changed=",target.verb_changed[0],
+                        " pos_calls=",target.verb_calls[1]," pos_resolved=",target.verb_resolved[1],
+                        " pos_changed=",target.verb_changed[1],
+                        " pivot_calls=",target.verb_calls[5]," pivot_resolved=",target.verb_resolved[5],
+                        " pivot_changed=",target.verb_changed[5],
+                        " rlu_calls=",target.verb_calls[8]," rlu_resolved=",target.verb_resolved[8],
+                        " rlu_changed=",target.verb_changed[8]," rlu_argc_mask=",target.rlu_argc_mask,
+                        " model_matches=",a.target_matches," model_misses=",a.target_misses,
+                        " misses_with_mesh_epoch=",a.target_misses_mesh_epoch,
+                        " target_only=",a.target_only," observed_changes=",a.target_changes_observed,
+                        " change_intervals=",a.target_change_intervals,
+                        " identity_changes=",a.target_identity_changes,
+                        " tracked_models=",mesh_revision::pose_target_count(),
+                        " NOTE=read_only_decoder;per_node_before_after;fingerprint_authoritative;no_pose_reuse");
                     articulated_audit_last_events=events;articulated_audit_last_pyr=pyr;
                 }
                 trim_articulated_profile_sources();
@@ -13774,7 +13821,12 @@ namespace {
     {
         bool const wrap_mesh=the_config && the_config->use_gpu_cache &&
                               register_verb;
-        if(wrap_mesh)mesh_revision::begin(register_verb,articulated_mutation_audit_enabled());
+        if(wrap_mesh) {
+            bool const audit=articulated_mutation_audit_enabled();
+            bool const decoder=audit && reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))==
+                0x00400000U && cog_helpers_match();
+            mesh_revision::begin(register_verb,audit,decoder?direct_model_read:nullptr);
+        }
         jk_register_forward=wrap_mesh ?
             mesh_revision::register_mutator : register_verb;
         jk_create_thing_getter_replaced=false;

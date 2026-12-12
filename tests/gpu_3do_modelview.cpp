@@ -1,5 +1,7 @@
 #include "renderer/gpu_3do_modelview.hpp"
 #include "renderer/articulated_pose_audit.hpp"
+#include "renderer/articulated_pose_targets.hpp"
+#include <unordered_map>
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -176,5 +178,54 @@ int main()
     assert(audit.observe(12105,4,2,5,true,false,true,true,0,0,true)==outcome::armed);
     assert(audit.observe(12106,4,2,5,true,false,true,false,0,1,true)==outcome::waiting);
     assert(!audit.anchored);
+    // Mock x86 address space: read-only target resolution, exact
+    // identity checks, local/global symbols, node-only mutation.
+    using namespace jkgm::pose_targets;
+    std::unordered_map<uintptr_t,uint8_t> mem;
+    auto put=[&](uintptr_t at,auto const &v) {
+        auto const *b=reinterpret_cast<uint8_t const *>(&v);
+        for(size_t i=0;i<sizeof(v);++i)mem[at+i]=b[i];
+    };
+    auto read=[&](uintptr_t at,void *dst,size_t bytes) {
+        auto *b=static_cast<uint8_t *>(dst);
+        for(size_t i=0;i<bytes;++i) {
+            auto it=mem.find(at+i);
+            if(it==mem.end())return false;
+            b[i]=it->second;
+        }
+        return true;
+    };
+    constexpr uintptr_t ctx=0x10000U,world=0x20000U,models=0x30000U,
+                        nodes=0x40000U,table=0x50000U,records=0x60000U;
+    put(0x833a10U,uint32_t(world));
+    put(world+0x64U,std::array<uint32_t,3>{{2,4,uint32_t(models)}});
+    put(models+0x84U+0x20U,uint32_t(1));
+    put(models+0x84U+0x54U,std::array<uint32_t,2>{{2,uint32_t(nodes)}});
+    put(nodes+0xb4U+0x44U,uint32_t(1));
+    std::array<uint32_t,21> authored{};
+    put(nodes+0xb4U+0x60U,authored);
+    put(ctx+0x498U,uint32_t(5));
+    put(ctx+0x98U+2U*16U,cog_vm_fast::value{1,0,0,0});
+    put(ctx+0x98U+3U*16U,cog_vm_fast::value{3,1,0,0});
+    put(ctx+0x94U,uint32_t(table));
+    put(table,uint32_t(records));put(table+8U,uint32_t(1));
+    put(records+4U,cog_vm_fast::value{3,1,0,0});
+    uint32_t stack_depth=0;assert(depth(read,ctx,stack_depth)&&stack_depth==5);
+    node_snapshot before{},after{};
+    assert(capture_arguments(read,ctx,stack_depth,3,before));
+    assert(before.model==models+0x84U && before.index==1);
+    assert(recapture(read,before,after)&&after.transform==before.transform);
+    // Mesh index is outside the pose snapshot.
+    put(nodes+0xb4U+0x4cU,uint32_t(99));
+    assert(recapture(read,before,after)&&after.transform==before.transform);
+    authored[7]=123;put(nodes+0xb4U+0x60U,authored);
+    assert(recapture(read,before,after)&&after.transform!=before.transform);
+    put(models+0x84U+0x20U,uint32_t(99));
+    assert(!recapture(read,before,after));
+    put(models+0x84U+0x20U,uint32_t(1));
+    put(ctx+0x98U+2U*16U,cog_vm_fast::value{1,256,0,0});
+    put(0x8b5368U,uint32_t(table));
+    assert(capture_arguments(read,ctx,stack_depth,3,before));
+    assert(!capture_arguments(read,ctx,stack_depth,6,before));
     return 0;
 }
