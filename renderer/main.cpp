@@ -2023,6 +2023,16 @@ namespace {
             acquire_ns=0,build_ns=0,pose_ns=0,total_ns=0,
             evictions=0,fast_models=0,fast_meshes=0,fast_queue_ns=0,
             whole_models=0,whole_joints=0,whole_light_rejects=0,whole_other_rejects=0,
+            whole_context_rejects=0,
+            whole_owner_key_rejects=0,
+            whole_owner_eligibility_rejects=0,
+            whole_layout_rejects=0,
+            whole_camera_rejects=0,
+            whole_material_rejects=0,
+            whole_revision_rejects=0,
+            whole_capacity_rejects=0,
+            whole_assembly_rejects=0,
+            whole_joint_light_rejects=0,
             whole_queue_ns=0,expanded_joints=0,expand_ns=0;
     } articulated_profile;
     constexpr uint64_t articulated_profile_budget=64ULL*1024U*1024U;
@@ -2275,10 +2285,14 @@ namespace {
         using namespace jkgm;
         auto &p=articulated_profile;
         auto const started=direct_pose_clock(the_config->profile_renderer);
-        auto reject=[&] {++p.whole_other_rejects;return false;};
+        // Preserve the aggregate and record the first failed predicate.
+        auto reject=[&](uint64_t &reason) {
+            ++p.whole_other_rejects;++reason;return false;
+        };
         if(!state || !state->source || !prepared.source_cache ||
-           !active_model_mesh_state || !active_native_shadow_owner ||
-           !active_native_impostor_owner)return reject();
+           !active_model_mesh_state)return reject(p.whole_context_rejects);
+        if(!active_native_shadow_owner)return reject(p.whole_owner_key_rejects);
+        if(!active_native_impostor_owner)return reject(p.whole_owner_eligibility_rejects);
         auto const &source=*state->source;
         auto const &pose=state->pose;
         if(source.native_nodes.size()!=pose.joints.size() ||
@@ -2286,7 +2300,7 @@ namespace {
            source.mesh_geometry.size()!=pose.joints.size() ||
            source.mesh_addresses.size()!=pose.joints.size() ||
            source.mesh_revisions.size()!=pose.joints.size() ||
-           source.mesh_ids.size()!=pose.joints.size())return reject();
+           source.mesh_ids.size()!=pose.joints.size())return reject(p.whole_layout_rejects);
         // Native point-light influence/selection is joint-local. Do not
         // approximate it with a model-wide light list until the new shader
         // and collector support that policy explicitly.
@@ -2296,7 +2310,7 @@ namespace {
             if(the_config->profile_renderer)++native_totals.mesh_camera_reads;
             return jkgm::read_active_render_camera();
         });
-        if(!camera.valid)return reject();
+        if(!camera.valid)return reject(p.whole_camera_rejects);
         auto const &frustum=active_model_mesh_state->frustum.get_ref(read_native_mesh_frustum);
         auto &cache=*prepared.source_cache;
         auto const upload=native_mat_upload_generation.load(std::memory_order_relaxed);
@@ -2310,7 +2324,7 @@ namespace {
             cache.ready_frame=gpu_frame_serial;cache.ready_upload=upload;
             if(the_config->profile_renderer)gpu_native_stats.ready_ns+=elapsed_native_ns(begin);
         }
-        if(!cache.materials_ready)return reject();
+        if(!cache.materials_ready)return reject(p.whole_material_rejects);
         pending_articulated_model packet{};
         packet.insertion=pending_gpu_instances.size();
         packet.common.articulated=state;
@@ -2324,7 +2338,7 @@ namespace {
             auto const *part=prepared.find(source.native_nodes[k]);
             if(!part || !part->cache || part->cache->id!=source.mesh_ids[k] ||
                part->cache->source_checked_generation!=sr ||
-               part->cache->material_checked_generation!=mr)return reject();
+               part->cache->material_checked_generation!=mr)return reject(p.whole_revision_rejects);
             auto matrix=unpack_articulated_3do_joint(pose.joints[k]);
             bool const outside=!sun && gpu_mesh_outside_prepared_frustum(
                 part->header.radius,matrix.data(),camera,frustum);
@@ -2334,14 +2348,14 @@ namespace {
             packet.visible.push_back(uint16_t(k));
         }
         if(packet.visible.size()>16384U-std::min<size_t>(16384U,pending_gpu_expanded_count()))
-            return reject();
+            return reject(p.whole_capacity_rejects);
         if(!packet.visible.empty()) {
             auto const slot=packet.visible.front();
             auto const *part=prepared.find(source.native_nodes[slot]);
             auto matrix=unpack_articulated_3do_joint(pose.joints[slot]);
             if(!assemble_gpu_3do_instance(packet.common,part->header,matrix.data(),4,false,
-                thing_casts_sun_shadows(active_native_model_thing_flags)))return reject();
-            if(packet.common.num_lights)return reject();
+                thing_casts_sun_shadows(active_native_model_thing_flags)))return reject(p.whole_assembly_rejects);
+            if(packet.common.num_lights)return reject(p.whole_joint_light_rejects);
             // Preserve the same occurrence numbering as the ordinary mesh
             // path, including repeated native mesh identities in a hierarchy.
             if(active_native_decal_receiver && active_native_decal_model) {
@@ -3126,7 +3140,13 @@ namespace {
                 return 0;
             }
         }
+        // Whole articulated packets require stable Thing identity even
+        // in isolated runs without occlusion, shadows, impostors or decals.
+        bool const articulated_owner_needed=the_config &&
+            the_config->use_gpu_cache && the_config->experimental_articulated_3do &&
+            the_config->experimental_articulated_3do_whole_model;
         if(render_distance>0.0f || shadow_enabled || (the_config && the_config->enable_decals) ||
+           articulated_owner_needed ||
            (the_config && (the_config->experimental_impostors || the_config->experimental_skip_3do_mode!=0)) ||
            (the_config && the_config->experimental_3do_occlusion_culling) ||
            (the_config && the_config->experimental_auto_3do_lod) ||
@@ -3826,6 +3846,15 @@ namespace {
             return false;
         }
         LOG_INFO("Native 3DO mesh interception attached; profiling=", profiling);
+        LOG_INFO("ARTICULATED_3DO config enabled=",the_config->experimental_articulated_3do,
+                 " fast_queue=",the_config->experimental_articulated_3do_fast_queue,
+                 " whole_model=",the_config->experimental_articulated_3do_whole_model,
+                 " direct=",the_config->experimental_articulated_3do_direct,
+                 " profile=",the_config->profile_articulated_3do,
+                 " whole_owner_needed=",the_config->use_gpu_cache &&
+                     the_config->experimental_articulated_3do &&
+                     the_config->experimental_articulated_3do_whole_model,
+                 " NOTE=requested_switches;owner_independent_of_occlusion");
         LOG_INFO("GPU 3DO instance layout inline_lights=",jkgm::gpu_3do_inline_light_storage?1:0,
                  " instance_bytes=",sizeof(jkgm::gpu_3do_instance),
                  " light_record_bytes=",sizeof(jkgm::gpu_3do_light),
@@ -5045,6 +5074,16 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                     " fast_queue_us_avg=",avg(a.fast_queue_ns),
                     " whole_models=",a.whole_models," whole_joints=",a.whole_joints,
                     " whole_light_rejects=",a.whole_light_rejects," whole_other_rejects=",a.whole_other_rejects,
+                    " whole_context_rejects=",a.whole_context_rejects,
+                    " whole_owner_key_rejects=",a.whole_owner_key_rejects,
+                    " whole_owner_eligibility_rejects=",a.whole_owner_eligibility_rejects,
+                    " whole_layout_rejects=",a.whole_layout_rejects,
+                    " whole_camera_rejects=",a.whole_camera_rejects,
+                    " whole_material_rejects=",a.whole_material_rejects,
+                    " whole_revision_rejects=",a.whole_revision_rejects,
+                    " whole_capacity_rejects=",a.whole_capacity_rejects,
+                    " whole_assembly_rejects=",a.whole_assembly_rejects,
+                    " whole_joint_light_rejects=",a.whole_joint_light_rejects,
                     " whole_queue_us_avg=",avg(a.whole_queue_ns),
                     " expanded_joints=",a.expanded_joints," expand_us_avg=",avg(a.expand_ns),
                     " cached_sources=",articulated_sources.size(),
