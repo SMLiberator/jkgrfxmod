@@ -134,5 +134,27 @@ int main()
                 assert(angle<0.015); // below 0.86 degrees
             }
     }
+    // A fixed local joint remains the same under independently changing
+    // world placement, including scale, reflection and affine shear.
+    gpu_3do_matrix34 const local{{0.8f,0.6f,0,-0.6f,0.8f,0,0,0,1,2,-3,4}};
+    gpu_3do_matrix34 const affine{{-2,0.25f,0,0.5f,3,0.1f,0,0,0.75f,12,-30,80}};
+    for(auto const &placement:std::array<gpu_3do_matrix34,5>{{identity,a,b,affine,object}}) {
+        gpu_3do_inverse_basis inverse{};
+        assert(gpu_3do_invert_placement(placement,inverse));
+        auto const world=gpu_3do_native_modelview(placement,local);
+        gpu_3do_matrix34 recovered{};
+        assert(gpu_3do_extract_local_joint(placement,inverse,world,recovered));
+        auto const restored=gpu_3do_restore_world_joint(placement,recovered);
+        for(unsigned i=0;i<12;++i) {
+            assert(close(recovered[i],local[i],0.0001f));
+            assert(close(restored[i],world[i],0.0001f));
+        }
+    }
+    gpu_3do_inverse_basis inverse{};
+    assert(!gpu_3do_invert_placement(singular,inverse));
+    assert(!gpu_3do_invert_placement(invalid,inverse));
+    assert(gpu_3do_invert_placement(affine,inverse));
+    gpu_3do_matrix34 recovered{};
+    assert(!gpu_3do_extract_local_joint(affine,inverse,invalid,recovered));
     return 0;
 }

@@ -35,6 +35,54 @@ namespace jkgm {
         for(float v:m) if(!std::isfinite(v)) return false;
         return true;
     }
+    // Factor native world-joint matrices relative to the exact placement
+    // passed to rdModel3_Draw. Invert the linear basis once per Thing,
+    // not once per joint. Subtract translations before multiplying to
+    // avoid cancellation in large-world coordinates.
+    using gpu_3do_inverse_basis=std::array<double,9>; // row-major
+    inline bool gpu_3do_invert_placement(gpu_3do_matrix34 const &p,
+                                       gpu_3do_inverse_basis &out)
+    {
+        if(!gpu_3do_matrix_finite(p))return false;
+        double const a=p[0],b=p[3],c=p[6],d=p[1],e=p[4],f=p[7],
+                     g=p[2],h=p[5],i=p[8];
+        gpu_3do_inverse_basis inv{{e*i-f*h,c*h-b*i,b*f-c*e,
+                                   f*g-d*i,a*i-c*g,c*d-a*f,
+                                   d*h-e*g,b*g-a*h,a*e-b*d}};
+        double const det=a*inv[0]+b*inv[3]+c*inv[6];
+        double scale=0;
+        for(unsigned k=0;k<9;++k)if(std::abs(double(p[k]))>scale)scale=std::abs(double(p[k]));
+        if(!std::isfinite(det) || scale==0 || std::abs(det)<=1e-10*scale*scale*scale)return false;
+        for(double &v:inv) {v/=det;if(!std::isfinite(v))return false;}
+        out=inv;
+        return true;
+    }
+    inline bool gpu_3do_extract_local_joint(gpu_3do_matrix34 const &placement,
+        gpu_3do_inverse_basis const &inverse,gpu_3do_matrix34 const &world,
+        gpu_3do_matrix34 &local)
+    {
+        if(!gpu_3do_matrix_finite(world))return false;
+        for(unsigned col=0;col<4;++col) {
+            unsigned const k=col*3;
+            double const x=double(world[k])-(col==3?double(placement[9]):0.0);
+            double const y=double(world[k+1])-(col==3?double(placement[10]):0.0);
+            double const z=double(world[k+2])-(col==3?double(placement[11]):0.0);
+            for(unsigned row=0;row<3;++row)
+                local[k+row]=float(inverse[row*3]*x+inverse[row*3+1]*y+inverse[row*3+2]*z);
+        }
+        return gpu_3do_matrix_finite(local);
+    }
+    inline gpu_3do_matrix34 gpu_3do_restore_world_joint(
+        gpu_3do_matrix34 const &placement,gpu_3do_matrix34 const &local)
+    {
+        gpu_3do_matrix34 world{};
+        for(unsigned col=0;col<4;++col)for(unsigned row=0;row<3;++row)
+            world[col*3+row]=float(double(placement[row])*local[col*3]+
+                double(placement[row+3])*local[col*3+1]+
+                double(placement[row+6])*local[col*3+2]+
+                (col==3?double(placement[row+9]):0.0));
+        return world;
+    }
     // Orthogonal unit columns (including mirrors) have the same direction
     // as their inverse-transpose. Reject scale/shear and invalid bases.
     // Use a small tolerance only for native floating-point rotation drift.

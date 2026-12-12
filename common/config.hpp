@@ -89,6 +89,7 @@ namespace jkgm {
         bool experimental_articulated_3do_fast_queue = false; // reuse validated native mesh headers on fallback
         bool experimental_articulated_3do_whole_model = true; // compact native queue
         bool experimental_articulated_3do_direct = false; // main-camera compact joint references; secondary consumers fall back
+        bool experimental_articulated_3do_local_pose = false; // full-rate placement-relative palette parity experiment
         bool experimental_collision_broadphase = false; // fast native sphere misses
         bool experimental_collision_plane_fast = false; // fast native plane misses
         bool experimental_collision_mesh_fast = false; // ordered mesh face traversal

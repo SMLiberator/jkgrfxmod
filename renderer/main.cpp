@@ -2036,6 +2036,149 @@ namespace {
             whole_queue_ns=0,expanded_joints=0,expand_ns=0;
     } articulated_profile;
     constexpr uint64_t articulated_profile_budget=64ULL*1024U*1024U;
+    // Stage 1: persistent allocation, NOT persistent pose reuse. Native
+    // evaluation remains authoritative on every draw. Only active slots
+    // are meaningful; restoring an amputated joint requires a fresh read.
+    struct articulated_local_entry {
+        uint64_t source_id=0,last_used=0;
+        jkgm::gpu_3do_matrix34 placement{};
+        std::vector<jkgm::articulated_3do_joint> joints;
+        std::vector<uint64_t> active;
+        uint64_t bytes() const {
+            return uint64_t(joints.capacity())*sizeof(jkgm::articulated_3do_joint)+
+                   uint64_t(active.capacity())*sizeof(uint64_t);
+        }
+    };
+    std::map<uint64_t,articulated_local_entry> articulated_local_poses;
+    std::vector<jkgm::articulated_3do_joint> articulated_local_rebuilt;
+    uint64_t articulated_local_bytes=0;
+    constexpr uint64_t articulated_local_budget=16ULL*1024U*1024U;
+    struct articulated_local_totals {
+        uint64_t attempts=0,accepted=0,owner_rejects=0,inverse_rejects=0,
+            budget_rejects=0,parity_rejects=0,allocations=0,reuses=0,
+            evictions=0,joints=0,extract_ns=0,restore_ns=0,
+            moved_samples=0,moved_local_matches=0;
+        double max_basis_error=0,max_translation_error=0,max_moved_local_delta=0;
+    } articulated_local_profile;
+    void trim_articulated_local_poses() {
+        for(auto it=articulated_local_poses.begin();it!=articulated_local_poses.end();) {
+            if(gpu_frame_serial-it->second.last_used>600U) {
+                articulated_local_bytes-=it->second.bytes();
+                it=articulated_local_poses.erase(it);
+                ++articulated_local_profile.evictions;
+            } else ++it;
+        }
+    }
+    // Only publish reconstructed matrices if ALL active joints pass.
+    // Deferred draw packets own their usual world-space snapshot; no
+    // renderer consumer borrows this mutable cache or changes GL layout.
+    void test_articulated_local_pose(jkgm::articulated_3do_source const &source,
+        void const *native_placement,jkgm::articulated_3do_pose &pose) {
+        using namespace jkgm;
+        auto &p=articulated_local_profile;
+        ++p.attempts;
+        auto const owner=active_native_shadow_owner;
+        if(!owner || !active_native_impostor_owner) {++p.owner_rejects;return;}
+        auto it=articulated_local_poses.find(owner);
+        auto discard=[&] {
+            if(it!=articulated_local_poses.end()) {
+                articulated_local_bytes-=it->second.bytes();
+                articulated_local_poses.erase(it);
+                it=articulated_local_poses.end();
+            }
+        };
+        gpu_3do_matrix34 placement{};
+        if(!native_placement || !gpu_span_readable(native_placement,sizeof(placement))) {
+            discard();++p.inverse_rejects;return;
+        }
+        std::memcpy(placement.data(),native_placement,sizeof(placement));
+        auto const begin=std::chrono::steady_clock::now();
+        gpu_3do_inverse_basis inverse{};
+        if(!gpu_3do_invert_placement(placement,inverse)) {
+            discard();++p.inverse_rejects;return;
+        }
+        size_t const count=pose.joints.size(),words=(count+63U)/64U;
+        if(it!=articulated_local_poses.end() &&
+           (it->second.source_id!=source.id || it->second.joints.size()!=count))discard();
+        bool const reused=it!=articulated_local_poses.end();
+        if(!reused) {
+            if(articulated_local_poses.size()>=8192U) {++p.budget_rejects;return;}
+            articulated_local_entry fresh;
+            fresh.source_id=source.id;
+            fresh.joints.resize(count);fresh.active.resize(words);
+            if(fresh.bytes()>articulated_local_budget-articulated_local_bytes) {
+                ++p.budget_rejects;return;
+            }
+            articulated_local_bytes+=fresh.bytes();
+            it=articulated_local_poses.emplace(owner,std::move(fresh)).first;
+            ++p.allocations;
+        } else ++p.reuses;
+        auto &entry=it->second;
+        bool moved=reused && entry.last_used+1U==gpu_frame_serial &&
+            entry.placement!=placement;
+        double local_delta=0;
+        bool same_mask=true;
+        for(size_t k=0;k<count;++k) {
+            uint64_t const bit=uint64_t(1)<<(k%64U);
+            bool const was_active=(entry.active[k/64U]&bit)!=0;
+            bool const active=pose.active[k]!=0;
+            if(was_active!=active)same_mask=false;
+            if(!active) {
+                entry.active[k/64U]&=~bit;
+                entry.joints[k]={};
+                continue;
+            }
+            auto const world=unpack_articulated_3do_joint(pose.joints[k]);
+            gpu_3do_matrix34 local{};
+            if(!gpu_3do_extract_local_joint(placement,inverse,world,local)) {
+                discard();++p.inverse_rejects;return;
+            }
+            if(moved && was_active) {
+                auto const old=unpack_articulated_3do_joint(entry.joints[k]);
+                for(unsigned i=0;i<12;++i)
+                    local_delta=std::max(local_delta,std::abs(double(local[i])-old[i]));
+            }
+            entry.joints[k]=pack_articulated_3do_joint(local);
+            entry.active[k/64U]|=bit;
+            ++p.joints;
+        }
+        p.extract_ns+=elapsed_native_ns(begin);
+        auto const restore=std::chrono::steady_clock::now();
+        articulated_local_rebuilt.resize(count);
+        bool parity=true;
+        for(size_t k=0;k<count;++k) {
+            if(!(entry.active[k/64U]&(uint64_t(1)<<(k%64U)))) {
+                articulated_local_rebuilt[k]={};continue;
+            }
+            auto const native=unpack_articulated_3do_joint(pose.joints[k]);
+            auto const rebuilt=gpu_3do_restore_world_joint(placement,
+                unpack_articulated_3do_joint(entry.joints[k]));
+            if(!gpu_3do_matrix_finite(rebuilt)) {parity=false;break;}
+            for(unsigned i=0;i<12;++i) {
+                double const error=std::abs(double(rebuilt[i])-native[i]);
+                auto &peak=i<9?p.max_basis_error:p.max_translation_error;
+                peak=std::max(peak,error);
+                double const limit=(i<9?1e-5:1e-4)+
+                    4.0*std::numeric_limits<float>::epsilon()*std::abs(double(native[i]));
+                if(error>limit)parity=false;
+            }
+            articulated_local_rebuilt[k]=pack_articulated_3do_joint(rebuilt);
+        }
+        if(parity) {
+            std::copy(articulated_local_rebuilt.begin(),articulated_local_rebuilt.end(),
+                      pose.joints.begin());
+            entry.placement=placement;entry.last_used=gpu_frame_serial;
+            ++p.accepted;
+            // Diagnostic only: changing placement does not prove a Thing
+            // is unanimated. Test with a known fixed local pose in motion.
+            if(moved && same_mask) {
+                ++p.moved_samples;
+                p.max_moved_local_delta=std::max(p.max_moved_local_delta,local_delta);
+                if(local_delta<=1e-4)++p.moved_local_matches;
+            }
+        } else {discard();++p.parity_rejects;}
+        p.restore_ns+=elapsed_native_ns(restore);
+    }
     uint64_t articulated_owned_bytes(jkgm::articulated_3do_source const &s) {
         return uint64_t(s.vertices.capacity())*sizeof(jkgm::gpu_3do_vertex)+
             uint64_t(s.indices.capacity())*sizeof(uint32_t)+
@@ -2079,7 +2222,8 @@ namespace {
     std::shared_ptr<jkgm::articulated_3do_draw_state const> profile_articulated_source(jkgm::direct_model_plan const &plan,
                                     uint32_t const *cuts,uint32_t model,
                                     uint32_t matrices,
-                                    articulated_prepared_queue *prepared=nullptr) {
+                                    articulated_prepared_queue *prepared=nullptr,
+                                    void const *local_placement=nullptr) {
         using namespace jkgm;
         auto &p=articulated_profile;
         ++p.attempts;
@@ -2213,6 +2357,8 @@ namespace {
         p.mirrored+=mirrors;p.nonuniform+=nonuniform;
         p.pose_bytes+=uint64_t(pose.joints.size())*sizeof(articulated_3do_joint);
         if(!the_config->experimental_articulated_3do)return {};
+        if(local_placement && the_config->experimental_articulated_3do_local_pose)
+            test_articulated_local_pose(source,local_placement,pose);
         auto result=std::make_shared<articulated_3do_draw_state>();
         result->source=it->second.geometry;
         result->pose=std::move(pose);
@@ -2819,7 +2965,8 @@ namespace {
            state.modes.geo==4 && !active_native_model_camera_hud &&
            the_config->use_gpu_cache && !auto_lod)
             articulated=profile_articulated_source(plan,cuts.data(),model,matrices,
-                (fast_queue || whole_articulated)?&prepared_queue:nullptr);
+                (fast_queue || whole_articulated)?&prepared_queue:nullptr,
+                whole_articulated?placement:nullptr);
         bool const use_prepared=fast_queue && bool(articulated);
         prepare_aux();
         set_direct_model_global(0x73a5d8U,uint32_t(state.modes.geo));
@@ -3850,6 +3997,7 @@ namespace {
                  " fast_queue=",the_config->experimental_articulated_3do_fast_queue,
                  " whole_model=",the_config->experimental_articulated_3do_whole_model,
                  " direct=",the_config->experimental_articulated_3do_direct,
+                 " local_pose=",the_config->experimental_articulated_3do_local_pose,
                  " profile=",the_config->profile_articulated_3do,
                  " whole_owner_needed=",the_config->use_gpu_cache &&
                      the_config->experimental_articulated_3do &&
@@ -4922,8 +5070,10 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
     std::vector<gpu_3do_instance> out;
     out.swap(pending_impostor_models);
     if(gpu_frame_serial%120U==0U) {
-        if(the_config && the_config->experimental_articulated_3do)
+        if(the_config && the_config->experimental_articulated_3do) {
             trim_articulated_profile_sources();
+            trim_articulated_local_poses();
+        }
         if(the_config && the_config->profile_renderer && the_config->impostor_early_model) {
             LOG_INFO("IMPOSTOR early window attempts=",early_impostor_attempts,
                      " hits=",early_impostor_hits," native_nodes_skipped=",early_impostor_nodes,
@@ -4976,6 +5126,8 @@ void jkgm::reset_gpu_3do_instances()
     gpu_offscreen_model_topology.clear(); // levels can recycle model pointers
     direct_model_topologies.clear();
     articulated_sources.clear();articulated_source_bytes=0;articulated_profile={};
+    articulated_local_poses.clear();articulated_local_bytes=0;articulated_local_profile={};
+    std::vector<jkgm::articulated_3do_joint>().swap(articulated_local_rebuilt);
     direct_pose_profile={};
     clear_thing_opacity(); // levels may recycle Thing pointers/signatures
     gpu_mesh_cache_peak=0;
@@ -5089,12 +5241,30 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                     " cached_sources=",articulated_sources.size(),
                     " cached_payload_bytes=",articulated_source_bytes,
                     " NOTE=whole_packet_and_compatibility_expansion;queue_timings_nested_in_traversal;counts_window_totals;expansion_at_frame_boundary;early_skips_excluded");
+                if(the_config->experimental_articulated_3do_local_pose) {
+                    auto const &l=articulated_local_profile;
+                    LOG_INFO("PERF articulated_local_pose frames=",p.frames,
+                        " attempts=",l.attempts," accepted=",l.accepted,
+                        " owner_rejects=",l.owner_rejects," inverse_rejects=",l.inverse_rejects,
+                        " budget_rejects=",l.budget_rejects," parity_rejects=",l.parity_rejects,
+                        " allocations=",l.allocations," allocation_reuses=",l.reuses,
+                        " evictions=",l.evictions," joints=",l.joints,
+                        " extract_us_avg=",avg(l.extract_ns)," restore_us_avg=",avg(l.restore_ns),
+                        " max_basis_error=",l.max_basis_error,
+                        " max_translation_error=",l.max_translation_error,
+                        " moved_samples=",l.moved_samples," moved_local_matches=",l.moved_local_matches,
+                        " max_moved_local_delta=",l.max_moved_local_delta,
+                        " retained_things=",articulated_local_poses.size(),
+                        " retained_payload_bytes=",articulated_local_bytes,
+                        " NOTE=full_rate;placement_relative;roundtrip_audit;no_pose_reuse;packed_active_mask");
+                }
                 trim_articulated_profile_sources();
             }
+            articulated_local_profile={};
             articulated_profile={};
             p={};
         }
-    } else {direct_pose_profile={};articulated_profile={};}
+    } else {direct_pose_profile={};articulated_profile={};articulated_local_profile={};}
     return result;
 }
 bool jkgm::native_3do_available()
