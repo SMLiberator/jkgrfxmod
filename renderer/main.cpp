@@ -554,6 +554,28 @@ namespace {
         bool materials_ready=false;
     };
     std::map<std::vector<uint64_t>,whole_impostor_source> whole_impostor_sources;
+    // Immutable source identity includes geometry IDs (and baked pose for
+    // whole sources). Cache deterministic rejection only, not residency,
+    // camera visibility, memory pressure or other transient failures.
+    using rejected_source_map=std::map<std::vector<uint64_t>,uint64_t>;
+    rejected_source_map rejected_whole_sources,rejected_articulated_sources;
+    uint64_t whole_preflight_rejects=0,whole_reject_hits=0,
+        articulated_preflight_rejects=0,articulated_reject_hits=0;
+    bool source_rejection_hit(rejected_source_map &entries,std::vector<uint64_t> const &key) {
+        auto it=entries.find(key);
+        if(it==entries.end())return false;
+        it->second=gpu_frame_serial;return true;
+    }
+    void remember_source_rejection(rejected_source_map &entries,
+                                   std::vector<uint64_t> const &key) {
+        if(entries.size()>=4096U)entries.erase(entries.begin());
+        entries.emplace(key,gpu_frame_serial);
+    }
+    void trim_rejected_sources(rejected_source_map &entries) {
+        for(auto it=entries.begin();it!=entries.end();)
+            if(gpu_frame_serial-it->second>600U)it=entries.erase(it);
+            else ++it;
+    }
     std::vector<jkgm::gpu_3do_instance> pending_impostor_models;
     std::unordered_set<uint64_t> pending_early_impostor_owners;
     uint64_t early_impostor_attempts=0,early_impostor_hits=0,early_impostor_nodes=0;
@@ -624,7 +646,31 @@ namespace {
         }
         if(found==whole_impostor_sources.end()) {
             if(whole_impostor_sources.size()>=source_limit)return;
+            if(source_rejection_hit(rejected_whole_sources,key)) {
+                ++whole_reject_hits;return;
+            }
+            size_t vertices=0,indices=0,groups=0;
+            char const *reason=nullptr;
+            for(size_t k=first;k<end;++k) {
+                auto const &src=*pending_gpu_instances[k].geometry;
+                vertices+=src.vertices.size();indices+=src.indices.size();
+                groups+=src.groups.size();
+                if(vertices>65536U)reason="vertex_limit";
+                else if(indices>262144U)reason="index_limit";
+                if(reason)break;
+            }
+            if(reason) {
+                ++whole_preflight_rejects;
+                remember_source_rejection(rejected_whole_sources,key);
+                if(the_config->profile_renderer)
+                    LOG_INFO("PERF whole_source_rejected 3do=",active_native_debug_model_filename(),
+                        " reason=",reason," vertices=",vertices," indices=",indices,
+                        " groups=",groups," baked=",geometry_only);
+                return;
+            }
             auto merged=std::make_shared<gpu_3do_geometry>();
+            merged->vertices.reserve(vertices);merged->indices.reserve(indices);
+            merged->groups.reserve(groups);
             for(size_t k=first;k<end;++k) {
                 auto const &part=pending_gpu_instances[k];
                 auto const &src=*part.geometry;
@@ -3987,12 +4033,34 @@ namespace {
         }
         auto it=articulated_sources.find(key);
         if(it==articulated_sources.end()) {
+            if(source_rejection_hit(rejected_articulated_sources,key)) {
+                ++articulated_reject_hits;p.total_ns+=elapsed_native_ns(start);return {};
+            }
+            articulated_3do_limits totals{};
+            if(auto const *reason=articulated_3do_preflight(parts,totals)) {
+                ++articulated_preflight_rejects;++p.build_rejects;
+                remember_source_rejection(rejected_articulated_sources,key);
+                if(the_config->profile_renderer)
+                    LOG_INFO("PERF articulated_source_rejected 3do=",active_native_debug_model_filename(),
+                        " model_ptr=",model," reason=",reason,
+                        " vertices_before_limit=",totals.vertices,
+                        " indices_before_limit=",totals.indices,
+                        " groups_before_limit=",totals.groups," planes_before_limit=",totals.planes);
+                p.total_ns+=elapsed_native_ns(start);return {};
+            }
             auto const build_start=std::chrono::steady_clock::now();
             articulated_profile_source entry{};
             auto geometry=std::make_shared<articulated_3do_source>();
             bool const built=build_articulated_3do_source(parts,plan.node_count,*geometry);
             p.build_ns+=elapsed_native_ns(build_start);
-            if(!built) {++p.build_rejects;p.total_ns+=elapsed_native_ns(start);return {};}
+            if(!built) {
+                ++p.build_rejects;
+                remember_source_rejection(rejected_articulated_sources,key);
+                if(the_config->profile_renderer)
+                    LOG_INFO("PERF articulated_source_rejected 3do=",active_native_debug_model_filename(),
+                        " model_ptr=",model," reason=invalid_immutable_geometry");
+                p.total_ns+=elapsed_native_ns(start);return {};
+            }
             geometry->id=next_gpu_id++;
             for(size_t k=4;k<key.size();k+=2)geometry->mesh_ids.push_back(key[k]);
             if(geometry->mesh_ids.size()!=geometry->native_nodes.size()) {++p.build_rejects;return {};}
@@ -4345,7 +4413,7 @@ namespace {
         using block=early_impostor_block;
         if(!the_renderer)return blocked(block::renderer);
         if(!mesh_revision::active())return blocked(block::revision);
-        if(whole_impostor_sources.empty())return blocked(block::source);
+        if(whole_impostor_sources.empty() && rejected_whole_sources.empty())return blocked(block::source);
         // The native occlusion lookup already ran before this hook's
         // direct model path. Visible early proxies retain the Thing identity
         // and authored bound inputs for asynchronous query collection.
@@ -4401,6 +4469,13 @@ namespace {
                 return true;
             });
         if(!complete || !whole_model_source_mesh_count(key))return false;
+        if(source_rejection_hit(rejected_whole_sources,key)) {
+            ++whole_reject_hits;
+            // For baked sources, allow the ordinary articulated/per-mesh
+            // route immediately instead of forcing another merge warmup.
+            if(source_found)*source_found=true;
+            return false;
+        }
         auto const source=whole_impostor_sources.find(key);
         if(source==whole_impostor_sources.end())return false;
         if(source_found)*source_found=true;
@@ -6971,6 +7046,18 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
             trim_articulated_profile_sources();
         trim_articulated_local_poses();
         trim_key_pose_caches();
+        trim_rejected_sources(rejected_whole_sources);
+        trim_rejected_sources(rejected_articulated_sources);
+        if(the_config && the_config->profile_renderer)
+            LOG_INFO("PERF geometry_construction frame=",gpu_frame_serial,
+                " articulated_preflight_rejects=",articulated_preflight_rejects,
+                " articulated_reject_hits=",articulated_reject_hits,
+                " articulated_rejected_sources=",rejected_articulated_sources.size(),
+                " whole_preflight_rejects=",whole_preflight_rejects,
+                " whole_reject_hits=",whole_reject_hits,
+                " whole_rejected_sources=",rejected_whole_sources.size());
+        articulated_preflight_rejects=articulated_reject_hits=0;
+        whole_preflight_rejects=whole_reject_hits=0;
         if(the_config && the_config->profile_renderer && the_config->impostor_early_model) {
             LOG_INFO("IMPOSTOR early window attempts=",early_impostor_attempts,
                      " hits=",early_impostor_hits," native_nodes_skipped=",early_impostor_nodes,
@@ -7035,6 +7122,9 @@ void jkgm::reset_gpu_3do_instances()
     early_impostor_attempts=early_impostor_hits=early_impostor_nodes=early_impostor_single_hits=0;
     early_impostor_blocked.fill(0);
     whole_impostor_sources.clear();
+    rejected_whole_sources.clear();rejected_articulated_sources.clear();
+    whole_preflight_rejects=whole_reject_hits=0;
+    articulated_preflight_rejects=articulated_reject_hits=0;
     baked_geometry_attempts=baked_geometry_hits=baked_geometry_nodes=baked_geometry_sources=0;
     baked_geometry_decal_rejects=0;
     baked_static_candidates=baked_fallback_routes=

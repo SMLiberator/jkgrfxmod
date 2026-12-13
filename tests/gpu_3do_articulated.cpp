@@ -4,6 +4,7 @@
 #include "renderer/sprite_decal_moving_receiver.hpp"
 #include <cassert>
 #include <limits>
+#include <cstring>
 using namespace jkgm;
 
 static gpu_3do_geometry triangle(uintptr_t material) {
@@ -63,6 +64,16 @@ int main() {
     assert(source.material_refs.size()==1 && source.face_planes.size()==2);
 
     // Cloned/retargeted meshes retain their own native material bindings.
+    // A large immutable source must fail before the combined allocations,
+    // and must not overwrite an already valid output.
+    articulated_3do_limits totals{},small{};
+    small.vertices=5;
+    auto reason=articulated_3do_preflight(parts,totals,small);
+    assert(reason && std::strcmp(reason,"vertex_limit")==0);
+    assert(!build_articulated_3do_source(parts,57,source,small));
+    assert(source.vertices.size()==6 && source.indices.size()==6);
+    assert(!articulated_3do_preflight(parts,totals));
+    assert(totals.vertices==6 && totals.indices==6 && totals.groups==2);
     auto clone=triangle(18);
     articulated_3do_source other_source;
     assert(build_articulated_3do_source({{3,&g},{9,&clone}},57,other_source));

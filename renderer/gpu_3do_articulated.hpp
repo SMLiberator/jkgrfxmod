@@ -39,6 +39,33 @@ struct articulated_3do_limits {
 inline bool articulated_3do_fits(size_t old,size_t added,size_t limit) {
     return old<=limit && added<=limit-old;
 }
+// Size-only preflight: never copy a large prefix before discovering an
+// immutable source is too large. Counts refer to expanded render data.
+inline char const *articulated_3do_preflight(
+    std::vector<articulated_3do_part> const &parts,
+    articulated_3do_limits &total,articulated_3do_limits limits={}) {
+    total={0,0,0,0};
+    for(auto const &part:parts) {
+        if(!part.geometry)return "null_geometry";
+        auto const &g=*part.geometry;
+        if(g.procedural_sprite)return "procedural_sprite";
+        if(g.groups.empty()) {
+            if(!g.indices.empty())return "indices_without_groups";
+            continue;
+        }
+        if(!articulated_3do_fits(total.vertices,g.vertices.size(),limits.vertices))
+            return "vertex_limit";
+        if(!articulated_3do_fits(total.indices,g.indices.size(),limits.indices))
+            return "index_limit";
+        if(!articulated_3do_fits(total.groups,g.groups.size(),limits.groups))
+            return "group_limit";
+        if(!articulated_3do_fits(total.planes,g.face_planes.size(),limits.planes))
+            return "plane_limit";
+        total.vertices+=g.vertices.size();total.indices+=g.indices.size();
+        total.groups+=g.groups.size();total.planes+=g.face_planes.size();
+    }
+    return nullptr;
+}
 // The caller must supply complete, validated cached meshes in topology
 // order, not a visibility-filtered subset of the current camera's draws.
 // Empty/dummy/disconnected nodes need no palette slot. No native pointers
@@ -47,7 +74,14 @@ inline bool build_articulated_3do_source(
     std::vector<articulated_3do_part> const &parts,uint32_t declared_nodes,
     articulated_3do_source &out,articulated_3do_limits limits={}) {
     if(!declared_nodes || declared_nodes>1024U)return false;
+    articulated_3do_limits total{};
+    if(articulated_3do_preflight(parts,total,limits))return false;
     articulated_3do_source fresh;
+    fresh.vertices.reserve(total.vertices);fresh.vertex_joints.reserve(total.vertices);
+    fresh.indices.reserve(total.indices);
+    fresh.groups.reserve(total.groups);fresh.group_joints.reserve(total.groups);
+    fresh.face_planes.reserve(total.planes);
+    fresh.native_nodes.reserve(parts.size());fresh.joint_index_offsets.reserve(parts.size());
     std::vector<uint8_t> seen(declared_nodes,0);
     auto fits=[](size_t old,size_t added,size_t limit) {
         return articulated_3do_fits(old,added,limit) &&
