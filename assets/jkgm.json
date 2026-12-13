@@ -62,6 +62,7 @@
     "fast_sector_mode": 1,
     "experimental_world_surface_descriptors": 2,
     "experimental_baked_3do": false,
+    "debug_3do_preparation": false,
     "experimental_impostors": false,
     "impostor_debug_mode": 0,
     "impostor_whole_model": false,
