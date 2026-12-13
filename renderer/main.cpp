@@ -2884,6 +2884,293 @@ namespace {
             if(gpu_frame_serial-it->second.frame>600U)it=key_event_entries.erase(it);
             else ++it;
     }
+    // Diagnostic coverage analysis, never consulted by the draw cache.
+    // JKGM(5) 43f1b4..43f25b: KEY count +38, records +3c,
+    // stride 2c, node index +20, entry count +24, entries +28.
+    // 43f2f9..43f355: KEY type +2c & hierarchy type +48 selects
+    // signed high/low priority, status&2 contributes, records indexed
+    // by hierarchy node ID. Cursor scratch has 64 slots per track.
+    struct key_coverage {
+        std::array<uint32_t,16> header{};
+        uint64_t mask=0,frame=0;
+        bool valid=false;
+    };
+    std::map<uint32_t,key_coverage> key_coverage_cache;
+    struct key_coverage_totals {
+        uint64_t attempts=0,coverage_hits=0,coverage_builds=0,coverage_rejects=0,
+            no_frozen=0,unknown=0,still_live=0,stable=0,fully_frozen=0,
+            masked_live=0,masked_tracks=0,anchors=0,input_resets=0,
+            audit_matches=0,audit_mismatches=0,read_rejects=0,
+            capacity=0,skipped_native=0,ns=0;
+        double max_error=0;
+    } key_coverage_profile;
+    // Only share within a frame until KEY allocation/free tracking exists.
+    // Re-read the header even on hits. Rebuild record coverage next frame.
+    bool read_key_coverage(uint32_t key,key_coverage &out) {
+        auto &p=key_coverage_profile;
+        std::array<uint32_t,16> header{};
+        if(!direct_model_read(key,header.data(),sizeof(header)))return false;
+        auto it=key_coverage_cache.find(key);
+        if(it!=key_coverage_cache.end() && it->second.frame==gpu_frame_serial &&
+           it->second.header==header) {
+            ++p.coverage_hits;out=it->second;return out.valid;
+        }
+        if(it==key_coverage_cache.end() && key_coverage_cache.size()>=4096U)
+            key_coverage_cache.clear();
+        key_coverage fresh{};fresh.header=header;fresh.frame=gpu_frame_serial;
+        uint32_t const count=header[0x38U/4U],base=header[0x3cU/4U];
+        // The native cursor array is limited to 64 entries. Reject
+        // extended/noncanonical KEY layouts, not just truncated masks.
+        bool ok=count<=64U;
+        std::array<uint32_t,64U*11U> records{};
+        if(ok && count)ok=direct_model_read(base,records.data(),size_t(count)*44U);
+        for(unsigned n=0;ok && n<count;++n) {
+            auto const *node=records.data()+11U*n;
+            uint32_t const entries=node[9];
+            if(!entries)continue;
+            if(node[8]!=n || entries>65536U ||
+               !jkgm::direct_model_span(node[10],uint64_t(entries)*56U) ||
+               !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(node[10])),
+                                  size_t(entries)*56U)){ok=false;break;}
+            fresh.mask|=uint64_t(1)<<n;
+        }
+        fresh.valid=ok;
+        key_coverage_cache[key]=fresh;out=fresh;
+        if(ok)++p.coverage_builds;else ++p.coverage_rejects;
+        return ok;
+    }
+    struct key_effective_state {
+        uint32_t contributing=0,effective=0,halted=0,overridden=0;
+        uint64_t relevant=0;
+        std::array<uint64_t,4> coverage{};
+        std::array<uint32_t,4> types{};
+        std::array<key_track_words,4> inputs{};
+        bool operator==(key_effective_state const &b) const {
+            return contributing==b.contributing && effective==b.effective &&
+                halted==b.halted && overridden==b.overridden && relevant==b.relevant &&
+                coverage==b.coverage && types==b.types && inputs==b.inputs;
+        }
+    };
+    enum class key_coverage_result {stable,live,no_frozen,unknown};
+    key_coverage_result classify_key_coverage(key_event_snapshot const &snapshot,
+        uint32_t model,jkgm::direct_model_plan const &plan,key_effective_state &out) {
+        out={};
+        if(snapshot.paused || !plan.node_count || plan.node_count>64U)
+            return key_coverage_result::unknown;
+        bool frozen=false;
+        for(auto const &t:snapshot.tracks)
+            if(t[10] && (t[0]&2U) && (t[0]&0x10U) && !(t[0]&0xcU))frozen=true;
+        if(!frozen)return key_coverage_result::no_frozen;
+        // Include all reachable nodes (also non-drawable ancestors and
+        // amputated branches). Conservative: disconnected slots omitted.
+        uint32_t header[2]{};
+        if(!direct_model_read(model+0x54U,header,sizeof(header)) ||
+           header[0]!=plan.node_count ||
+           !jkgm::direct_model_span(header[1],uint64_t(header[0])*0xb4U))
+            return key_coverage_result::unknown;
+        std::array<uint32_t,64> node_types{};
+        for(auto const &node:plan.nodes) {
+            if(node.node>=plan.node_count)return key_coverage_result::unknown;
+            uint32_t fields[2]{};
+            if(!direct_model_read(uintptr_t(header[1])+node.node*0xb4U+0x44U,
+                                  fields,sizeof(fields)) || fields[0]!=node.node)
+                return key_coverage_result::unknown;
+            node_types[node.node]=fields[1];out.relevant|=uint64_t(1)<<node.node;
+        }
+        for(unsigned t=0;t<4;++t) {
+            auto const &a=snapshot.tracks[t];
+            uint32_t const status=a[0];
+            if(!status && !a[10])continue;
+            // Unrecognized flags, null active resource or malformed
+            // weights/priorities are not eligible for a stability claim.
+            if(!status || !a[10] || (status&~0x1ffU))return key_coverage_result::unknown;
+            float weight=0;std::memcpy(&weight,&a[6],4);
+            if(!std::isfinite(weight) || weight<0.0f || weight>1.0f ||
+               a[2]>0x7fffffffU || a[3]>0x7fffffffU)
+                return key_coverage_result::unknown;
+            key_coverage key{};
+            if(!read_key_coverage(a[10],key))return key_coverage_result::unknown;
+            out.coverage[t]=key.mask & out.relevant;
+            out.types[t]=key.header[0x2cU/4U];
+            if(status&2U)out.contributing|=1U<<t;
+            if((status&0x10U) && !(status&0xcU))out.halted|=1U<<t;
+        }
+        for(unsigned t=0;t<4;++t) {
+            if(!(out.contributing&(1U<<t)))continue;
+            uint64_t remaining=out.coverage[t];
+            for(unsigned n=0;n<plan.node_count;++n) {
+                uint64_t const bit=uint64_t(1)<<n;
+                if(!(remaining&bit))continue;
+                uint32_t const priority=snapshot.tracks[t][
+                    (out.types[t]&node_types[n])?3:2];
+                for(unsigned d=0;d<4;++d) {
+                    if(d==t || !(out.contributing&out.halted&(1U<<d)) ||
+                       !(out.coverage[d]&bit) ||
+                       snapshot.tracks[d][6]!=0x3f800000U)continue;
+                    uint32_t const higher=snapshot.tracks[d][
+                        (out.types[d]&node_types[n])?3:2];
+                    if(higher>priority){remaining&=~bit;break;}
+                }
+            }
+            if(remaining)out.effective|=1U<<t;
+            else out.overridden|=1U<<t;
+        }
+        if(!out.effective || (out.effective&~out.halted))
+            return key_coverage_result::live;
+        // Ignore cursor movement in proven overridden tracks only.
+        // Keep status, KEY, priorities and weight for EVERY track, so
+        // composition/fades always cause a fresh anchor. Speed and fade
+        // rate alone do not affect current geometry.
+        for(unsigned t=0;t<4;++t) {
+            out.inputs[t]=snapshot.tracks[t];
+            auto &a=out.inputs[t];
+            a[4]=a[7]=0;
+            if(!(out.effective&(1U<<t)))a[8]=a[9]=0;
+        }
+        return key_coverage_result::stable;
+    }
+    struct key_stability_entry {
+        key_event_identity id{};
+        key_effective_state effective{};
+        uint64_t frame=0,pose=0,layout=0,mesh=0;
+        std::vector<uint32_t> cuts;
+        std::vector<jkgm::procedural_rotation> rotations;
+        std::vector<jkgm::gpu_3do_matrix34> local;
+    };
+    std::map<uint64_t,key_stability_entry> key_stability_entries;
+    void audit_key_stability(uint32_t rd,uint32_t model,
+        jkgm::direct_model_plan const &plan,void const *placement,uint32_t matrices,
+        bool freshly_evaluated) {
+        using namespace jkgm;
+        if(!key_event_enabled() || !active_native_impostor_owner ||
+           !active_native_shadow_owner)return;
+        auto const start=std::chrono::steady_clock::now();
+        auto &p=key_coverage_profile;
+        auto const owner=active_native_shadow_owner;
+        // Only compare genuine fresh native matrices. Never compare the
+        // previously cached renderer pose or a stale native frame.
+        if(!freshly_evaluated){++p.skipped_native;return;}
+        key_event_identity id{};
+        key_event_snapshot snapshot{};
+        uint32_t freeze=0;
+        if(!read_key_event_identity(rd,id) || id.model!=model ||
+           !read_key_event_snapshot(id,snapshot) ||
+           !direct_model_read_value(rd+0x18U,freeze) || freeze) {
+            key_stability_entries.erase(owner);return;
+        }
+        // Ordinary live actors do not build coverage or pose anchors.
+        bool frozen=false;
+        for(auto const &t:snapshot.tracks)
+            if(t[10] && (t[0]&2U) && (t[0]&0x10U) && !(t[0]&0xcU))frozen=true;
+        if(!frozen){++p.no_frozen;key_stability_entries.erase(owner);return;}
+        ++p.attempts;
+        struct timer {uint64_t &ns;std::chrono::steady_clock::time_point start;
+            ~timer(){ns+=elapsed_native_ns(start);}} elapsed{p.ns,start};
+        key_effective_state effective{};
+        auto const result=classify_key_coverage(snapshot,model,plan,effective);
+        if(result!=key_coverage_result::stable) {
+            if(result==key_coverage_result::unknown)++p.unknown;
+            else ++p.still_live;
+            key_stability_entries.erase(owner);return;
+        }
+        ++p.stable;
+        uint32_t const masked=effective.overridden&~effective.halted;
+        if(masked){++p.masked_live;for(unsigned t=0;t<4;++t)if(masked&(1U<<t))++p.masked_tracks;}
+        else ++p.fully_frozen;
+        // Exact procedural and cut inputs, native authored model revision
+        // (independent fingerprint), placement-relative native matrices.
+        // Global mesh epoch intentionally remains conservative in this audit.
+        auto const *observed=observe_articulated_model(model,articulated_audit_ms());
+        uint32_t rotation_ptr=0,cut_ptr=0,allocation=0,stamp=0,frame=0;
+        key_stability_entry current{};
+        current.id=id;current.effective=effective;current.frame=gpu_frame_serial;
+        current.cuts.resize(plan.node_count);current.rotations.resize(plan.node_count);
+        if(!observed ||
+           !direct_model_read_value(rd+0x1cU,stamp) ||
+           !direct_model_read_value(0x5703d8U,frame) || stamp!=frame ||
+           !direct_model_read_value(rd+0x24U,rotation_ptr) ||
+           !direct_model_read_value(rd+0x28U,cut_ptr) || cut_ptr<0x10008U ||
+           !direct_model_read_value(cut_ptr-8U,allocation) ||
+           (allocation&0x7fffU)<8U || ((allocation&0x7fffU)-8U)/4U<plan.node_count ||
+           !direct_model_read(cut_ptr,current.cuts.data(),size_t(plan.node_count)*4U) ||
+           !direct_model_read(rotation_ptr,current.rotations.data(),size_t(plan.node_count)*12U)) {
+            ++p.read_rejects;key_stability_entries.erase(owner);return;
+        }
+        current.pose=observed->pose_revision;current.layout=observed->layout_revision;
+        current.mesh=mesh_revision::current();
+        gpu_3do_matrix34 world_placement{};
+        std::memcpy(world_placement.data(),placement,48U);
+        gpu_3do_inverse_basis inverse{};
+        if(!gpu_3do_invert_placement(world_placement,inverse)){
+            ++p.read_rejects;key_stability_entries.erase(owner);return;
+        }
+        bool const ok=visit_direct_model_meshes(plan,current.cuts.data(),
+            [&](direct_model_node const &node) {
+                gpu_3do_matrix34 world{},local{};
+                if(!direct_model_read(uintptr_t(matrices)+node.node*48U,world.data(),48U) ||
+                   !gpu_3do_extract_local_joint(world_placement,inverse,world,local))return false;
+                current.local.push_back(local);return true;
+            });
+        if(!ok || current.local.empty()){
+            ++p.read_rejects;key_stability_entries.erase(owner);return;
+        }
+        auto it=key_stability_entries.find(owner);
+        if(it!=key_stability_entries.end()) {
+            auto const &old=it->second;
+            if(old.id==current.id && old.effective==current.effective &&
+               (old.frame==current.frame || old.frame+1U==current.frame) &&
+               old.pose==current.pose && old.layout==current.layout && old.mesh==current.mesh &&
+               old.cuts==current.cuts && old.rotations==current.rotations &&
+               old.local.size()==current.local.size()) {
+                double error=0;
+                for(size_t n=0;n<old.local.size();++n)for(unsigned k=0;k<12;++k)
+                    error=std::max(error,std::abs(double(old.local[n][k])-current.local[n][k]));
+                p.max_error=std::max(p.max_error,error);
+                if(error>1e-4) {
+                    ++p.audit_mismatches;
+                    log_articulated_pose_event("key_coverage_pose_mismatch",model,rd,-1,error,true);
+                    it->second=std::move(current);
+                } else {++p.audit_matches;it->second.frame=current.frame;}
+                return;
+            }
+            ++p.input_resets;it->second=std::move(current);++p.anchors;return;
+        }
+        if(key_stability_entries.size()>=2048U){++p.capacity;return;}
+        if(masked) {
+            auto &logs=cached_draw_pose_profile;
+            if(logs.event_logs<32U) {
+                ++logs.event_logs;
+                LOG_INFO("PERF key_coverage_event event=masked_live_anchor 3do=",
+                    active_native_debug_model_filename()," rdthing=",rd,
+                    " owner_key=",owner," frame=",gpu_frame_serial,
+                    " effective=",effective.effective," overridden=",effective.overridden,
+                    " halted=",effective.halted," masked_live=",masked);
+            } else ++logs.event_logs_suppressed;
+        }
+        key_stability_entries.emplace(owner,std::move(current));++p.anchors;
+    }
+    void report_key_coverage(uint64_t frames) {
+        if(!key_event_enabled())return;
+        auto const &p=key_coverage_profile;
+        LOG_INFO("PERF key_coverage frames=",frames," attempts=",p.attempts,
+            " coverage_hits=",p.coverage_hits," coverage_builds=",p.coverage_builds,
+            " coverage_rejects=",p.coverage_rejects," no_frozen=",p.no_frozen,
+            " unknown=",p.unknown," still_live=",p.still_live," stable=",p.stable,
+            " fully_frozen=",p.fully_frozen," masked_live=",p.masked_live,
+            " masked_tracks=",p.masked_tracks," anchors=",p.anchors,
+            " input_resets=",p.input_resets," audit_matches=",p.audit_matches,
+            " audit_mismatches=",p.audit_mismatches," max_error=",p.max_error,
+            " read_rejects=",p.read_rejects," capacity=",p.capacity,
+            " skipped_native=",p.skipped_native," retained_keys=",key_coverage_cache.size(),
+            " retained_anchors=",key_stability_entries.size(),
+            " candidate_us_avg=",double(p.ns)/1000.0/double(frames),
+            " NOTE=frame_scoped_KEY_coverage;strict_frozen_full_weight_dominator;fresh_native_only;no_cache_policy_change");
+        key_coverage_profile={};
+        for(auto it=key_coverage_cache.begin();it!=key_coverage_cache.end();)
+            if(gpu_frame_serial-it->second.frame>600U)it=key_coverage_cache.erase(it);else ++it;
+        for(auto it=key_stability_entries.begin();it!=key_stability_entries.end();)
+            if(gpu_frame_serial-it->second.frame>600U)it=key_stability_entries.erase(it);else ++it;
+    }
     void invalidate_cached_draw(articulated_local_entry &e) {
         e.draw_valid=false;
         e.audit.anchored=false;
@@ -2999,8 +3286,23 @@ namespace {
             return reject(p.gap_rejects,"visibility_gap");
         if(!e.audit.anchored)return reject(p.no_anchor,"anchor_lost");
         cached_draw_pose_stamp now{};
-        if(!read_cached_draw_stamp(rd,model,plan,now) || !(now==e.draw_stamp) ||
-           e.draw_local.size()!=plan.node_count)return reject(p.stamp_rejects,"stamp_changed");
+        bool const stamp_read=read_cached_draw_stamp(rd,model,plan,now);
+        if(!stamp_read || !(now==e.draw_stamp) || e.draw_local.size()!=plan.node_count) {
+            auto const &old=e.draw_stamp;
+            auto &logs=cached_draw_pose_profile;
+            if(logs.event_logs<32U) {
+                ++logs.event_logs;
+                LOG_INFO("PERF articulated_stamp_reject 3do=",active_native_debug_model_filename(),
+                    " rdthing=",rd," owner_key=",active_native_shadow_owner," frame=",gpu_frame_serial,
+                    " stamp_read=",stamp_read," model_pose=",stamp_read && now.model_pose!=old.model_pose,
+                    " layout=",stamp_read && now.layout!=old.layout," target=",stamp_read && now.target!=old.target,
+                    " mesh=",stamp_read && now.mesh!=old.mesh," uncertainty=",stamp_read && now.uncertainty!=old.uncertainty,
+                    " rd=",stamp_read && now.rd!=old.rd," model=",stamp_read && now.model!=old.model,
+                    " geoset=",stamp_read && now.geoset!=old.geoset," nodes=",stamp_read && now.nodes!=old.nodes,
+                    " palette_size=",e.draw_local.size()!=plan.node_count);
+            } else ++logs.event_logs_suppressed;
+            return reject(p.stamp_rejects,"stamp_changed");
+        }
         if(!cached_draw_cuts_match(e,cuts,plan.node_count))return reject(p.cut_rejects,"cuts_changed");
         if(!(inputs==e.idle_inputs))
             return reject(p.procedural_rejects,"procedural_identity_changed");
@@ -4029,6 +4331,7 @@ namespace {
             }
             if(!pose_ok || !validate_matrices())return false;
         } else if(profiling && !bypass)record_direct_pose(state.rd,plan.node_count,false,true,0);
+        audit_key_stability(state.rd,model,plan,placement,matrices,refreshed_pose && !bypass);
         if(candidate && verify) {
             auto &p=cached_draw_pose_profile;
             double error=0;
@@ -6257,6 +6560,7 @@ void jkgm::reset_gpu_3do_instances()
     cached_draw_pose_profile={};
     procedural_event_entries.clear();procedural_event_profile={};
     key_event_entries.clear();key_event_profile={};
+    key_coverage_cache.clear();key_stability_entries.clear();key_coverage_profile={};
     articulated_model_observations.clear();articulated_mutation_profile={};
     mesh_revision::clear_pose_targets();
     articulated_audit_last_events=mesh_revision::pose_events();
@@ -6471,6 +6775,7 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
             }
             report_procedural_event_audit(p.frames);
             report_key_event_audit(p.frames);
+            report_key_coverage(p.frames);
             cached_draw_pose_profile={};
             articulated_mutation_profile={};
             articulated_local_profile={};
@@ -6481,6 +6786,7 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
         cached_draw_pose_profile={};
         procedural_event_entries.clear();procedural_event_profile={};
         key_event_entries.clear();key_event_profile={};
+        key_coverage_cache.clear();key_stability_entries.clear();key_coverage_profile={};
         articulated_mutation_profile={};
         articulated_audit_last_events=mesh_revision::pose_events();
         articulated_audit_last_pyr=mesh_revision::pose_pyr_events();}
