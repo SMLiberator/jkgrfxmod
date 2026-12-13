@@ -2901,7 +2901,7 @@ namespace {
             no_frozen=0,unknown=0,still_live=0,stable=0,fully_frozen=0,
             masked_live=0,masked_tracks=0,anchors=0,input_resets=0,
             audit_matches=0,audit_mismatches=0,read_rejects=0,
-            capacity=0,skipped_native=0,ns=0;
+            capacity=0,skipped_native=0,unobserved=0,prefilter_ns=0,ns=0;
         double max_error=0;
     } key_coverage_profile;
     // Only share within a frame until KEY allocation/free tracking exists.
@@ -3050,22 +3050,40 @@ namespace {
         // Only compare genuine fresh native matrices. Never compare the
         // previously cached renderer pose or a stale native frame.
         if(!freshly_evaluated){++p.skipped_native;return;}
+
+        // The independent KEY event audit already captured this puppet
+        // immediately before native evaluation. Use it for the cheap
+        // candidate filter; re-read actual inputs only for candidates.
+        uint32_t puppet=0;
+        if(!direct_model_read_value(rd+0x14U,puppet) || !puppet) {
+            key_stability_entries.erase(owner);p.prefilter_ns+=elapsed_native_ns(start);return;
+        }
+        auto const seen=key_event_entries.find(puppet);
+        if(seen==key_event_entries.end() || !seen->second.valid ||
+           seen->second.frame!=gpu_frame_serial || seen->second.id.rd!=rd ||
+           seen->second.id.model!=model) {
+            ++p.unobserved;key_stability_entries.erase(owner);
+            p.prefilter_ns+=elapsed_native_ns(start);return;
+        }
+        bool frozen=false;
+        for(auto const &t:seen->second.expected.tracks)
+            if(t[10] && (t[0]&2U) && (t[0]&0x10U) && !(t[0]&0xcU))frozen=true;
+        if(!frozen){
+            ++p.no_frozen;key_stability_entries.erase(owner);
+            p.prefilter_ns+=elapsed_native_ns(start);return;
+        }
+        p.prefilter_ns+=elapsed_native_ns(start);
+        ++p.attempts;
+        struct timer {uint64_t &ns;std::chrono::steady_clock::time_point start;
+            ~timer(){ns+=elapsed_native_ns(start);}} elapsed{p.ns,std::chrono::steady_clock::now()};
         key_event_identity id{};
         key_event_snapshot snapshot{};
         uint32_t freeze=0;
         if(!read_key_event_identity(rd,id) || id.model!=model ||
            !read_key_event_snapshot(id,snapshot) ||
            !direct_model_read_value(rd+0x18U,freeze) || freeze) {
-            key_stability_entries.erase(owner);return;
+            ++p.unknown;key_stability_entries.erase(owner);return;
         }
-        // Ordinary live actors do not build coverage or pose anchors.
-        bool frozen=false;
-        for(auto const &t:snapshot.tracks)
-            if(t[10] && (t[0]&2U) && (t[0]&0x10U) && !(t[0]&0xcU))frozen=true;
-        if(!frozen){++p.no_frozen;key_stability_entries.erase(owner);return;}
-        ++p.attempts;
-        struct timer {uint64_t &ns;std::chrono::steady_clock::time_point start;
-            ~timer(){ns+=elapsed_native_ns(start);}} elapsed{p.ns,start};
         key_effective_state effective{};
         auto const result=classify_key_coverage(snapshot,model,plan,effective);
         if(result!=key_coverage_result::stable) {
@@ -3161,8 +3179,10 @@ namespace {
             " input_resets=",p.input_resets," audit_matches=",p.audit_matches,
             " audit_mismatches=",p.audit_mismatches," max_error=",p.max_error,
             " read_rejects=",p.read_rejects," capacity=",p.capacity,
-            " skipped_native=",p.skipped_native," retained_keys=",key_coverage_cache.size(),
+            " skipped_native=",p.skipped_native," unobserved=",p.unobserved,
+            " retained_keys=",key_coverage_cache.size(),
             " retained_anchors=",key_stability_entries.size(),
+            " prefilter_us_avg=",double(p.prefilter_ns)/1000.0/double(frames),
             " candidate_us_avg=",double(p.ns)/1000.0/double(frames),
             " NOTE=frame_scoped_KEY_coverage;strict_frozen_full_weight_dominator;fresh_native_only;no_cache_policy_change");
         key_coverage_profile={};
@@ -3177,14 +3197,21 @@ namespace {
         e.audit.last_change_ms=articulated_audit_ms();
     }
     bool read_cached_draw_stamp(uint32_t rd,uint32_t model,
-        jkgm::direct_model_plan const &plan,jkgm::cached_draw_pose_stamp &stamp) {
-        if(!mesh_revision::pose_tracking_ready())return false;
+        jkgm::direct_model_plan const &plan,jkgm::cached_draw_pose_stamp &stamp,
+        char const **reason=nullptr,bool *observed_stamp=nullptr) {
+        if(observed_stamp)*observed_stamp=false;
+        auto fail=[&](char const *why){if(reason)*reason=why;return false;};
+        if(!mesh_revision::pose_tracking_ready())return fail("tracking_unavailable");
         auto const now=articulated_audit_ms();
         auto const *o=observe_articulated_model(model,now);
-        if(!o || now<o->last_change_ms || now-o->last_change_ms<3000U)return false;
+        if(!o)return fail("observation_unavailable");
         stamp={o->pose_revision,o->layout_revision,o->targeted.revision,
                mesh_revision::current(),mesh_revision::pose_uncertainty_epoch(),
                rd,model,plan.geoset,plan.node_count};
+        if(observed_stamp)*observed_stamp=true;
+        if(now<o->last_change_ms || now-o->last_change_ms<3000U)
+            return fail("model_settling");
+        if(reason)*reason="ok";
         return true;
     }
     bool cached_draw_cuts_match(articulated_local_entry const &e,
@@ -3286,7 +3313,8 @@ namespace {
             return reject(p.gap_rejects,"visibility_gap");
         if(!e.audit.anchored)return reject(p.no_anchor,"anchor_lost");
         cached_draw_pose_stamp now{};
-        bool const stamp_read=read_cached_draw_stamp(rd,model,plan,now);
+        char const *stamp_reason="unknown";bool observed_stamp=false;
+        bool const stamp_read=read_cached_draw_stamp(rd,model,plan,now,&stamp_reason,&observed_stamp);
         if(!stamp_read || !(now==e.draw_stamp) || e.draw_local.size()!=plan.node_count) {
             auto const &old=e.draw_stamp;
             auto &logs=cached_draw_pose_profile;
@@ -3294,11 +3322,12 @@ namespace {
                 ++logs.event_logs;
                 LOG_INFO("PERF articulated_stamp_reject 3do=",active_native_debug_model_filename(),
                     " rdthing=",rd," owner_key=",active_native_shadow_owner," frame=",gpu_frame_serial,
-                    " stamp_read=",stamp_read," model_pose=",stamp_read && now.model_pose!=old.model_pose,
-                    " layout=",stamp_read && now.layout!=old.layout," target=",stamp_read && now.target!=old.target,
-                    " mesh=",stamp_read && now.mesh!=old.mesh," uncertainty=",stamp_read && now.uncertainty!=old.uncertainty,
-                    " rd=",stamp_read && now.rd!=old.rd," model=",stamp_read && now.model!=old.model,
-                    " geoset=",stamp_read && now.geoset!=old.geoset," nodes=",stamp_read && now.nodes!=old.nodes,
+                    " stamp_read=",stamp_read," observed=",observed_stamp," reason=",stamp_reason,
+                    " model_pose=",observed_stamp && now.model_pose!=old.model_pose,
+                    " layout=",observed_stamp && now.layout!=old.layout," target=",observed_stamp && now.target!=old.target,
+                    " mesh=",observed_stamp && now.mesh!=old.mesh," uncertainty=",observed_stamp && now.uncertainty!=old.uncertainty,
+                    " rd=",observed_stamp && now.rd!=old.rd," model=",observed_stamp && now.model!=old.model,
+                    " geoset=",observed_stamp && now.geoset!=old.geoset," nodes=",observed_stamp && now.nodes!=old.nodes,
                     " palette_size=",e.draw_local.size()!=plan.node_count);
             } else ++logs.event_logs_suppressed;
             return reject(p.stamp_rejects,"stamp_changed");
