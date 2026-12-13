@@ -1344,7 +1344,16 @@ void main() {
         GLuint sector_crossing_plane_texture=0;
         GLuint sector_crossing_plane_buffer=0;
         GLuint model_instance_texture=0,model_instance_buffer=0;
-        GLuint articulated_joint_buffer=0,articulated_alpha_command_buffer=0;
+        GLuint articulated_joint_buffer=0,articulated_alpha_command_buffer=0,
+            articulated_local_buffer=0;
+        struct persistent_articulated_palette {
+            size_t offset=0;
+            uint64_t last_frame=0;
+            std::vector<articulated_3do_joint> joints;
+        };
+        std::map<std::pair<uint64_t,uint64_t>,persistent_articulated_palette> articulated_local_entries;
+        size_t articulated_local_used=0,articulated_local_capacity=0;
+        bool articulated_local_reset_pending=false;
         uint64_t articulated_draws=0,articulated_indices=0,articulated_uploads=0,
                  articulated_upload_bytes=0,articulated_upload_failures=0,
                  articulated_geometry_uploads=0,articulated_geometry_failures=0,
@@ -3196,6 +3205,7 @@ void main() {
                 if(model_instance_buffer)glDeleteBuffers(1,&model_instance_buffer);
                 if(articulated_joint_buffer)glDeleteBuffers(1,&articulated_joint_buffer);
                 if(articulated_alpha_command_buffer)glDeleteBuffers(1,&articulated_alpha_command_buffer);
+                if(articulated_local_buffer)glDeleteBuffers(1,&articulated_local_buffer);
                 persistent_instance_stream.release();
                 capture_instance_stream.release();
                 if(capture_instance_buffer)glDeleteBuffers(1,&capture_instance_buffer);
@@ -3331,6 +3341,8 @@ void main() {
                     auto_3do_lod_cache.clear();
                     auto_3do_lod_history.clear();
                     gpu_3do_present_serial=0;
+                    articulated_local_entries.clear();articulated_local_used=0;
+                    articulated_local_reset_pending=false;
                     hiz_depth.invalidate();
                     gpu_frame_material_cache.clear();
             world_frame_material_cache.clear();
@@ -8182,10 +8194,64 @@ void main() {
             // The existing collector remains authoritative in this parity stage.
             static thread_local std::unordered_map<articulated_3do_draw_state const *,int> articulated_offsets;
             static thread_local uint64_t articulated_palette_serial=0;
+            uint64_t local_hits=0,local_uploads=0,local_bytes=0,local_fallbacks=0;
+            bool const persistent_local_enabled=the_config->experimental_articulated_3do_persistent_palette;
+            auto retain_local_palette=[&](articulated_3do_draw_state const &state)->int {
+                auto const &joints=state.cached_local_joints;
+                if(!persistent_local_enabled || !state.cached_owner || joints.empty() ||
+                   joints.size()!=state.pose.joints.size())return 0;
+                size_t const bytes=joints.size()*sizeof(articulated_3do_joint);
+                size_t const cap=std::min<size_t>(modern_gl::instance_ssbo_bytes,8U*1024U*1024U);
+                auto const key=std::make_pair(state.cached_owner,state.source->id);
+                auto it=articulated_local_entries.find(key);
+                if(it!=articulated_local_entries.end() &&
+                   it->second.joints.size()==joints.size() &&
+                   std::memcmp(it->second.joints.data(),joints.data(),bytes)==0) {
+                    it->second.last_frame=gpu_3do_present_serial;++local_hits;
+                    return -int(it->second.offset/sizeof(articulated_3do_joint))-2;
+                }
+                // Never overwrite a slot already referenced by this frame.
+                if(it!=articulated_local_entries.end() && it->second.last_frame==gpu_3do_present_serial) {
+                    ++local_fallbacks;return 0;
+                }
+                bool const replace=it!=articulated_local_entries.end() &&
+                    it->second.joints.size()==joints.size();
+                size_t const offset=replace?it->second.offset:articulated_local_used;
+                if(offset>cap || bytes>cap-offset) {
+                    articulated_local_reset_pending=true;++local_fallbacks;return 0;
+                }
+                modern_gl::instance_stream::clear_errors();
+                GLint previous=0;glGetIntegerv(0x90D3,&previous);
+                if(!articulated_local_buffer)glGenBuffers(1,&articulated_local_buffer);
+                bool ok=articulated_local_buffer!=0;
+                if(ok) {
+                    glBindBuffer(modern_gl::shader_storage_buffer,articulated_local_buffer);
+                    if(!articulated_local_capacity) {
+                        glBufferData(modern_gl::shader_storage_buffer,GLsizeiptr(cap),nullptr,GL_DYNAMIC_DRAW);
+                        ok=glGetError()==GL_NO_ERROR;
+                        if(ok)articulated_local_capacity=cap;
+                    }
+                    if(ok) {
+                        glBufferSubData(modern_gl::shader_storage_buffer,GLintptr(offset),GLsizeiptr(bytes),joints.data());
+                        ok=glGetError()==GL_NO_ERROR;
+                    }
+                }
+                glBindBuffer(modern_gl::shader_storage_buffer,GLuint(previous));
+                if(!ok){++local_fallbacks;return 0;}
+                if(!replace)articulated_local_used+=bytes;
+                auto &entry=articulated_local_entries[key];
+                entry.offset=offset;entry.last_frame=gpu_3do_present_serial;entry.joints=joints;
+                ++local_uploads;local_bytes+=bytes;
+                return -int(offset/sizeof(articulated_3do_joint))-2;
+            };
             bool const articulated_pass=ordinary_pass && modern_gl::articulated_joint_ssbo &&
                the_config->experimental_articulated_3do;
             if(articulated_pass && (!reuse_alpha || articulated_palette_serial!=gpu_3do_present_serial)) {
                 articulated_offsets.clear();articulated_palette_serial=0;
+                if(articulated_local_reset_pending) {
+                    articulated_local_entries.clear();articulated_local_used=0;
+                    articulated_local_reset_pending=false;
+                }
                 static thread_local std::vector<articulated_3do_joint> palette;
                 palette.clear();
                 size_t const cap=std::min<size_t>(modern_gl::instance_ssbo_bytes,8U*1024U*1024U)/sizeof(articulated_3do_joint);
@@ -8195,6 +8261,8 @@ void main() {
                     auto const &inst=*draw.instance;
                     auto const *state=articulated_render_base(inst).articulated.get();
                     if(!state || !state->source || articulated_offsets.count(state))continue;
+                    int const retained=retain_local_palette(*state);
+                    if(retained) {articulated_offsets.emplace(state,retained);continue;}
                     auto const &pose=state->pose;
                     if(pose.joints.empty() || pose.joints.size()!=pose.active.size() ||
                        pose.joints.size()>cap-palette.size())continue;
@@ -8237,6 +8305,16 @@ void main() {
                 articulated_palette_serial=gpu_3do_present_serial;
             }
             int active_articulated_base=0;
+            bool active_local_palette=false;
+            if(articulated_pass)glBindBufferBase(modern_gl::shader_storage_buffer,
+                modern_gl::articulated_joint_binding,articulated_joint_buffer);
+            if(articulated_pass && gpu_profiling && gpu_3do_present_serial%120U==0U && !reuse_alpha)
+                LOG_INFO("PERF articulated_persistent_palette frame=",gpu_3do_present_serial,
+                    " enabled=",persistent_local_enabled," hits=",local_hits," uploads=",local_uploads,
+                    " uploaded_bytes=",local_bytes," fallbacks=",local_fallbacks,
+                    " retained=",articulated_local_entries.size()," used_bytes=",articulated_local_used,
+                    " allocated_bytes=",articulated_local_capacity,
+                    " NOTE=sample_frame;validated_local_anchors;CPU_world_compat_retained");
             bool const joint_alpha_enabled=ordinary_pass && transparent && articulated_pass &&
                 the_config->experimental_articulated_3do_alpha_batching;
             // No local-eye dependent parallax, mesh-local lights, crossing or
@@ -8647,7 +8725,7 @@ void main() {
                 auto &gpu_mesh=*selected_mesh;
                 bool cross_joint_run=false;
                 uint32_t first_joint_offset=0;
-                bool const joint_shared=joint_alpha_enabled && articulated_base>0 &&
+                bool const joint_shared=joint_alpha_enabled && articulated_base!=0 &&
                     !compact_members && !model_batch_count && !sprite_batch_count &&
                     joint_range_offset(draw,first_joint_offset);
                 if(joint_shared) {
@@ -8678,8 +8756,15 @@ void main() {
                 if(gpu_profiling && reuse_joint_state)++joint_alpha_state_reuses;
                 if(!reuse_joint_state &&
                    (active_instance!=draw.instance || active_articulated_base!=articulated_base)) {
-                    if(modern_gl::articulated_joint_ssbo)
+                    if(modern_gl::articulated_joint_ssbo) {
+                        bool const local=articulated_base<=-2;
+                        if(local!=active_local_palette) {
+                            glBindBufferBase(modern_gl::shader_storage_buffer,modern_gl::articulated_joint_binding,
+                                local?articulated_local_buffer:articulated_joint_buffer);
+                            active_local_palette=local;
+                        }
                         prog.set_articulated_pose_base(articulated_base);
+                    }
                     active_articulated_base=articulated_base;
                     // Probe selection is per material below, not per Thing:
                     // a single model may mix shared and locally captured MATs.
@@ -8688,7 +8773,9 @@ void main() {
                     // Match JK rdModel3_DrawMesh: combine the original
                     // rdCamera::orient and joint/world placement on CPU,
                     // then transform static local mesh vertices on the GPU.
-                    auto const &m=context.modelview;
+                    auto const m=articulated_base<=-2
+                        ?gpu_3do_native_modelview(native_view,articulated_render_base(inst).articulated->cached_placement)
+                        :context.modelview;
                     prog.set_view_matrix(make_point(m[0],m[1],m[2],0.0f),
                                          make_point(m[3],m[4],m[5],0.0f),
                                          make_point(m[6],m[7],m[8],0.0f),
@@ -9392,6 +9479,10 @@ void main() {
             };
             if(gpu_groups_active)gpu_group_lease.bind_commands();
             submit_draws();
+            if(active_local_palette) {
+                glBindBufferBase(modern_gl::shader_storage_buffer,modern_gl::articulated_joint_binding,articulated_joint_buffer);
+                active_local_palette=false;
+            }
             if(sample_alpha) {
                 constexpr char const *categories[]={"decal","fluid","sprite","articulated","model","hud"};
                 for(unsigned k=0;k<alpha_samples.size();++k) {

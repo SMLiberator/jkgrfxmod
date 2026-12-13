@@ -92,6 +92,7 @@ namespace jkgm {
         bool experimental_articulated_3do_local_pose = false; // full-rate placement-relative palette parity experiment
         bool experimental_articulated_3do_mutation_audit = false; // diagnostic model/Thing invalidation and stable-anchor predictions
         bool experimental_articulated_3do_cached_pose = false; // guarded renderer-only pose reuse, including idle puppets and frozen KEYs
+        bool experimental_articulated_3do_persistent_palette = true; // cached model-space GPU palettes
         bool experimental_articulated_3do_alpha_mdi = true; // ordered cross-Thing commands
         bool experimental_articulated_3do_alpha_batching = true; // ordered compatible joint ranges
         int experimental_3do_animation_fps_limit = 0; // renderer-only diagnostic pose sampling

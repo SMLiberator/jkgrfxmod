@@ -381,6 +381,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         }
         if(j.contains("experimental_articulated_3do_cached_pose"))
             j.at("experimental_articulated_3do_cached_pose").get_to(rv->experimental_articulated_3do_cached_pose);
+        if(j.contains("experimental_articulated_3do_persistent_palette"))
+            j.at("experimental_articulated_3do_persistent_palette").get_to(rv->experimental_articulated_3do_persistent_palette);
         if(j.contains("experimental_articulated_3do_alpha_mdi"))
             j.at("experimental_articulated_3do_alpha_mdi").get_to(rv->experimental_articulated_3do_alpha_mdi);
         if(j.contains("experimental_articulated_3do_alpha_batching"))

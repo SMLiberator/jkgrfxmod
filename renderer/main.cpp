@@ -4115,7 +4115,8 @@ namespace {
                                     uint32_t const *cuts,uint32_t model,
                                     uint32_t matrices,
                                     articulated_prepared_queue *prepared=nullptr,
-                                    void const *local_placement=nullptr,uint32_t local_rd=0) {
+                                    void const *local_placement=nullptr,uint32_t local_rd=0,
+                                    void const *cached_placement=nullptr,unsigned cached_kind=0) {
         using namespace jkgm;
         auto &p=articulated_profile;
         ++p.attempts;
@@ -4281,6 +4282,39 @@ namespace {
         auto result=std::make_shared<articulated_3do_draw_state>();
         result->source=it->second.geometry;
         result->pose=std::move(pose);
+        if(cached_kind && cached_placement && active_native_shadow_owner &&
+           the_config->experimental_articulated_3do_persistent_palette) {
+            // Read the validated anchor, not an inverse of reconstructed world matrices.
+            auto const owner=active_native_shadow_owner;
+            auto const idle=idle_pose_entries.find(owner);
+            auto const limited=limited_pose_entries.find(owner);
+            auto const frozen=key_stability_entries.find(owner);
+            auto const *local=cached_kind==1U && idle!=idle_pose_entries.end()?&idle->second.draw_local:
+                cached_kind==3U && limited!=limited_pose_entries.end()?&limited->second.pose.draw_local:nullptr;
+            std::vector<articulated_3do_joint> joints(source.native_nodes.size());
+            bool valid=true;
+            for(size_t k=0;k<joints.size();++k) {
+                if(!result->pose.active[k])continue;
+                uint32_t const node=source.native_nodes[k];
+                gpu_3do_matrix34 const *matrix=nullptr;
+                if(local && node<local->size())matrix=&(*local)[node];
+                else if(cached_kind==2U && frozen!=key_stability_entries.end()) {
+                    auto const &entry=frozen->second;
+                    auto const at=std::find(entry.nodes.begin(),entry.nodes.end(),node);
+                    if(at!=entry.nodes.end() && size_t(at-entry.nodes.begin())<entry.local.size())
+                        matrix=&entry.local[size_t(at-entry.nodes.begin())];
+                }
+                if(!matrix || !gpu_3do_matrix_finite(*matrix)){valid=false;break;}
+                joints[k]=pack_articulated_3do_joint(*matrix);
+            }
+            if(valid) {
+                std::memcpy(result->cached_placement.data(),cached_placement,48U);
+                if(gpu_3do_matrix_finite(result->cached_placement)) {
+                    result->cached_owner=owner;
+                    result->cached_local_joints=std::move(joints);
+                }
+            }
+        }
         return result;
     }
     // Same culling, residency and instance assembly as queue_gpu_3do_mesh,
@@ -5048,7 +5082,9 @@ namespace {
            the_config->use_gpu_cache && !auto_lod)
             articulated=profile_articulated_source(plan,cuts.data(),model,matrices,
                 (fast_queue || whole_articulated)?&prepared_queue:nullptr,
-                whole_articulated && !bypass?placement:nullptr,state.rd);
+                whole_articulated && !bypass?placement:nullptr,state.rd,
+                whole_articulated && bypass?placement:nullptr,
+                idle_bypass?1U:frozen_bypass?2U:limited_bypass?3U:0U);
         if(reuse_allowed && !bypass)
             acquire_cached_draw(state.rd,model,plan,cuts.data(),placement,matrices);
         if(limit_allowed && !bypass)

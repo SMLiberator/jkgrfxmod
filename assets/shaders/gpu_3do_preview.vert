@@ -195,8 +195,10 @@ void main() {
 #ifdef JKGM_OPAQUE_GROUP_MDI
     if(pose_base==-1)pose_base=int(gl_BaseInstance);
 #endif
-    if(pose_base>0) {
-        int base=(pose_base-1+int(local_joint))*3;
+    bool local_palette=pose_base<=-2;
+    if(pose_base>0 || local_palette) {
+        int slot=local_palette?-pose_base-2:pose_base-1;
+        int base=(slot+int(local_joint))*3;
         vec4 r0=articulated_joint_rows[base];
         vec4 r1=articulated_joint_rows[base+1];
         vec4 r2=articulated_joint_rows[base+2];
@@ -204,6 +206,13 @@ void main() {
         model_forward=vec4(r0.y,r1.y,r2.y,0.0);
         model_up=vec4(r0.z,r1.z,r2.z,0.0);
         model_origin=vec4(r0.w,r1.w,r2.w,1.0);
+        if(local_palette) {
+            mat3 root=mat3(view_right.xyz,view_forward.xyz,view_up.xyz);
+            model_right=vec4(root*model_right.xyz,0.0);
+            model_forward=vec4(root*model_forward.xyz,0.0);
+            model_up=vec4(root*model_up.xyz,0.0);
+            model_origin=vec4(root*model_origin.xyz+view_origin.xyz,1.0);
+        }
     } else
     #endif
     if(buffered_instance_offset>=0) {

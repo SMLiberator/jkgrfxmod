@@ -169,6 +169,11 @@ struct articulated_3do_pose {
 struct articulated_3do_draw_state {
     std::shared_ptr<articulated_3do_source const> source;
     articulated_3do_pose pose;
+    // Validated cache anchor in source-slot order; world pose retained for
+    // CPU culling, light masks, compatibility expansion and captures.
+    std::vector<articulated_3do_joint> cached_local_joints;
+    gpu_3do_matrix34 cached_placement{};
+    uint64_t cached_owner=0;
 };
 // A compact model keeps one ordered world-space list. Each joint's
 // mask preserves the ordinary mesh sphere test (including diffuse mode).
