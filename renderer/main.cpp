@@ -1053,7 +1053,8 @@ namespace {
     }
     bool snapshot_gpu_3do_lighting(native_mesh const &m,
                                     float const *placement,
-                                    jkgm::gpu_3do_instance &instance)
+                                    jkgm::gpu_3do_instance &instance,
+                                    bool world_space=false)
     {
         bool const share=active_model_mesh_state &&
             active_model_mesh_state->share_direct_lighting;
@@ -1096,14 +1097,14 @@ namespace {
             float const len=placement[i]*placement[i]+
                 placement[i+1]*placement[i+1]+
                 placement[i+2]*placement[i+2];
-            if(!std::isfinite(len)) {
+            if(!world_space && !std::isfinite(len)) {
                 ++gpu_native_stats.light_records_skipped;
                 return true; // use baked/ambient lighting on invalid basis
             }
             if(std::fabs(len-1.0f)>0.05f)nonrigid=true;
             max_axis_scale=std::max(max_axis_scale,std::sqrt(len));
         }
-        if(!invertible) {
+        if(!world_space && !invertible) {
             ++gpu_native_stats.light_records_skipped;
             return true; // no inverse for light positions; keep the 3DO
         }
@@ -1156,14 +1157,14 @@ namespace {
             float const dz=record.position[2]-placement[11];
             float const distance_sq=dx*dx+dy*dy+dz*dz;
             float const reach=radius+mesh_reach;
-            if(distance_sq>reach*reach)continue;
+            if(!world_space && distance_sq>reach*reach)continue;
             // Unsupported light types cannot be approximated as point
             // sources. Ignore that one light; never reject the whole mesh.
             if(type<0 || type>2) {
                 ++skipped;continue;
             }
             jkgm::gpu_3do_light candidate{};
-            candidate.local_position={
+            candidate.local_position=world_space?record.position:std::array<float,3>{
                 (dx*cfx+dy*cfy+dz*cfz)/det,
                 (rx*(dy*uz-dz*uy)+ry*(dz*ux-dx*uz)+
                  rz*(dx*uy-dy*ux))/det,
@@ -1182,7 +1183,7 @@ namespace {
         }
         instance.resize_lights(eligible);
         std::copy_n(candidates.begin(),eligible,instance.lights.begin());
-        instance.nonrigid_light_transform=eligible>0 && nonrigid;
+        instance.nonrigid_light_transform=!world_space && eligible>0 && nonrigid;
         gpu_native_stats.light_records_skipped+=skipped;
         return true;
     }
@@ -2002,7 +2003,7 @@ namespace {
         }
     };
     bool native_mesh_overlaps_shadow_light(native_mesh const &,void const *);
-    bool assemble_gpu_3do_instance(jkgm::gpu_3do_instance &,native_mesh const &,void const *,int32_t,bool,bool);
+    bool assemble_gpu_3do_instance(jkgm::gpu_3do_instance &,native_mesh const &,void const *,int32_t,bool,bool,bool=false);
     bool submit_gpu_3do_instance(void const *,native_mesh const &,void const *,int32_t,
                                  bool,bool,uint64_t,uint64_t,
                                  std::shared_ptr<jkgm::gpu_3do_geometry const> const &);
@@ -2025,6 +2026,7 @@ namespace {
             whole_capacity_rejects=0,
             whole_assembly_rejects=0,
             whole_joint_light_rejects=0,
+            whole_lit_models=0,whole_lit_joints=0,whole_light_records=0,
             whole_queue_ns=0,expanded_joints=0,expand_ns=0;
     } articulated_profile;
     constexpr uint64_t articulated_profile_budget=64ULL*1024U*1024U;
@@ -4069,11 +4071,10 @@ namespace {
            source.mesh_addresses.size()!=pose.joints.size() ||
            source.mesh_revisions.size()!=pose.joints.size() ||
            source.mesh_ids.size()!=pose.joints.size())return reject(p.whole_layout_rejects);
-        // Native point-light influence/selection is joint-local. Do not
-        // approximate it with a model-wide light list until the new shader
-        // and collector support that policy explicitly.
+        // Sample this Thing's actual native light list. A nonempty list
+        // no longer disqualifies a packet; masks preserve joint selection.
         auto const header=active_model_mesh_state->light_header.get(read_native_camera_light_header);
-        if(!header.camera || header.count!=0) {++p.whole_light_rejects;return false;}
+        if(!header.camera) {++p.whole_light_rejects;return false;}
         auto const camera=active_model_mesh_state->camera.get([] {
             if(the_config->profile_renderer)++native_totals.mesh_camera_reads;
             return jkgm::read_active_render_camera();
@@ -4122,8 +4123,35 @@ namespace {
             auto const *part=prepared.find(source.native_nodes[slot]);
             auto matrix=unpack_articulated_3do_joint(pose.joints[slot]);
             if(!assemble_gpu_3do_instance(packet.common,part->header,matrix.data(),4,false,
-                thing_casts_sun_shadows(active_native_model_thing_flags)))return reject(p.whole_assembly_rejects);
-            if(packet.common.num_lights)return reject(p.whole_joint_light_rejects);
+                thing_casts_sun_shadows(active_native_model_thing_flags),true))return reject(p.whole_assembly_rejects);
+            if(packet.common.num_lights) {
+                packet.light_masks.resize(pose.joints.size(),0);
+                for(auto k:packet.visible) {
+                    auto const *joint=prepared.find(source.native_nodes[k]);
+                    auto const joint_matrix=unpack_articulated_3do_joint(pose.joints[k]);
+                    packet.light_masks[k]=articulated_world_light_mask(
+                        packet.common.lights,joint_matrix,joint->header.radius);
+                }
+                compact_articulated_world_lights(packet);
+                if(packet.common.num_lights) {
+                    ++p.whole_lit_models;
+                    p.whole_light_records+=packet.common.num_lights;
+                    for(auto k:packet.visible) {
+                        uint64_t mask=packet.light_masks[k];
+                        if(!mask)continue;
+                        ++p.whole_lit_joints;
+                        if(the_config->profile_renderer) {
+                            ++gpu_native_stats.lit_instances;
+                            // Logical joint-light references; the packet
+                            // keeps only the shared physical records above.
+                            while(mask) {
+                                ++gpu_native_stats.selected_light_records;
+                                mask&=mask-1;
+                            }
+                        }
+                    }
+                }
+            }
             // Preserve the same occurrence numbering as the ordinary mesh
             // path, including repeated native mesh identities in a hierarchy.
             if(active_native_decal_receiver && active_native_decal_model) {
@@ -4171,6 +4199,8 @@ namespace {
                 inst.geometry=src.mesh_geometry[k];
                 inst.transform=unpack_articulated_3do_joint(state.pose.joints[k]);
                 inst.articulated_joint=k;
+                if(!packet.light_masks.empty())
+                    localize_articulated_world_lights(inst,packet.light_masks[k]);
                 if(packet.decal_model) {
                     gpu_3do_decal_receiver_state receiver{};
                     receiver.decal_receiver_thing=inst.shadow_owner;
@@ -5794,7 +5824,8 @@ bool native_mesh_overlaps_shadow_light(native_mesh const &mesh,
 // Shared metadata/lighting assembly for an ordinary mesh or a compact model.
 bool assemble_gpu_3do_instance(jkgm::gpu_3do_instance &inst,native_mesh const &m,
                                void const *matrix,int32_t current_geo_mode,
-                               bool shadow_only,bool casts_sun_shadows)
+                               bool shadow_only,bool casts_sun_shadows,
+                               bool shared_world_lights)
 {
     // Copied once per owning Thing in rdModel3_Draw, not per mesh callback.
     inst.thing_opacity=active_native_thing_opacity.opacity;
@@ -5863,7 +5894,7 @@ bool assemble_gpu_3do_instance(jkgm::gpu_3do_instance &inst,native_mesh const &m
         }
         inst.effective_light_mode=
             static_cast<float>(std::min(lighting_cap,3));
-        if(!snapshot_gpu_3do_lighting(m,inst.transform.data(),inst)) {
+        if(!snapshot_gpu_3do_lighting(m,inst.transform.data(),inst,shared_world_lights)) {
             if(the_config->profile_renderer) ++gpu_native_stats.lighting_native;
             gpu_log_fallback(m,"unsupported_dynamic_lighting_or_light_count");
             return false;
@@ -6953,6 +6984,9 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                     " whole_capacity_rejects=",a.whole_capacity_rejects,
                     " whole_assembly_rejects=",a.whole_assembly_rejects,
                     " whole_joint_light_rejects=",a.whole_joint_light_rejects,
+                    " whole_lit_models=",a.whole_lit_models,
+                    " whole_lit_joints=",a.whole_lit_joints,
+                    " whole_light_records=",a.whole_light_records,
                     " whole_queue_us_avg=",avg(a.whole_queue_ns),
                     " expanded_joints=",a.expanded_joints," expand_us_avg=",avg(a.expand_ns),
                     " cached_sources=",articulated_sources.size(),
