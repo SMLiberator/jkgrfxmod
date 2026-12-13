@@ -39,8 +39,9 @@ int main()
     assert((source_effect_for(2U)&source_full)==0U);
     // Clones and appended resources are new cache keys. Pure node swaps
     // and structurally clear model references use per-mesh header validation.
-    for(std::size_t index: {1U,4U,5U,6U,7U,8U,10U,14U,15U})
+    for(std::size_t index: {1U,4U,5U,6U,7U,8U,14U,15U})
         assert(source_effect_for(index)==source_none);
+    assert(source_effect_for(10U)==source_full);
     assert(source_effect_for(99U)==source_none);
     using namespace jkgm::pose_targets;
     std::unordered_map<uintptr_t,uint8_t> memory;
@@ -62,6 +63,7 @@ int main()
     put(world+0x64U,std::array<uint32_t,3>{{1,1,model}});
     put(model+0x20U,uint32_t(0));
     put(model+0x24U,std::array<uint32_t,9>{{3,meshes,0,0,0,0,0,0,1}});
+    put(model+0x58U,uint32_t(0));
     for(unsigned k=0;k<3;++k) {
         put(meshes+k*0x70U+0x40U,uint32_t(k<2?0x60000U:0x70000U));
         put(meshes+k*0x70U+0x50U,int32_t(4));
@@ -71,9 +73,12 @@ int main()
     material_model_target target{};
     assert(capture_replace_mesh_material(read,ctx,4,target));
     assert(target.model==model && target.slot==1);
+    assert(target.faces.size()==1 && target.faces[0]==0x60000U);
+    assert(capture_material_model(read,0,-1,target));
     assert(target.faces.size()==2 && target.faces[0]==0x60000U && target.faces[1]==0x70000U);
     assert(!capture_replace_mesh_material(read,ctx,3,target));
     assert(!capture_material_model(read,0,3,target));
     put(model+0x20U,uint32_t(1));
     assert(!capture_material_model(read,0,1,target));
+    assert(capture_material_model(read,0,1,target,model));
 }

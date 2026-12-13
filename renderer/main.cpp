@@ -3928,7 +3928,6 @@ namespace {
             return gpu_span_readable(at,sizeof(sig)) &&
                    std::memcmp(at,sig,sizeof(sig))==0;
         }();
-        auto const sr=mesh_revision::source_current();
         std::vector<uint64_t> key;
         std::vector<articulated_3do_part> parts;
         key.reserve(3U+plan.nodes.size()*2U);
@@ -3957,7 +3956,7 @@ namespace {
             auto &e=found->second;
             float const *rgb=nullptr;
             if((rgb_extension && !direct_model_read_value(node.mesh+0x6cU,rgb)) ||
-               !e.id || !e.geometry || e.source_checked_generation!=sr ||
+               !e.id || !e.geometry || e.source_checked_generation!=mesh_revision::source_current(uintptr_t(m.faces)) ||
                e.material_checked_generation!=mesh_revision::material_current(uintptr_t(m.faces)) ||
                e.vertices!=m.vertices || e.faces!=m.faces || e.rgb!=rgb ||
                e.uvs!=m.uvs || e.normals!=m.normals ||
@@ -4092,7 +4091,7 @@ namespace {
         }
         auto *entry=part.cache;
         if(!entry || !entry->geometry || !entry->id ||
-           entry->source_checked_generation!=mesh_revision::source_current() ||
+           entry->source_checked_generation!=mesh_revision::source_current(uintptr_t(m.faces)) ||
            entry->material_checked_generation!=mesh_revision::material_current(uintptr_t(m.faces)))return false;
         entry->last_used_frame=gpu_frame_serial;
         if(profiling)++gpu_native_stats.cache_hits;
@@ -4171,7 +4170,6 @@ namespace {
         packet.insertion=pending_gpu_instances.size();
         packet.common.articulated=state;
         packet.visible.reserve(pose.joints.size());
-        auto const sr=mesh_revision::source_current();
         bool const sun=the_config->enable_sun_shadows;
         bool const spots=the_config->enable_spotlights && the_config->enable_spotlight_shadows;
         uint64_t culled=0;
@@ -4179,7 +4177,7 @@ namespace {
             if(!pose.active[k])continue;
             auto const *part=prepared.find(source.native_nodes[k]);
             if(!part || !part->cache || part->cache->id!=source.mesh_ids[k] ||
-               part->cache->source_checked_generation!=sr ||
+               part->cache->source_checked_generation!=mesh_revision::source_current(uintptr_t(part->header.faces)) ||
                part->cache->material_checked_generation!=mesh_revision::material_current(uintptr_t(part->header.faces)))return reject(p.whole_revision_rejects);
             auto matrix=unpack_articulated_3do_joint(pose.joints[k]);
             bool const outside=!sun && gpu_mesh_outside_prepared_frustum(
@@ -4365,7 +4363,6 @@ namespace {
         if(pending_gpu_expanded_count()>=16384U || pending_impostor_models.size()>=16384U)
             return blocked(block::capacity);
         if(!geometry_only && the_config->profile_renderer)++early_impostor_attempts;
-        uint64_t const source_revision=mesh_revision::source_current();
         auto key=whole_model_source_key(model,plan.geoset,baked_pose);
         key.reserve(key.size()+size_t(plan.node_count)*2U);
         uint32_t final_mesh=0;
@@ -4383,7 +4380,7 @@ namespace {
                 if(cached==gpu_mesh_cache.end())return false;
                 auto &entry=cached->second;
                 if(!entry.geometry || !entry.id ||
-                   entry.source_checked_generation!=source_revision ||
+                   entry.source_checked_generation!=mesh_revision::source_current(uintptr_t(m.faces)) ||
                    entry.material_checked_generation!=mesh_revision::material_current(uintptr_t(m.faces)) ||
                    entry.vertices!=m.vertices || entry.faces!=m.faces ||
                    entry.uvs!=m.uvs || entry.normals!=m.normals ||
@@ -6244,7 +6241,7 @@ bool jkgm::queue_gpu_3do_mesh(void const *mesh,void const *matrix,
         it->second.num_uvs==m.num_uvs &&
         it->second.lighting_mode==m.lighting_mode;
     bool const revision_fastpath=mesh_revision::active();
-    uint64_t const current_generation=mesh_revision::source_current();
+    uint64_t const current_generation=mesh_revision::source_current(uintptr_t(m.faces));
     uint64_t const material_generation=mesh_revision::material_current(uintptr_t(m.faces));
     bool const dirty_full_source=revision_fastpath && header_unchanged &&
         it->second.source_checked_generation!=current_generation;
@@ -6527,7 +6524,7 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
         bool tint_valid=false;
     };
     std::unordered_map<uint32_t,sector_sample> sectors;
-    uint64_t source_epoch=mesh_revision::source_current();
+    uint64_t source_epoch=mesh_revision::source_events();
     uint64_t material_epoch=mesh_revision::material_events();
     auto upload_epoch=native_mat_upload_generation.load(std::memory_order_relaxed);
     auto const read=[](uintptr_t at,void *dst,size_t bytes)->bool {
@@ -6612,7 +6609,7 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
         // Ambient/extra/tint belong to the Thing's sector, not its mesh
         // nodes. Snapshot once for the complete hierarchy.
         {
-            auto const source_now=mesh_revision::source_current();
+            auto const source_now=mesh_revision::source_events();
             auto const material_now=mesh_revision::material_events();
             auto const upload_now=native_mat_upload_generation.load(std::memory_order_relaxed);
             if(source_now!=source_epoch || material_now!=material_epoch ||
@@ -6760,7 +6757,7 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
                 it->second.num_uvs==mesh.num_uvs &&
                 it->second.lighting_mode==mesh.lighting_mode;
             bool const revision_fastpath=mesh_revision::active();
-            uint64_t const generation=mesh_revision::source_current();
+            uint64_t const generation=mesh_revision::source_current(uintptr_t(mesh.faces));
             uint64_t const material_generation=mesh_revision::material_current(uintptr_t(mesh.faces));
             bool const cached_geometry_ready=header_unchanged &&
                 it->second.geometry!=nullptr;
@@ -6831,7 +6828,7 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
                 entry.source_signature=signature;
                 entry.material_signature=material_signature;
                 entry.source_checked_frame=gpu_frame_serial;
-                entry.source_checked_generation=mesh_revision::source_current();
+                entry.source_checked_generation=generation;
                 entry.material_checked_generation=material_generation;
                 entry.last_used_frame=gpu_frame_serial;
                 entry.id=next_gpu_id++;
@@ -7000,6 +6997,8 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
                 " setmodelnodemesh=",r.calls[14]," swapmodelmesh=",r.calls[15],
                 " targeted_material=",r.targeted_material," unresolved_material=",r.unknown_material,
                 " face_arrays=",r.face_arrays," retained_faces=",r.retained_faces,
+                " targeted_source=",r.targeted_source," unresolved_source=",r.unknown_source,
+                " retained_sources=",r.retained_sources," verified_mask=",r.verified_mask,
                 " capacity_resets=",r.capacity_resets);
         }
         if(the_config && the_config->profile_renderer && the_config->experimental_baked_3do)
@@ -15687,7 +15686,8 @@ namespace {
             bool const tracking=model_pose_tracking_requested();
             bool const decoder=reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))==
                 0x00400000U && cog_helpers_match();
-            mesh_revision::begin(register_verb,tracking,decoder?direct_model_read:nullptr);
+            mesh_revision::begin(register_verb,tracking,decoder?direct_model_read:nullptr,
+                reinterpret_cast<uintptr_t>(GetModuleHandleA("JK.dll")));
         }
         jk_register_forward=wrap_mesh ?
             mesh_revision::register_mutator : register_verb;

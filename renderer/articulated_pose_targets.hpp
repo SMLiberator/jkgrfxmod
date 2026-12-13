@@ -51,19 +51,18 @@ bool integer_at(Read const &read,uintptr_t ctx,uint32_t slot,int32_t &out) {
        double(x)>=2147483648.0 || std::trunc(x)!=x)return false;
     out=int32_t(x);return true;
 }
-// Read the validated world model table and its live GeoSet mesh arrays.
-// ReplaceModelMeshMaterial(model, mesh, oldMat, newMat) is known from
-// actual COG scripts. Until slot traversal is verified, cover the named
-// model's face allocations, including shared allocations in other models.
+// Verified JK(4).dll: the destination model is the first argument.
+// Mesh-name selectors conservatively mark the destination's entire mesh
+// set; numeric selectors can narrow to the same slot across all GeoSets.
 struct material_model_target {
     int32_t id=-1,slot=-1;
-    uint32_t model=0;
+    uint32_t model=0,hierarchy=0;
     std::vector<uint32_t> faces;
 };
 template<class Read>
 bool capture_material_model(Read const &read,int32_t id,int32_t slot,
-                            material_model_target &out) {
-    if(id<0 || id>0xffff || slot<0 || slot>=4096)return false;
+                            material_model_target &out,uint32_t expected_model=0) {
+    if(id<0 || id>0xffff || slot< -1 || slot>=4096)return false;
     uint32_t world=0;
     uint32_t const index=uint32_t(id)&0x7fffU;
     if(!get(read,(id&0x8000)?0x833a14U:0x833a10U,world))return false;
@@ -73,37 +72,53 @@ bool capture_material_model(Read const &read,int32_t id,int32_t slot,
     uint64_t const model=uint64_t(table[2])+uint64_t(index)*0x84U;
     uint32_t actual_id=0;
     std::array<uint32_t,9> geos{};
-    if(!get(read,model+0x20U,actual_id) || actual_id!=uint32_t(id) ||
-       !get(read,model+0x24U,geos) || !geos[8] || geos[8]>4U)return false;
+    // OverwriteModel copies the model header, including the ID. Only the
+    // pre-call lookup may establish identity; afterward require the same
+    // already verified destination table slot.
+    if(!get(read,model+0x20U,actual_id) ||
+       (expected_model?model!=expected_model:actual_id!=uint32_t(id)) ||
+       !get(read,model+0x24U,geos) || geos[8]>4U)return false;
     material_model_target result{};
     result.id=id;result.slot=slot;result.model=uint32_t(model);
-    bool slot_exists=false;
+    if(!get(read,model+0x58U,result.hierarchy))return false;
+    if(slot>=0 && (!geos[8] || uint32_t(slot)>=geos[0]))return false;
     for(uint32_t g=0;g<geos[8];++g) {
         uint32_t const count=geos[g*2],base=geos[g*2+1];
         if(count>4096U || (count && !span(base,uint64_t(count)*0x70U)))return false;
-        slot_exists|=uint32_t(slot)<count;
-        for(uint32_t k=0;k<count;++k) {
+        // ReplaceModelMeshMaterial assumes matching slot layouts across
+        // non-null GeoSets. Do not narrow malformed/different layouts.
+        if(slot>=0 && uint32_t(slot)>=count) {
+            if(base)return false;
+            continue;
+        }
+        uint32_t const first=slot<0?0U:uint32_t(slot);
+        uint32_t const end=slot<0?count:first+1U;
+        for(uint32_t k=first;k<end;++k) {
             uint64_t const mesh=uint64_t(base)+uint64_t(k)*0x70U;
-            // Patched rdMesh::faces +40, num_faces +50; rdFace stride 40.
             uint32_t face=0;int32_t n=0;
             if(!get(read,mesh+0x40U,face) || !get(read,mesh+0x50U,n) ||
                n<0 || (n && !span(face,uint64_t(n)*0x40U)))return false;
             if(n)result.faces.push_back(face);
         }
     }
-    if(!slot_exists)return false;
     std::sort(result.faces.begin(),result.faces.end());
     result.faces.erase(std::unique(result.faces.begin(),result.faces.end()),result.faces.end());
     out=std::move(result);return true;
 }
 template<class Read>
+bool capture_mesh_mutation(Read const &read,uintptr_t ctx,uint32_t stack_depth,
+                           unsigned argc,bool mesh_selector,material_model_target &out) {
+    if(!argc || stack_depth<argc || stack_depth>64U)return false;
+    int32_t model=-1,slot=-1;
+    if(!integer_at(read,ctx,stack_depth-argc,model))return false;
+    if(mesh_selector && (!integer_at(read,ctx,stack_depth-argc+1U,slot) ||
+                         slot<0 || slot>=4096))slot=-1;
+    return capture_material_model(read,model,slot,out);
+}
+template<class Read>
 bool capture_replace_mesh_material(Read const &read,uintptr_t ctx,uint32_t stack_depth,
                                    material_model_target &out) {
-    if(stack_depth<4U || stack_depth>64U)return false;
-    int32_t model=-1,slot=-1;
-    return integer_at(read,ctx,stack_depth-4U,model) &&
-        integer_at(read,ctx,stack_depth-3U,slot) &&
-        capture_material_model(read,model,slot,out);
+    return capture_mesh_mutation(read,ctx,stack_depth,4U,true,out);
 }
 struct node_snapshot {
     uint32_t model=0,base=0,count=0,index=0;

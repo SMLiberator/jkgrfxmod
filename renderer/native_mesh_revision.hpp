@@ -32,7 +32,7 @@ namespace mesh_revision {
                 // times. Advance the source epoch in O(1); only used
                 // cached meshes rehash when they are next encountered.
                 return source_full; // mesh slot source can change in place
-            case 12U: case 13U:
+            case 10U: case 12U: case 13U:
                 return source_full; // overwrite/reload may alter contents in place
             default:
                 return source_none; // clone, append, pointer/header swaps, clears
@@ -43,7 +43,7 @@ namespace mesh_revision {
 
     void __cdecl register_mutator(void *ctx,handler fn,char const *name);
     using pose_reader=bool(*)(uintptr_t,void*,size_t);
-    void begin(registrar fn,bool observe_pose=false,pose_reader read=nullptr);
+    void begin(registrar fn,bool observe_pose=false,pose_reader read=nullptr,uintptr_t dll_base=0);
     struct pose_target_revision {
         uint64_t revision=0,changes=0,last_change_ms=0;
     };
@@ -65,7 +65,8 @@ namespace mesh_revision {
     void finish();
     bool active();
     uint64_t current(); // unchanged global generation for collision caches
-    uint64_t source_current(); // full-source changes (lazy validation)
+    uint64_t source_events(); // capture-local memo lifetime
+    uint64_t source_current(uintptr_t faces);
     // Event serial for short-lived acquisition memos, not persistent validity.
     uint64_t material_events();
     uint64_t material_current(uintptr_t faces);
@@ -73,7 +74,9 @@ namespace mesh_revision {
     struct mesh_target_stats {
         std::array<uint64_t,mutator_count> calls{};
         uint64_t targeted_material=0,unknown_material=0,face_arrays=0,capacity_resets=0;
-        size_t retained_faces=0;
+        uint64_t targeted_source=0,unknown_source=0;
+        size_t retained_faces=0,retained_sources=0;
+        uint32_t verified_mask=0;
     };
     mesh_target_stats take_mesh_target_stats();
 }
