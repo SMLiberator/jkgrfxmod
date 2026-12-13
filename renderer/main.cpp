@@ -1735,6 +1735,101 @@ namespace {
         return g;
     }
 
+    // Native source signatures remain address-sensitive for revision and
+    // decal validation. The immutable payload key is separate and exact.
+    struct shared_mesh_payload {
+        uint64_t id=0;
+        std::weak_ptr<jkgm::gpu_3do_geometry const> geometry;
+    };
+    std::map<std::vector<uint8_t>,shared_mesh_payload> shared_mesh_payloads;
+    size_t shared_mesh_key_bytes=0;
+    uint64_t shared_mesh_hits=0,shared_mesh_builds=0,shared_mesh_uninterned=0,
+        shared_mesh_expired=0,shared_mesh_last_sweep=0;
+    constexpr size_t shared_mesh_key_budget=16U*1024U*1024U;
+    void trim_shared_mesh_payloads() {
+        if(shared_mesh_last_sweep==gpu_frame_serial)return;
+        shared_mesh_last_sweep=gpu_frame_serial;
+        for(auto it=shared_mesh_payloads.begin();it!=shared_mesh_payloads.end();) {
+            if(it->second.geometry.expired()) {
+                shared_mesh_key_bytes-=it->first.capacity();
+                it=shared_mesh_payloads.erase(it);++shared_mesh_expired;
+            } else ++it;
+        }
+    }
+    jkgm::gpu_3do_content_key mesh_payload_key(native_mesh const &m,float const *rgb) {
+        jkgm::gpu_3do_content_key key;
+        auto const array=[&](void const *data,size_t bytes,bool present) {
+            key.add(uint8_t(present));
+            if(present)key.add_bytes(data,bytes);
+        };
+        if(m.num_vertices<3 || m.num_vertices>65536 || m.num_faces<1 ||
+           m.num_faces>65536 || !gpu_span_readable(m.vertices,size_t(m.num_vertices)*12U) ||
+           !gpu_span_readable(m.faces,size_t(m.num_faces)*sizeof(native_face)) ||
+           (rgb && !gpu_span_readable(rgb,size_t(m.num_vertices)*12U))) {
+            key.valid=false;return key;
+        }
+        key.add(m.num_vertices);key.add(m.num_faces);key.add(m.num_uvs);
+        key.add(m.geometry_mode);key.add(m.lighting_mode);
+        key.add(uint8_t(the_config && the_config->enable_baked_overbright));
+        size_t const xyz=size_t(m.num_vertices)*12U;
+        array(m.vertices,xyz,true);array(rgb,xyz,rgb!=nullptr);
+        bool const uv=m.uvs && m.num_uvs>0 && m.num_uvs<=65536 &&
+            gpu_span_readable(m.uvs,size_t(m.num_uvs)*8U);
+        array(m.uvs,uv?size_t(m.num_uvs)*8U:0U,uv);
+        bool const lights=m.vertex_lights && gpu_span_readable(m.vertex_lights,size_t(m.num_vertices)*4U);
+        bool const normals=m.normals && gpu_span_readable(m.normals,xyz);
+        array(m.vertex_lights,size_t(m.num_vertices)*4U,lights);
+        array(m.normals,xyz,normals);
+        gpu_source_readable_regions readable;
+        for(int i=0;key.valid && i<m.num_faces;++i) {
+            native_face face{};
+            std::memcpy(&face,m.faces+size_t(i)*sizeof(face),sizeof(face));
+            key.add(face.num);key.add(face.type);key.add(face.geo);key.add(face.light);
+            key.add(face.count);key.add(reinterpret_cast<uintptr_t>(face.material));key.add(face.cel);
+            key.add(face.uv_x);key.add(face.uv_y);key.add(face.extra_light);
+            key.add_bytes(face.normal,sizeof(face.normal));
+            if(!jkgm::gpu_3do_supports_face_mode(static_cast<int>(face.geo))) {
+                key.valid=false;break;
+            }
+            if(!jkgm::gpu_3do_face_mode_draws_filled(static_cast<int>(face.geo)))continue;
+            if(face.count<3 || face.count>128) {key.valid=false;break;}
+            size_t const bytes=size_t(face.count)*4U;
+            if(!readable.readable(face.pos_indices,bytes)){key.valid=false;break;}
+            key.add_bytes(face.pos_indices,bytes);
+            bool const face_uv=face.geo>=4 && uv && face.uv_indices &&
+                readable.readable(face.uv_indices,bytes);
+            array(face.uv_indices,bytes,face_uv);
+            key.add(uint8_t(face_uv && gpu_3do_face_may_have_alpha(face)));
+        }
+        return key;
+    }
+    std::shared_ptr<jkgm::gpu_3do_geometry const> acquire_shared_mesh_payload(
+        native_mesh const &m,float const *rgb,uint64_t &id,char const **failure,
+        std::string *failure_detail=nullptr) {
+        if(gpu_frame_serial-shared_mesh_last_sweep>=128U ||
+           shared_mesh_key_bytes>=shared_mesh_key_budget*3U/4U)
+            trim_shared_mesh_payloads();
+        auto key=mesh_payload_key(m,rgb);
+        if(key.valid) {
+            auto const it=shared_mesh_payloads.find(key.bytes);
+            if(it!=shared_mesh_payloads.end()) {
+                if(auto geometry=it->second.geometry.lock()) {
+                    id=it->second.id;++shared_mesh_hits;return geometry;
+                }
+                shared_mesh_key_bytes-=it->first.capacity();
+                shared_mesh_payloads.erase(it);++shared_mesh_expired;
+            }
+        }
+        auto geometry=snapshot_gpu_mesh(m,rgb,failure,failure_detail);
+        if(!geometry)return {};
+        id=next_gpu_id++;++shared_mesh_builds;
+        if(key.valid && key.bytes.capacity()<=shared_mesh_key_budget-shared_mesh_key_bytes &&
+           shared_mesh_payloads.size()<8192U) {
+            auto inserted=shared_mesh_payloads.emplace(std::move(key.bytes),shared_mesh_payload{id,geometry});
+            if(inserted.second)shared_mesh_key_bytes+=inserted.first->first.capacity();
+        } else ++shared_mesh_uninterned;
+        return geometry;
+    }
     // Native JK must warm MATs before a GPU-cached 3DO can draw them.
     // The experimental in-frame rdMaterial_AddToTextureCache call crashed
     // inside the std3D texture uploader during level loading.
@@ -6791,7 +6886,8 @@ bool jkgm::queue_gpu_3do_mesh(void const *mesh,void const *matrix,
             char const *failure="unknown_snapshot_error";
             std::string failure_detail;
             snapshot_attempted_this_call=true;
-            auto geom=snapshot_gpu_mesh(m,vertex_rgb,&failure,&failure_detail);
+            uint64_t payload_id=0;
+             auto geom=acquire_shared_mesh_payload(m,vertex_rgb,payload_id,&failure,&failure_detail);
             // SetModelMesh may replace this SAME native mesh thousands
             // of times. Only a NEW cache key can increase cache size;
             // replacing an entry must not trigger an O(cache-size) trim.
@@ -6830,7 +6926,7 @@ bool jkgm::queue_gpu_3do_mesh(void const *mesh,void const *matrix,
                                     " retained_groups=",geom->groups.size(),
                                     " reason=self_intersecting_outline");
                 }
-                updated.id=next_gpu_id++;
+                updated.id=payload_id;
                 updated.geometry=std::move(geom);
                 if(profiling) ++gpu_native_stats.snapshots;
             }
@@ -7307,7 +7403,8 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
                 // cache-pressure sweep; only insertions increase size.
                 if(it==gpu_mesh_cache.end())gpu_mesh_cache_make_room();
                 char const *failure=nullptr;
-                auto geometry=snapshot_gpu_mesh(mesh,rgb,&failure);
+                uint64_t payload_id=0;
+                 auto geometry=acquire_shared_mesh_payload(mesh,rgb,payload_id,&failure);
                 if(!geometry) {
                     ++out.stats.empty_or_invalid_meshes;
                     incomplete=true;
@@ -7330,7 +7427,7 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
                 entry.source_checked_generation=generation;
                 entry.material_checked_generation=material_generation;
                 entry.last_used_frame=gpu_frame_serial;
-                entry.id=next_gpu_id++;
+                entry.id=payload_id;
                 entry.geometry=std::move(geometry);
                 gpu_mesh_cache[key]=std::move(entry);
                 gpu_mesh_cache_inserted();
@@ -7559,6 +7656,8 @@ void jkgm::reset_gpu_3do_instances()
     native_decal_capture_until=0;
     clear_moving_sprite_decals();
     gpu_mesh_cache.clear(); // level/renderer reset, never memory-pressure eviction
+    shared_mesh_payloads.clear();shared_mesh_key_bytes=0;
+    shared_mesh_hits=shared_mesh_builds=shared_mesh_uninterned=shared_mesh_expired=shared_mesh_last_sweep=0;
     gpu_offscreen_model_topology.clear(); // levels can recycle model pointers
     direct_model_topologies.clear();
     clear_prepared_pose_memos();prepared_pose_profile={};
@@ -9808,6 +9907,11 @@ namespace {
             for(auto const &fragment:fragments)
                 if(fragment.geometry && seen.insert(fragment.geometry.get()).second)decals.add(*fragment.geometry);
         }
+        LOG_INFO("PERF shared_mesh_payload frame=",gpu_frame_serial,
+            " hits=",shared_mesh_hits," builds=",shared_mesh_builds,
+            " uninterned=",shared_mesh_uninterned," expired=",shared_mesh_expired,
+            " keys=",shared_mesh_payloads.size()," key_bytes=",shared_mesh_key_bytes,
+            " NOTE=cumulative;exact_content;native_revision_separate");
         LOG_INFO("PERF memory_cpu_geometry frame=",gpu_frame_serial,
             " native_entries=",gpu_mesh_cache.size()," native_objects=",native.objects,
             " native_vertex_bytes=",native.vertices," native_index_bytes=",native.indices,

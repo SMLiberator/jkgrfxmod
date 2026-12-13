@@ -55,4 +55,11 @@ int main() {
     assert(signature(m)!=original);
     m.face.type=0;
     assert(signature(m)==original);
+    jkgm::gpu_3do_content_key a_key,b_key;
+    uint32_t const one=1,two=2;
+    a_key.add(one);b_key.add(one);
+    assert(a_key.valid && a_key.bytes==b_key.bytes);
+    b_key.add(two);assert(a_key.bytes!=b_key.bytes);
+    a_key.limit=a_key.bytes.size();
+    a_key.add(two);assert(!a_key.valid && a_key.bytes.empty());
 }
