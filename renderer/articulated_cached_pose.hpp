@@ -2,6 +2,9 @@
 #include <array>
 #include <cstdint>
 #include <cstddef>
+#include <vector>
+#include <cstring>
+#include "native_3do_direct_model.hpp"
 #include "gpu_3do_modelview.hpp"
 namespace jkgm {
 // Renderer-only guard. These are observed/validated identities, not a
@@ -15,6 +18,64 @@ struct cached_draw_pose_stamp {
             rd==b.rd && model==b.model && geoset==b.geoset && nodes==b.nodes;
     }
 };
+// JKGM(5) builder 0x43f160, procedural array load 0x43f8c5,
+// rotation call 0x43f909, native allocation-growth helper 0x449010.
+// No active/paused tracks, no frozen builder flag. The exact current
+// procedural rotations, not actor headPYR or a hash, guard cached reuse.
+struct idle_draw_inputs {
+    uint32_t puppet=0,owner_puppet=0,rotations=0,matrices=0,cuts=0;
+    bool operator==(idle_draw_inputs const &b) const {
+        return puppet==b.puppet && owner_puppet==b.owner_puppet &&
+            rotations==b.rotations && matrices==b.matrices && cuts==b.cuts;
+    }
+};
+using procedural_rotation=std::array<uint32_t,3>;
+using procedural_read_buffer=std::array<procedural_rotation,1024>;
+enum class idle_draw_result { ok, busy, paused, frozen, unreadable, resize };
+template<class Read>
+idle_draw_result read_idle_draw_inputs(Read const &read,uint32_t rd,
+    uint32_t owner_puppet,uint32_t count,idle_draw_inputs &out,
+    procedural_read_buffer &rotations) {
+    out={};
+    uint32_t header[6]{};
+    if(!count || count>rotations.size() ||
+       !read(uintptr_t(rd)+0x14U,header,sizeof(header)))return idle_draw_result::unreadable;
+    if(header[1])return idle_draw_result::frozen;
+    if(!header[0])return idle_draw_result::unreadable;
+    uint32_t paused=0;
+    if(!read(header[0],&paused,4))return idle_draw_result::unreadable;
+    if(paused)return idle_draw_result::paused;
+    for(unsigned i=0;i<4;++i) {
+        uint32_t status=0;
+        if(!read(uintptr_t(header[0])+8U+i*0x134U,&status,4))return idle_draw_result::unreadable;
+        if(status)return idle_draw_result::busy;
+    }
+    // Native helper checks allocation size from the cuts block header
+    // before rebuilding; if growth might be required, keep native call.
+    uint32_t allocation=0;
+    if(header[5]<0x10008U || !read(header[5]-8U,&allocation,4))
+        return idle_draw_result::unreadable;
+    allocation&=0x7fffU;
+    if(allocation<8U || (allocation-8U)/4U<count)return idle_draw_result::resize;
+    if(!direct_model_span(header[3],uint64_t(count)*48U) ||
+       !direct_model_span(header[4],uint64_t(count)*12U) ||
+       !direct_model_span(header[5],uint64_t(count)*4U) ||
+       !read(header[4],rotations.data(),size_t(count)*12U))
+        return idle_draw_result::unreadable;
+    out={header[0],owner_puppet,header[4],header[3],header[5]};
+    return idle_draw_result::ok;
+}
+// All root-reachable entries, including non-drawable ancestors and
+// currently amputated subtrees, but not disconnected dummy nodes.
+// Contiguous read above avoids a memory query per joint. Comparison
+// is exact, with no hash collision or drift tolerance at reuse time.
+inline bool procedural_inputs_match(direct_model_plan const &plan,
+    procedural_read_buffer const &now,std::vector<procedural_rotation> const &saved) {
+    if(saved.size()!=plan.nodes.size())return false;
+    for(size_t i=0;i<plan.nodes.size();++i)
+        if(plan.nodes[i].node>=plan.node_count || now[plan.nodes[i].node]!=saved[i])return false;
+    return true;
+}
 inline uint64_t cached_pose_cut_word(uint32_t const *cuts,size_t count,size_t word) {
     uint64_t bits=0;
     for(size_t i=0;i<64U && word*64U+i<count;++i)

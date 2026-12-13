@@ -2053,12 +2053,15 @@ namespace {
         // node index; only active drawable entries are populated/used.
         std::vector<jkgm::gpu_3do_matrix34> draw_local;
         std::vector<uint64_t> draw_cuts;
+        jkgm::idle_draw_inputs idle_inputs{};
+        std::vector<jkgm::procedural_rotation> draw_procedural;
         bool draw_valid=false;
         uint64_t bytes() const {
             return (uint64_t(joints.capacity())+uint64_t(audit_anchor.capacity()))*
                        sizeof(jkgm::articulated_3do_joint)+
                    uint64_t(active.capacity()+draw_cuts.capacity())*sizeof(uint64_t)+
-                   uint64_t(draw_local.capacity())*sizeof(jkgm::gpu_3do_matrix34);
+                   uint64_t(draw_local.capacity())*sizeof(jkgm::gpu_3do_matrix34)+
+                   uint64_t(draw_procedural.capacity())*sizeof(jkgm::procedural_rotation);
         }
     };
     std::map<uint64_t,articulated_local_entry> articulated_local_poses;
@@ -2078,7 +2081,10 @@ namespace {
             stamp_rejects=0,cut_rejects=0,matrix_rejects=0,budget_rejects=0,
             already_native=0,verified=0,verify_mismatches=0,
             queue_fallbacks=0,lookup_ns=0,acquire_ns=0,restore_ns=0,
-            restored_joints=0;
+            restored_joints=0,idle_acquired=0,idle_candidates=0,idle_bypasses=0,
+            idle_verified=0,idle_verify_mismatches=0,procedural_rejects=0,
+            idle_busy=0,idle_paused=0,idle_frozen=0,idle_unreadable=0,idle_resize=0,
+            procedural_samples=0;
         double max_verify_error=0;
     } cached_draw_pose_profile;
     // One reusable scratch buffer per thread, held until all consumers of
@@ -2245,15 +2251,48 @@ namespace {
         if(busy)++p.busy;else if(paused)++p.paused;else ++p.idle;
         return true;
     }
-    // Initial release deliberately excludes even idle native puppets:
-    // start/stop between renderer observations can preserve a new pose
-    // without a different final track signature. No KEY event bypass yet.
-    bool cached_draw_no_puppet(uint32_t rd) {
-        uint32_t rd_puppet=0,owner_puppet=0;
+    // Native bytes from supplied JKGM(5) executable SHA256
+    // afb4605c8259075c151ad6b034b98562be87ebe90369d4d9abaee09b396ed50f.
+    bool idle_draw_abi_matches() {
+        using jkgm::cog_vm_fast::patch;
+        static bool const ok=[] {
+            patch<8> const builder{0x43f160U,{0x83,0xec,0x70,0x8b,0x4c,0x24,0x74,0x56}};
+            patch<7> const proc{0x43f8c5U,{0x8b,0x4b,0x24,0x8b,0x54,0x24,0x2c}};
+            patch<5> const rotate{0x43f909U,{0xe8,0x12,0x23,0x00,0x00}};
+            patch<8> const grow{0x449010U,{0x50,0x51,0x52,0x8b,0x5a,0x54,0x8b,0x79}};
+            return reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))==0x00400000U &&
+                builder.matches(builder.original) && proc.matches(proc.original) &&
+                rotate.matches(rotate.original) && grow.matches(grow.original);
+        }();
+        return ok;
+    }
+    bool cached_draw_inputs(uint32_t rd,jkgm::direct_model_plan const &plan,
+        jkgm::idle_draw_inputs &inputs,jkgm::procedural_read_buffer &rotations,
+        bool count_rejects=true) {
+        using namespace jkgm;
+        inputs={};
+        uint32_t rd_puppet=0,owner_puppet=0,freeze=0;
         auto const owner=uintptr_t(active_native_shadow_owner>>32U);
-        return active_native_impostor_owner && owner &&
-            direct_model_read_value(rd+0x14U,rd_puppet) && !rd_puppet &&
-            direct_model_read_value(owner+0x12cU,owner_puppet) && !owner_puppet;
+        if(!active_native_impostor_owner || !owner ||
+           !direct_model_read_value(rd+0x14U,rd_puppet) ||
+           !direct_model_read_value(rd+0x18U,freeze) ||
+           !direct_model_read_value(owner+0x12cU,owner_puppet))return false;
+        auto &p=cached_draw_pose_profile;
+        if(freeze){if(count_rejects)++p.idle_frozen;return false;}
+        if(!rd_puppet)return !owner_puppet;
+        if(!the_config->experimental_articulated_3do_cached_idle_puppets ||
+           !idle_draw_abi_matches())return false;
+        auto const result=read_idle_draw_inputs(direct_model_read,rd,owner_puppet,
+                                                plan.node_count,inputs,rotations);
+        if(result==idle_draw_result::ok)return true;
+        if(count_rejects)switch(result) {
+            case idle_draw_result::busy:++p.idle_busy;break;
+            case idle_draw_result::paused:++p.idle_paused;break;
+            case idle_draw_result::frozen:++p.idle_frozen;break;
+            case idle_draw_result::resize:++p.idle_resize;break;
+            default:++p.idle_unreadable;break;
+        }
+        return false;
     }
     void invalidate_cached_draw(articulated_local_entry &e) {
         e.draw_valid=false;
@@ -2285,12 +2324,15 @@ namespace {
         jkgm::direct_model_plan const &plan,uint32_t const *cuts,
         void const *native_placement,uint32_t matrices,uint64_t source_id) {
         using namespace jkgm;
-        if(!cached_draw_pose_enabled() || !cached_draw_no_puppet(rd))return;
+        if(!cached_draw_pose_enabled())return;
         auto it=articulated_local_poses.find(active_native_shadow_owner);
         if(it==articulated_local_poses.end())return;
         auto &e=it->second;
         if(e.source_id!=source_id || e.last_used!=gpu_frame_serial ||
            !e.audit.anchored || e.draw_valid)return;
+        idle_draw_inputs inputs{};
+        procedural_read_buffer rotations;
+        if(!cached_draw_inputs(rd,plan,inputs,rotations,false))return;
         auto &p=cached_draw_pose_profile;
         auto const begin=std::chrono::steady_clock::now();
         cached_draw_pose_stamp stamp{};
@@ -2312,16 +2354,26 @@ namespace {
             return gpu_3do_extract_local_joint(placement,inverse,world,local[node.node]);
         });
         if(!ok){++p.matrix_rejects;return;}
+        std::vector<procedural_rotation> procedural;
+        if(inputs.puppet) {
+            procedural.reserve(plan.nodes.size());
+            for(auto const &node:plan.nodes) {
+                if(node.node>=plan.node_count)return;
+                procedural.push_back(rotations[node.node]);
+            }
+        }
         uint64_t const old_bytes=uint64_t(e.draw_local.capacity())*48U+
-            uint64_t(e.draw_cuts.capacity())*8U;
+            uint64_t(e.draw_cuts.capacity())*8U+uint64_t(e.draw_procedural.capacity())*12U;
         uint64_t const new_bytes=uint64_t(local.capacity())*48U+
-            uint64_t(cut_words.capacity())*8U;
+            uint64_t(cut_words.capacity())*8U+uint64_t(procedural.capacity())*12U;
         if(new_bytes>articulated_local_budget-(articulated_local_bytes-old_bytes)) {
             ++p.budget_rejects;return;
         }
         articulated_local_bytes=articulated_local_bytes-old_bytes+new_bytes;
         e.draw_local.swap(local);e.draw_cuts.swap(cut_words);
+        e.idle_inputs=inputs;e.draw_procedural.swap(procedural);
         e.draw_stamp=stamp;e.draw_valid=true;
+        if(inputs.puppet)++p.idle_acquired;
         ++p.acquired;p.acquire_ns+=elapsed_native_ns(begin);
     }
     bool prepare_cached_draw(uint32_t rd,uint32_t model,
@@ -2332,7 +2384,9 @@ namespace {
         ++p.attempts;
         auto const start=std::chrono::steady_clock::now();
         auto const it=articulated_local_poses.find(active_native_shadow_owner);
-        if(!cached_draw_no_puppet(rd)) {
+        idle_draw_inputs inputs{};
+        procedural_read_buffer rotations;
+        if(!cached_draw_inputs(rd,plan,inputs,rotations)) {
             if(it!=articulated_local_poses.end() && it->second.draw_valid)
                 invalidate_cached_draw(it->second);
             ++p.puppet_rejects;return false;
@@ -2353,6 +2407,9 @@ namespace {
         if(!read_cached_draw_stamp(rd,model,plan,now) || !(now==e.draw_stamp) ||
            e.draw_local.size()!=plan.node_count)return reject(p.stamp_rejects);
         if(!cached_draw_cuts_match(e,cuts,plan.node_count))return reject(p.cut_rejects);
+        if(!(inputs==e.idle_inputs))return reject(p.procedural_rejects);
+        if(inputs.puppet && !procedural_inputs_match(plan,rotations,e.draw_procedural))
+            return reject(p.procedural_rejects);
         gpu_3do_matrix34 placement{};
         std::memcpy(placement.data(),native_placement,sizeof(placement));
         gpu_3do_inverse_basis inverse{};
@@ -2369,6 +2426,7 @@ namespace {
         p.restore_ns+=elapsed_native_ns(restore);
         if(!ok){++p.matrix_rejects;invalidate_cached_draw(e);return false;}
         ++p.candidates;p.restored_joints+=restored;
+        if(inputs.puppet)++p.idle_candidates;
         return true;
     }
     void trim_articulated_local_poses() {
@@ -2389,7 +2447,7 @@ namespace {
     // renderer consumer borrows this mutable cache or changes GL layout.
     void test_articulated_local_pose(jkgm::articulated_3do_source const &source,
         void const *native_placement,jkgm::articulated_3do_pose &pose,
-        uint32_t model,uint32_t rd) {
+        uint32_t model,uint32_t rd,jkgm::direct_model_plan const &plan) {
         using namespace jkgm;
         auto &p=articulated_local_profile;
         ++p.attempts;
@@ -2501,7 +2559,25 @@ namespace {
                 uint64_t const now=articulated_audit_ms();
                 auto const *observed=observe_articulated_model(model,now);
                 uint64_t activity=0;bool busy=false;
-                bool const known=observe_articulated_activity(rd,activity,busy) && observed;
+                bool known=observe_articulated_activity(rd,activity,busy) && observed;
+                // Exact snapshots protect reuse; this signature only resets
+                // settling when any relevant procedural input changes.
+                if(cached_draw_pose_enabled() &&
+                   the_config->experimental_articulated_3do_cached_idle_puppets && !busy) {
+                    idle_draw_inputs inputs{};
+                    procedural_read_buffer rotations;
+                    if(!cached_draw_inputs(rd,plan,inputs,rotations,false))known=false;
+                    else if(inputs.puppet) {
+                        ++cached_draw_pose_profile.procedural_samples;
+                        activity=pose_audit_hash_word(activity,inputs.owner_puppet);
+                        activity=pose_audit_hash_word(activity,inputs.rotations);
+                        activity=pose_audit_hash_word(activity,inputs.matrices);
+                        activity=pose_audit_hash_word(activity,inputs.cuts);
+                        for(auto const &node:plan.nodes)
+                            for(auto word:rotations[node.node])
+                                activity=pose_audit_hash_word(activity,word);
+                    }
+                }
                 bool const model_settled=observed && now>=observed->last_change_ms &&
                     now-observed->last_change_ms>=3000U;
                 if(!model_settled)++a.model_waits;
@@ -2722,7 +2798,7 @@ namespace {
         p.pose_bytes+=uint64_t(pose.joints.size())*sizeof(articulated_3do_joint);
         if(!the_config->experimental_articulated_3do)return {};
         if(local_placement && the_config->experimental_articulated_3do_local_pose)
-            test_articulated_local_pose(source,local_placement,pose,model,local_rd);
+            test_articulated_local_pose(source,local_placement,pose,model,local_rd,plan);
         auto result=std::make_shared<articulated_3do_draw_state>();
         result->source=it->second.geometry;
         result->pose=std::move(pose);
@@ -3341,9 +3417,11 @@ namespace {
                     return jkgm::cached_pose_world_matches(cached_draw_world[node.node],native,error);
                 });
             p.max_verify_error=std::max(p.max_verify_error,error);
-            if(ok)++p.verified;
+            auto const idle_it=articulated_local_poses.find(active_native_shadow_owner);
+            bool const idle=idle_it!=articulated_local_poses.end() && idle_it->second.idle_inputs.puppet;
+            if(ok){++p.verified;if(idle)++p.idle_verified;}
             else {
-                ++p.verify_mismatches;
+                ++p.verify_mismatches;if(idle)++p.idle_verify_mismatches;
                 auto it=articulated_local_poses.find(active_native_shadow_owner);
                 if(it!=articulated_local_poses.end())invalidate_cached_draw(it->second);
             }
@@ -3471,7 +3549,10 @@ namespace {
         if(bypass) {
             ++cached_draw_pose_profile.bypasses;
             auto it=articulated_local_poses.find(active_native_shadow_owner);
-            if(it!=articulated_local_poses.end())it->second.last_used=gpu_frame_serial;
+            if(it!=articulated_local_poses.end()) {
+                it->second.last_used=gpu_frame_serial;
+                if(it->second.idle_inputs.puppet)++cached_draw_pose_profile.idle_bypasses;
+            }
         }
         if(profiling && use_prepared && !submitted_whole)++articulated_profile.fast_models;
         // A representative pose must contain every active drawable node.
@@ -4414,6 +4495,7 @@ namespace {
                  " local_pose=",the_config->experimental_articulated_3do_local_pose,
                  " mutation_audit=",the_config->experimental_articulated_3do_mutation_audit,
                  " cached_pose=",the_config->experimental_articulated_3do_cached_pose,
+                 " cached_idle_puppets=",the_config->experimental_articulated_3do_cached_idle_puppets,
                  " cached_pose_verify=",the_config->experimental_articulated_3do_cached_pose_verify,
                  " profile=",the_config->profile_articulated_3do,
                  " whole_owner_needed=",the_config->use_gpu_cache &&
@@ -5696,7 +5778,16 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                         " restore_us_avg=",avg(c.restore_ns),
                         " verify_mode=",the_config->experimental_articulated_3do_cached_pose_verify,
                         " tracking_ready=",mesh_revision::pose_tracking_ready(),
-                        " NOTE=renderer_only;no_native_stamp_writes;no_puppets;fingerprint_guard;global_mesh_epoch");
+                        " idle_acquired=",c.idle_acquired," idle_candidates=",c.idle_candidates,
+                        " idle_bypasses=",c.idle_bypasses," idle_verified=",c.idle_verified,
+                        " idle_verify_mismatches=",c.idle_verify_mismatches,
+                        " procedural_rejects=",c.procedural_rejects,
+                        " idle_busy=",c.idle_busy," idle_paused=",c.idle_paused,
+                        " idle_frozen=",c.idle_frozen," idle_unreadable=",c.idle_unreadable,
+                        " idle_resize=",c.idle_resize," procedural_samples=",c.procedural_samples,
+                        " idle_abi_ready=",the_config->experimental_articulated_3do_cached_idle_puppets &&
+                            idle_draw_abi_matches(),
+                        " NOTE=renderer_only;no_native_stamp_writes;exact_reachable_procedural_guard;fingerprint_guard;global_mesh_epoch");
                 }
                 if(articulated_mutation_audit_enabled()) {
                     auto const &a=articulated_mutation_profile;

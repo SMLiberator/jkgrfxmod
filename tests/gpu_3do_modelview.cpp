@@ -243,5 +243,20 @@ int main()
     assert(cached_pose_world_matches(identity,identity,max_error)&&max_error==0);
     auto displaced=identity;displaced[9]=0.01f;
     assert(!cached_pose_world_matches(displaced,identity,max_error)&&max_error>0.009);
+    // Root and a drawable child are relevant; disconnected slot 1 is not.
+    direct_model_plan procedural_plan{};
+    procedural_plan.node_count=3;
+    procedural_plan.nodes={{0,0,0},{0x10000U,2,1}};
+    procedural_read_buffer procedural_now{};
+    std::vector<procedural_rotation> procedural_saved(2);
+    assert(procedural_inputs_match(procedural_plan,procedural_now,procedural_saved));
+    procedural_now[1][0]=0x3f800000U;
+    assert(procedural_inputs_match(procedural_plan,procedural_now,procedural_saved));
+    procedural_now[0][0]=0x3f800000U;
+    assert(!procedural_inputs_match(procedural_plan,procedural_now,procedural_saved));
+    procedural_saved[0]=procedural_now[0];
+    assert(procedural_inputs_match(procedural_plan,procedural_now,procedural_saved));
+    procedural_now[2][1]=0x42000000U;
+    assert(!procedural_inputs_match(procedural_plan,procedural_now,procedural_saved));
     return 0;
 }
