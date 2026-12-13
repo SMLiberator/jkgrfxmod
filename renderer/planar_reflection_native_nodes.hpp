@@ -30,7 +30,7 @@ namespace jkgm {
 
     // Immutable hierarchy relationships are shared by every Thing using the
     // same model/geoset. Native COG mutators invalidate this cache via the
-    // global model revision (NOT the narrower mesh-source generation).
+    // targeted model/hierarchy revision (not the mesh-source generation).
     struct planar_reflection_model_topology {
         struct node {
             int32_t parent=-1;
@@ -38,6 +38,7 @@ namespace jkgm {
             uint32_t whole_occurrence=0;
         };
         uintptr_t model=0;
+        uint64_t target_revision=0;
         uint32_t geo=0,count=0,hierarchy=0,meshes_count=0,meshes=0;
         std::vector<node> nodes;
         // Parent-before-child order, regardless of native array order.
@@ -121,20 +122,22 @@ namespace jkgm {
         uintptr_t world_=0;
         uint64_t revision_=0,frame_=0;
         bool reliable_=false;
+        using revision_reader=uint64_t(*)(uintptr_t,uintptr_t);
+        revision_reader target_reader_=nullptr;
     public:
         void clear() {
             entries_.clear();
-            world_=0;revision_=0;frame_=0;reliable_=false;
+            world_=0;revision_=0;frame_=0;reliable_=false;target_reader_=nullptr;
         }
         void prepare(uintptr_t world,uint64_t revision,
-                     bool reliable,uint64_t frame) {
+                     bool reliable,uint64_t frame,revision_reader target_reader=nullptr) {
             // Without the complete COG mutation hooks, at most reuse
             // topology within a single rendering frame.
             if(world_!=world || revision_!=revision ||
-               reliable_!=reliable || (!reliable && frame_!=frame))
+               reliable_!=reliable || target_reader_!=target_reader || (!reliable && frame_!=frame))
                 entries_.clear();
             world_=world;revision_=revision;frame_=frame;
-            reliable_=reliable;
+            reliable_=reliable;target_reader_=target_reader;
         }
         template<class Read>
         bool get(Read const &read,uintptr_t model,uint32_t geo,
@@ -144,10 +147,11 @@ namespace jkgm {
             result=nullptr;
             model_key const key{model,geo};
             auto found=entries_.find(key);
+            uint64_t const target=target_reader_?target_reader_(model,hierarchy):0U;
             if(found!=entries_.end()) {
                 auto const &entry=found->second;
                 if(entry.count==count && entry.hierarchy==hierarchy &&
-                   entry.meshes_count==meshes_count && entry.meshes==meshes) {
+                   entry.meshes_count==meshes_count && entry.meshes==meshes && entry.target_revision==target) {
                     result=&entry;
                     return true;
                 }
@@ -160,6 +164,7 @@ namespace jkgm {
             // Bound memory without flushing all hot models when a large
             // cloned-model city exceeds the cache capacity.
             if(entries_.size()>=4096U)entries_.erase(entries_.begin());
+            fresh.target_revision=target;
             result=&entries_.emplace(key,std::move(fresh)).first->second;
             return true;
         }

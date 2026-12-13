@@ -27,7 +27,8 @@ namespace mesh_revision {
     uint64_t source_generation=1U,global_source_generation=1U;
     uint64_t material_generation=1U;
     uint64_t global_material_generation=1U; // unresolved edits only
-    uint64_t topology_generation=1U;
+    uint64_t topology_generation=1U,global_topology_generation=1U;
+    std::unordered_map<uintptr_t,uint64_t> topology_by_model,topology_by_hierarchy;
     std::unordered_map<uintptr_t,uint64_t> material_by_faces,source_by_faces;
     uintptr_t verified_dll_base=0;
     uint32_t verified_mask=0;
@@ -118,7 +119,8 @@ namespace mesh_revision {
         pose_targets_by_model.clear();target_stats={};++pose_uncertainty;
         material_by_faces.clear();global_material_generation=++material_generation;
         source_by_faces.clear();global_source_generation=++source_generation;
-        mesh_stats={};++topology_generation;
+        topology_by_model.clear();topology_by_hierarchy.clear();
+        mesh_stats={};global_topology_generation=++topology_generation;
     }
 
     // Whole-handler fingerprints from supplied JK(4).dll, with PE HIGHLOW
@@ -182,6 +184,18 @@ namespace mesh_revision {
         for(auto key:before)if(key)map[key]=serial;
         for(auto key:after)if(key)map[key]=serial;
     }
+    void mark_topology(jkgm::pose_targets::material_model_target const &before,
+                       jkgm::pose_targets::material_model_target const &after) {
+        uint64_t const serial=++topology_generation;
+        if(topology_by_model.size()+topology_by_hierarchy.size()>32768U) {
+            topology_by_model.clear();topology_by_hierarchy.clear();
+            global_topology_generation=serial;++mesh_stats.capacity_resets;
+        }
+        topology_by_model[before.model]=serial;
+        if(before.hierarchy)topology_by_hierarchy[before.hierarchy]=serial;
+        if(after.hierarchy)topology_by_hierarchy[after.hierarchy]=serial;
+        ++mesh_stats.targeted_topology;
+    }
     template<size_t I>
     void __cdecl invoke(void *ctx)
     {
@@ -189,24 +203,27 @@ namespace mesh_revision {
         constexpr unsigned effect=source_effect_for(I);
         constexpr bool material=(effect&source_materials)!=0;
         constexpr bool source=(effect&source_full)!=0;
+        constexpr bool topology=I==8U || I==10U || I==12U || I==13U || I==14U;
+        constexpr bool header_only=I==0U || I==1U || I==4U || I==5U ||
+            I==6U || I==7U || I==11U || I==15U;
         constexpr unsigned argc=I==0U||I==9U?4U:
-            I==2U||I==3U?3U:I==11U||I==12U?2U:1U;
+            I==2U||I==3U||I==14U?3U:I==11U||I==12U?2U:I==8U?9U:1U;
+        constexpr unsigned returns=I==8U?1U:0U;
         constexpr bool selector=I==0U||I==9U||I==11U;
         material_model_target before{},after{};
         uint32_t before_depth=0,after_depth=0;
         auto const address=reinterpret_cast<uintptr_t>(ctx);
         bool captured=false;
-        if constexpr(material||source) {
+        if constexpr(material||source||topology) {
             captured=(verified_mask&(1U<<I)) && depth(target_reader,address,before_depth) &&
                 capture_mesh_mutation(target_reader,address,before_depth,argc,selector,before);
         }
         originals[I](ctx);
         ++mesh_stats.calls[I];++generation; // collision unchanged
-        if constexpr(!material)++topology_generation;
         bool resolved=false;
-        if constexpr(material||source) {
+        if constexpr(material||source||topology) {
             resolved=captured && depth(target_reader,address,after_depth) &&
-                before_depth==after_depth+argc &&
+                before_depth+returns==after_depth+argc &&
                 capture_material_model(target_reader,before.id,before.slot,after,before.model);
             if constexpr(material)resolved=resolved && before.faces==after.faces;
         }
@@ -225,6 +242,16 @@ namespace mesh_revision {
                 mark_allocations(source_by_faces,global_source_generation,serial,before.faces,after.faces);
                 ++mesh_stats.targeted_source;
             } else {global_source_generation=serial;++mesh_stats.unknown_source;}
+        }
+        if constexpr(topology) {
+            if(resolved)mark_topology(before,after);
+            else {global_topology_generation=++topology_generation;++mesh_stats.unknown_topology;}
+        } else if constexpr(header_only) {
+            // Verified clone, append, slot replacement/swap operations
+            // leave existing hierarchy links unchanged. Both topology
+            // caches still compare the live mesh base/count on each get.
+            if(verified_mask&(1U<<I))++mesh_stats.header_only;
+            else {global_topology_generation=++topology_generation;++mesh_stats.unknown_topology;}
         }
     }
     constexpr std::array<handler,mutator_count> wrappers{{
@@ -274,7 +301,8 @@ namespace mesh_revision {
         unclassified_pose_verb=false;++pose_uncertainty;
         material_by_faces.clear();global_material_generation=++material_generation;
         source_by_faces.clear();global_source_generation=++source_generation;
-        ++topology_generation;mesh_stats={};
+        topology_by_model.clear();topology_by_hierarchy.clear();
+        global_topology_generation=++topology_generation;mesh_stats={};
         original_registrar=fn;
         registered_mask=0U;
         originals.fill(nullptr);
@@ -290,7 +318,7 @@ namespace mesh_revision {
         if(complete) {
             LOG_INFO("GPU 3DO revision tracking: ",mutator_count,
                      " JK.dll model COG verbs wrapped; verified_mask=",verified_mask,
-                     " NOTE=targeted_material_source;unresolved_only_global;collision_global");
+                     " NOTE=targeted_material_source_topology;unresolved_only_global;collision_global");
         } else {
             LOG_WARNING("GPU 3DO revision tracking unavailable: missing JK.dll "
                         "mesh/material verb registrations; full hashing retained");
@@ -318,11 +346,20 @@ namespace mesh_revision {
         return it==material_by_faces.end()?global_material_generation:
             (std::max)(global_material_generation,it->second);
     }
-    uint64_t topology_current() {return topology_generation;}
+    uint64_t topology_current() {return global_topology_generation;}
+    uint64_t topology_target(uintptr_t model,uintptr_t hierarchy) {
+        uint64_t result=global_topology_generation;
+        auto const m=topology_by_model.find(model);
+        if(m!=topology_by_model.end())result=(std::max)(result,m->second);
+        auto const h=topology_by_hierarchy.find(hierarchy);
+        if(h!=topology_by_hierarchy.end())result=(std::max)(result,h->second);
+        return result;
+    }
     mesh_target_stats take_mesh_target_stats() {
         auto result=mesh_stats;
         result.retained_faces=material_by_faces.size();
         result.retained_sources=source_by_faces.size();result.verified_mask=verified_mask;
+        result.retained_topologies=topology_by_model.size()+topology_by_hierarchy.size();
         mesh_stats={};
         return result;
     }

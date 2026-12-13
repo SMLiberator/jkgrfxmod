@@ -2156,8 +2156,10 @@ namespace {
         uint32_t model,uint64_t now) {
         using namespace jkgm;
         auto &p=articulated_mutation_profile;
-        auto const hints=mesh_revision::pose_events(),mesh_epoch=mesh_revision::topology_current();
+        auto const hints=mesh_revision::pose_events();
         auto it=articulated_model_observations.find(model);
+        auto const mesh_epoch=mesh_revision::topology_target(model,
+            it==articulated_model_observations.end()?0U:it->second.targeted_hierarchy);
         if(it!=articulated_model_observations.end() && it->second.frame==gpu_frame_serial &&
            it->second.hints==hints && it->second.mesh_epoch==mesh_epoch) {
             ++p.scan_hits;return it->second.valid?&it->second:nullptr;
@@ -4530,7 +4532,7 @@ namespace {
         }
         auto const topology_start=direct_pose_clock(profiling);
         direct_model_topologies.prepare(mesh_revision::topology_current(),gpu_frame_serial,
-                                         mesh_revision::active());
+                                         mesh_revision::active(),mesh_revision::topology_target);
         bool hit=false;
         bool const auto_lod=the_config->experimental_auto_3do_lod;
         bool const whole_requested=allow_whole && the_renderer &&
@@ -6541,7 +6543,7 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
         engine_material_debug::current_world_global,capture_world);
     gpu_offscreen_model_topology.prepare(
         valid_world?capture_world:0U,mesh_revision::topology_current(),
-        valid_world && mesh_revision::active(),gpu_frame_serial);
+        valid_world && mesh_revision::active(),gpu_frame_serial,mesh_revision::topology_target);
     // The animation accessor updates rdThing's cached matrices, but does
     // not submit geometry, touch the live rdCamera or change GL state.
     using node_matrix_fn=int(__cdecl *)(void *,float const *,unsigned,float *);
@@ -6999,6 +7001,8 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
                 " face_arrays=",r.face_arrays," retained_faces=",r.retained_faces,
                 " targeted_source=",r.targeted_source," unresolved_source=",r.unknown_source,
                 " retained_sources=",r.retained_sources," verified_mask=",r.verified_mask,
+                " targeted_topology=",r.targeted_topology," unresolved_topology=",r.unknown_topology,
+                " header_only=",r.header_only," retained_topologies=",r.retained_topologies,
                 " capacity_resets=",r.capacity_resets);
         }
         if(the_config && the_config->profile_renderer && the_config->experimental_baked_3do)

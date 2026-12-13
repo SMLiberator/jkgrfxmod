@@ -70,12 +70,14 @@ namespace mesh_revision {
     // Event serial for short-lived acquisition memos, not persistent validity.
     uint64_t material_events();
     uint64_t material_current(uintptr_t faces);
-    uint64_t topology_current();
+    uint64_t topology_current(); // unresolved topology epoch only
+    uint64_t topology_target(uintptr_t model,uintptr_t hierarchy);
     struct mesh_target_stats {
         std::array<uint64_t,mutator_count> calls{};
         uint64_t targeted_material=0,unknown_material=0,face_arrays=0,capacity_resets=0;
-        uint64_t targeted_source=0,unknown_source=0;
-        size_t retained_faces=0,retained_sources=0;
+        uint64_t targeted_source=0,unknown_source=0,
+            targeted_topology=0,unknown_topology=0,header_only=0;
+        size_t retained_faces=0,retained_sources=0,retained_topologies=0;
         uint32_t verified_mask=0;
     };
     mesh_target_stats take_mesh_target_stats();

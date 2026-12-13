@@ -170,16 +170,18 @@ bool predict_direct_model_nodes(Read const &read,uint32_t rd,direct_model_plan &
 // Every draw uses its own current amputation flags. Reuse only while native
 // model revision tracking is reliable; otherwise restrict to one frame.
 class direct_model_topology_cache {
-    struct entry {direct_model_identity key;direct_model_plan plan;};
+    using revision_reader=uint64_t(*)(uintptr_t,uintptr_t);
+    struct entry {direct_model_identity key;direct_model_plan plan;uint64_t target=0;};
     std::unordered_map<uint32_t,entry> entries_;
     uint64_t revision_=0,frame_=0;
     bool reliable_=false;
+    revision_reader target_reader_=nullptr;
 public:
-    void clear() {entries_.clear();revision_=frame_=0;reliable_=false;}
-    void prepare(uint64_t revision,uint64_t frame,bool reliable) {
-        if(revision_!=revision || reliable_!=reliable ||
+    void clear() {entries_.clear();revision_=frame_=0;reliable_=false;target_reader_=nullptr;}
+    void prepare(uint64_t revision,uint64_t frame,bool reliable,revision_reader target_reader=nullptr) {
+        if(revision_!=revision || reliable_!=reliable || target_reader_!=target_reader ||
            (!reliable && frame_!=frame))entries_.clear();
-        revision_=revision;frame_=frame;reliable_=reliable;
+        revision_=revision;frame_=frame;reliable_=reliable;target_reader_=target_reader;
     }
     template<class Read>
     direct_model_plan const *get(Read const &read,uint32_t rd,bool &hit,
@@ -189,14 +191,15 @@ public:
         if(!read_direct_model_identity(read,rd,key,force_lod0,known_model))return nullptr;
         uint32_t const id=key.model+0x24+key.geo*8;
         auto it=entries_.find(id);
-        if(it!=entries_.end() && it->second.key==key) {
+        uint64_t const target=target_reader_?target_reader_(key.model,key.base):0U;
+        if(it!=entries_.end() && it->second.key==key && it->second.target==target) {
             hit=true;return &it->second.plan;
         }
         direct_model_plan plan{};
         if(!build_direct_model_plan(read,key,0,plan,true))return nullptr;
         if(entries_.size()>=4096U)entries_.clear();
         auto &fresh=entries_[id];
-        fresh={key,std::move(plan)};
+        fresh={key,std::move(plan),target};
         return &fresh.plan;
     }
 };
