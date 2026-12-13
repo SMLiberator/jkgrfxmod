@@ -8236,6 +8236,75 @@ void main() {
                 articulated_palette_serial=gpu_3do_present_serial;
             }
             int active_articulated_base=0;
+            bool const joint_alpha_enabled=ordinary_pass && transparent && articulated_pass &&
+                the_config->experimental_articulated_3do_alpha_batching;
+            // No local-eye dependent parallax, mesh-local lights, crossing or
+            // procedural state may borrow another joint's uniforms. The joint
+            // SSBO already supplies the actual view transform per vertex.
+            auto joint_shared_state=[&](render_instance_type const &i) {
+                auto const &b=articulated_render_base(i);
+                auto const &g=articulated_render_geometry(i);
+                return b.articulated && b.num_lights==0U && !b.nonrigid_light_transform &&
+                    !articulated_render_world_lights(i) && !articulated_render_crossing(i) &&
+                    !b.is_sprite_quad && !b.is_sprite_flare && !b.is_projected_decal &&
+                    !b.transient_procedural && !b.saber_trail_active && !b.camera_hud &&
+                    !b.skybox_vertex_lighting && !b.shadow_only && b.sprite_depth_bias==0.0f &&
+                    g && !g->procedural_sprite;
+            };
+            auto joint_range_offset=[&](pending_draw const &d,uint32_t &offset) {
+                auto const &i=*d.instance;
+                auto const &b=articulated_render_base(i);
+                if(d.model_batch_group || d.sprite_batch_group || d.gpu_job ||
+                   !joint_shared_state(i) || d.texture->displacement_factor!=0.0f ||
+                   d.group->saber_trail_join || d.group->saber_trail_tip_bridge)return false;
+                auto const &state=*b.articulated;
+                if(!state.source || !articulated_offsets.count(&state))return false;
+                auto const &src=*state.source;
+                size_t const slot=articulated_render_joint(i);
+                if(slot>=src.mesh_ids.size() || slot>=src.joint_index_offsets.size() ||
+                   slot>=state.pose.joints.size() || slot>=state.pose.active.size() ||
+                   !state.pose.active[slot] || src.mesh_ids[slot]!=articulated_render_id(i) ||
+                   articulated_render_transform(i)!=unpack_articulated_3do_joint(state.pose.joints[slot]))
+                    return false;
+                offset=src.joint_index_offsets[slot];
+                return true;
+            };
+            auto joint_range_state_equal=[](pending_draw const &a,pending_draw const &b) {
+                auto const &x=*a.group;
+                auto const &y=*b.group;
+                return a.texture==b.texture && a.policy==b.policy &&
+                    x.material==y.material && x.cel==y.cel && x.face_type==y.face_type &&
+                    x.nonplanar==y.nonplanar && x.solid_color==y.solid_color &&
+                    x.saber_trail_join==y.saber_trail_join &&
+                    x.saber_trail_tip_bridge==y.saber_trail_tip_bridge &&
+                    a.context->reversed_winding==b.context->reversed_winding;
+            };
+            uint64_t joint_alpha_pairs=0,joint_alpha_source_breaks=0,
+                joint_alpha_state_breaks=0,joint_alpha_guard_breaks=0,
+                joint_alpha_same_thing_pairs=0,joint_alpha_cross_thing_pairs=0,
+                joint_alpha_runs=0,joint_alpha_extra_ranges=0,joint_alpha_state_reuses=0;
+            // Survey consecutive sorted pairs, even when the experiment is
+            // disabled. Cross-Thing matches are an upper bound before MDI
+            // instance-state compatibility, not permission to merge.
+            if(sample_alpha && ordinary_pass && articulated_pass) {
+                for(size_t n=1;n<draws.size();++n) {
+                    auto const &a=draws[n-1];auto const &b=draws[n];
+                    auto const &x=articulated_render_base(*a.instance);
+                    auto const &y=articulated_render_base(*b.instance);
+                    if(!x.articulated || !y.articulated || a.instance==b.instance)continue;
+                    ++joint_alpha_pairs;
+                    if(!x.articulated->source || x.articulated->source!=y.articulated->source) {
+                        ++joint_alpha_source_breaks;continue;
+                    }
+                    if(!joint_range_state_equal(a,b)) {++joint_alpha_state_breaks;continue;}
+                    uint32_t first=0,second=0;
+                    if(!joint_range_offset(a,first) || !joint_range_offset(b,second)) {
+                        ++joint_alpha_guard_breaks;continue;
+                    }
+                    if(&x==&y)++joint_alpha_same_thing_pairs;
+                    else ++joint_alpha_cross_thing_pairs;
+                }
+            }
             auto submit_draws=[&] {
             size_t compact_offset=0U;
             for(size_t draw_start=0;draw_start<draws.size();) {
@@ -8571,7 +8640,39 @@ void main() {
                     }
                 }
                 auto &gpu_mesh=*selected_mesh;
-                if(active_instance!=draw.instance || active_articulated_base!=articulated_base) {
+                bool cross_joint_run=false;
+                uint32_t first_joint_offset=0;
+                bool const joint_shared=joint_alpha_enabled && articulated_base>0 &&
+                    !compact_members && !model_batch_count && !sprite_batch_count &&
+                    joint_range_offset(draw,first_joint_offset);
+                if(joint_shared) {
+                    size_t const original_end=draw_end;
+                    // Only extend the existing sorted prefix. Each command
+                    // uses its own joint's combined EBO base, never the lead's.
+                    while(draw_end<draws.size() && draw_end-draw_start<256U) {
+                        auto const &next=draws[draw_end];
+                        if(&articulated_render_base(*next.instance)!=&articulated_render_base(inst) ||
+                           !joint_range_state_equal(draw,next))break;
+                        uint32_t offset=0;
+                        if(!joint_range_offset(next,offset))break;
+                        ++draw_end;
+                    }
+                    cross_joint_run=draw_end>original_end;
+                    if(gpu_profiling && cross_joint_run) {
+                        ++joint_alpha_runs;
+                        joint_alpha_extra_ranges+=draw_end-original_end;
+                    }
+                }
+                // Keep active_instance pointing at the joint whose local
+                // uniforms were actually written. A later parallax/lit draw
+                // must still compare against that joint, not a borrowed one.
+                bool const reuse_joint_state=joint_shared && active_instance &&
+                    active_instance!=draw.instance && active_articulated_base==articulated_base &&
+                    &articulated_render_base(*active_instance)==&articulated_render_base(inst) &&
+                    joint_shared_state(*active_instance);
+                if(gpu_profiling && reuse_joint_state)++joint_alpha_state_reuses;
+                if(!reuse_joint_state &&
+                   (active_instance!=draw.instance || active_articulated_base!=articulated_base)) {
                     if(modern_gl::articulated_joint_ssbo)
                         prog.set_articulated_pose_base(articulated_base);
                     active_articulated_base=articulated_base;
@@ -9066,7 +9167,13 @@ void main() {
                     index_runs.reserve(draw_end-draw_start);
                     for(size_t n=draw_start;n<draw_end;++n) {
                         auto const &g=*draws[n].group;
-                        append_gpu_3do_index_run(index_runs,g.offset+articulated_index_base,g.count);
+                        uint32_t base=articulated_index_base;
+                        if(cross_joint_run) {
+                            auto const &i=*draws[n].instance;
+                            base=articulated_render_base(i).articulated->source->
+                                joint_index_offsets[articulated_render_joint(i)];
+                        }
+                        append_gpu_3do_index_run(index_runs,g.offset+base,g.count);
                     }
                     emitted_subranges=index_runs.size();
                     if(index_runs.size()==1U) {
@@ -9234,6 +9341,16 @@ void main() {
                         " NOTE=single_frame_per_pass;submission_counts_not_fragments_or_GPU_time");
                 }
             }
+            if(sample_alpha && ordinary_pass && articulated_pass)
+                LOG_INFO("PERF articulated_alpha_batch frame=",gpu_3do_present_serial,
+                    " enabled=",joint_alpha_enabled," adjacent_pairs=",joint_alpha_pairs,
+                    " source_breaks=",joint_alpha_source_breaks," state_breaks=",joint_alpha_state_breaks,
+                    " guard_breaks=",joint_alpha_guard_breaks,
+                    " same_thing_pairs=",joint_alpha_same_thing_pairs,
+                    " cross_thing_potential_pairs=",joint_alpha_cross_thing_pairs,
+                    " extended_runs=",joint_alpha_runs," extra_ranges=",joint_alpha_extra_ranges,
+                    " shared_state_reuses=",joint_alpha_state_reuses,
+                    " NOTE=sampled_sorted_pairs;cross_thing_upper_bound;no_reordering");
             if(ordinary_pass && modern_gl::articulated_joint_ssbo && gpu_profiling &&
                gpu_3do_present_serial%120U==0U && transparent)
                 LOG_INFO("PERF articulated_3do_gpu draws=",articulated_draws,
@@ -9242,7 +9359,7 @@ void main() {
                     " geometry_uploads=",articulated_geometry_uploads," geometry_failures=",articulated_geometry_failures,
                     " shared_light_uploads=",articulated_light_uploads,
                     " shared_light_reuses=",articulated_light_reuses,
-                    " NOTE=cumulative;ordinary_unbatched_draws_only;shared_opaque_alpha_palette;compatibility_collection");
+                    " NOTE=cumulative;articulated_leading_ranges;shared_opaque_alpha_palette;compatibility_collection");
             if((simple_program || diffuse_program || ggx_program) && gpu_profiling &&
                gpu_3do_present_serial%120U==0U)
                 LOG_INFO(decals_only?"PERF simple_decal_shader sample simple_draws=":
