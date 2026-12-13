@@ -2884,7 +2884,8 @@ namespace {
             if(gpu_frame_serial-it->second.frame>600U)it=key_event_entries.erase(it);
             else ++it;
     }
-    // Diagnostic coverage analysis, never consulted by the draw cache.
+    // Diagnostic KEY coverage and frozen-pose verification. Neither
+    // may supply cached matrices to the production draw path yet.
     // JKGM(5) 43f1b4..43f25b: KEY count +38, records +3c,
     // stride 2c, node index +20, entry count +24, entries +28.
     // 43f2f9..43f355: KEY type +2c & hierarchy type +48 selects
@@ -2905,6 +2906,7 @@ namespace {
             verify_attempts=0,verify_settling=0,verify_stamp_rejects=0,
             verify_input_rejects=0,verify_matrix_rejects=0,verify_candidates=0,
             verify_matches=0,verify_mismatches=0,verify_joints=0,
+            audit_cross_mesh_epoch_matches=0,verify_cross_mesh_epoch_candidates=0,
             verify_lookup_ns=0,verify_restore_ns=0,verify_compare_ns=0;
         double max_error=0,verify_max_error=0;
     } key_coverage_profile;
@@ -3044,6 +3046,10 @@ namespace {
         std::vector<jkgm::gpu_3do_matrix34> local;
     };
     std::map<uint64_t,key_stability_entry> key_stability_entries;
+    bool frozen_pose_verification_enabled() {
+        return the_config && the_config->experimental_articulated_3do_cached_frozen_puppets &&
+            the_config->experimental_articulated_3do_cached_pose_verify;
+    }
     void audit_key_stability(uint32_t rd,uint32_t model,
         jkgm::direct_model_plan const &plan,void const *placement,uint32_t matrices,
         bool freshly_evaluated) {
@@ -3103,7 +3109,10 @@ namespace {
         else ++p.fully_frozen;
         // Exact procedural and cut inputs, native authored model revision
         // (independent fingerprint), placement-relative native matrices.
-        // Global mesh epoch intentionally remains conservative in this audit.
+        // In frozen verification only, unrelated mesh epochs must not
+        // reset a pose anchor. Keep the full model fingerprint, targeted
+        // revision and uncertainty epoch, and still compare fresh native
+        // matrices. The legacy coverage-only audit retains its mesh guard.
         auto const *observed=observe_articulated_model(model,articulated_audit_ms());
         uint32_t rotation_ptr=0,cut_ptr=0,allocation=0,stamp=0,frame=0;
         key_stability_entry current{};
@@ -3123,7 +3132,8 @@ namespace {
         }
         current.pose=observed->pose_revision;current.layout=observed->layout_revision;
         current.mesh=mesh_revision::current();
-        current.stamp={current.pose,current.layout,observed->targeted.revision,current.mesh,
+        current.stamp={current.pose,current.layout,observed->targeted.revision,
+            frozen_pose_verification_enabled()?0U:current.mesh,
             mesh_revision::pose_uncertainty_epoch(),rd,model,plan.geoset,plan.node_count};
         current.rotation_ptr=rotation_ptr;current.cut_ptr=cut_ptr;current.matrix_ptr=matrices;
         if(!direct_model_read_value(uintptr_t(id.owner)+0x12cU,current.owner_puppet)) {
@@ -3163,7 +3173,11 @@ namespace {
                     ++p.audit_mismatches;
                     log_articulated_pose_event("key_coverage_pose_mismatch",model,rd,-1,error,true);
                     it->second=std::move(current);
-                } else {++p.audit_matches;it->second.frame=current.frame;}
+                } else {
+                    ++p.audit_matches;
+                    if(old.mesh!=current.mesh)++p.audit_cross_mesh_epoch_matches;
+                    it->second.frame=current.frame;
+                }
                 return;
             }
             ++p.input_resets;it->second=std::move(current);++p.anchors;return;
@@ -3193,6 +3207,7 @@ namespace {
             " masked_tracks=",p.masked_tracks," anchors=",p.anchors,
             " input_resets=",p.input_resets," audit_matches=",p.audit_matches,
             " audit_mismatches=",p.audit_mismatches," max_error=",p.max_error,
+            " cross_mesh_epoch_matches=",p.audit_cross_mesh_epoch_matches,
             " read_rejects=",p.read_rejects," capacity=",p.capacity,
             " skipped_native=",p.skipped_native," unobserved=",p.unobserved,
             " retained_keys=",key_coverage_cache.size(),
@@ -3208,10 +3223,11 @@ namespace {
                 " matrix_rejects=",p.verify_matrix_rejects," candidates=",p.verify_candidates,
                 " verified=",p.verify_matches," verify_mismatches=",p.verify_mismatches,
                 " restored_joints=",p.verify_joints," max_verify_error=",p.verify_max_error,
+                " cross_mesh_epoch_candidates=",p.verify_cross_mesh_epoch_candidates,
                 " lookup_us_avg=",double(p.verify_lookup_ns)/1000.0/double(frames),
                 " restore_us_avg=",double(p.verify_restore_ns)/1000.0/double(frames),
                 " compare_us_avg=",double(p.verify_compare_ns)/1000.0/double(frames),
-                " bypasses=0 NOTE=pre_native_reconstruction;fresh_native_comparison;no_native_stamp_writes");
+                " bypasses=0 NOTE=pre_native_reconstruction;fresh_native_comparison;previous_frame_anchor;no_wall_clock_settle;model_fingerprint_guard;no_global_mesh_stamp;no_native_stamp_writes");
         }
         key_coverage_profile={};
         for(auto it=key_coverage_cache.begin();it!=key_coverage_cache.end();)
@@ -3226,7 +3242,7 @@ namespace {
     }
     bool read_cached_draw_stamp(uint32_t rd,uint32_t model,
         jkgm::direct_model_plan const &plan,jkgm::cached_draw_pose_stamp &stamp,
-        char const **reason=nullptr,bool *observed_stamp=nullptr) {
+        char const **reason=nullptr,bool *observed_stamp=nullptr,bool require_model_settled=true) {
         if(observed_stamp)*observed_stamp=false;
         auto fail=[&](char const *why){if(reason)*reason=why;return false;};
         if(!mesh_revision::pose_tracking_ready())return fail("tracking_unavailable");
@@ -3237,7 +3253,7 @@ namespace {
                mesh_revision::current(),mesh_revision::pose_uncertainty_epoch(),
                rd,model,plan.geoset,plan.node_count};
         if(observed_stamp)*observed_stamp=true;
-        if(now<o->last_change_ms || now-o->last_change_ms<3000U)
+        if(now<o->last_change_ms || (require_model_settled && now-o->last_change_ms<3000U))
             return fail("model_settling");
         if(reason)*reason="ok";
         return true;
@@ -3252,8 +3268,7 @@ namespace {
         void const *placement,cached_draw_scratch &scratch) {
         using namespace jkgm;
         if(!key_event_enabled() || !cached_draw_pose_enabled() ||
-           !the_config->experimental_articulated_3do_cached_frozen_puppets ||
-           !the_config->experimental_articulated_3do_cached_pose_verify ||
+           !frozen_pose_verification_enabled() ||
            !active_native_impostor_owner || !active_native_shadow_owner)return false;
         auto it=key_stability_entries.find(active_native_shadow_owner);
         if(it==key_stability_entries.end())return false;
@@ -3267,12 +3282,18 @@ namespace {
         uint64_t const now_ms=articulated_audit_ms();
         if((old.frame!=gpu_frame_serial && old.frame+1U!=gpu_frame_serial) ||
            now_ms<old.acquired_ms)return reject(p.verify_input_rejects);
-        if(now_ms-old.acquired_ms<3000U) {
+        // Verification cannot change the drawn pose. Test on the next
+        // fresh native frame instead of inheriting the baked-cache 3s
+        // settling gates, which can otherwise starve the comparison.
+        if(old.frame==gpu_frame_serial) {
             ++p.verify_settling;p.verify_lookup_ns+=elapsed_native_ns(start);return false;
         }
         cached_draw_pose_stamp stamp{};
-        if(!read_cached_draw_stamp(rd,model,plan,stamp) || !(stamp==old.stamp))
+        if(!read_cached_draw_stamp(rd,model,plan,stamp,nullptr,nullptr,false))
             return reject(p.verify_stamp_rejects);
+        bool const cross_mesh_epoch=stamp.mesh!=old.mesh;
+        stamp.mesh=0;
+        if(!(stamp==old.stamp))return reject(p.verify_stamp_rejects);
         key_event_identity id{};key_event_snapshot snapshot{};
         uint32_t header[6]{},owner_puppet=0,allocation=0;
         if(!read_key_event_identity(rd,id) || !(id==old.id) ||
@@ -3320,6 +3341,7 @@ namespace {
             ++p.verify_matrix_rejects;key_stability_entries.erase(it);return false;
         }
         ++p.verify_candidates;p.verify_joints+=index;
+        if(cross_mesh_epoch)++p.verify_cross_mesh_epoch_candidates;
         return true;
     }
     void compare_frozen_cached_verification(uint32_t rd,uint32_t model,
