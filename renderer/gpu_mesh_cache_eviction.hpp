@@ -13,6 +13,8 @@ namespace jkgm {
     constexpr std::size_t gpu_mesh_cache_soft_limit=8192U;
     constexpr std::size_t gpu_mesh_cache_reclaim=1024U;
     constexpr uint64_t gpu_mesh_cache_protected_frames=128U;
+    constexpr std::size_t gpu_mesh_cache_pressure_limit=16384U;
+    constexpr uint64_t gpu_mesh_cache_pressure_protected_frames=8U;
 
     struct gpu_mesh_cache_trim_result {
         std::size_t evicted=0;
@@ -54,5 +56,23 @@ namespace jkgm {
         result.remaining=cache.size();
         result.deferred=result.remaining>=limit;
         return result;
+    }
+
+    // Escalate only above the pressure watermark. Never reclaim a current
+    // or recent frame's entries even if the active working set is larger
+    // than the soft target. Reclaim stale aliases before forcing rebuilds
+    // or native fallback; queued geometry keeps independent shared ownership.
+    template<class Cache>
+    gpu_mesh_cache_trim_result trim_gpu_mesh_cache_under_pressure(
+        Cache &cache,uint64_t frame,
+        std::size_t limit=gpu_mesh_cache_soft_limit,
+        std::size_t pressure_limit=gpu_mesh_cache_pressure_limit,
+        std::size_t reclaim=gpu_mesh_cache_reclaim,
+        uint64_t protect_frames=gpu_mesh_cache_protected_frames,
+        uint64_t pressure_protect=gpu_mesh_cache_pressure_protected_frames)
+    {
+        bool const pressure=pressure_limit && cache.size()>=pressure_limit;
+        return trim_gpu_mesh_cache(cache,frame,limit,reclaim,
+            pressure?(std::min)(protect_frames,pressure_protect):protect_frames);
     }
 }

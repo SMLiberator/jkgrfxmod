@@ -57,6 +57,21 @@ int main()
     assert(r.evicted==7 && r.remaining==5 && !r.deferred);
     assert(cache.count(&keys[11])==1);
 
+    // Under pressure, reclaim moderately old entries while preserving
+    // current and recent snapshots. Below pressure, keep the long grace.
+    cache.clear();
+    for(int i=0;i<12;++i)
+        cache.emplace(&keys[i],entry{i<7?480U:499U,std::make_shared<int const>(i)});
+    r=jkgm::trim_gpu_mesh_cache_under_pressure(cache,500U,8U,13U,3U,128U,8U);
+    assert(r.evicted==0 && r.deferred && cache.size()==12);
+    auto const pending=cache.at(&keys[0]).geometry;
+    r=jkgm::trim_gpu_mesh_cache_under_pressure(cache,500U,8U,12U,3U,128U,8U);
+    assert(r.evicted==7 && r.remaining==5 && !r.deferred);
+    assert(cache.count(&keys[11])==1 && *pending==0);
+    // Even emergency pressure is not permission to evict a hot working set.
+    r=jkgm::trim_gpu_mesh_cache_under_pressure(cache,500U,4U,5U,1U,128U,8U);
+    assert(r.evicted==0 && r.deferred && cache.size()==5);
+
     // Zero means no policy (for compatibility with diagnostic/test callers).
     auto const size=cache.size();
     r=jkgm::trim_gpu_mesh_cache(cache,2000U,0U);

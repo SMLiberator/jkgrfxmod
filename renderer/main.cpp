@@ -791,7 +791,7 @@ namespace {
            gpu_mesh_cache_last_trim_frame==gpu_frame_serial)
             return;
         gpu_mesh_cache_last_trim_frame=gpu_frame_serial;
-        auto const r=jkgm::trim_gpu_mesh_cache(
+        auto const r=jkgm::trim_gpu_mesh_cache_under_pressure(
             gpu_mesh_cache,gpu_frame_serial);
         if(the_config && the_config->profile_renderer) {
             gpu_native_stats.cache_evictions+=r.evicted;
@@ -2157,7 +2157,8 @@ namespace {
     thread_local bool cached_draw_world_busy=false;
     struct prepared_pose_totals {
         uint64_t deferred=0,materialized=0,restored_joints=0,local_builds=0,local_hits=0,
-            world_hits=0,world_builds=0,world_joints=0,budget_rejects=0,prepare_ns=0,restore_ns=0;
+            world_hits=0,world_builds=0,world_joints=0,budget_rejects=0,prepare_ns=0,restore_ns=0,
+            source_memo_evictions=0;
     } prepared_pose_profile;
     struct prepared_pose_memo {
         uint64_t version=0,source=0,last_used=0,bytes=0;
@@ -4164,9 +4165,21 @@ namespace {
             uint64_t(s.material_refs.capacity()+s.solid_material_refs.capacity())*
                 sizeof(std::pair<uintptr_t,int32_t>);
     }
+    // A memo pins its world packet's source. Release only the source
+    // selected for reclamation; unrelated pose anchors survive pressure.
+    void evict_prepared_memos_for_source(uint64_t source) {
+        for(auto it=prepared_pose_memos.begin();it!=prepared_pose_memos.end();) {
+            if(it->second.source==source) {
+                prepared_pose_bytes-=it->second.bytes;
+                it=prepared_pose_memos.erase(it);
+                ++prepared_pose_profile.source_memo_evictions;
+            } else ++it;
+        }
+    }
     void trim_articulated_profile_sources() {
         for(auto it=articulated_sources.begin();it!=articulated_sources.end();) {
             if(gpu_frame_serial-it->second.last_used>600U) {
+                evict_prepared_memos_for_source(it->second.geometry->id);
                 articulated_source_bytes-=it->second.bytes;
                 it=articulated_sources.erase(it);
             } else ++it;
@@ -4174,18 +4187,26 @@ namespace {
     }
     bool make_articulated_source_room(uint64_t bytes) {
         if(bytes>articulated_profile_budget)return false;
-        if(bytes>articulated_profile_budget-articulated_source_bytes)clear_prepared_pose_memos();
         while(bytes>articulated_profile_budget-articulated_source_bytes) {
+            // A memo-owned packet is reclaimable only if the memo itself
+            // is the sole packet owner. Never count a queued packet as a
+            // reclaimable pin, and never evict a current-frame source.
+            std::unordered_map<uint64_t,size_t> memo_pins;
+            for(auto const &item:prepared_pose_memos)
+                if(item.second.world && item.second.world.use_count()==1)
+                    ++memo_pins[item.second.source];
             auto victim=articulated_sources.end();
             for(auto it=articulated_sources.begin();it!=articulated_sources.end();++it) {
-                // Do not evict a source already referenced by this frame's
-                // draws or retained by a deferred queue. No same-frame churn.
-                if(it->second.last_used==gpu_frame_serial ||
-                   it->second.geometry.use_count()!=1)continue;
+                if(it->second.last_used==gpu_frame_serial)continue;
+                auto const pin=memo_pins.find(it->second.geometry->id);
+                auto const reclaimable=pin==memo_pins.end()?0U:pin->second;
+                if(size_t(it->second.geometry.use_count())!=1U+reclaimable)continue;
                 if(victim==articulated_sources.end() ||
                    it->second.last_used<victim->second.last_used)victim=it;
             }
             if(victim==articulated_sources.end())return false;
+            evict_prepared_memos_for_source(victim->second.geometry->id);
+            if(victim->second.geometry.use_count()!=1)return false;
             articulated_source_bytes-=victim->second.bytes;
             articulated_sources.erase(victim);
             ++articulated_profile.evictions;
@@ -7791,6 +7812,7 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                     " materialized_joints=",s.restored_joints," local_builds=",s.local_builds,
                     " local_hits=",s.local_hits," world_hits=",s.world_hits," world_builds=",s.world_builds,
                     " world_joints=",s.world_joints," budget_rejects=",s.budget_rejects,
+                    " source_memo_evictions=",s.source_memo_evictions,
                     " prepare_us_total=",double(s.prepare_ns)/1000.0,
                     " restore_us_total=",double(s.restore_ns)/1000.0,
                     " retained=",prepared_pose_memos.size()," bytes=",prepared_pose_bytes);
