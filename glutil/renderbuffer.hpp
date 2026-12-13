@@ -2,6 +2,7 @@
 
 #include "gl.hpp"
 #include "base/unique_handle.hpp"
+#include <cstdint>
 
 namespace jkgm::gl {
     struct renderbuffer_traits {
@@ -16,6 +17,7 @@ namespace jkgm::gl {
 
     enum class renderbuffer_format { depth = 0x1902, stencil = 0x1901 };
 
+    uint64_t renderbuffer_payload_bytes();
     void bind_renderbuffer(renderbuffer_view buf);
     void renderbuffer_storage(renderbuffer_format fmt, size<2, int> dimensions);
     void renderbuffer_storage_multisample(size_type num_samples,

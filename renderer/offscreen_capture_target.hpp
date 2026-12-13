@@ -97,6 +97,15 @@ public:
     GLuint color_texture()const{return color_;}
     int width()const{return width_;}
     int height()const{return height_;}
+    uint64_t logical_payload_bytes() const {
+        if(!ready())return 0;
+        uint64_t pixels=0;
+        for(int w=width_,h=height_;;w=w>1?w/2:1,h=h>1?h/2:1) {
+            pixels+=uint64_t(w)*uint64_t(h);
+            if(w==1 && h==1)break;
+        }
+        return pixels*8U+uint64_t(width_)*height_*4U;
+    }
     bool ready()const{return fbo_!=0 && color_!=0 && depth_!=0;}
 };
 
@@ -254,6 +263,18 @@ public:
     int width()const{return side_;}
     int height()const{return side_;}
     int layers()const{return layers_;}
+    uint64_t logical_payload_bytes() const {
+        if(!ready())return 0;
+        uint64_t const face=uint64_t(side_)*side_;
+        uint64_t const texels=face*layers_;
+        uint64_t color_texels=texels;
+        if(!impostor_)
+            for(int side=side_/2;side>0;side/=2)
+                color_texels+=uint64_t(side)*side*layers_;
+        return color_texels*(impostor_?(compact_color_?2U:4U):8U)+face*4U+
+            texels*((depth_array_?1U:0U)+(surface_array_?(compact_surface_?3U:4U):0U)+
+                    (emission_array_?4U:0U));
+    }
     bool ready()const{return fbo_!=0 && color_!=0 && depth_!=0;}
 };
 

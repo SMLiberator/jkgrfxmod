@@ -5,6 +5,7 @@
 #include "gl.hpp"
 #include "math/size.hpp"
 #include <optional>
+#include <cstdint>
 
 namespace jkgm::gl {
     struct texture_traits {
@@ -86,6 +87,9 @@ namespace jkgm::gl {
     void bind_texture(texture_bind_target target, texture_view tex);
 
     void generate_mipmap(texture_bind_target target);
+
+    // Logical level-zero payload of wrapper allocations without upload data.
+    uint64_t empty_texture_payload_bytes();
 
     void set_active_texture_unit(int unit);
 

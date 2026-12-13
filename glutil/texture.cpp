@@ -1,5 +1,42 @@
 #include "texture.hpp"
 #include "glad/gl.h"
+#include <unordered_map>
+
+namespace {
+    // Track storage allocations, not binds or draws. One renderer GL context.
+    std::unordered_map<GLuint,uint64_t> empty_texture_storage;
+    unsigned bytes_per_texel(GLint fmt) {
+        switch(fmt) {
+            case GL_RGB: case GL_SRGB8: return 3;
+            case GL_RGBA: case GL_SRGB8_ALPHA8: case GL_RGB10_A2:
+            case GL_R11F_G11F_B10F: case GL_DEPTH_COMPONENT24: return 4;
+            case GL_RGB16F: return 6;
+            case GL_RGBA16F: case GL_RG32F: return 8;
+            case GL_RGBA32F: return 16;
+            case GL_R16F: case GL_DEPTH_COMPONENT16: return 2;
+            case GL_R8: return 1;
+            default:return 0;
+        }
+    }
+    void record_texture_storage(GLenum target,GLint level,GLint fmt,int w,int h,
+                                unsigned samples,bool empty) {
+        if(level!=0 || (target!=GL_TEXTURE_2D && target!=GL_TEXTURE_2D_MULTISAMPLE))return;
+        if(!empty && empty_texture_storage.empty())return;
+        GLint id=0;
+        glGetIntegerv(target==GL_TEXTURE_2D?GL_TEXTURE_BINDING_2D:
+                       GL_TEXTURE_BINDING_2D_MULTISAMPLE,&id);
+        if(!id)return;
+        if(empty && w>0 && h>0)
+            empty_texture_storage[GLuint(id)]=uint64_t(w)*h*samples*bytes_per_texel(fmt);
+        else empty_texture_storage.erase(GLuint(id));
+    }
+}
+uint64_t jkgm::gl::empty_texture_payload_bytes() {
+    uint64_t total=0;
+    for(auto const &entry:empty_texture_storage)total+=entry.second;
+    return total;
+}
+
 
 GLuint jkgm::gl::texture_traits::create()
 {
@@ -10,6 +47,7 @@ GLuint jkgm::gl::texture_traits::create()
 
 void jkgm::gl::texture_traits::destroy(GLuint id)
 {
+    empty_texture_storage.erase(id);
     glDeleteTextures(1, &id);
     invalidate_cached_state(); // Deleted names may be recycled.
 }
@@ -89,6 +127,8 @@ void jkgm::gl::tex_image_2d(texture_bind_target target,
                  static_cast<GLenum>(pix_fmt),
                  static_cast<GLenum>(pix_type),
                  data.data());
+    record_texture_storage(static_cast<GLenum>(target),level,static_cast<GLint>(int_fmt),
+                           get<x>(dimensions),get<y>(dimensions),1U,data.data()==nullptr);
 }
 
 void jkgm::gl::tex_sub_image_2d(texture_bind_target target,
@@ -122,6 +162,8 @@ void jkgm::gl::tex_image_2d_multisample(texture_bind_target target,
                             get<x>(dimensions),
                             get<y>(dimensions),
                             fixed_sample_locations ? GL_TRUE : GL_FALSE);
+    record_texture_storage(static_cast<GLenum>(target),0,static_cast<GLint>(int_fmt),
+                           get<x>(dimensions),get<y>(dimensions),unsigned(num_samples),true);
 }
 
 namespace jkgm::gl {

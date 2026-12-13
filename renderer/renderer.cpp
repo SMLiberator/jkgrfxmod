@@ -580,6 +580,7 @@ namespace jkgm {
         std::unique_ptr<gl::buffer> joint_indices;
         unsigned num_indices = 0;
         uint64_t vertex_count = 0;
+        uint64_t joint_index_bytes = 0;
         bool packed_vertex_format = false;
         int vertex_format = 0; // 0=80B fallback, 1=44B packed
         bool packed_index_format = false;
@@ -710,6 +711,7 @@ namespace jkgm {
             }
             configure_attributes(packed_vertex_format,vertex_offset);
             if(joints) {
+                joint_index_bytes=uint64_t(joints->size())*sizeof(uint16_t);
                 joint_indices=std::make_unique<gl::buffer>();
                 gl::bind_buffer(gl::buffer_bind_target::array,*joint_indices);
                 gl::buffer_data(gl::buffer_bind_target::array,
@@ -2915,6 +2917,50 @@ void main() {
                          " CPU_us_avg=",
                          (profile_window.gpu_mutation_ns/1000)/frames,
                          " NOTE=no_cache_wide_scan_full_edits_hash_on_next_use"); }
+                {
+                    uint64_t vertices=0,indices=0,joints=0,pooled_vertices=0,pooled_indices=0;
+                    size_t pooled_meshes=0,articulated_meshes=0;
+                    for(auto const &entry:gpu_3do_gl_cache) {
+                        auto const &m=*entry.second;
+                        uint64_t const vb=m.vertex_count*(m.packed_vertex_format?
+                            sizeof(gpu_3do_packed_vertex):sizeof(gpu_3do_vertex));
+                        uint64_t const ib=uint64_t(m.num_indices)*m.index_stride;
+                        if(m.pooled.page) {
+                            ++pooled_meshes;pooled_vertices+=vb;pooled_indices+=ib;
+                        } else {vertices+=vb;indices+=ib;}
+                        joints+=m.joint_index_bytes;
+                        if(m.joint_indices)++articulated_meshes;
+                    }
+                    LOG_INFO("PERF memory_gpu_meshes entries=",gpu_3do_gl_cache.size(),
+                        " articulated_entries=",articulated_meshes,
+                        " dedicated_vertex_bytes=",vertices," dedicated_index_bytes=",indices,
+                        " joint_index_bytes=",joints," pooled_entries=",pooled_meshes,
+                        " pooled_live_vertex_bytes=",pooled_vertices,
+                        " pooled_live_index_bytes=",pooled_indices,
+                        " NOTE=logical_GL_buffer_payload;includes_native_baked_articulated_and_sprite_meshes;pool_reservation_separate");
+                    if(the_config->experimental_gpu_geometry_pool)
+                        geometry_pool.log_profile(pooled_meshes);
+                    uint64_t planar=planar_capture_target?planar_capture_target->logical_payload_bytes():0;
+                    uint64_t probes=0,camera_mat=0,env=0,atlases=0;
+                    for(auto const &pair:reflection_probes)
+                        if(pair.second.target)probes+=pair.second.target->logical_payload_bytes();
+                    for(auto const &pair:camera_to_mat_targets)
+                        if(pair.second.target)camera_mat+=pair.second.target->logical_payload_bytes();
+                    if(global_env_current)env+=global_env_current->logical_payload_bytes();
+                    if(global_env_previous)env+=global_env_previous->logical_payload_bytes();
+                    for(auto const &target:global_env_retired)
+                        if(target)env+=target->logical_payload_bytes();
+                    for(auto const &pair:impostor_atlases)
+                        if(pair.second.target)atlases+=pair.second.target->logical_payload_bytes();
+                    LOG_INFO("PERF memory_gpu_targets",
+                        " wrapper_empty_texture_level0_bytes=",gl::empty_texture_payload_bytes(),
+                        " wrapper_renderbuffer_bytes=",gl::renderbuffer_payload_bytes(),
+                        " planar_bytes=",planar," reflection_probe_bytes=",probes,
+                        " camera_to_mat_bytes=",camera_mat," global_env_bytes=",env,
+                        " impostor_capture_bytes=",atlases,
+                        " impostor_scratch_array_bytes=",impostor_packed_bake_target.logical_payload_bytes(),
+                        " NOTE=estimated_allocated_payload;wrapper_includes_screen_Gbuffer_postfx_shadows;raw_capture_mips_included;not_driver_VRAM;other_raw_allocations_excluded");
+                }
                 if(the_config->profile_renderer_verbose) {
                     auto const &packing=packed_3do_upload_profile;
                     uint64_t const attempted=packing.accepted_uploads+
@@ -2940,12 +2986,6 @@ void main() {
                             ++live_legacy;
                             live_legacy_vertices+=mesh.vertex_count;
                         }
-                    }
-                    if(the_config->experimental_gpu_geometry_pool) {
-                        size_t pooled_meshes=0;
-                        for(auto const& entry:gpu_3do_gl_cache)
-                            if(entry.second->pooled.page)++pooled_meshes;
-                        geometry_pool.log_profile(pooled_meshes);
                     }
                     uint64_t index_u16=0,index_u32=0;
                     uint64_t index_bytes=0,index_bytes_saved=0;
