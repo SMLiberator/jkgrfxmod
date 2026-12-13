@@ -1,5 +1,4 @@
 #include "shaders.hpp"
-#include "gpu_3do_modelview.hpp"
 #include "modern_gl.hpp"
 #include "texture_units.hpp"
 #include "base/file_stream.hpp"
@@ -1115,9 +1114,6 @@ jkgm::shaders::gpu_3do_preview_shader::gpu_3do_preview_shader(
     , nonrigid_light_transform(gl::get_uniform_location(
           the_program,"nonrigid_light_transform"))
     , effective_light_mode(gl::get_uniform_location(the_program,"effective_light_mode"))
-    , view_space_lights(gl::get_uniform_location(the_program,"view_space_lights"))
-    , light_mask_low(gl::get_uniform_location(the_program,"light_mask_low"))
-    , light_mask_high(gl::get_uniform_location(the_program,"light_mask_high"))
 {
     for(unsigned i=0;i<4;i++) {
         auto const prefix=std::string("sector_crossing_");
@@ -1559,31 +1555,20 @@ void jkgm::shaders::gpu_3do_preview_shader::set_light_brightness_limit(
 void jkgm::shaders::gpu_3do_preview_shader::set_lighting(
     gpu_3do_instance const &instance,bool pixel_lighting,
     std::array<std::array<float,3>,64> const &saber_rgb,
-    std::array<bool,64> const &saber_valid,
-    std::array<float,12> const *native_view,uint64_t light_mask,bool upload_lights)
+    std::array<bool,64> const &saber_valid)
 {
-    bool const shared=native_view!=nullptr;
-    bool const active_shared=shared && light_mask!=0;
     gl::set_uniform_float(ambient_light,instance.ambient);
     gl::set_uniform_float(attenuation_min,instance.attenuation);
-    gl::set_uniform_integer(num_lights,shared && !light_mask?0:static_cast<int>(instance.num_lights));
+    gl::set_uniform_integer(num_lights,static_cast<int>(instance.num_lights));
     gl::set_uniform_integer(pixel_dynamic_lighting,pixel_lighting?1:0);
-    // Shared lights use native-view deltas and inverse-transposed normals.
-    // Retain raw affine columns in the vertex/fragment interface.
     gl::set_uniform_integer(nonrigid_light_transform,
-        (active_shared || instance.nonrigid_light_transform) ? 1 : 0);
-    gl::set_uniform_integer(view_space_lights,active_shared?1:0);
-    if(active_shared) {
-        gl::set_uniform_integer(light_mask_low,static_cast<int32_t>(uint32_t(light_mask)));
-        gl::set_uniform_integer(light_mask_high,static_cast<int32_t>(uint32_t(light_mask>>32)));
-    }
+        instance.nonrigid_light_transform ? 1 : 0);
     gl::set_uniform_float(effective_light_mode,instance.effective_light_mode);
-    if(!upload_lights)return;
     for(unsigned i=0;i<instance.num_lights;i++) {
         auto const &light=instance.lights[i];
-        auto const position=shared?gpu_3do_native_transform_point(*native_view,light.local_position):light.local_position;
         gl::set_uniform_vector(light_position_radius[i],
-            make_point(position[0],position[1],position[2],light.radius));
+            make_point(light.local_position[0],light.local_position[1],
+                       light.local_position[2],light.radius));
         gl::set_uniform_float(light_intensity[i],light.intensity);
         unsigned const id=light.native_id;
         auto const rgb=id<64U && saber_valid[id]

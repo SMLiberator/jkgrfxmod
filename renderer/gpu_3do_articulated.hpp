@@ -136,151 +136,48 @@ struct articulated_3do_draw_state {
     std::shared_ptr<articulated_3do_source const> source;
     articulated_3do_pose pose;
 };
-// A compact model keeps one ordered world-space list. Each joint's
-// mask preserves the ordinary mesh sphere test (including diffuse mode).
-// No native pointers or camera IDs are used as bit positions.
-inline bool articulated_light_basis(gpu_3do_matrix34 const &m,
-                                   float &scale,bool &nonrigid) {
-    if(!gpu_3do_matrix_finite(m))return false;
-    float const det=m[0]*(m[4]*m[8]-m[5]*m[7])+
-        m[1]*(m[5]*m[6]-m[3]*m[8])+m[2]*(m[3]*m[7]-m[4]*m[6]);
-    if(!std::isfinite(det) || std::fabs(det)<=1.e-6f)return false;
-    nonrigid=std::fabs(std::fabs(det)-1.0f)>0.05f;
-    scale=1.0f;
-    for(unsigned i=0;i<9;i+=3) {
-        float const len=m[i]*m[i]+m[i+1]*m[i+1]+m[i+2]*m[i+2];
-        if(!std::isfinite(len))return false;
-        if(std::fabs(len-1.0f)>0.05f)nonrigid=true;
-        scale=std::max(scale,std::sqrt(len));
-    }
-    return true;
-}
-inline uint64_t articulated_world_light_mask(
-    std::vector<gpu_3do_light> const &lights,
-    gpu_3do_matrix34 const &m,float radius) {
-    float scale=1.0f;bool nonrigid=false;
-    if(!articulated_light_basis(m,scale,nonrigid))return 0;
-    float const mesh_reach=std::max(0.0f,radius)*scale;
-    uint64_t mask=0;
-    for(size_t i=0;i<lights.size() && i<gpu_3do_max_lights;++i) {
-        auto const &l=lights[i];
-        float const x=l.local_position[0]-m[9],y=l.local_position[1]-m[10],
-                    z=l.local_position[2]-m[11];
-        float const reach=l.radius+mesh_reach;
-        if(!(x*x+y*y+z*z>reach*reach))mask|=uint64_t(1)<<i;
-    }
-    return mask;
-}
-inline void compact_articulated_world_lights(gpu_3do_articulated_packet &p) {
-    uint64_t used=0;
-    for(auto mask:p.light_masks)used|=mask;
-    auto &lights=p.common.lights;
-    if(!used) {
-        p.common.resize_lights(0);p.light_masks.clear();return;
-    }
-    std::array<unsigned,gpu_3do_max_lights> remap{};
-    unsigned count=0;
-    for(unsigned i=0;i<lights.size() && i<gpu_3do_max_lights;++i)
-        if(used&(uint64_t(1)<<i)) {
-            remap[i]=count;
-            if(count!=i)lights[count]=lights[i];
-            ++count;
-        }
-    for(auto &mask:p.light_masks) {
-        uint64_t next=0;
-        for(unsigned i=0;i<lights.size() && i<gpu_3do_max_lights;++i)
-            if(mask&(uint64_t(1)<<i))next|=uint64_t(1)<<remap[i];
-        mask=next;
-    }
-    p.common.resize_lights(count);
-}
-// Compatibility consumers still receive ordinary local lights. This
-// conversion uses the stored world snapshot, never a later camera list.
-inline void localize_articulated_world_lights(gpu_3do_instance &inst,
-                                             uint64_t mask) {
-    float scale=1.0f;bool nonrigid=false;
-    gpu_3do_inverse_basis inverse{};
-    if(!mask || !articulated_light_basis(inst.transform,scale,nonrigid) ||
-       !gpu_3do_invert_placement(inst.transform,inverse)) {
-        inst.resize_lights(0);inst.nonrigid_light_transform=false;return;
-    }
-    unsigned count=0;
-    for(unsigned i=0;i<inst.lights.size() && i<gpu_3do_max_lights;++i) {
-        if(!(mask&(uint64_t(1)<<i)))continue;
-        auto light=inst.lights[i];
-        double const x=double(light.local_position[0])-inst.transform[9],
-                     y=double(light.local_position[1])-inst.transform[10],
-                     z=double(light.local_position[2])-inst.transform[11];
-        bool valid=true;
-        for(unsigned row=0;row<3;++row) {
-            light.local_position[row]=float(inverse[row*3]*x+
-                inverse[row*3+1]*y+inverse[row*3+2]*z);
-            valid=valid && std::isfinite(light.local_position[row]);
-        }
-        if(valid)inst.lights[count++]=light;
-    }
-    inst.resize_lights(count);
-    inst.nonrigid_light_transform=count>0 && nonrigid;
-}
 // Renderer-facing joint reference. Common Thing state and immutable mesh
 // snapshots stay in the model packet. Only the matrix is unpacked once per
 // joint; no per-joint shared_ptr/vector ownership or 280-byte instance copy.
 struct articulated_render_ref {
-    union {
-        gpu_3do_instance const *ordinary=nullptr;
-        gpu_3do_articulated_packet const *packet;
-    };
+    gpu_3do_instance const *common=nullptr;
     uint32_t slot=0xffffffffU;
     gpu_3do_matrix34 matrix{};
     explicit articulated_render_ref(gpu_3do_instance const &inst)
-        : ordinary(&inst) {}
+        : common(&inst) {}
     articulated_render_ref(gpu_3do_articulated_packet const &packet,uint16_t joint)
-        : packet(&packet),slot(joint),
+        : common(&packet.common),slot(joint),
           matrix(unpack_articulated_3do_joint(packet.common.articulated->pose.joints[joint])) {}
     bool compact() const {return slot!=0xffffffffU;}
 };
 static_assert(sizeof(articulated_render_ref)<=64U,"Compact renderer joint reference grew");
 inline gpu_3do_instance const &articulated_render_base(gpu_3do_instance const &i) {return i;}
-inline gpu_3do_instance const &articulated_render_base(articulated_render_ref const &i) {
-    return i.compact()?i.packet->common:*i.ordinary;
-}
-inline bool articulated_render_world_lights(gpu_3do_instance const &) {return false;}
-inline bool articulated_render_world_lights(articulated_render_ref const &i) {
-    return i.compact() && !i.packet->light_masks.empty();
-}
-inline uint64_t articulated_render_light_mask(gpu_3do_instance const &) {return 0;}
-inline uint64_t articulated_render_light_mask(articulated_render_ref const &i) {
-    return articulated_render_world_lights(i)?i.packet->light_masks[i.slot]:0;
-}
+inline gpu_3do_instance const &articulated_render_base(articulated_render_ref const &i) {return *i.common;}
 inline uint64_t articulated_render_id(gpu_3do_instance const &i) {return i.id;}
 inline uint64_t articulated_render_id(articulated_render_ref const &i) {
-    auto const &base=articulated_render_base(i);
-    return i.compact()?base.articulated->source->mesh_ids[i.slot]:base.id;
+    return i.compact()?i.common->articulated->source->mesh_ids[i.slot]:i.common->id;
 }
 inline std::shared_ptr<gpu_3do_geometry const> const &articulated_render_geometry(gpu_3do_instance const &i) {return i.geometry;}
 inline std::shared_ptr<gpu_3do_geometry const> const &articulated_render_geometry(articulated_render_ref const &i) {
-    auto const &base=articulated_render_base(i);
-    return i.compact()?base.articulated->source->mesh_geometry[i.slot]:base.geometry;
+    return i.compact()?i.common->articulated->source->mesh_geometry[i.slot]:i.common->geometry;
 }
 inline gpu_3do_matrix34 const &articulated_render_transform(gpu_3do_instance const &i) {return i.transform;}
 inline gpu_3do_matrix34 const &articulated_render_transform(articulated_render_ref const &i) {
-    return i.compact()?i.matrix:i.ordinary->transform;
+    return i.compact()?i.matrix:i.common->transform;
 }
 inline uint32_t articulated_render_joint(gpu_3do_instance const &i) {return i.articulated_joint;}
 inline uint32_t articulated_render_joint(articulated_render_ref const &i) {
-    return i.compact()?i.slot:i.ordinary->articulated_joint;
+    return i.compact()?i.slot:i.common->articulated_joint;
 }
 // Only for legacy helpers needing a complete value, not collection/storage.
 inline gpu_3do_instance const &articulated_render_legacy(gpu_3do_instance const &i) {return i;}
 inline gpu_3do_instance articulated_render_legacy(articulated_render_ref const &i) {
-    auto out=articulated_render_base(i);
+    auto out=*i.common;
     if(i.compact()) {
         out.id=articulated_render_id(i);
         out.geometry=articulated_render_geometry(i);
         out.transform=i.matrix;
         out.articulated_joint=i.slot;
-        if(articulated_render_world_lights(i))
-            localize_articulated_world_lights(out,articulated_render_light_mask(i));
     }
     return out;
 }

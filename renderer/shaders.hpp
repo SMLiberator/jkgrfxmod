@@ -431,8 +431,7 @@ namespace jkgm {
             gl::uniform_location_id ambient_light,attenuation_min,num_lights,
                                     jk_light_limit,
                                     pixel_dynamic_lighting,
-                                    nonrigid_light_transform,effective_light_mode,
-                                    view_space_lights,light_mask_low,light_mask_high;
+                                    nonrigid_light_transform,effective_light_mode;
             std::vector<gl::uniform_location_id> light_position_radius,light_intensity,light_color;
         public:
             static constexpr size_t max_sprite_instances=32;
@@ -463,9 +462,7 @@ namespace jkgm {
             void set_lighting(gpu_3do_instance const &instance,
                               bool pixel_lighting,
                               std::array<std::array<float,3>,64> const &saber_rgb,
-                              std::array<bool,64> const &saber_valid,
-                              std::array<float,12> const *native_view=nullptr,
-                              uint64_t light_mask=0,bool upload_lights=true);
+                              std::array<bool,64> const &saber_valid);
             void set_colormap_tint(std::array<float,3> const &tint);
             void set_solid_fullbright(bool enabled);
             void set_palette_fullbright(bool enabled);

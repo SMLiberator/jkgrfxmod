@@ -43,14 +43,6 @@ const int pixel_dynamic_lighting=0;
 uniform int pixel_dynamic_lighting; // fragment handles JK diffuse when enabled
 #endif
 uniform int nonrigid_light_transform; // use transformed distances for scaled R/L/U
-// A shared packet list uses native-view positions and a per-joint mask.
-// Ordinary mesh-local lighting never consults the mask.
-uniform int view_space_lights,light_mask_low,light_mask_high;
-bool packet_light_enabled(int i) {
-    return view_space_lights==0 ||
-        ((uint(i<32?light_mask_low:light_mask_high) &
-          (1u<<uint(i&31)))!=0u);
-}
 uniform vec4 light_position_radius[64]; // local XYZ and JK light radius
 uniform float light_intensity[64];
 
@@ -331,14 +323,9 @@ void main() {
             normal=normalize(sign(det)*
                 (cr*normal.x+cf*normal.y+cu*normal.z));
         }
-        vec3 view_anchor=anchor;
-        if(view_space_lights!=0)
-            view_anchor=mat3(r,f,u)*anchor+model_origin.xyz;
         for(int i=0;i<num_lights;i++) {
-            if(!packet_light_enabled(i))continue;
-            vec3 delta=light_position_radius[i].xyz-
-                (view_space_lights!=0?view_anchor:anchor);
-            if(view_space_lights==0 && nonrigid_light_transform!=0)
+            vec3 delta=light_position_radius[i].xyz-anchor;
+            if(nonrigid_light_transform!=0)
                 delta=model_right.xyz*delta.x+
                       model_forward.xyz*delta.y+model_up.xyz*delta.z;
             // Disabled pixel lighting must reproduce JK-style vertex

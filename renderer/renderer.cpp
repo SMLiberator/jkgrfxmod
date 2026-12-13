@@ -1300,8 +1300,7 @@ void main() {
         GLuint articulated_joint_buffer=0;
         uint64_t articulated_draws=0,articulated_indices=0,articulated_uploads=0,
                  articulated_upload_bytes=0,articulated_upload_failures=0,
-                 articulated_geometry_uploads=0,articulated_geometry_failures=0,
-                 articulated_light_uploads=0,articulated_light_reuses=0;
+                 articulated_geometry_uploads=0,articulated_geometry_failures=0;
         modern_gl::hiz_depth_pyramid hiz_depth;
         modern_gl::gpu_visibility_audit visibility_audit;
         modern_gl::gpu_opaque_group_compute opaque_group_compute;
@@ -8016,7 +8015,6 @@ void main() {
                 draws.resize(write);
             }
             render_instance_type const *active_instance=nullptr;
-            gpu_3do_instance const *active_light_base=nullptr;
             bool prev_specular_active=false;
             bool prev_albedo_transition=false;
             bool prev_advanced_material=false;
@@ -8250,7 +8248,6 @@ void main() {
                     selected_program->use_program();
                     active_preview_program=selected_program;
                     active_instance=nullptr;
-                    active_light_base=nullptr;
                     // Each program retains its own material uniforms.
                     // Force the next draw to write/reset all conditional state.
                     prev_specular_active=prev_albedo_transition=
@@ -8488,21 +8485,9 @@ void main() {
                     // vertex dynamic-light loop; ordinary GPU 3DOs keep their
                     // per-fragment point lights. This is an instance choice,
                     // not a property of the shared mesh or material.
-                    auto const &lighting=articulated_render_base(inst);
-                    bool const shared=articulated_render_world_lights(inst);
-                    // Adjacent joints reuse the already uploaded packet
-                    // list; only their masks and ordinary draw state change.
-                    bool const upload_lights=!shared || active_light_base!=&lighting;
-                    prog.set_lighting(lighting,pixel_lighting,
+                    prog.set_lighting(articulated_render_legacy(inst),pixel_lighting,
                         frame_saber_light_colors.colors,
-                        frame_saber_light_colors.valid,
-                        shared?&native_view:nullptr,articulated_render_light_mask(inst),
-                        upload_lights);
-                    if(gpu_profiling && shared) {
-                        if(upload_lights)++articulated_light_uploads;
-                        else ++articulated_light_reuses;
-                    }
-                    active_light_base=&lighting;
+                        frame_saber_light_colors.valid);
                     // An authored skybox receives no per-pixel Thing-light
                     // GGX either, even when its MAT has an EnvMap. EnvMap
                     // reflections themselves remain as before.
@@ -9092,8 +9077,6 @@ void main() {
                     " first_range_indices=",articulated_indices," palette_uploads=",articulated_uploads,
                     " palette_bytes=",articulated_upload_bytes," palette_failures=",articulated_upload_failures,
                     " geometry_uploads=",articulated_geometry_uploads," geometry_failures=",articulated_geometry_failures,
-                    " shared_light_uploads=",articulated_light_uploads,
-                    " shared_light_reuses=",articulated_light_reuses,
                     " NOTE=cumulative;ordinary_unbatched_draws_only;shared_opaque_alpha_palette;compatibility_collection");
             if((simple_program || diffuse_program || ggx_program) && gpu_profiling &&
                gpu_3do_present_serial%120U==0U)
@@ -9134,7 +9117,6 @@ void main() {
                 prog.use_program();
                 active_preview_program=&prog;
                 active_instance=nullptr;
-                active_light_base=nullptr;
                 prev_specular_active=prev_albedo_transition=
                     prev_advanced_material=prev_parallax=true;
                 auto const dims=make_size(

@@ -483,10 +483,6 @@ namespace jkgm {
     struct gpu_3do_articulated_packet {
         size_t insertion=0;
         gpu_3do_instance common;
-        // Nonempty only for lit packets: common.lights stores WORLD
-        // positions, and one mask per palette slot selects its lights.
-        // Expanded ordinary instances always restore mesh-local positions.
-        std::vector<uint64_t> light_masks;
         std::vector<uint16_t> visible;
         std::vector<uint32_t> occurrences;
         uintptr_t decal_model=0;
