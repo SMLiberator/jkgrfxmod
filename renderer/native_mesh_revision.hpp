@@ -66,5 +66,14 @@ namespace mesh_revision {
     bool active();
     uint64_t current(); // unchanged global generation for collision caches
     uint64_t source_current(); // full-source changes (lazy validation)
-    uint64_t material_current(); // face-material changes (lazy validation)
+    // Event serial for short-lived acquisition memos, not persistent validity.
+    uint64_t material_events();
+    uint64_t material_current(uintptr_t faces);
+    uint64_t topology_current();
+    struct mesh_target_stats {
+        std::array<uint64_t,mutator_count> calls{};
+        uint64_t targeted_material=0,unknown_material=0,face_arrays=0,capacity_resets=0;
+        size_t retained_faces=0;
+    };
+    mesh_target_stats take_mesh_target_stats();
 }

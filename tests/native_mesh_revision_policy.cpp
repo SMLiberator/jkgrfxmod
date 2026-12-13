@@ -8,6 +8,9 @@
 #define __cdecl
 #endif
 #include "renderer/native_mesh_revision.hpp"
+#include "renderer/articulated_pose_targets.hpp"
+#include <unordered_map>
+#include <cstring>
 
 int main()
 {
@@ -39,4 +42,38 @@ int main()
     for(std::size_t index: {1U,4U,5U,6U,7U,8U,10U,14U,15U})
         assert(source_effect_for(index)==source_none);
     assert(source_effect_for(99U)==source_none);
+    using namespace jkgm::pose_targets;
+    std::unordered_map<uintptr_t,uint8_t> memory;
+    auto put=[&](uintptr_t a,auto const &v) {
+        auto const *p=reinterpret_cast<uint8_t const *>(&v);
+        for(size_t i=0;i<sizeof(v);++i)memory[a+i]=p[i];
+    };
+    auto read=[&](uintptr_t a,void *dst,size_t n) {
+        auto *p=static_cast<uint8_t *>(dst);
+        for(size_t i=0;i<n;++i) {
+            auto it=memory.find(a+i);
+            if(it==memory.end())return false;
+            p[i]=it->second;
+        }
+        return true;
+    };
+    constexpr uint32_t world=0x20000U,model=0x30000U,meshes=0x40000U,ctx=0x50000U;
+    put(0x833a10U,world);
+    put(world+0x64U,std::array<uint32_t,3>{{1,1,model}});
+    put(model+0x20U,uint32_t(0));
+    put(model+0x24U,std::array<uint32_t,9>{{3,meshes,0,0,0,0,0,0,1}});
+    for(unsigned k=0;k<3;++k) {
+        put(meshes+k*0x70U+0x40U,uint32_t(k<2?0x60000U:0x70000U));
+        put(meshes+k*0x70U+0x50U,int32_t(4));
+    }
+    put(ctx+0x98U,jkgm::cog_vm_fast::value{3,0,0,0});
+    put(ctx+0x98U+16U,jkgm::cog_vm_fast::value{3,1,0,0});
+    material_model_target target{};
+    assert(capture_replace_mesh_material(read,ctx,4,target));
+    assert(target.model==model && target.slot==1);
+    assert(target.faces.size()==2 && target.faces[0]==0x60000U && target.faces[1]==0x70000U);
+    assert(!capture_replace_mesh_material(read,ctx,3,target));
+    assert(!capture_material_model(read,0,3,target));
+    put(model+0x20U,uint32_t(1));
+    assert(!capture_material_model(read,0,1,target));
 }

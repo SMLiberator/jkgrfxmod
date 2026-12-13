@@ -25,7 +25,11 @@ namespace mesh_revision {
     uint32_t registered_mask=0U;
     uint64_t generation=1U; // still invalidates precise Type-3 collision caches
     uint64_t source_generation=1U; // lazy full-source validation
-    uint64_t material_generation=1U; // lazy face-material validation
+    uint64_t material_generation=1U;
+    uint64_t global_material_generation=1U; // unresolved edits only
+    uint64_t topology_generation=1U;
+    std::unordered_map<uintptr_t,uint64_t> material_by_faces;
+    mesh_target_stats mesh_stats{};
     bool complete=false;
     bool observe_pose_verbs=false;
     // Register only explicit transform setters; mesh setters retain their
@@ -108,20 +112,58 @@ namespace mesh_revision {
         auto const result=target_stats;target_stats={};return result;
     }
     size_t pose_target_count() {return pose_targets_by_model.size();}
-    void clear_pose_targets() {pose_targets_by_model.clear();target_stats={};++pose_uncertainty;}
+    void clear_pose_targets() {
+        pose_targets_by_model.clear();target_stats={};++pose_uncertainty;
+        material_by_faces.clear();global_material_generation=++material_generation;
+        mesh_stats={};++topology_generation;
+    }
 
     template<size_t I>
     void __cdecl invoke(void *ctx)
     {
         // Call the original JK.dll COG handler exactly once, without
         // touching the interpreter's stack or its returned result.
+        using namespace jkgm::pose_targets;
+        material_model_target before{};
+        uint32_t before_depth=0;
+        bool captured=false;
+        if constexpr(I==9U) {
+            captured=target_reader &&
+                depth(target_reader,reinterpret_cast<uintptr_t>(ctx),before_depth) &&
+                capture_replace_mesh_material(target_reader,
+                    reinterpret_cast<uintptr_t>(ctx),before_depth,before);
+        }
         originals[I](ctx);
-        ++generation; // retain original conservative collision revision
-        // O(1) mutation recording, independent of resident GPU mesh
-        // cache size. Validate individual cached meshes only when used.
+        ++mesh_stats.calls[I];
+        ++generation; // unchanged collision policy
         constexpr unsigned effect=source_effect_for(I);
+        if(!(effect&source_materials))++topology_generation;
         if(effect&source_full)++source_generation;
-        if(effect&source_materials)++material_generation;
+        if(effect&source_materials) {
+            uint64_t const revision=++material_generation;
+            if constexpr(I==9U) {
+                material_model_target after{};
+                uint32_t after_depth=0;
+                if(captured && depth(target_reader,reinterpret_cast<uintptr_t>(ctx),after_depth) &&
+                   before_depth==after_depth+4U &&
+                   capture_material_model(target_reader,before.id,before.slot,after) &&
+                   before.model==after.model && before.faces==after.faces) {
+                    if(material_by_faces.size()+after.faces.size()>65536U) {
+                        material_by_faces.clear();
+                        global_material_generation=revision;
+                        ++mesh_stats.capacity_resets;
+                    }
+                    for(auto faces:after.faces)material_by_faces[faces]=revision;
+                    ++mesh_stats.targeted_material;
+                    mesh_stats.face_arrays+=after.faces.size();
+                    return;
+                }
+            }
+            // Unknown handler signatures and rejected target decodes must
+            // retain material validation until they can be identified safely.
+            global_material_generation=revision;
+            ++mesh_stats.unknown_material;
+        }
     }
     constexpr std::array<handler,mutator_count> wrappers{{
         invoke<0>,invoke<1>,invoke<2>,invoke<3>,
@@ -167,6 +209,8 @@ namespace mesh_revision {
         target_reader=read;
         pose_mask=0;pose_originals.fill(nullptr);
         unclassified_pose_verb=false;++pose_uncertainty;
+        material_by_faces.clear();global_material_generation=++material_generation;
+        ++topology_generation;mesh_stats={};
         original_registrar=fn;
         registered_mask=0U;
         originals.fill(nullptr);
@@ -200,5 +244,17 @@ namespace mesh_revision {
     bool active() {return complete;}
     uint64_t current() {return generation;}
     uint64_t source_current() {return source_generation;}
-    uint64_t material_current() {return material_generation;}
+    uint64_t material_events() {return material_generation;}
+    uint64_t material_current(uintptr_t faces) {
+        auto const it=material_by_faces.find(faces);
+        return it==material_by_faces.end()?global_material_generation:
+            (std::max)(global_material_generation,it->second);
+    }
+    uint64_t topology_current() {return topology_generation;}
+    mesh_target_stats take_mesh_target_stats() {
+        auto result=mesh_stats;
+        result.retained_faces=material_by_faces.size();
+        mesh_stats={};
+        return result;
+    }
 }

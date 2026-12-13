@@ -9,6 +9,9 @@
 #include <cstddef>
 #include <cstring>
 #include <cmath>
+#include <vector>
+#include <algorithm>
+#include <utility>
 #include "native_cog_vm_fast.hpp"
 namespace jkgm::pose_targets {
 using reader=bool(*)(uintptr_t,void*,size_t);
@@ -47,6 +50,60 @@ bool integer_at(Read const &read,uintptr_t ctx,uint32_t slot,int32_t &out) {
     if(!std::isfinite(x) || x<-2147483648.0 ||
        double(x)>=2147483648.0 || std::trunc(x)!=x)return false;
     out=int32_t(x);return true;
+}
+// Read the validated world model table and its live GeoSet mesh arrays.
+// ReplaceModelMeshMaterial(model, mesh, oldMat, newMat) is known from
+// actual COG scripts. Until slot traversal is verified, cover the named
+// model's face allocations, including shared allocations in other models.
+struct material_model_target {
+    int32_t id=-1,slot=-1;
+    uint32_t model=0;
+    std::vector<uint32_t> faces;
+};
+template<class Read>
+bool capture_material_model(Read const &read,int32_t id,int32_t slot,
+                            material_model_target &out) {
+    if(id<0 || id>0xffff || slot<0 || slot>=4096)return false;
+    uint32_t world=0;
+    uint32_t const index=uint32_t(id)&0x7fffU;
+    if(!get(read,(id&0x8000)?0x833a14U:0x833a10U,world))return false;
+    std::array<uint32_t,3> table{};
+    if(!get(read,uint64_t(world)+0x64U,table) || index>=table[0] ||
+       table[0]>table[1] || !span(table[2],uint64_t(table[0])*0x84U))return false;
+    uint64_t const model=uint64_t(table[2])+uint64_t(index)*0x84U;
+    uint32_t actual_id=0;
+    std::array<uint32_t,9> geos{};
+    if(!get(read,model+0x20U,actual_id) || actual_id!=uint32_t(id) ||
+       !get(read,model+0x24U,geos) || !geos[8] || geos[8]>4U)return false;
+    material_model_target result{};
+    result.id=id;result.slot=slot;result.model=uint32_t(model);
+    bool slot_exists=false;
+    for(uint32_t g=0;g<geos[8];++g) {
+        uint32_t const count=geos[g*2],base=geos[g*2+1];
+        if(count>4096U || (count && !span(base,uint64_t(count)*0x70U)))return false;
+        slot_exists|=uint32_t(slot)<count;
+        for(uint32_t k=0;k<count;++k) {
+            uint64_t const mesh=uint64_t(base)+uint64_t(k)*0x70U;
+            // Patched rdMesh::faces +40, num_faces +50; rdFace stride 40.
+            uint32_t face=0;int32_t n=0;
+            if(!get(read,mesh+0x40U,face) || !get(read,mesh+0x50U,n) ||
+               n<0 || (n && !span(face,uint64_t(n)*0x40U)))return false;
+            if(n)result.faces.push_back(face);
+        }
+    }
+    if(!slot_exists)return false;
+    std::sort(result.faces.begin(),result.faces.end());
+    result.faces.erase(std::unique(result.faces.begin(),result.faces.end()),result.faces.end());
+    out=std::move(result);return true;
+}
+template<class Read>
+bool capture_replace_mesh_material(Read const &read,uintptr_t ctx,uint32_t stack_depth,
+                                   material_model_target &out) {
+    if(stack_depth<4U || stack_depth>64U)return false;
+    int32_t model=-1,slot=-1;
+    return integer_at(read,ctx,stack_depth-4U,model) &&
+        integer_at(read,ctx,stack_depth-3U,slot) &&
+        capture_material_model(read,model,slot,out);
 }
 struct node_snapshot {
     uint32_t model=0,base=0,count=0,index=0;
