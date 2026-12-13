@@ -302,6 +302,15 @@
     <ClInclude Include="gpu_3do_articulated.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="articulated_pose_audit.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="articulated_pose_targets.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="articulated_cached_pose.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="gpu_3do_index_coalescing.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
