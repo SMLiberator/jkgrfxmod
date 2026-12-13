@@ -1349,7 +1349,7 @@ void main() {
         struct persistent_articulated_palette {
             size_t offset=0;
             uint64_t last_frame=0;
-            std::vector<articulated_3do_joint> joints;
+            std::shared_ptr<std::vector<articulated_3do_joint> const> joints;
         };
         std::map<std::pair<uint64_t,uint64_t>,persistent_articulated_palette> articulated_local_entries;
         size_t articulated_local_used=0,articulated_local_capacity=0;
@@ -8197,16 +8197,17 @@ void main() {
             uint64_t local_hits=0,local_uploads=0,local_bytes=0,local_fallbacks=0;
             bool const persistent_local_enabled=the_config->experimental_articulated_3do_persistent_palette;
             auto retain_local_palette=[&](articulated_3do_draw_state const &state)->int {
-                auto const &joints=state.cached_local_joints;
-                if(!persistent_local_enabled || !state.cached_owner || joints.empty() ||
-                   joints.size()!=state.pose.joints.size())return 0;
+                if(!persistent_local_enabled || !state.cached_owner || !state.cached_local_joints)return 0;
+                auto const &joints=*state.cached_local_joints;
+                if(joints.empty() || joints.size()!=state.pose.joints.size())return 0;
                 size_t const bytes=joints.size()*sizeof(articulated_3do_joint);
                 size_t const cap=std::min<size_t>(modern_gl::instance_ssbo_bytes,8U*1024U*1024U);
                 auto const key=std::make_pair(state.cached_owner,state.source->id);
                 auto it=articulated_local_entries.find(key);
                 if(it!=articulated_local_entries.end() &&
-                   it->second.joints.size()==joints.size() &&
-                   std::memcmp(it->second.joints.data(),joints.data(),bytes)==0) {
+                   it->second.joints && it->second.joints->size()==joints.size() &&
+                   (it->second.joints==state.cached_local_joints ||
+                    std::memcmp(it->second.joints->data(),joints.data(),bytes)==0)) {
                     it->second.last_frame=gpu_3do_present_serial;++local_hits;
                     return -int(it->second.offset/sizeof(articulated_3do_joint))-2;
                 }
@@ -8215,7 +8216,7 @@ void main() {
                     ++local_fallbacks;return 0;
                 }
                 bool const replace=it!=articulated_local_entries.end() &&
-                    it->second.joints.size()==joints.size();
+                    it->second.joints && it->second.joints->size()==joints.size();
                 size_t const offset=replace?it->second.offset:articulated_local_used;
                 if(offset>cap || bytes>cap-offset) {
                     articulated_local_reset_pending=true;++local_fallbacks;return 0;
@@ -8240,7 +8241,7 @@ void main() {
                 if(!ok){++local_fallbacks;return 0;}
                 if(!replace)articulated_local_used+=bytes;
                 auto &entry=articulated_local_entries[key];
-                entry.offset=offset;entry.last_frame=gpu_3do_present_serial;entry.joints=joints;
+                entry.offset=offset;entry.last_frame=gpu_3do_present_serial;entry.joints=state.cached_local_joints;
                 ++local_uploads;local_bytes+=bytes;
                 return -int(offset/sizeof(articulated_3do_joint))-2;
             };

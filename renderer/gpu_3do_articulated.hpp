@@ -171,7 +171,7 @@ struct articulated_3do_draw_state {
     articulated_3do_pose pose;
     // Validated cache anchor in source-slot order; world pose retained for
     // CPU culling, light masks, compatibility expansion and captures.
-    std::vector<articulated_3do_joint> cached_local_joints;
+    std::shared_ptr<std::vector<articulated_3do_joint> const> cached_local_joints;
     gpu_3do_matrix34 cached_placement{};
     uint64_t cached_owner=0;
 };
