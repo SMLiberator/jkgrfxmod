@@ -170,6 +170,27 @@ int main()
     assert(cached_capture());
     assert(hierarchy_reads>=12U); // World identity invalidates.
 
+    // A target stamp changes the affected model while the global epoch
+    // stays fixed. The same model/hierarchy is hot until its target changes.
+    static uintptr_t edited_model=0;
+    static uint64_t edited_revision=0;
+    auto target_reader=+[](uintptr_t model,uintptr_t)->uint64_t {
+        return model==edited_model?edited_revision:0U;
+    };
+    edited_model=source.model;edited_revision=1U;
+    topology_cache.prepare(0x30000U,13U,true,2U,target_reader);
+    assert(cached_capture());
+    hierarchy_reads=0U;
+    topology_cache.prepare(0x30000U,13U,true,3U,target_reader);
+    assert(cached_capture());
+    assert(hierarchy_reads==0U);
+    ++edited_revision;
+    assert(cached_capture());
+    assert(hierarchy_reads>=12U);
+    hierarchy_reads=0U;
+    assert(cached_capture());
+    assert(hierarchy_reads==0U);
+
     // No complete mutation tracker: the fallback cannot reuse old topology
     // into a subsequent frame.
     hierarchy_reads=0U;

@@ -76,6 +76,24 @@ int main()
     assert(target.faces.size()==1 && target.faces[0]==0x60000U);
     assert(capture_material_model(read,0,-1,target));
     assert(target.faces.size()==2 && target.faces[0]==0x60000U && target.faces[1]==0x70000U);
+    // The same slot is selected in every nonempty GeoSet, rather than
+    // scanning all meshes of the destination or all models.
+    constexpr uint32_t lod_meshes=0x80000U;
+    put(model+0x24U,std::array<uint32_t,9>{{3,meshes,3,lod_meshes,0,0,0,0,2}});
+    for(unsigned k=0;k<3;++k) {
+        put(lod_meshes+k*0x70U+0x40U,uint32_t(0x90000U+k*0x1000U));
+        put(lod_meshes+k*0x70U+0x50U,int32_t(2));
+    }
+    assert(capture_replace_mesh_material(read,ctx,4,target));
+    assert(target.faces.size()==2 && target.faces[0]==0x60000U &&
+           target.faces[1]==0x91000U);
+    // Native string mesh selectors are covered conservatively at model
+    // scope. No assumed string pointer layout is needed.
+    put(ctx+0x98U+16U,jkgm::cog_vm_fast::value{4,0x12345678U,0,0});
+    assert(capture_replace_mesh_material(read,ctx,4,target));
+    assert(target.slot==-1 && target.faces.size()==5);
+    assert(capture_mesh_mutation(read,ctx,3U,3U,false,target));
+    assert(target.slot==-1 && target.faces.size()==5);
     assert(!capture_replace_mesh_material(read,ctx,3,target));
     assert(!capture_material_model(read,0,3,target));
     put(model+0x20U,uint32_t(1));
