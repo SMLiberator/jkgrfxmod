@@ -2542,6 +2542,348 @@ namespace {
             else ++it;
         }
     }
+    // KEY mutation audit. Native JKGM(5) puppet header is 8 bytes,
+    // followed by four 0x134-byte tracks. Exclude callback pointers
+    // (including our own temporary relay) and builder-owned cursor indices.
+    // The latter are derived scratch, not playback inputs.
+    using key_track_words=std::array<uint32_t,11>;
+    struct key_event_snapshot {
+        uint32_t paused=0;
+        std::array<key_track_words,4> tracks{};
+    };
+    struct key_event_identity {
+        uint32_t puppet=0,rd=0,model=0,owner=0,signature=0;
+        bool operator==(key_event_identity const &b) const {
+            return puppet==b.puppet && rd==b.rd && model==b.model &&
+                owner==b.owner && signature==b.signature;
+        }
+    };
+    struct key_event_difference {
+        uint32_t tracks=0,fields=0;
+        bool changed() const {return fields!=0;}
+    };
+    key_event_difference compare_key_events(key_event_snapshot const &a,key_event_snapshot const &b) {
+        key_event_difference d{};
+        if(a.paused!=b.paused)d.fields|=1U<<11U;
+        for(unsigned t=0;t<4;++t)
+            for(unsigned w=0;w<11;++w)
+                if(a.tracks[t][w]!=b.tracks[t][w]) {
+                    d.tracks|=1U<<t;d.fields|=1U<<w;
+                }
+        return d;
+    }
+    struct key_event_entry {
+        key_event_identity id{};
+        key_event_snapshot expected{};
+        uint64_t frame=0,revision=0,last_change_ms=0;
+        uint32_t pending_tracks=0,pending_fields=0;
+        bool valid=true,dirty=false;
+    };
+    std::map<uint32_t,key_event_entry> key_event_entries;
+    struct key_event_totals {
+        uint64_t update_calls=0,advance_calls=0,lifecycle_calls=0,nested_calls=0,
+            untracked_calls=0,resolved=0,changed=0,unchanged=0,read_rejects=0,
+            identity_rejects=0,prewrite_misses=0,changed_tracks=0,
+            cursor_changes=0,weight_changes=0,status_changes=0,key_changes=0,
+            priority_changes=0,control_changes=0,
+            samples=0,initial=0,matches=0,misses=0,dirty_matches=0,
+            audit_read_rejects=0,capacity=0,identity_resets=0,reentrant_samples=0,
+            no_tracks=0,frozen_puppets=0,advancing_puppets=0,fading_puppets=0,
+            paused_puppets=0,unknown_puppets=0,
+            allocated_tracks=0,contributing_tracks=0,frozen_tracks=0,
+            advancing_tracks=0,fading_tracks=0,unknown_tracks=0,
+            marker_zero_relays=0,marker_other_relays=0,hook_ns=0,audit_ns=0;
+    } key_event_profile;
+    bool key_event_hooks=false;
+    bool key_event_enabled() {return key_event_hooks && procedural_event_enabled();}
+    // Read the currently attached identity before reading the puppet.
+    // A recycled or detached pointer must never become a valid prediction.
+    bool read_key_event_identity(uint32_t rd,key_event_identity &id) {
+        id={};id.rd=rd;
+        uint32_t type=0;
+        if(!rd || !direct_model_read_value(rd,type) || type!=1U ||
+           !direct_model_read_value(rd+4U,id.model) ||
+           !direct_model_read_value(rd+0x14U,id.puppet) || !id.puppet ||
+           !direct_model_read_value(rd+0x44U,id.owner) || !id.owner ||
+           uintptr_t(id.owner)+0xc4U!=rd ||
+           !direct_model_read_value(uintptr_t(id.owner)+0x74U,id.signature) ||
+           !id.signature)return false;
+        return true;
+    }
+    bool read_key_event_snapshot(key_event_identity const &id,key_event_snapshot &out) {
+        key_event_identity current{};
+        if(!read_key_event_identity(id.rd,current) || !(current==id))return false;
+        std::array<uint32_t,0x4d8U/4U> raw;
+        if(!direct_model_read(id.puppet,raw.data(),sizeof(raw)) || raw[1]!=id.rd)return false;
+        out={};out.paused=raw[0];
+        // status, auxiliary flags, priorities, speed, noise, blend, fade,
+        // current/previous cursor, KEY pointer. Compare exact input bits.
+        constexpr unsigned offsets[]={0,4,8,12,16,20,24,28,0x120,0x124,0x128};
+        for(unsigned t=0;t<4;++t) {
+            auto const *track=raw.data()+2U+t*(0x134U/4U);
+            if(!track[0] && !track[0x128U/4U])continue;
+            for(unsigned w=0;w<11;++w)out.tracks[t][w]=track[offsets[w]/4U];
+        }
+        return true;
+    }
+    void record_key_event_change(key_event_difference d) {
+        auto &p=key_event_profile;
+        if(!d.changed()){++p.unchanged;return;}
+        ++p.changed;
+        for(unsigned t=0;t<4;++t)if(d.tracks&(1U<<t))++p.changed_tracks;
+        if(d.fields&((1U<<8U)|(1U<<9U)))++p.cursor_changes;
+        if(d.fields&(1U<<6U))++p.weight_changes;
+        if(d.fields&1U)++p.status_changes;
+        if(d.fields&(1U<<10U))++p.key_changes;
+        if(d.fields&((1U<<2U)|(1U<<3U)))++p.priority_changes;
+        if(d.fields&((1U<<1U)|(1U<<4U)|(1U<<5U)|(1U<<7U)|(1U<<11U)))++p.control_changes;
+    }
+    enum class key_event_kind {update,advance,lifecycle};
+    struct key_event_scope;
+    thread_local key_event_scope *key_event_stack=nullptr;
+    struct key_event_scope {
+        key_event_scope *previous=nullptr;
+        uint32_t puppet=0;
+        key_event_identity id{};
+        key_event_snapshot before{};
+        bool active=false,captured=false;
+        key_event_scope(void *native,key_event_kind kind) {
+            if(!key_event_enabled())return;
+            auto const start=std::chrono::steady_clock::now();
+            auto &p=key_event_profile;
+            if(kind==key_event_kind::update)++p.update_calls;
+            else if(kind==key_event_kind::advance)++p.advance_calls;
+            else ++p.lifecycle_calls;
+            puppet=uint32_t(reinterpret_cast<uintptr_t>(native));
+            for(auto *scope=key_event_stack;scope;scope=scope->previous)
+                if(scope->puppet==puppet){++p.nested_calls;return;}
+            previous=key_event_stack;key_event_stack=this;active=true;
+            auto it=key_event_entries.find(puppet);
+            if(it==key_event_entries.end() || !it->second.valid)++p.untracked_calls;
+            else {
+                id=it->second.id;
+                if(!read_key_event_snapshot(id,before)) {
+                    ++p.read_rejects;it->second.valid=false;
+                } else {
+                    captured=true;
+                    auto &e=it->second;
+                    auto const d=compare_key_events(e.expected,before);
+                    if(d.changed()){
+                        ++p.prewrite_misses;
+                        e.pending_tracks|=d.tracks;e.pending_fields|=d.fields;
+                    }
+                }
+            }
+            p.hook_ns+=elapsed_native_ns(start);
+        }
+        key_event_scope(key_event_scope const &)=delete;
+        key_event_scope &operator=(key_event_scope const &)=delete;
+        ~key_event_scope() {
+            if(!active)return;
+            key_event_stack=previous;
+            if(!captured)return;
+            auto const start=std::chrono::steady_clock::now();
+            auto &p=key_event_profile;
+            // A native callback may reset the level, replace the model or
+            // remove a puppet. Never retain a map iterator across the call.
+            auto it=key_event_entries.find(puppet);
+            if(it==key_event_entries.end() || !it->second.valid || !(it->second.id==id))
+                ++p.identity_rejects;
+            else {
+                key_event_snapshot after{};
+                if(!read_key_event_snapshot(id,after)){++p.read_rejects;it->second.valid=false;}
+                else {
+                    ++p.resolved;
+                    auto const d=compare_key_events(before,after);
+                    record_key_event_change(d);
+                    auto &e=it->second;
+                    if(d.changed()){++e.revision;e.last_change_ms=articulated_audit_ms();e.dirty=true;}
+                    e.expected=after;
+                }
+            }
+            p.hook_ns+=elapsed_native_ns(start);
+        }
+    };
+    // All these routines have verified cdecl signatures in the supplied
+    // binary. Preserve return values, arguments and callback ordering.
+    template<uintptr_t Address,key_event_kind Kind,class R,class... Args>
+    struct key_event_hook {
+        using fn=R(__cdecl *)(void *,Args...);
+        static inline fn real=reinterpret_cast<fn>(Address);
+        static R __cdecl invoke(void *puppet,Args... args) {
+            key_event_scope scope(puppet,Kind);
+            return real(puppet,args...);
+        }
+        static LONG attach(){return DetourAttach(&(PVOID &)real,invoke);}
+        static LONG detach(){return DetourDetach(&(PVOID &)real,invoke);}
+    };
+    using key_update_hook=key_event_hook<0x43f020U,key_event_kind::update,int,float>;
+    using key_pause_hook=key_event_hook<0x43ea20U,key_event_kind::lifecycle,void,int>;
+    using key_add_hook=key_event_hook<0x43ea30U,key_event_kind::lifecycle,int,void *,int,int>;
+    using key_remove_hook=key_event_hook<0x43eb20U,key_event_kind::lifecycle,int,int>;
+    using key_status_hook=key_event_hook<0x43eb80U,key_event_kind::lifecycle,int,int,int>;
+    using key_play_hook=key_event_hook<0x43ebd0U,key_event_kind::lifecycle,int,int>;
+    using key_fade_in_hook=key_event_hook<0x43ec00U,key_event_kind::lifecycle,int,int,float>;
+    using key_fade_out_hook=key_event_hook<0x43ec60U,key_event_kind::lifecycle,int,int,float>;
+    using key_speed_hook=key_event_hook<0x43ecc0U,key_event_kind::lifecycle,void,int,float>;
+    using key_noise_hook=key_event_hook<0x43ece0U,key_event_kind::lifecycle,void,int,float>;
+    using key_priority_hook=key_event_hook<0x43ed20U,key_event_kind::lifecycle,void,int,int,int>;
+    using key_reset_hook=key_event_hook<0x43f110U,key_event_kind::lifecycle,void,int>;
+    using key_hook_op=LONG(*)();
+    constexpr key_hook_op key_event_attach_ops[]={key_update_hook::attach,key_pause_hook::attach,
+        key_add_hook::attach,key_remove_hook::attach,key_status_hook::attach,key_play_hook::attach,
+        key_fade_in_hook::attach,key_fade_out_hook::attach,key_speed_hook::attach,key_noise_hook::attach,
+        key_priority_hook::attach,key_reset_hook::attach};
+    constexpr key_hook_op key_event_detach_ops[]={key_update_hook::detach,key_pause_hook::detach,
+        key_add_hook::detach,key_remove_hook::detach,key_status_hook::detach,key_play_hook::detach,
+        key_fade_in_hook::detach,key_fade_out_hook::detach,key_speed_hook::detach,key_noise_hook::detach,
+        key_priority_hook::detach,key_reset_hook::detach};
+    void install_key_event_audit(bool advance_hook_ready) {
+        if(!procedural_event_enabled())return;
+        // AdvanceTrack is already intercepted by the KEY callback relay.
+        // Use that wrapper, not a second detour of the same entry point.
+        using jkgm::cog_vm_fast::patch;
+        patch<8> const signatures[]={
+            {0x43f020U,{0x51,0x55,0x8b,0x6c,0x24,0x0c,0x57,0x33}},
+            {0x43ea20U,{0x8b,0x4c,0x24,0x04,0x8b,0x44,0x24,0x08}},
+            {0x43ea30U,{0x53,0x8b,0x5c,0x24,0x08,0x55,0x56,0x8d}},
+            {0x43eb20U,{0x8b,0x44,0x24,0x08,0x56,0x8d,0x0c,0xc0}},
+            {0x43eb80U,{0x8b,0x44,0x24,0x08,0x8d,0x0c,0xc0,0x8d}},
+            {0x43ebd0U,{0x8b,0x44,0x24,0x08,0x8d,0x0c,0xc0,0x8d}},
+            {0x43ec00U,{0x8b,0x44,0x24,0x08,0xd9,0x44,0x24,0x0c}},
+            {0x43ec60U,{0x8b,0x44,0x24,0x08,0xd9,0x44,0x24,0x0c}},
+            {0x43ecc0U,{0x8b,0x44,0x24,0x08,0xd9,0x44,0x24,0x0c}},
+            {0x43ece0U,{0x8b,0x44,0x24,0x08,0xd9,0x44,0x24,0x0c}},
+            {0x43ed20U,{0x8b,0x44,0x24,0x08,0x8d,0x0c,0xc0,0x8d}},
+            {0x43f110U,{0x8b,0x44,0x24,0x08,0x56,0x57,0x8d,0x0c}}
+        };
+        patch<8> const builder{0x43f160U,{0x83,0xec,0x70,0x8b,0x4c,0x24,0x74,0x56}};
+        if(!advance_hook_ready || reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))!=0x400000U ||
+           !builder.matches(builder.original)){
+            LOG_WARNING("ARTICULATED KEY event audit unavailable: advance relay or ABI");return;
+        }
+        for(auto const &sig:signatures)if(!sig.matches(sig.original)){
+            LOG_WARNING("ARTICULATED KEY event audit unsupported writer address=",sig.address);return;
+        }
+        LONG error=DetourTransactionBegin();
+        if(error!=NO_ERROR)return;
+        error=DetourUpdateThread(GetCurrentThread());
+        for(auto op:key_event_attach_ops)if(error==NO_ERROR)error=op();
+        if(error!=NO_ERROR){DetourTransactionAbort();LOG_WARNING("ARTICULATED KEY event audit attach failed ",error);return;}
+        error=DetourTransactionCommit();
+        key_event_hooks=error==NO_ERROR;
+        LOG_INFO("ARTICULATED KEY event audit ready=",key_event_hooks,
+                 " NOTE=update_and_lifecycle_writers;existing_advance_relay;read_only");
+    }
+    void uninstall_key_event_audit() {
+        if(!key_event_hooks || DetourTransactionBegin()!=NO_ERROR)return;
+        LONG error=DetourUpdateThread(GetCurrentThread());
+        for(auto op:key_event_detach_ops)if(error==NO_ERROR)error=op();
+        if(error!=NO_ERROR){DetourTransactionAbort();return;}
+        if(DetourTransactionCommit()==NO_ERROR)key_event_hooks=false;
+    }
+    void classify_key_event_snapshot(key_event_snapshot const &state) {
+        auto &p=key_event_profile;
+        bool any=false,contributing=false,advancing=false,fading=false,unknown=false;
+        for(auto const &track:state.tracks) {
+            uint32_t const status=track[0];
+            if(!status && !track[10])continue;
+            any=true;++p.allocated_tracks;
+            bool const contributes=(status&2U)!=0 && track[10]!=0;
+            if(contributes){++p.contributing_tracks;contributing=true;}
+            // Conservative potential stability; no cache eligibility change.
+            bool const uncertain=!status || !track[10] || (status&~0x1ffU)!=0;
+            if(uncertain){unknown=true;++p.unknown_tracks;}
+            if(status&0xcU){fading=true;++p.fading_tracks;}
+            if(status && !(status&0x10U)){advancing=true;++p.advancing_tracks;}
+            if(contributes && (status&0x10U) && !(status&0xcU) && !uncertain)
+                ++p.frozen_tracks;
+        }
+        // Exclusive puppet categories, with fading taking precedence over
+        // advancing. Track counts above are independent and may overlap.
+        if(state.paused)++p.paused_puppets;
+        else if(unknown)++p.unknown_puppets;
+        else if(fading)++p.fading_puppets;
+        else if(advancing)++p.advancing_puppets;
+        else if(contributing)++p.frozen_puppets;
+        else if(!any)++p.no_tracks;
+        else ++p.unknown_puppets;
+    }
+    void audit_key_events(uint32_t rd,uint32_t model) {
+        if(!key_event_enabled() || !active_native_impostor_owner)return;
+        auto const start=std::chrono::steady_clock::now();
+        auto &p=key_event_profile;
+        uint32_t puppet=0;
+        if(!direct_model_read_value(rd+0x14U,puppet) || !puppet)return;
+        for(auto *scope=key_event_stack;scope;scope=scope->previous)
+            if(scope->puppet==puppet){++p.reentrant_samples;return;}
+        key_event_identity id{};
+        key_event_snapshot current{};
+        if(!read_key_event_identity(rd,id) || id.model!=model || id.puppet!=puppet ||
+           !read_key_event_snapshot(id,current)){++p.audit_read_rejects;return;}
+        ++p.samples;classify_key_event_snapshot(current);
+        auto it=key_event_entries.find(puppet);
+        if(it!=key_event_entries.end() && (!(it->second.id==id) || !it->second.valid)) {
+            key_event_entries.erase(it);it=key_event_entries.end();++p.identity_resets;
+        }
+        if(it==key_event_entries.end()){
+            if(key_event_entries.size()>=8192U){++p.capacity;return;}
+            key_event_entry e{};e.id=id;e.expected=current;e.frame=gpu_frame_serial;
+            key_event_entries.emplace(puppet,e);++p.initial;
+        } else {
+            auto &e=it->second;
+            auto const d=compare_key_events(e.expected,current);
+            if(d.changed())++p.misses;
+            else {++p.matches;if(e.dirty)++p.dirty_matches;}
+            if(d.changed() || e.pending_fields) {
+                auto &logs=cached_draw_pose_profile;
+                if(logs.event_logs<64U) {
+                    ++logs.event_logs;
+                    LOG_INFO("PERF articulated_key_event event=key_state_miss 3do=",
+                        active_native_debug_model_filename()," model_ptr=",model,
+                        " rdthing=",rd," owner_key=",active_native_shadow_owner,
+                        " frame=",gpu_frame_serial," puppet=",puppet,
+                        " tracks=",d.tracks," fields=",d.fields,
+                        " prewrite_tracks=",e.pending_tracks," prewrite_fields=",e.pending_fields);
+                } else ++logs.event_logs_suppressed;
+            }
+            e.expected=current;e.frame=gpu_frame_serial;e.dirty=false;
+            e.pending_tracks=0;e.pending_fields=0;
+        }
+        p.audit_ns+=elapsed_native_ns(start);
+    }
+    void report_key_event_audit(uint64_t frames) {
+        if(!key_event_enabled())return;
+        auto const &p=key_event_profile;
+        LOG_INFO("PERF key_pose_events frames=",frames," update_calls=",p.update_calls,
+            " advance_calls=",p.advance_calls," lifecycle_calls=",p.lifecycle_calls,
+            " nested_calls=",p.nested_calls," untracked_calls=",p.untracked_calls,
+            " resolved=",p.resolved," changed=",p.changed," unchanged=",p.unchanged,
+            " changed_tracks=",p.changed_tracks," cursor_changes=",p.cursor_changes,
+            " weight_changes=",p.weight_changes," status_changes=",p.status_changes,
+            " key_changes=",p.key_changes," priority_changes=",p.priority_changes,
+            " control_changes=",p.control_changes," read_rejects=",p.read_rejects,
+            " identity_rejects=",p.identity_rejects," prewrite_misses=",p.prewrite_misses,
+            " audit_samples=",p.samples," audit_initial=",p.initial," audit_matches=",p.matches,
+            " audit_misses=",p.misses," audit_dirty_matches=",p.dirty_matches,
+            " audit_read_rejects=",p.audit_read_rejects," audit_capacity=",p.capacity,
+            " identity_resets=",p.identity_resets," reentrant_samples=",p.reentrant_samples,
+            " no_tracks=",p.no_tracks," frozen_puppets=",p.frozen_puppets,
+            " advancing_puppets=",p.advancing_puppets," fading_puppets=",p.fading_puppets,
+            " paused_puppets=",p.paused_puppets," unknown_puppets=",p.unknown_puppets,
+            " allocated_tracks=",p.allocated_tracks," contributing_tracks=",p.contributing_tracks,
+            " frozen_tracks=",p.frozen_tracks," advancing_tracks=",p.advancing_tracks,
+            " fading_tracks=",p.fading_tracks," unknown_tracks=",p.unknown_tracks,
+            " marker_zero_relays=",p.marker_zero_relays," marker_other_relays=",p.marker_other_relays,
+            " retained=",key_event_entries.size(),
+            " hook_us_avg=",double(p.hook_ns)/1000.0/double(frames),
+            " audit_us_avg=",double(p.audit_ns)/1000.0/double(frames),
+            " NOTE=observed_puppets_only;exclusive_puppet_categories;track_categories_overlap;no_cache_policy_change");
+        key_event_profile={};
+        for(auto it=key_event_entries.begin();it!=key_event_entries.end();)
+            if(gpu_frame_serial-it->second.frame>600U)it=key_event_entries.erase(it);
+            else ++it;
+    }
     void invalidate_cached_draw(articulated_local_entry &e) {
         e.draw_valid=false;
         e.audit.anchored=false;
@@ -3630,6 +3972,7 @@ namespace {
         };
         if(!validate_matrices())return false;
         audit_procedural_events(state.rd,model,plan);
+        audit_key_events(state.rd,model);
         // Native accessor refreshes the full joint array on a stale frame.
         // Its entry is already used by the independent capture and collision
         // paths; validate the same executable signature before invoking it.
@@ -5913,6 +6256,7 @@ void jkgm::reset_gpu_3do_instances()
     articulated_local_poses.clear();articulated_local_bytes=0;articulated_local_profile={};
     cached_draw_pose_profile={};
     procedural_event_entries.clear();procedural_event_profile={};
+    key_event_entries.clear();key_event_profile={};
     articulated_model_observations.clear();articulated_mutation_profile={};
     mesh_revision::clear_pose_targets();
     articulated_audit_last_events=mesh_revision::pose_events();
@@ -6126,6 +6470,7 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                 trim_articulated_profile_sources();
             }
             report_procedural_event_audit(p.frames);
+            report_key_event_audit(p.frames);
             cached_draw_pose_profile={};
             articulated_mutation_profile={};
             articulated_local_profile={};
@@ -6135,6 +6480,7 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
     } else {direct_pose_profile={};articulated_profile={};articulated_local_profile={};
         cached_draw_pose_profile={};
         procedural_event_entries.clear();procedural_event_profile={};
+        key_event_entries.clear();key_event_profile={};
         articulated_mutation_profile={};
         articulated_audit_last_events=mesh_revision::pose_events();
         articulated_audit_last_pyr=mesh_revision::pose_pyr_events();}
@@ -10431,6 +10777,10 @@ namespace {
 
     void __cdecl RelayPuppetCallback(void *thing,int track,uint32_t marker)
     {
+        if(key_event_enabled()){
+            if(marker==0U)++key_event_profile.marker_zero_relays;
+            else ++key_event_profile.marker_other_relays;
+        }
         // Preserve all original footsteps, saber events, sound cues and track
         // completion logic even when there is no COG callback label.
         uint32_t thing_index=0;
@@ -10454,6 +10804,7 @@ namespace {
 
     void __cdecl HookedPuppetAdvance(void *puppet,int track,float frames)
     {
+        key_event_scope audit(puppet,key_event_kind::advance);
         // rdPuppet has a track array at +8, stride 0x134; the callback is
         // at +0x12c in each track. The original engine calls it from three
         // branches in rdPuppet_AdvanceTrack. Temporarily relay it only while
@@ -15229,6 +15580,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpRese
         jkgm::native_cog_labels::install();
         if(the_config->profile_renderer)install_direct_pose_timing();
         install_procedural_event_audit();
+        install_key_event_audit(key_callback_hook_active);
         jkgm::native_cog_strings::install();
         jkgm::cog_vm_fast::install(the_config->experimental_cog_vm_fast,
                                    the_config->experimental_cog_vm_direct_dispatch);
@@ -15262,6 +15614,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpRese
         jkgm::native_simulation_profile::uninstall();
         jkgm::cog_vm_fast::uninstall();
         jkgm::native_cog_strings::uninstall();
+        uninstall_key_event_audit();
         uninstall_procedural_event_audit();
         uninstall_direct_pose_timing();
         jkgm::native_cog_labels::uninstall();
