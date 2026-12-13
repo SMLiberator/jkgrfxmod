@@ -11,18 +11,9 @@
 #include <cstring>
 
 namespace jkgm {
-// Mode 0 never enters the bypass. For eligible warmed sources, mode 1
-// always needs a screen-size test, mode 2 only for articulated multi-mesh
-// sources, and mode 3 deliberately freezes all representative local poses.
-inline bool skip_3do_requires_size(int mode,bool static_pose,bool single_mesh) {
-    return mode==1 || (mode==2 && !static_pose && !single_mesh);
-}
-// Combined mode 2 reserves baked geometry for stable, unanimated models.
-inline bool skip_3do_combined_mode(int mode,bool articulated_whole) {
-    return mode==2 && articulated_whole;
-}
-inline bool skip_3do_route_baked(bool requested,bool combined,bool static_ready) {
-    return requested && (!combined || static_ready);
+// Only verified, stable, non-animated models may use the baked route.
+inline bool baked_3do_eligible(bool requested,bool no_animation,bool stable_pose) {
+    return requested && no_animation && stable_pose;
 }
 // Keep revision-stamped baked geometry separate from representative
 // impostor poses and legacy skip modes. GeoSet and node/mesh identities
@@ -30,13 +21,11 @@ inline bool skip_3do_route_baked(bool requested,bool combined,bool static_ready)
 struct baked_model_pose_identity {
     uint64_t pose=0,layout=0,target=0,uncertainty=0;
 };
-inline constexpr uint64_t whole_source_animated_key=uint64_t(1)<<32;
 inline constexpr uint64_t whole_source_baked_pose_key=uint64_t(1)<<33;
 inline std::vector<uint64_t> whole_model_source_key(
-    uint32_t model,uint32_t geoset,bool animated,
+    uint32_t model,uint32_t geoset,
     baked_model_pose_identity const *pose=nullptr) {
     std::vector<uint64_t> key{model,uint64_t(geoset)|
-        (animated?whole_source_animated_key:0U)|
         (pose?whole_source_baked_pose_key:0U)};
     if(pose) {
         key.push_back(pose->pose);key.push_back(pose->layout);

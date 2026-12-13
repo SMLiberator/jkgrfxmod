@@ -55,32 +55,20 @@ int main() {
         assert(tight.uv_bounds[2]<=old.uv_bounds[2]+1e-5f);
         assert(tight.uv_bounds[3]<=old.uv_bounds[3]+1e-5f);
     }
-    for(int mode=1;mode<=3;++mode)
-        for(int rigid=0;rigid<=1;++rigid)
-            for(int single=0;single<=1;++single)
-                assert(skip_3do_requires_size(mode,rigid!=0,single!=0)==
-                    (mode==1 || (mode==2 && !rigid && !single)));
-    // Combined mode 2 never freezes animated/unstable poses; standalone
-    // experimental skip policies remain unchanged.
-    for(int mode=0;mode<=3;++mode)for(int articulated=0;articulated<=1;++articulated) {
-        bool const combined=skip_3do_combined_mode(mode,articulated!=0);
-        assert(combined==(mode==2 && articulated));
-        for(int ready=0;ready<=1;++ready)
-            assert(skip_3do_route_baked(mode!=0,combined,ready!=0)==
-                   (mode!=0 && (!combined || ready)));
-    }
+    for(int enabled=0;enabled<=1;++enabled)
+        for(int no_animation=0;no_animation<=1;++no_animation)
+            for(int stable=0;stable<=1;++stable)
+                assert(baked_3do_eligible(enabled,no_animation,stable)==
+                       bool(enabled && no_animation && stable));
     {
         baked_model_pose_identity pose{10,20,30,40};
-        auto key=whole_model_source_key(100,2,false,&pose);
+        auto key=whole_model_source_key(100,2,&pose);
         assert(whole_model_source_mesh_count(key)==0);
         key.push_back(5);key.push_back(90);
         assert(whole_model_source_mesh_count(key)==1);
-        auto legacy=whole_model_source_key(100,2,false);
+        auto legacy=whole_model_source_key(100,2);
         legacy.push_back(5);legacy.push_back(90);
         assert(legacy!=key && whole_model_source_mesh_count(legacy)==1);
-        auto animated=whole_model_source_key(100,2,true);
-        animated.push_back(5);animated.push_back(90);
-        assert(animated!=legacy && animated!=key);
         for(unsigned i=0;i<4;++i) {
             auto changed=pose;
             switch(i) {
@@ -89,7 +77,7 @@ int main() {
                 case 2: ++changed.target;break;
                 case 3: ++changed.uncertainty;break;
             }
-            auto next=whole_model_source_key(100,2,false,&changed);
+            auto next=whole_model_source_key(100,2,&changed);
             next.push_back(5);next.push_back(90);
             assert(next!=key && whole_model_source_mesh_count(next)==1);
         }

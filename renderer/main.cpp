@@ -556,10 +556,10 @@ namespace {
     std::unordered_set<uint64_t> pending_early_impostor_owners;
     uint64_t early_impostor_attempts=0,early_impostor_hits=0,early_impostor_nodes=0;
     uint64_t early_impostor_single_hits=0;
-    uint64_t skip_geometry_attempts=0,skip_geometry_hits=0,skip_geometry_nodes=0,skip_geometry_sources=0;
-    uint64_t skip_geometry_size_rejects=0,skip_geometry_decal_rejects=0;
-    uint64_t combined_static_candidates=0,combined_articulated_routes=0,
-        combined_baked_warm=0,combined_baked_cached_misses=0;
+    uint64_t baked_geometry_attempts=0,baked_geometry_hits=0,baked_geometry_nodes=0,baked_geometry_sources=0;
+    uint64_t baked_geometry_decal_rejects=0;
+    uint64_t baked_static_candidates=0,baked_fallback_routes=0,
+        baked_warm=0,baked_cached_misses=0;
     enum class early_impostor_block : size_t {
         renderer,revision,source,distance,camera_mat,owner,capacity,count
     };
@@ -605,7 +605,7 @@ namespace {
                     if(impostor_affine_inverse(source.single_mesh_local,inverse_local)) {
                         source.single_mesh=true;
                         found=whole_impostor_sources.emplace(key,std::move(source)).first;
-                        if(geometry_only && the_config->profile_renderer)++skip_geometry_sources;
+                        if(geometry_only && the_config->profile_renderer)++baked_geometry_sources;
                         if((!geometry_only || publish_impostor) && the_config->profile_renderer)
                             LOG_INFO("IMPOSTOR single source 3do=",active_native_debug_model_filename(),
                                      " id=",found->second.id,
@@ -709,7 +709,7 @@ namespace {
             }
             source.id=next_gpu_id++;source.geometry=std::move(merged);
             found=whole_impostor_sources.emplace(key,std::move(source)).first;
-            if(geometry_only && the_config->profile_renderer)++skip_geometry_sources;
+            if(geometry_only && the_config->profile_renderer)++baked_geometry_sources;
             if((!geometry_only || publish_impostor) && the_config->profile_renderer)
                 LOG_INFO("IMPOSTOR whole source id=",found->second.id,
                          " 3do=",active_native_debug_model_filename(),
@@ -4243,19 +4243,19 @@ namespace {
                                   uint64_t &mesh_count,float ambient,int light_mode,
                                   bool &source_rejected,
                                   PrepareAux const &prepare_aux,
-                                  bool geometry_only=false,bool static_pose=false,
+                                  bool geometry_only=false,
                                   jkgm::baked_model_pose_identity const *baked_pose=nullptr,
                                   bool *source_found=nullptr) {
         using namespace jkgm;
         if(source_found)*source_found=false;
         if(!geometry_only && !the_config->impostor_early_model)return false;
-        if(geometry_only && the_config->profile_renderer)++skip_geometry_attempts;
+        if(geometry_only && the_config->profile_renderer)++baked_geometry_attempts;
         // Receiver snapshots depend on original mesh identity. Keep the
         // normal acquisition path when a projected decal needs that data.
         if(geometry_only && the_config->enable_decals &&
            (gpu_frame_serial<=native_decal_capture_until ||
             native_decal_active_things.count(active_native_shadow_owner))) {
-            if(the_config->profile_renderer)++skip_geometry_decal_rejects;
+            if(the_config->profile_renderer)++baked_geometry_decal_rejects;
             return false;
         }
         auto blocked=[](early_impostor_block reason) {
@@ -4287,8 +4287,7 @@ namespace {
         if(!geometry_only && the_config->profile_renderer)++early_impostor_attempts;
         uint64_t const source_revision=mesh_revision::source_current();
         uint64_t const material_revision=mesh_revision::material_current();
-        auto key=whole_model_source_key(model,plan.geoset,
-            geometry_only && !static_pose,baked_pose);
+        auto key=whole_model_source_key(model,plan.geoset,baked_pose);
         key.reserve(key.size()+size_t(plan.node_count)*2U);
         uint32_t final_mesh=0;
         uint64_t nodes=0;
@@ -4354,27 +4353,8 @@ namespace {
         proxy.owning_sector_valid=active_native_model_sector_id_valid;
         proxy.sector_tint=active_native_model_sector_tint;
         proxy.sector_tint_valid=active_native_model_sector_tint_valid;
-        bool geometry_allowed=false;
         if(geometry_only) {
-            int const mode=the_config->experimental_skip_3do_mode;
-            bool const require_size=skip_3do_requires_size(mode,static_pose,source->second.single_mesh);
-            geometry_allowed=the_renderer->can_use_early_geometry(proxy,require_size);
-            if(!geometry_allowed) {
-                if(the_config->profile_renderer)++skip_geometry_size_rejects;
-                // Independent screen-size policies: an atlas may already
-                // be usable even where the chosen geometry-skip mode is not.
-                if(!the_config->experimental_impostors || !the_config->impostor_whole_model ||
-                   !the_config->impostor_early_model)return false;
-                proxy.impostor_early_proxy=true;proxy.casts_sun_shadows=false;
-                if(the_config->impostor_shading) {
-                    proxy.ambient=ambient;
-                    proxy.effective_light_mode=float((std::max)(0,(std::min)(light_mode,3)));
-                    proxy.colormap_tint=read_gpu_3do_colormap_tint();
-                }
-                if(the_config->profile_renderer)++early_impostor_attempts;
-            }
-        }
-        if(geometry_allowed) {
+            if(!the_renderer->can_use_baked_geometry(proxy))return false;
             // Same MAT residency checks as ordinary cached geometry.
             if(!gpu_3do_matrix_finite(proxy.transform))return false;
             auto &cached_source=source->second;
@@ -4396,7 +4376,7 @@ namespace {
             aggregate.radius=std::sqrt(aggregate.radius);
             if(!std::isfinite(aggregate.radius))return false;
             // Sample live Thing lighting, in the combined model's local
-            // space. The point-light budget is now selected per model.
+            // space, retaining the full native light capacity.
             if(light_mode<0)return false;
             proxy.effective_light_mode=float((std::min)(light_mode,3));
             proxy.colormap_tint=read_gpu_3do_colormap_tint();
@@ -4416,7 +4396,7 @@ namespace {
             pending_gpu_instances.push_back(std::move(proxy));
             last_mesh=final_mesh;mesh_count=nodes;
             if(the_config->profile_renderer) {
-                ++skip_geometry_hits;skip_geometry_nodes+=nodes;
+                ++baked_geometry_hits;baked_geometry_nodes+=nodes;
                 ++gpu_native_stats.queued;
             }
             return true;
@@ -4481,31 +4461,27 @@ namespace {
             the_config->impostor_whole_model && !auto_lod &&
             active_native_impostor_owner && active_native_thing_opacity.opacity>=0.999f &&
             !active_native_model_camera_hud && state.modes.geo==4;
-        // Mode 2 plus articulated whole models is the combined policy.
-        // Standalone modes 1/2/3 retain their existing distance/freeze rules.
-        bool const combined=jkgm::skip_3do_combined_mode(
-            the_config->experimental_skip_3do_mode,
-            the_config->experimental_articulated_3do &&
-            the_config->experimental_articulated_3do_whole_model);
-        bool const skip_requested=allow_whole && the_renderer &&
-            the_config->experimental_skip_3do_mode!=0 && !auto_lod &&
-            (!the_config->experimental_impostors || the_config->impostor_whole_model) && active_native_impostor_owner &&
-            active_native_thing_opacity.opacity>=0.999f && !active_native_model_camera_hud && state.modes.geo==4;
-        bool static_pose=false;
-        if(skip_requested) {
+        bool const baked_enabled=the_config->experimental_baked_3do;
+        bool const baked_requested=allow_whole && the_renderer &&
+            baked_enabled && !auto_lod &&
+            (!the_config->experimental_impostors || the_config->impostor_whole_model) &&
+            active_native_impostor_owner && active_native_thing_opacity.opacity>=0.999f &&
+            !active_native_model_camera_hud && state.modes.geo==4;
+        bool no_animation=false;
+        if(baked_requested) {
             uint32_t anim=0,puppet=0,rd_puppet=0;
             auto const owner=uintptr_t(active_native_shadow_owner>>32U);
-            static_pose=direct_model_read_value(owner+0x128U,anim) &&
+            no_animation=direct_model_read_value(owner+0x128U,anim) &&
                 direct_model_read_value(owner+0x12cU,puppet) &&
                 direct_model_read_value(state.rd+0x14U,rd_puppet) &&
                 !anim && !puppet && !rd_puppet;
         }
         // A model with no puppet may still be posed through model COG verbs.
-        // Use the existing authoritative fingerprint, targeted revision and
-        // settling interval, never the unrelated global mesh epoch as a key.
+        // Keep the authoritative fingerprint, targeted revision and settling
+        // interval. Unrelated global mesh epochs do not identify baked poses.
         jkgm::baked_model_pose_identity baked_pose{};
-        bool static_ready=static_pose;
-        if(combined && skip_requested && static_ready) {
+        bool static_ready=false;
+        if(baked_requested && no_animation) {
             uint32_t freeze=0;
             auto const now=articulated_audit_ms();
             auto const *obs=mesh_revision::pose_tracking_ready()?
@@ -4520,15 +4496,14 @@ namespace {
                 baked_pose={obs->pose_revision,obs->layout_revision,obs->targeted.revision,
                             mesh_revision::pose_uncertainty_epoch()};
         }
-        bool skip_whole=jkgm::skip_3do_route_baked(skip_requested,combined,static_ready);
-        // In combined mode never reserve the animated path for a frozen
-        // representative whole-model atlas. Static models can still publish
-        // their baked source to the existing impostor machinery.
-        bool whole=whole_requested && (!combined || skip_whole);
-        auto const *baked_identity=combined && skip_whole?&baked_pose:nullptr;
-        if(profiling && baked_identity)++combined_static_candidates;
-        bool const force_lod0=auto_lod || (whole && !skip_whole);
-        retry_authored=whole && !skip_whole;
+        bool bake_whole=jkgm::baked_3do_eligible(baked_requested,no_animation,static_ready);
+        // With baked optimization enabled, animated/posed models retain
+        // their live articulated route, not an early representative pose.
+        bool whole=whole_requested && (!baked_enabled || bake_whole);
+        auto const *baked_identity=bake_whole?&baked_pose:nullptr;
+        if(profiling && baked_identity)++baked_static_candidates;
+        bool const force_lod0=auto_lod || (whole && !bake_whole);
+        retry_authored=whole && !bake_whole;
         auto const authored_lod0=[&] {
             jkgm::direct_model_identity identity{};
             return jkgm::read_direct_model_identity(
@@ -4561,10 +4536,10 @@ namespace {
         uint32_t early_last_mesh=0;
         uint64_t early_mesh_count=0;
         bool source_rejected=false,baked_source_found=false;
-        if((whole || skip_whole) && try_early_whole_impostor(plan,cuts.data(),model,placement,
+        if((whole || bake_whole) && try_early_whole_impostor(plan,cuts.data(),model,placement,
                                               early_last_mesh,early_mesh_count,state.ambient,
                                               state.modes.light,source_rejected,prepare_aux,
-                                              skip_whole,static_pose,baked_identity,&baked_source_found)) {
+                                              bake_whole,baked_identity,&baked_source_found)) {
             set_direct_model_global(0x73c320U,state.rd);
             set_direct_model_global(0x73c210U,model);
             set_direct_model_global(0x73c1ecU,1U);
@@ -4589,18 +4564,18 @@ namespace {
         // repeated warmup. Let the articulated/cached-pose path try instead.
         // Missing sources still use complete ordinary mesh snapshots once
         // they are ready, so a combined packet cannot starve baked warmup.
-        if(combined) {
-            if(skip_whole && baked_source_found) {
-                skip_whole=false;whole=false;baked_identity=nullptr;
-                if(profiling)++combined_baked_cached_misses;
+        if(baked_enabled) {
+            if(bake_whole && baked_source_found) {
+                bake_whole=false;whole=false;baked_identity=nullptr;
+                if(profiling)++baked_cached_misses;
             }
             if(profiling) {
-                if(skip_whole)++combined_baked_warm;
-                else ++combined_articulated_routes;
+                if(bake_whole)++baked_warm;
+                else ++baked_fallback_routes;
             }
         }
         // A rejected source does not need another GeoSet 0 submission.
-        if(source_rejected && !combined && !skip_whole && !authored_lod0())return false;
+        if(source_rejected && !baked_enabled && !bake_whole && !authored_lod0())return false;
         auto validate_matrices=[&] {
             auto const begin=direct_pose_clock(profiling);
             bool const valid=direct_model_read_value(state.rd+0x20,matrices) &&
@@ -4637,7 +4612,7 @@ namespace {
         // Cache is deliberately independent of whole-packet light
         // eligibility. Both whole and ordinary mesh queue consume the
         // same renderer-owned world transforms.
-        bool const reuse_allowed=cached_draw_pose_enabled() && !whole && !skip_whole &&
+        bool const reuse_allowed=cached_draw_pose_enabled() && !whole && !bake_whole &&
             !auto_lod && state.modes.geo==4 && !active_native_model_camera_hud &&
             active_native_impostor_owner;
         cached_draw_scratch cached_scratch;
@@ -4715,9 +4690,9 @@ namespace {
         // Preserve the established frozen/impostor paths, including their
         // source completeness checks and GeoSet decisions.
         bool const whole_articulated=the_config->experimental_articulated_3do &&
-            the_config->experimental_articulated_3do_whole_model && !whole && !skip_whole;
+            the_config->experimental_articulated_3do_whole_model && !whole && !bake_whole;
         bool const fast_queue=the_config->experimental_articulated_3do &&
-            the_config->experimental_articulated_3do_fast_queue && !whole && !skip_whole;
+            the_config->experimental_articulated_3do_fast_queue && !whole && !bake_whole;
         if(((profiling && the_config->profile_articulated_3do) ||
             the_config->experimental_articulated_3do) &&
            state.modes.geo==4 && !active_native_model_camera_hud &&
@@ -4745,9 +4720,8 @@ namespace {
         uint64_t meshes=0;
         uint32_t last_mesh=0;
         std::vector<uint64_t> whole_key;
-        if(whole || skip_whole) {
-            whole_key=jkgm::whole_model_source_key(model,plan.geoset,
-                skip_whole && !static_pose,baked_identity);
+        if(whole || bake_whole) {
+            whole_key=jkgm::whole_model_source_key(model,plan.geoset,baked_identity);
             whole_key.reserve(whole_key.size()+size_t(plan.node_count)*2U);
         }
         auto const queue_start=profiling?std::chrono::steady_clock::now():
@@ -4792,7 +4766,7 @@ namespace {
                         }
                     }
                 }
-                if((whole || skip_whole) && pending_gpu_instances.size()>before) {
+                if((whole || bake_whole) && pending_gpu_instances.size()>before) {
                     whole_key.push_back(node.node);
                     whole_key.push_back(pending_gpu_instances.back().id);
                 }
@@ -4853,7 +4827,7 @@ namespace {
         if(profiling && use_prepared && !submitted_whole)++articulated_profile.fast_models;
         // A representative pose must contain every active drawable node.
         // A native mesh-frustum rejection is not an empty hierarchy node.
-        if(whole && !skip_whole) {
+        if(whole && !bake_whole) {
             size_t const before=pending_impostor_models.size();
             if(!direct_scope.state.impostor_incomplete && !source_rejected)
                 prepare_whole_impostor(first,whole_key,placement);
@@ -4871,7 +4845,7 @@ namespace {
                 }
             }
         }
-        if(skip_whole && mesh_revision::active() && !direct_scope.state.impostor_incomplete)
+        if(bake_whole && mesh_revision::active() && !direct_scope.state.impostor_incomplete)
             prepare_whole_impostor(first,whole_key,placement,true,whole);
         // Commit static captures only after the whole model succeeded.
         // Static receiver eligibility belongs to the Thing, not the node.
@@ -4982,7 +4956,7 @@ namespace {
             if(render_distance>0.0f ||
                the_config->experimental_3do_occlusion_culling ||
                the_config->experimental_auto_3do_lod ||
-               the_config->experimental_skip_3do_mode!=0 ||
+               the_config->experimental_baked_3do ||
                (the_config->enable_reflections &&
                 the_config->enable_reflection_capture &&
                 the_config->enable_reflection_probes)) {
@@ -5032,7 +5006,7 @@ namespace {
         bool own_lod_radius_valid=false;
         if(the_config && the_config->use_gpu_cache &&
            (render_distance>0.0f || the_config->experimental_auto_3do_lod ||
-            the_config->experimental_skip_3do_mode!=0 ||
+            the_config->experimental_baked_3do ||
             the_config->experimental_3do_occlusion_culling) &&
            !camera_hud && own_world_position_valid &&
            have_thing_flags && hud_owner>=0x10000U &&
@@ -5085,7 +5059,7 @@ namespace {
             the_config->experimental_articulated_3do_whole_model;
         if(render_distance>0.0f || shadow_enabled || (the_config && the_config->enable_decals) ||
            articulated_owner_needed ||
-           (the_config && (the_config->experimental_impostors || the_config->experimental_skip_3do_mode!=0)) ||
+           (the_config && (the_config->experimental_impostors || the_config->experimental_baked_3do)) ||
            (the_config && the_config->experimental_3do_occlusion_culling) ||
            (the_config && the_config->experimental_auto_3do_lod) ||
            (the_config && the_config->enable_reflections &&
@@ -6115,7 +6089,7 @@ bool jkgm::queue_gpu_3do_mesh(void const *mesh,void const *matrix,
     if(gpu_mesh_outside_native_frustum(m,matrix,camera) &&
        !near_shadow) {
         if(active_model_mesh_state && ((the_config->experimental_impostors &&
-           the_config->impostor_whole_model) || the_config->experimental_skip_3do_mode!=0))
+           the_config->impostor_whole_model) || the_config->experimental_baked_3do))
             active_model_mesh_state->impostor_incomplete=true;
         if(the_config->profile_renderer) ++gpu_native_stats.culled;
         return !shadow_only;
@@ -6881,20 +6855,20 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
                      " camera_mat=",count(block::camera_mat)," owner=",count(block::owner),
                      " capacity=",count(block::capacity));
         }
-        if(the_config && the_config->profile_renderer && the_config->experimental_skip_3do_mode!=0)
-            LOG_INFO("3DO skip window mode=",the_config->experimental_skip_3do_mode,
-                " attempts=",skip_geometry_attempts," hits=",skip_geometry_hits,
-                " native_nodes_skipped=",skip_geometry_nodes," sources_built=",skip_geometry_sources,
-                " size_rejects=",skip_geometry_size_rejects," decal_rejects=",skip_geometry_decal_rejects,
+        if(the_config && the_config->profile_renderer && the_config->experimental_baked_3do)
+            LOG_INFO("PERF baked_3do",
+                " attempts=",baked_geometry_attempts," hits=",baked_geometry_hits,
+                " native_nodes_skipped=",baked_geometry_nodes," sources_built=",baked_geometry_sources,
+                " decal_rejects=",baked_geometry_decal_rejects,
                 " cached_sources=",whole_impostor_sources.size(),
-                " combined_static_candidates=",combined_static_candidates,
-                " combined_articulated_routes=",combined_articulated_routes,
-                " combined_baked_warm=",combined_baked_warm,
-                " combined_baked_cached_misses=",combined_baked_cached_misses);
-        skip_geometry_attempts=skip_geometry_hits=skip_geometry_nodes=skip_geometry_sources=0;
-        skip_geometry_size_rejects=skip_geometry_decal_rejects=0;
-        combined_static_candidates=combined_articulated_routes=
-            combined_baked_warm=combined_baked_cached_misses=0;
+                " baked_static_candidates=",baked_static_candidates,
+                " baked_fallback_routes=",baked_fallback_routes,
+                " baked_warm=",baked_warm,
+                " baked_cached_misses=",baked_cached_misses);
+        baked_geometry_attempts=baked_geometry_hits=baked_geometry_nodes=baked_geometry_sources=0;
+        baked_geometry_decal_rejects=0;
+        baked_static_candidates=baked_fallback_routes=
+            baked_warm=baked_cached_misses=0;
         early_impostor_attempts=early_impostor_hits=early_impostor_nodes=early_impostor_single_hits=0;
         early_impostor_blocked.fill(0);
         for(auto it=whole_impostor_sources.begin();it!=whole_impostor_sources.end();) {
@@ -6911,10 +6885,10 @@ void jkgm::reset_gpu_3do_instances()
     early_impostor_attempts=early_impostor_hits=early_impostor_nodes=early_impostor_single_hits=0;
     early_impostor_blocked.fill(0);
     whole_impostor_sources.clear();
-    skip_geometry_attempts=skip_geometry_hits=skip_geometry_nodes=skip_geometry_sources=0;
-    skip_geometry_size_rejects=skip_geometry_decal_rejects=0;
-    combined_static_candidates=combined_articulated_routes=
-        combined_baked_warm=combined_baked_cached_misses=0;
+    baked_geometry_attempts=baked_geometry_hits=baked_geometry_nodes=baked_geometry_sources=0;
+    baked_geometry_decal_rejects=0;
+    baked_static_candidates=baked_fallback_routes=
+        baked_warm=baked_cached_misses=0;
     pending_gpu_instances.clear();
     pending_articulated_models.clear();pending_articulated_joint_count=0;
     moving_mesh_occurrences.clear();

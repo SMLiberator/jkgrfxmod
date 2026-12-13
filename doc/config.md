@@ -2,6 +2,10 @@
 
 This page covers configuration options added or changed by **JkGRfxMod** relative to JkGfxMod. For unchanged display and window settings, use the original JkGfxMod configuration reference. Defaults here are taken from `common/config.hpp`; not every option appears in the sample `jkgm.json`.
 
+## 3DO preparation
+
+`experimental_baked_3do` (boolean, default `false`) enables the baked whole-model preparation bypass for eligible static Things without animation or puppet state, after authored model transforms have settled for three seconds. The cached source is guarded by model pose/layout revisions, mesh identity, material readiness and receiver compatibility. Eligibility does not depend on projected size. Animated or changing models retain the articulated or ordinary preparation path; cached-pose reuse is controlled by the existing articulated options. Automatic 3DO LOD and per-mesh impostor configurations retain their own behavior and currently take precedence over baked preparation.
+
 ## Native brightness
 
 On the verified JK 2.3 executable, the existing in-game brightness slider controls final display gamma rather than changing the palette used to create 8-bit textures. The native slider and saved setting are retained, including its original gamma table (neutral at the minimum, up to gamma 2.3). No new configuration option is required. Gamma affects menus and the entire gameplay presentation, including both HUD layers, independently of HDR and optional post effects. The original palette remains unmodified, preventing brightness-dependent material replacement hashes. Neutral gamma preserves the original direct presentation path; non-neutral gamma uses one lazily allocated full-resolution staging buffer and final pass, shared with Retro Mode. Retro palette quantization precedes display gamma; exact displayed CMP bytes require neutral brightness. Unsupported executable signatures retain the native behavior. The vanilla-renderer option also retains native brightness.
