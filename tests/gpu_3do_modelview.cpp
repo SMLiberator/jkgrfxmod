@@ -232,9 +232,13 @@ int main()
     auto changed_stamp=stamp;
     assert(stamp==changed_stamp);
     ++changed_stamp.target;assert(!(stamp==changed_stamp));
-    changed_stamp=stamp;++changed_stamp.mesh;assert(!(stamp==changed_stamp));
+    // Geometry-only context does not invalidate an otherwise identical pose.
+    changed_stamp=stamp;++changed_stamp.mesh;assert(stamp==changed_stamp);
     changed_stamp=stamp;++changed_stamp.uncertainty;assert(!(stamp==changed_stamp));
-    changed_stamp=stamp;++changed_stamp.geoset;assert(!(stamp==changed_stamp));
+    changed_stamp=stamp;++changed_stamp.geoset;assert(stamp==changed_stamp);
+    changed_stamp=stamp;++changed_stamp.model_pose;assert(!(stamp==changed_stamp));
+    changed_stamp=stamp;++changed_stamp.layout;assert(!(stamp==changed_stamp));
+    changed_stamp=stamp;++changed_stamp.nodes;assert(!(stamp==changed_stamp));
     std::array<uint32_t,65> cut_test{};
     cut_test[2]=7;cut_test[63]=1;cut_test[64]=9;
     assert(cached_pose_cut_word(cut_test.data(),65,0)==((uint64_t(1)<<2)|(uint64_t(1)<<63)));
