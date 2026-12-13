@@ -8133,6 +8133,15 @@ void main() {
             uint64_t single_sector_ggx_draws=0;
             uint64_t hud_draws=0,emission_draws=0;
             uint64_t alpha_instance_calls=0,alpha_instance_ranges=0;
+            struct alpha_category_sample {
+                uint64_t calls=0,ranges=0,triangles=0,full_calls=0,
+                    forced_face_ranges=0,reflection_calls=0;
+            };
+            // Sample one frame per 120 using existing submission work.
+            // No new GL queries, draw replay, reordering or synchronization.
+            std::array<alpha_category_sample,6> alpha_samples{};
+            bool const sample_alpha=gpu_profiling && transparent &&
+                gpu_3do_present_serial%120U==0U;
             // Filtering is texture-object state, not texture-unit state.
             // Repeated 3DO draw groups often use the exact same GL texture;
             // three glTexParameter calls for every bind become extremely
@@ -9132,6 +9141,26 @@ void main() {
                         if(emitted_subranges==1U)
                             ++profile_frame.gpu_index_coalesced_singles;
                     }
+                    if(sample_alpha) {
+                        auto const &base=articulated_render_base(inst);
+                        unsigned const category=post_exempt?5U:
+                            base.is_projected_decal?0U:
+                            fluid?1U:
+                            base.is_sprite_quad?2U:
+                            base.articulated?3U:4U;
+                        auto &s=alpha_samples[category];
+                        ++s.calls;s.ranges+=source_count;
+                        if(!simple && !unlit_hud && !unlit_emission)++s.full_calls;
+                        if(material.reflection_mode || material.has_environment ||
+                           material.has_environment2)++s.reflection_calls;
+                        if(compact_members) {
+                            s.triangles+=mdi_source_count?mdi_triangles:uint64_t(group.count/3U)*source_count;
+                            if(group.face_type&0x2U)s.forced_face_ranges+=source_count;
+                        } else for(size_t n=draw_start;n<draw_end;++n) {
+                            s.triangles+=draws[n].group->count/3U;
+                            if(draws[n].group->face_type&0x2U)++s.forced_face_ranges;
+                        }
+                    }
                     if(transparent) {
                         ++profile_frame.gpu_transparent_draw_calls;
                         profile_frame.gpu_transparent_draw_ranges+=source_count;
@@ -9191,6 +9220,20 @@ void main() {
             };
             if(gpu_groups_active)gpu_group_lease.bind_commands();
             submit_draws();
+            if(sample_alpha) {
+                constexpr char const *categories[]={"decal","fluid","sprite","articulated","model","hud"};
+                for(unsigned k=0;k<alpha_samples.size();++k) {
+                    auto const &s=alpha_samples[k];
+                    if(!s.calls)continue;
+                    LOG_INFO("PERF alpha_category_sample frame=",gpu_3do_present_serial,
+                        " category=",categories[k]," calls=",s.calls," ranges=",s.ranges,
+                        " triangles=",s.triangles," full_shader_calls=",s.full_calls,
+                        " forced_face_ranges=",s.forced_face_ranges,
+                        " reflection_material_calls=",s.reflection_calls,
+                        " hud_pass=",post_exempt," decals_pass=",decals_only,
+                        " NOTE=single_frame_per_pass;submission_counts_not_fragments_or_GPU_time");
+                }
+            }
             if(ordinary_pass && modern_gl::articulated_joint_ssbo && gpu_profiling &&
                gpu_3do_present_serial%120U==0U && transparent)
                 LOG_INFO("PERF articulated_3do_gpu draws=",articulated_draws,
