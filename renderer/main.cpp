@@ -2901,8 +2901,12 @@ namespace {
             no_frozen=0,unknown=0,still_live=0,stable=0,fully_frozen=0,
             masked_live=0,masked_tracks=0,anchors=0,input_resets=0,
             audit_matches=0,audit_mismatches=0,read_rejects=0,
-            capacity=0,skipped_native=0,unobserved=0,prefilter_ns=0,ns=0;
-        double max_error=0;
+            capacity=0,skipped_native=0,unobserved=0,prefilter_ns=0,ns=0,
+            verify_attempts=0,verify_settling=0,verify_stamp_rejects=0,
+            verify_input_rejects=0,verify_matrix_rejects=0,verify_candidates=0,
+            verify_matches=0,verify_mismatches=0,verify_joints=0,
+            verify_lookup_ns=0,verify_restore_ns=0,verify_compare_ns=0;
+        double max_error=0,verify_max_error=0;
     } key_coverage_profile;
     // Only share within a frame until KEY allocation/free tracking exists.
     // Re-read the header even on hits. Rebuild record coverage next frame.
@@ -3032,7 +3036,9 @@ namespace {
     struct key_stability_entry {
         key_event_identity id{};
         key_effective_state effective{};
-        uint64_t frame=0,pose=0,layout=0,mesh=0;
+        uint64_t frame=0,pose=0,layout=0,mesh=0,acquired_ms=0;
+        jkgm::cached_draw_pose_stamp stamp{};
+        uint32_t rotation_ptr=0,cut_ptr=0,matrix_ptr=0,owner_puppet=0;
         std::vector<uint32_t> cuts;
         std::vector<jkgm::procedural_rotation> rotations;
         std::vector<jkgm::gpu_3do_matrix34> local;
@@ -3102,6 +3108,7 @@ namespace {
         uint32_t rotation_ptr=0,cut_ptr=0,allocation=0,stamp=0,frame=0;
         key_stability_entry current{};
         current.id=id;current.effective=effective;current.frame=gpu_frame_serial;
+        current.acquired_ms=articulated_audit_ms();
         current.cuts.resize(plan.node_count);current.rotations.resize(plan.node_count);
         if(!observed ||
            !direct_model_read_value(rd+0x1cU,stamp) ||
@@ -3116,6 +3123,12 @@ namespace {
         }
         current.pose=observed->pose_revision;current.layout=observed->layout_revision;
         current.mesh=mesh_revision::current();
+        current.stamp={current.pose,current.layout,observed->targeted.revision,current.mesh,
+            mesh_revision::pose_uncertainty_epoch(),rd,model,plan.geoset,plan.node_count};
+        current.rotation_ptr=rotation_ptr;current.cut_ptr=cut_ptr;current.matrix_ptr=matrices;
+        if(!direct_model_read_value(uintptr_t(id.owner)+0x12cU,current.owner_puppet)) {
+            ++p.read_rejects;key_stability_entries.erase(owner);return;
+        }
         gpu_3do_matrix34 world_placement{};
         std::memcpy(world_placement.data(),placement,48U);
         gpu_3do_inverse_basis inverse{};
@@ -3137,7 +3150,9 @@ namespace {
             auto const &old=it->second;
             if(old.id==current.id && old.effective==current.effective &&
                (old.frame==current.frame || old.frame+1U==current.frame) &&
-               old.pose==current.pose && old.layout==current.layout && old.mesh==current.mesh &&
+               old.stamp==current.stamp &&
+               old.rotation_ptr==current.rotation_ptr && old.cut_ptr==current.cut_ptr &&
+               old.matrix_ptr==current.matrix_ptr && old.owner_puppet==current.owner_puppet &&
                old.cuts==current.cuts && old.rotations==current.rotations &&
                old.local.size()==current.local.size()) {
                 double error=0;
@@ -3185,6 +3200,19 @@ namespace {
             " prefilter_us_avg=",double(p.prefilter_ns)/1000.0/double(frames),
             " candidate_us_avg=",double(p.ns)/1000.0/double(frames),
             " NOTE=frame_scoped_KEY_coverage;strict_frozen_full_weight_dominator;fresh_native_only;no_cache_policy_change");
+        if(the_config->experimental_articulated_3do_cached_frozen_puppets) {
+            LOG_INFO("PERF frozen_cached_pose frames=",frames,
+                " verify_only=true verify_enabled=",the_config->experimental_articulated_3do_cached_pose_verify,
+                " attempts=",p.verify_attempts," settling=",p.verify_settling,
+                " stamp_rejects=",p.verify_stamp_rejects," input_rejects=",p.verify_input_rejects,
+                " matrix_rejects=",p.verify_matrix_rejects," candidates=",p.verify_candidates,
+                " verified=",p.verify_matches," verify_mismatches=",p.verify_mismatches,
+                " restored_joints=",p.verify_joints," max_verify_error=",p.verify_max_error,
+                " lookup_us_avg=",double(p.verify_lookup_ns)/1000.0/double(frames),
+                " restore_us_avg=",double(p.verify_restore_ns)/1000.0/double(frames),
+                " compare_us_avg=",double(p.verify_compare_ns)/1000.0/double(frames),
+                " bypasses=0 NOTE=pre_native_reconstruction;fresh_native_comparison;no_native_stamp_writes");
+        }
         key_coverage_profile={};
         for(auto it=key_coverage_cache.begin();it!=key_coverage_cache.end();)
             if(gpu_frame_serial-it->second.frame>600U)it=key_coverage_cache.erase(it);else ++it;
@@ -3213,6 +3241,108 @@ namespace {
             return fail("model_settling");
         if(reason)*reason="ok";
         return true;
+    }
+    // First frozen-cache integration is deliberately verification-only.
+    // Reuse the independently acquired fixed anchor, but perform the
+    // production-style guard and reconstruction BEFORE the native accessor.
+    // Never feed this scratch to the renderer yet: KEY lifetime and
+    // cursor-scratch invalidation still need production coverage.
+    bool prepare_frozen_cached_verification(uint32_t rd,uint32_t model,
+        jkgm::direct_model_plan const &plan,uint32_t const *cuts,
+        void const *placement,cached_draw_scratch &scratch) {
+        using namespace jkgm;
+        if(!key_event_enabled() || !cached_draw_pose_enabled() ||
+           !the_config->experimental_articulated_3do_cached_frozen_puppets ||
+           !the_config->experimental_articulated_3do_cached_pose_verify ||
+           !active_native_impostor_owner || !active_native_shadow_owner)return false;
+        auto it=key_stability_entries.find(active_native_shadow_owner);
+        if(it==key_stability_entries.end())return false;
+        auto &p=key_coverage_profile;++p.verify_attempts;
+        auto const start=std::chrono::steady_clock::now();
+        auto const &old=it->second;
+        auto reject=[&](uint64_t &counter) {
+            ++counter;p.verify_lookup_ns+=elapsed_native_ns(start);
+            key_stability_entries.erase(it);return false;
+        };
+        uint64_t const now_ms=articulated_audit_ms();
+        if((old.frame!=gpu_frame_serial && old.frame+1U!=gpu_frame_serial) ||
+           now_ms<old.acquired_ms)return reject(p.verify_input_rejects);
+        if(now_ms-old.acquired_ms<3000U) {
+            ++p.verify_settling;p.verify_lookup_ns+=elapsed_native_ns(start);return false;
+        }
+        cached_draw_pose_stamp stamp{};
+        if(!read_cached_draw_stamp(rd,model,plan,stamp) || !(stamp==old.stamp))
+            return reject(p.verify_stamp_rejects);
+        key_event_identity id{};key_event_snapshot snapshot{};
+        uint32_t header[6]{},owner_puppet=0,allocation=0;
+        if(!read_key_event_identity(rd,id) || !(id==old.id) ||
+           !read_key_event_snapshot(id,snapshot) ||
+           !direct_model_read(rd+0x14U,header,sizeof(header)) ||
+           header[0]!=id.puppet || header[1] ||
+           header[3]!=old.matrix_ptr || header[4]!=old.rotation_ptr ||
+           header[5]!=old.cut_ptr || header[5]<0x10008U ||
+           !direct_model_read_value(uintptr_t(id.owner)+0x12cU,owner_puppet) ||
+           owner_puppet!=old.owner_puppet ||
+           !direct_model_read_value(header[5]-8U,allocation) ||
+           (allocation&0x7fffU)<8U || ((allocation&0x7fffU)-8U)/4U<plan.node_count ||
+           old.cuts.size()!=plan.node_count || old.rotations.size()!=plan.node_count)
+            return reject(p.verify_input_rejects);
+        key_effective_state effective{};
+        if(classify_key_coverage(snapshot,model,plan,effective)!=key_coverage_result::stable ||
+           !(effective==old.effective))
+            return reject(p.verify_input_rejects);
+        procedural_read_buffer rotations;
+        std::array<uint32_t,64> current_cuts{};
+        if(plan.node_count>current_cuts.size() ||
+           !direct_model_read(header[4],rotations.data(),size_t(plan.node_count)*12U) ||
+           !direct_model_read(header[5],current_cuts.data(),size_t(plan.node_count)*4U) ||
+           !std::equal(old.rotations.begin(),old.rotations.end(),rotations.begin()) ||
+           !std::equal(old.cuts.begin(),old.cuts.end(),current_cuts.begin()) ||
+           !std::equal(old.cuts.begin(),old.cuts.end(),cuts))
+            return reject(p.verify_input_rejects);
+        gpu_3do_matrix34 world_placement{};
+        std::memcpy(world_placement.data(),placement,48U);
+        gpu_3do_inverse_basis inverse{};
+        if(!gpu_3do_invert_placement(world_placement,inverse))
+            return reject(p.verify_matrix_rejects);
+        p.verify_lookup_ns+=elapsed_native_ns(start);
+        if(!scratch.acquire(plan.node_count))return false;
+        auto const restore=std::chrono::steady_clock::now();
+        size_t index=0;
+        bool const ok=visit_direct_model_meshes(plan,cuts,[&](direct_model_node const &node) {
+            if(index>=old.local.size())return false;
+            auto &world=cached_draw_world[node.node];
+            world=gpu_3do_restore_world_joint(world_placement,old.local[index++]);
+            return gpu_3do_matrix_finite(world);
+        });
+        p.verify_restore_ns+=elapsed_native_ns(restore);
+        if(!ok || index!=old.local.size()){
+            ++p.verify_matrix_rejects;key_stability_entries.erase(it);return false;
+        }
+        ++p.verify_candidates;p.verify_joints+=index;
+        return true;
+    }
+    void compare_frozen_cached_verification(uint32_t rd,uint32_t model,
+        jkgm::direct_model_plan const &plan,uint32_t const *cuts,uint32_t matrices) {
+        using namespace jkgm;
+        auto const start=std::chrono::steady_clock::now();
+        auto &p=key_coverage_profile;
+        double error=0;int failed_node=-1;
+        bool const ok=visit_direct_model_meshes(plan,cuts,[&](direct_model_node const &node) {
+            gpu_3do_matrix34 native{};
+            bool const match=direct_model_read(uintptr_t(matrices)+node.node*48U,native.data(),48U) &&
+                cached_pose_world_matches(cached_draw_world[node.node],native,error);
+            if(!match)failed_node=int(node.node);
+            return match;
+        });
+        p.verify_max_error=std::max(p.verify_max_error,error);
+        if(ok)++p.verify_matches;
+        else {
+            ++p.verify_mismatches;
+            key_stability_entries.erase(active_native_shadow_owner);
+            log_articulated_pose_event("frozen_cached_verify_mismatch",model,rd,failed_node,error,true);
+        }
+        p.verify_compare_ns+=elapsed_native_ns(start);
     }
     bool cached_draw_cuts_match(articulated_local_entry const &e,
         uint32_t const *cuts,size_t nodes) {
@@ -4339,6 +4469,11 @@ namespace {
             prepare_cached_draw(state.rd,model,plan,cuts.data(),placement,cached_scratch);
         if(reuse_allowed && !refreshed_pose && !verify)++cached_draw_pose_profile.already_native;
         bool const bypass=candidate && refreshed_pose && !verify;
+        // Separate from the existing idle-cache candidate and its counters.
+        // Only a stale native stamp gives us an independent fresh evaluation.
+        bool const frozen_verify_candidate=reuse_allowed && verify && refreshed_pose &&
+            !candidate && prepare_frozen_cached_verification(state.rd,model,plan,
+                cuts.data(),placement,cached_scratch);
         if(refreshed_pose && !bypass) {
             using accessor_fn=int(__cdecl *)(void *,float const *,unsigned,float *);
             float root[12]{};
@@ -4360,6 +4495,8 @@ namespace {
             }
             if(!pose_ok || !validate_matrices())return false;
         } else if(profiling && !bypass)record_direct_pose(state.rd,plan.node_count,false,true,0);
+        if(frozen_verify_candidate)
+            compare_frozen_cached_verification(state.rd,model,plan,cuts.data(),matrices);
         audit_key_stability(state.rd,model,plan,placement,matrices,refreshed_pose && !bypass);
         if(candidate && verify) {
             auto &p=cached_draw_pose_profile;
@@ -5456,6 +5593,8 @@ namespace {
                  " mutation_audit=",the_config->experimental_articulated_3do_mutation_audit,
                  " cached_pose=",the_config->experimental_articulated_3do_cached_pose,
                  " cached_idle_puppets=",the_config->experimental_articulated_3do_cached_idle_puppets,
+                 " cached_frozen_puppets=",the_config->experimental_articulated_3do_cached_frozen_puppets,
+                 " frozen_verify_only=true",
                  " cached_pose_verify=",the_config->experimental_articulated_3do_cached_pose_verify,
                  " profile=",the_config->profile_articulated_3do,
                  " whole_owner_needed=",the_config->use_gpu_cache &&
