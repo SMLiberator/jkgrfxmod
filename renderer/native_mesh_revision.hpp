@@ -60,6 +60,8 @@ namespace mesh_revision {
     uint64_t pose_events(); // global diagnostic hint, not a mesh/source epoch
     uint64_t pose_pyr_events();
     uint32_t pose_registered_mask();
+    bool pose_tracking_ready();
+    uint64_t pose_uncertainty_epoch(); // monotonic, independent of profiling resets
     void finish();
     bool active();
     uint64_t current(); // unchanged global generation for collision caches

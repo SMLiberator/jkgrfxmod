@@ -47,6 +47,8 @@ namespace mesh_revision {
     uint64_t target_serial=0;
     uint32_t pose_mask=0;
     uint64_t pose_generation=0,pose_pyr_generation=0;
+    uint64_t pose_uncertainty=1;
+    bool unclassified_pose_verb=false;
     template<size_t I>
     void __cdecl invoke_pose(void *ctx) {
         using namespace jkgm::pose_targets;
@@ -70,20 +72,20 @@ namespace mesh_revision {
         auto &p=target_stats;
         ++p.calls;++p.verb_calls[I];
         if(!stack_ok || !depth(target_reader,address,after_depth) ||
-           before_depth<after_depth) {++p.stack_rejects;return;}
+           before_depth<after_depth) {++p.stack_rejects;++pose_uncertainty;return;}
         unsigned const argc=before_depth-after_depth;
         if(I==8 && argc<32U)p.rlu_argc_mask|=uint32_t(1U<<argc);
-        if(argc<3U || argc>(I==8?6U:3U)) {++p.stack_rejects;return;}
-        if(!captured[argc-3]) {++p.target_rejects;return;}
+        if(argc<3U || argc>(I==8?6U:3U)) {++p.stack_rejects;++pose_uncertainty;return;}
+        if(!captured[argc-3]) {++p.target_rejects;++pose_uncertainty;return;}
         auto const &before=candidates[argc-3];
         node_snapshot after{};
-        if(!recapture(target_reader,before,after)) {++p.after_rejects;return;}
+        if(!recapture(target_reader,before,after)) {++p.after_rejects;++pose_uncertainty;return;}
         ++p.resolved;++p.verb_resolved[I];
         if(before.transform==after.transform) {++p.unchanged;return;}
         ++p.changed;++p.verb_changed[I];
         auto it=pose_targets_by_model.find(before.model);
         if(it==pose_targets_by_model.end()) {
-            if(pose_targets_by_model.size()>=8192U) {++p.capacity_rejects;return;}
+            if(pose_targets_by_model.size()>=8192U) {++p.capacity_rejects;++pose_uncertainty;return;}
             it=pose_targets_by_model.emplace(before.model,target_entry{}).first;
         }
         auto &entry=it->second;
@@ -106,7 +108,7 @@ namespace mesh_revision {
         auto const result=target_stats;target_stats={};return result;
     }
     size_t pose_target_count() {return pose_targets_by_model.size();}
-    void clear_pose_targets() {pose_targets_by_model.clear();target_stats={};}
+    void clear_pose_targets() {pose_targets_by_model.clear();target_stats={};++pose_uncertainty;}
 
     template<size_t I>
     void __cdecl invoke(void *ctx)
@@ -142,8 +144,10 @@ namespace mesh_revision {
                     }
                 }
                 if(std::strncmp(name,"setmodelnode",12)==0 &&
-                   std::strcmp(name,"setmodelnodemesh")!=0)
+                   std::strcmp(name,"setmodelnodemesh")!=0) {
+                    unclassified_pose_verb=true;
                     LOG_INFO("ARTICULATED pose verb unclassified: ",name);
+                }
             }
             for(size_t i=0;i<mutator_count;++i) {
                 if(std::strcmp(name,names[i])==0) {
@@ -162,6 +166,7 @@ namespace mesh_revision {
         observe_pose_verbs=observe_pose;
         target_reader=read;
         pose_mask=0;pose_originals.fill(nullptr);
+        unclassified_pose_verb=false;++pose_uncertainty;
         original_registrar=fn;
         registered_mask=0U;
         originals.fill(nullptr);
@@ -187,6 +192,11 @@ namespace mesh_revision {
     uint64_t pose_events() {return pose_generation;}
     uint64_t pose_pyr_events() {return pose_pyr_generation;}
     uint32_t pose_registered_mask() {return pose_mask;}
+    bool pose_tracking_ready() {
+        return complete && target_reader && !unclassified_pose_verb &&
+            (pose_mask&291U)==291U; // PYR, POS, pivot, RLU
+    }
+    uint64_t pose_uncertainty_epoch() {return pose_uncertainty;}
     bool active() {return complete;}
     uint64_t current() {return generation;}
     uint64_t source_current() {return source_generation;}

@@ -1,5 +1,6 @@
 #include "renderer/gpu_3do_modelview.hpp"
 #include "renderer/articulated_pose_audit.hpp"
+#include "renderer/articulated_cached_pose.hpp"
 #include "renderer/articulated_pose_targets.hpp"
 #include <unordered_map>
 #include <array>
@@ -227,5 +228,20 @@ int main()
     put(0x8b5368U,uint32_t(table));
     assert(capture_arguments(read,ctx,stack_depth,3,before));
     assert(!capture_arguments(read,ctx,stack_depth,6,before));
+    cached_draw_pose_stamp stamp{1,2,3,4,5,6,7,0,65};
+    auto changed_stamp=stamp;
+    assert(stamp==changed_stamp);
+    ++changed_stamp.target;assert(!(stamp==changed_stamp));
+    changed_stamp=stamp;++changed_stamp.mesh;assert(!(stamp==changed_stamp));
+    changed_stamp=stamp;++changed_stamp.uncertainty;assert(!(stamp==changed_stamp));
+    changed_stamp=stamp;++changed_stamp.geoset;assert(!(stamp==changed_stamp));
+    std::array<uint32_t,65> cut_test{};
+    cut_test[2]=7;cut_test[63]=1;cut_test[64]=9;
+    assert(cached_pose_cut_word(cut_test.data(),65,0)==((uint64_t(1)<<2)|(uint64_t(1)<<63)));
+    assert(cached_pose_cut_word(cut_test.data(),65,1)==1);
+    double max_error=0;
+    assert(cached_pose_world_matches(identity,identity,max_error)&&max_error==0);
+    auto displaced=identity;displaced[9]=0.01f;
+    assert(!cached_pose_world_matches(displaced,identity,max_error)&&max_error>0.009);
     return 0;
 }
