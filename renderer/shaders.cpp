@@ -599,7 +599,7 @@ jkgm::shaders::world_cache_preview_shader::world_cache_preview_shader(
     , jk_color_add_fade(gl::get_uniform_location(the_program,"jk_color_add_fade"))
     , translucent_sun(the_program)
 {
-    for(unsigned i=0;i<16U;++i) {
+    for(unsigned i=0;i<gpu_3do_max_lights;++i) {
         light_position_radius.push_back(gl::get_uniform_location(
             the_program,"light_position_radius["+std::to_string(i)+"]"));
         light_intensity.push_back(gl::get_uniform_location(

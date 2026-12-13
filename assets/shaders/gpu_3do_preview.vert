@@ -43,8 +43,8 @@ const int pixel_dynamic_lighting=0;
 uniform int pixel_dynamic_lighting; // fragment handles JK diffuse when enabled
 #endif
 uniform int nonrigid_light_transform; // use transformed distances for scaled R/L/U
-uniform vec4 light_position_radius[16]; // local XYZ and JK light radius
-uniform float light_intensity[16];
+uniform vec4 light_position_radius[64]; // local XYZ and JK light radius
+uniform float light_intensity[64];
 
 // Native D3D applies the RGB multiplier to each *vertex* after gamma
 // conversion, then rasterization interpolates the combined RGB. Multiplying

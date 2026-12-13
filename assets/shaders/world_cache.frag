@@ -22,9 +22,9 @@ in vec3 cached_world_position;
 in vec3 cached_world_normal;
 uniform int num_lights;
 uniform float light_attenuation;
-uniform vec4 light_position_radius[16];
-uniform float light_intensity[16];
-uniform vec3 light_color[16]; // white for non-saber native lights
+uniform vec4 light_position_radius[64];
+uniform float light_intensity[64];
+uniform vec3 light_color[64]; // white for non-saber native lights
 uniform sampler2D albedo_map;
 uniform sampler2D albedo_map2;
 uniform int albedo_source,albedo_source2;

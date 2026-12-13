@@ -1034,8 +1034,7 @@ namespace {
     // Local positions are used for per-vertex illumination, so they travel
     // with the cached mesh while the current Thing's lights are uniforms.
     // The inverse works for the reflected/mirrored R/F/U bases JK permits.
-    // A 17th light never rejects the mesh. The shader still uses its fixed
-    // 16-light budget; select the most influential of up to 64 camera lights.
+    // Retain every intersecting valid native camera light in native order.
     native_camera_light_header read_native_camera_light_header() {
             native_camera_light_header h{};
             constexpr uintptr_t camera_global=0x0073A418U;
@@ -1110,7 +1109,6 @@ namespace {
         }
         float const mesh_reach=std::max(0.0f,m.radius)*max_axis_scale;
         std::array<jkgm::gpu_3do_light,64> candidates{};
-        std::array<jkgm::gpu_3do_light_priority,64> priorities{};
         unsigned eligible=0,skipped=0;
         // Read native light records once per prepared model draw, not
         // once per mesh. Preserve the original order, ID, type, malformed
@@ -1180,19 +1178,11 @@ namespace {
             candidate.intensity=strength;
             candidate.native_id=id;
             candidates[eligible]=candidate;
-            priorities[eligible]={strength,radius,distance_sq,id};
             ++eligible; // <= 64, by validated native camera capacity
         }
-        auto const choice=jkgm::select_gpu_3do_light_budget(
-            priorities,eligible,mesh_reach,attenuation);
-        instance.resize_lights(choice.count);
-        for(unsigned i=0;i<choice.count;++i)
-            instance.lights[i]=candidates[choice.indices[i]];
-        instance.nonrigid_light_transform=choice.count>0 && nonrigid;
-        if(choice.clipped>0) {
-            ++gpu_native_stats.light_budget_clipped_meshes;
-            gpu_native_stats.light_budget_dropped+=choice.clipped;
-        }
+        instance.resize_lights(eligible);
+        std::copy_n(candidates.begin(),eligible,instance.lights.begin());
+        instance.nonrigid_light_transform=eligible>0 && nonrigid;
         gpu_native_stats.light_records_skipped+=skipped;
         return true;
     }
@@ -6726,8 +6716,6 @@ jkgm::gpu_3do_native_stats jkgm::consume_gpu_3do_native_stats()
         window.snapshot_other_rejected+=sample.snapshot_other_rejected;
         window.material_native+=sample.material_native;
         window.lighting_native+=sample.lighting_native;
-        window.light_budget_clipped_meshes+=sample.light_budget_clipped_meshes;
-        window.light_budget_dropped+=sample.light_budget_dropped;
         window.light_records_skipped+=sample.light_records_skipped;
         window.nonrigid_lit_cached+=sample.nonrigid_lit_cached;
         if(frames>=120U) {
@@ -6736,7 +6724,6 @@ jkgm::gpu_3do_native_stats jkgm::consume_gpu_3do_native_stats()
                window.snapshot_source_rejected || window.snapshot_face_rejected ||
                window.snapshot_triangulation_rejected || window.snapshot_other_rejected ||
                window.material_native || window.lighting_native ||
-               window.light_budget_clipped_meshes || window.light_budget_dropped ||
                window.light_records_skipped || window.nonrigid_lit_cached)
                 LOG_INFO("PERF GPU fallback taxonomy frames=",frames,
                      " geometry_thing=",window.geo_thing_not_full,
@@ -6748,9 +6735,6 @@ jkgm::gpu_3do_native_stats jkgm::consume_gpu_3do_native_stats()
                      " snapshot_other=",window.snapshot_other_rejected,
                      " material=",window.material_native,
                      " lighting=",window.lighting_native,
-                     " light_budget_clipped_meshes=",
-                     window.light_budget_clipped_meshes,
-                     " light_budget_dropped=",window.light_budget_dropped,
                      " malformed_lights_skipped=",window.light_records_skipped,
                      " nonrigid_lit_GPU=",window.nonrigid_lit_cached);
             frames=0;

@@ -322,6 +322,34 @@ int main()
     assert(!world_cache_use_pixel_lights(false,true));
     assert(!world_cache_use_pixel_lights(true,false));
     assert(!world_cache_use_pixel_lights(false,false));
+    // A busy camera must not force the world back to native Gouraud.
+    for(uint32_t count: {17U,32U,64U}) {
+        lu32(cam+0x58U,count);
+        for(uint32_t i=0;i<count;++i) {
+            auto const ptr=native_light+i*0x40U;
+            lu32(cam+0x5cU+i*4U,uint32_t(ptr));
+            lu32(ptr,i);
+            lu32(ptr+4U,0U);
+            lu32(ptr+8U,1U);
+            lf32(ptr+0x18U,0.8f);
+            lf32(ptr+0x28U,4.0f);
+            lf32(cam+0x15cU+i*12U,float(i));
+            lf32(cam+0x160U+i*12U,0.0f);
+            lf32(cam+0x164U+i*12U,0.0f);
+        }
+        assert(read_world_cache_camera_lights(light_read,cam_global,
+            radial_lights,cam_ambient,cam_attenuation));
+        assert(radial_lights.size()==count);
+        for(uint32_t i=0;i<count;++i) {
+            assert(radial_lights[i].native_id==i);
+            assert(radial_lights[i].position[0]==float(i));
+        }
+        assert(world_cache_use_pixel_lights(true,true));
+    }
+    lu32(cam+0x58U,65U);
+    assert(!read_world_cache_camera_lights(light_read,cam_global,
+        radial_lights,cam_ambient,cam_attenuation));
+    lu32(cam+0x58U,1U);
     // Exact attenuation/radius/incidence cases now exercise the actual
     // shared GLSL source through tests/gpu_pixel_lighting.py; do not
     // duplicate an independently maintained C++ lighting formula.

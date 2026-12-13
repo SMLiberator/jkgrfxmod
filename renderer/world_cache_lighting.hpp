@@ -131,7 +131,7 @@ inline bool read_world_cache_camera_lights(
         light.native_id=id;
         if(!enabled || light.intensity<=0.0f || light.radius<=0.0f)
             continue;
-        if(type<0 || type>2 || out.size()>=16U)return false;
+        if(type<0 || type>2)return false;
         if(!read(uintptr_t(camera)+0x15cU+uintptr_t(id)*12U,
                  light.position.data(),12U) ||
            !std::isfinite(light.position[0]) ||

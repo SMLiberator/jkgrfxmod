@@ -173,9 +173,9 @@ uniform vec4 jk_color_filter,jk_color_tint,jk_color_add_fade;
 uniform vec3 thing_sector_tint_delta; // own SithSector - camera SithSector
 uniform int nonrigid_light_transform;
 uniform int dynamic_light_specular_enabled;
-uniform vec4 light_position_radius[16];
-uniform float light_intensity[16];
-uniform vec3 light_color[16]; // white for all non-saber native rdLights
+uniform vec4 light_position_radius[64];
+uniform float light_intensity[64];
+uniform vec3 light_color[64]; // white for all non-saber native rdLights
 uniform float attenuation_min;
 in vec3 local_fragment_position;
 in vec3 local_fragment_normal;

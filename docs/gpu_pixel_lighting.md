@@ -21,6 +21,14 @@ The switches are independent: enable only the caching type(s) you want.
 | SithWorld architecture | JK native per-world-vertex dynamic light data, interpolated as Gouraud | Dynamic point lights evaluated per fragment when camera data is valid |
 | Native fallback geometry | Native JK rendering | Native JK rendering |
 
+## Native camera light capacity
+
+GPU-cached 3DOs retain all valid intersecting camera lights, in native
+order, for both vertex and fragment lighting. Cached world pixel lighting
+accepts the full camera list. Shader storage matches the native 64-slot
+camera layout; the engine's own Thing-light collection limit is unchanged.
+There is no separate per-mesh light ranking or truncation.
+
 ## Shared editable pixel-light formulas
 
 Both GPU-cached pixel-light fragment shaders include:
