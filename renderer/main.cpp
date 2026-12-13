@@ -175,6 +175,7 @@ namespace {
     // model calls restore their parent Thing's flags on return.
     thread_local uint32_t active_native_model_thing_flags=0U;
     thread_local bool active_native_impostor_owner=false;
+    thread_local bool active_native_fast_3do_owner=false;
     // Camera is SithThing type 1, distinct from the active rdCamera.
     // This is a per-Thing choice, never a shared rdMesh/MAT property.
     thread_local bool active_native_model_camera_hud=false;
@@ -598,14 +599,14 @@ namespace {
         bool const single=end-first==1U;
         if(single && whole_model_source_mesh_count(key)!=1U)return;
         auto const &seed=pending_gpu_instances[first];
-        if(!seed.impostor_owner_eligible || !seed.shadow_owner ||
+        if((geometry_only?!active_native_fast_3do_owner:!seed.impostor_owner_eligible) || !seed.shadow_owner ||
            seed.thing_opacity<0.999f)return;
         for(size_t k=first;k<end;++k) {
             auto const &v=pending_gpu_instances[k];
             if(!v.geometry || !v.id || v.shadow_owner!=seed.shadow_owner ||
-               !v.impostor_owner_eligible || v.shadow_only || v.camera_hud ||
+               (!geometry_only && !v.impostor_owner_eligible) || v.shadow_only || v.camera_hud ||
                v.is_sprite_quad || v.is_projected_decal || v.transient_procedural ||
-               v.saber_trail_active || v.world_lighting_exempt ||
+               v.saber_trail_active || (v.world_lighting_exempt && !(geometry_only && v.skybox_vertex_lighting)) ||
                v.effective_geometry_mode!=4U || v.thing_opacity<0.999f)return;
         }
         gpu_3do_matrix34 root{},inverse{};
@@ -2330,7 +2331,7 @@ namespace {
         inputs={};
         uint32_t rd_puppet=0,owner_puppet=0,freeze=0;
         auto const owner=uintptr_t(active_native_shadow_owner>>32U);
-        if(!active_native_impostor_owner || !owner ||
+        if(!active_native_fast_3do_owner || !owner ||
            !direct_model_read_value(rd+0x14U,rd_puppet) ||
            !direct_model_read_value(rd+0x18U,freeze) ||
            !direct_model_read_value(owner+0x12cU,owner_puppet))return false;
@@ -2542,7 +2543,7 @@ namespace {
     }
     void audit_procedural_events(uint32_t rd,uint32_t model,jkgm::direct_model_plan const &plan) {
         if(!procedural_event_hooks || !procedural_event_enabled() ||
-           !active_native_impostor_owner || rd<0x100c4U)return;
+           !active_native_fast_3do_owner || rd<0x100c4U)return;
         auto const start=std::chrono::steady_clock::now();
         auto &p=procedural_event_profile;
         uint32_t puppet=0,cuts=0,allocation=0;
@@ -2882,7 +2883,7 @@ namespace {
         else ++p.unknown_puppets;
     }
     void audit_key_events(uint32_t rd,uint32_t model) {
-        if(!key_event_enabled() || !active_native_impostor_owner)return;
+        if(!key_event_enabled() || !active_native_fast_3do_owner)return;
         auto const start=std::chrono::steady_clock::now();
         auto &p=key_event_profile;
         uint32_t puppet=0;
@@ -3197,7 +3198,7 @@ namespace {
         jkgm::direct_model_plan const &plan,void const *placement,uint32_t matrices,
         bool freshly_evaluated) {
         using namespace jkgm;
-        if(!key_event_enabled() || key_event_stack || !active_native_impostor_owner ||
+        if(!key_event_enabled() || key_event_stack || !active_native_fast_3do_owner ||
            !active_native_shadow_owner)return;
         auto const start=std::chrono::steady_clock::now();
         auto &p=key_coverage_profile;
@@ -3426,7 +3427,7 @@ namespace {
         using namespace jkgm;
         if(!key_event_enabled() || key_event_stack || !cached_draw_pose_enabled() ||
            !frozen_pose_cache_requested() ||
-           !active_native_impostor_owner || !active_native_shadow_owner)return false;
+           !active_native_fast_3do_owner || !active_native_shadow_owner)return false;
         auto it=key_stability_entries.find(active_native_shadow_owner);
         if(it==key_stability_entries.end())return false;
         auto &p=key_coverage_profile;++p.verify_attempts;
@@ -3745,7 +3746,7 @@ namespace {
         auto &p=articulated_local_profile;
         ++p.attempts;
         auto const owner=active_native_shadow_owner;
-        if(!owner || !active_native_impostor_owner) {++p.owner_rejects;return;}
+        if(!owner || !active_native_fast_3do_owner) {++p.owner_rejects;return;}
         auto it=articulated_local_poses.find(owner);
         auto discard=[&] {
             if(it!=articulated_local_poses.end()) {
@@ -4204,7 +4205,7 @@ namespace {
         if(!state || !state->source || !prepared.source_cache ||
            !active_model_mesh_state)return reject(p.whole_context_rejects);
         if(!active_native_shadow_owner)return reject(p.whole_owner_key_rejects);
-        if(!active_native_impostor_owner)return reject(p.whole_owner_eligibility_rejects);
+        if(!active_native_fast_3do_owner)return reject(p.whole_owner_eligibility_rejects);
         auto const &source=*state->source;
         auto const &pose=state->pose;
         if(source.native_nodes.size()!=pose.joints.size() ||
@@ -4429,7 +4430,8 @@ namespace {
                    camera.position,distance))return blocked(block::distance);
         }
         if(get_camera_to_mat_controls().has_requests())return blocked(block::camera_mat);
-        if(!thing_casts_sun_shadows(active_native_model_thing_flags))return blocked(block::owner);
+        bool const skybox=geometry_only && thing_uses_skybox_vertex_lights(active_native_model_thing_flags,false);
+        if(!thing_casts_sun_shadows(active_native_model_thing_flags) && !skybox)return blocked(block::owner);
         if(pending_gpu_expanded_count()>=16384U || pending_impostor_models.size()>=16384U)
             return blocked(block::capacity);
         if(!geometry_only && the_config->profile_renderer)++early_impostor_attempts;
@@ -4489,10 +4491,12 @@ namespace {
         proxy.shadow_owner=active_native_shadow_owner;
         proxy.owning_thing_lod_bias=active_native_lod_bias;
         proxy.spotlight_shadow_family=active_native_spotlight_family;
-        proxy.impostor_owner_eligible=true;
+        proxy.impostor_owner_eligible=active_native_impostor_owner;
         proxy.impostor_early_proxy=!geometry_only;
         proxy.ghost_thing=active_native_model_ghost;
-        proxy.casts_sun_shadows=geometry_only && !proxy.ghost_thing; // real geometry uses normal depth passes
+        proxy.skybox_vertex_lighting=skybox;
+        proxy.world_lighting_exempt=skybox;
+        proxy.casts_sun_shadows=geometry_only && !proxy.ghost_thing && !skybox; // real geometry uses normal depth passes
         if(!geometry_only && the_config->impostor_shading) {
             proxy.ambient=ambient;
             proxy.effective_light_mode=float((std::max)(0,(std::min)(light_mode,3)));
@@ -4502,10 +4506,12 @@ namespace {
         proxy.owning_thing_world_position_valid=active_native_model_world_position_valid;
         proxy.owning_thing_lod_radius=active_native_model_lod_radius;
         proxy.owning_thing_lod_radius_valid=active_native_model_lod_radius_valid;
-        proxy.owning_sector_id=active_native_model_sector_id;
-        proxy.owning_sector_valid=active_native_model_sector_id_valid;
-        proxy.sector_tint=active_native_model_sector_tint;
-        proxy.sector_tint_valid=active_native_model_sector_tint_valid;
+        if(!skybox) {
+            proxy.owning_sector_id=active_native_model_sector_id;
+            proxy.owning_sector_valid=active_native_model_sector_id_valid;
+            proxy.sector_tint=active_native_model_sector_tint;
+            proxy.sector_tint_valid=active_native_model_sector_tint_valid;
+        }
         if(geometry_only) {
             if(!the_renderer->can_use_baked_geometry(proxy))return false;
             // Same MAT residency checks as ordinary cached geometry.
@@ -4532,7 +4538,7 @@ namespace {
             // space, retaining the full native light capacity.
             if(light_mode<0)return false;
             proxy.effective_light_mode=float((std::min)(light_mode,3));
-            proxy.colormap_tint=read_gpu_3do_colormap_tint();
+            if(!skybox)proxy.colormap_tint=read_gpu_3do_colormap_tint();
             proxy.ambient=ambient;
             if(!snapshot_gpu_3do_lighting(aggregate,proxy.transform.data(),proxy))return false;
             prepare_aux();
@@ -4541,7 +4547,7 @@ namespace {
             // Publish the SAME model-space source for atlas discovery and
             // main-view replacement. Keep real geometry available to other
             // passes and while the atlas is still incomplete or rejected.
-            if(the_config->experimental_impostors && the_config->impostor_whole_model &&
+            if(proxy.impostor_owner_eligible && the_config->experimental_impostors && the_config->impostor_whole_model &&
                pending_impostor_models.size()<16384U) {
                 pending_impostor_models.push_back(proxy);
                 proxy.impostor_model_slot=uint32_t(pending_impostor_models.size());
@@ -4619,7 +4625,7 @@ namespace {
         bool const baked_requested=allow_whole && the_renderer &&
             baked_enabled && !auto_lod &&
             (!the_config->experimental_impostors || the_config->impostor_whole_model) &&
-            active_native_impostor_owner && active_native_thing_opacity.opacity>=0.999f &&
+            active_native_fast_3do_owner && active_native_thing_opacity.opacity>=0.999f &&
             !active_native_model_camera_hud && state.modes.geo==4;
         bool no_animation=false,eligible_idle_puppet=false;
         if(baked_requested) {
@@ -4795,7 +4801,7 @@ namespace {
         // same renderer-owned world transforms.
         bool const reuse_allowed=cached_draw_pose_enabled() && !whole && !bake_whole &&
             !auto_lod && state.modes.geo==4 && !active_native_model_camera_hud &&
-            active_native_impostor_owner && plan.node_count>1U &&
+            active_native_fast_3do_owner && plan.node_count>1U &&
             std::count_if(plan.nodes.begin(),plan.nodes.end(),
                 [](jkgm::direct_model_node const &node){return node.mesh!=0U;})>1;
         cached_draw_scratch cached_scratch;
@@ -5377,6 +5383,7 @@ namespace {
         active_native_rdthing_ptr=native_rd;
         uint32_t const previous_flags=active_native_model_thing_flags;
         bool const previous_impostor_owner=active_native_impostor_owner;
+        bool const previous_fast_3do_owner=active_native_fast_3do_owner;
         bool const previous_camera_hud=active_native_model_camera_hud;
         bool const previous_ghost=active_native_model_ghost;
         bool const previous_sector_tint_valid=active_native_model_sector_tint_valid;
@@ -5398,8 +5405,10 @@ namespace {
         active_native_decal_model=0;
         active_native_decal_receiver=false;
         active_native_model_thing_flags=flags;
-        active_native_impostor_owner=embedded_model_owner && have_thing_flags && owner_key &&
-            uint32_t(owner_key>>32U)==hud_owner && (flags&(0x2U|0x10U|0x20U|0x80000U))==0U;
+        // Skybox (0x20) is a shading policy, not a hierarchy limitation.
+        active_native_fast_3do_owner=embedded_model_owner && have_thing_flags && owner_key &&
+            uint32_t(owner_key>>32U)==hud_owner && (flags&(0x2U|0x10U|0x80000U))==0U;
+        active_native_impostor_owner=active_native_fast_3do_owner && !(flags&0x20U);
         active_native_model_camera_hud=camera_hud;
         // The narrow-read fallback validates the embedded owner too.
         if(have_thing_flags && !owner_header_valid)
@@ -5580,6 +5589,7 @@ namespace {
         }
         active_native_model_thing_flags=previous_flags;
         active_native_impostor_owner=previous_impostor_owner;
+        active_native_fast_3do_owner=previous_fast_3do_owner;
         active_native_model_camera_hud=previous_camera_hud;
         active_native_model_ghost=previous_ghost;
         active_native_model_sector_tint_valid=previous_sector_tint_valid;
