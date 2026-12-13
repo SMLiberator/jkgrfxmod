@@ -172,6 +172,14 @@ uniform vec3 colormap_tint;
 uniform vec4 jk_color_filter,jk_color_tint,jk_color_add_fade;
 uniform vec3 thing_sector_tint_delta; // own SithSector - camera SithSector
 uniform int nonrigid_light_transform;
+// A shared packet list uses native-view positions and a per-joint mask.
+// Ordinary mesh-local lighting never consults the mask.
+uniform int view_space_lights,light_mask_low,light_mask_high;
+bool packet_light_enabled(int i) {
+    return view_space_lights==0 ||
+        ((uint(i<32?light_mask_low:light_mask_high) &
+          (1u<<uint(i&31)))!=0u);
+}
 uniform int dynamic_light_specular_enabled;
 uniform vec4 light_position_radius[64];
 uniform float light_intensity[64];
@@ -314,10 +322,17 @@ vec3 pixel_jk_diffuse_lighting(vec3 mapped_diffuse_normal)
         normal=normalize(sign(determinant)*
             (cr*normal.x+cf*normal.y+cu*normal.z));
     }
+    vec3 view_anchor=anchor;
+    if(view_space_lights!=0)
+        view_anchor=fragment_native_view_position+
+            mat3(fragment_basis_right,fragment_basis_forward,fragment_basis_up)*
+            (anchor-local_fragment_position);
     vec3 added=vec3(0.0);
     for(int i=0;i<num_lights;i++) {
-        vec3 delta=light_position_radius[i].xyz-anchor;
-        if(nonrigid_light_transform!=0)
+        if(!packet_light_enabled(i))continue;
+        vec3 delta=light_position_radius[i].xyz-
+            (view_space_lights!=0?view_anchor:anchor);
+        if(view_space_lights==0 && nonrigid_light_transform!=0)
             delta=fragment_basis_right*delta.x+
                   fragment_basis_forward*delta.y+fragment_basis_up*delta.z;
         added+=light_color[i]*jk_point_sample(
@@ -429,7 +444,11 @@ vec3 point_light_specular(vec3 base_color,vec2 uv,
        num_lights==0)return vec3(0.0);
     vec3 N=coating?coat_normal:surface_base_local;
     vec3 V=local_eye-local_fragment_position;
-    if(nonrigid_light_transform!=0) {
+    if(view_space_lights!=0) {
+        N=coating?surface_coat_view:surface_base_view;
+        vec3 const_view=-fragment_native_view_position;
+        V=vec3(const_view.x,const_view.z,const_view.y);
+    } else if(nonrigid_light_transform!=0) {
         // Match scaled-mesh diffuse light attenuation: an affine local
         // distance is not a world distance. Normal and directions must
         // share a rigid camera-space basis for correct specular response.
@@ -457,8 +476,12 @@ vec3 point_light_specular(vec3 base_color,vec2 uv,
     float Gv=NdotV/(NdotV*(1.0-k)+k);
     vec3 sum=vec3(0.0);
     for(int i=0;i<num_lights;i++) {
+        if(!packet_light_enabled(i))continue;
         vec3 delta=light_position_radius[i].xyz-local_fragment_position;
-        if(nonrigid_light_transform!=0) {
+        if(view_space_lights!=0) {
+            vec3 d=light_position_radius[i].xyz-fragment_native_view_position;
+            delta=vec3(d.x,d.z,d.y);
+        } else if(nonrigid_light_transform!=0) {
             vec3 d=fragment_basis_right*delta.x+
                    fragment_basis_forward*delta.y+fragment_basis_up*delta.z;
             delta=vec3(d.x,d.z,d.y);

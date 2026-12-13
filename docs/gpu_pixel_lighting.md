@@ -29,6 +29,18 @@ accepts the full camera list. Shader storage matches the native 64-slot
 camera layout; the engine's own Thing-light collection limit is unchanged.
 There is no separate per-mesh light ranking or truncation.
 
+## Articulated whole-model packets
+
+Lit articulated models retain one ordered world-space light list sampled
+at the native Thing draw. Each palette slot has a 64-bit influence mask
+using the same sphere test as ordinary mesh submission; the packet stores
+only the union of selected lights. The main shader uploads the list in
+native-view coordinates and evaluates both vertex and fragment lighting
+(including dynamic specular) in that space. Adjacent joints sharing the
+packet reuse the uploaded records. Compatibility expansion converts the
+same captured lights back to mesh-local space without re-reading JK.
+The native camera list is not assumed to be invariant for an entire frame.
+
 ## Shared editable pixel-light formulas
 
 Both GPU-cached pixel-light fragment shaders include:
