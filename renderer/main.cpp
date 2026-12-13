@@ -4136,7 +4136,20 @@ namespace {
                 if(packet.common.num_lights) {
                     ++p.whole_lit_models;
                     p.whole_light_records+=packet.common.num_lights;
-                    for(auto k:packet.visible)if(packet.light_masks[k])++p.whole_lit_joints;
+                    for(auto k:packet.visible) {
+                        uint64_t mask=packet.light_masks[k];
+                        if(!mask)continue;
+                        ++p.whole_lit_joints;
+                        if(the_config->profile_renderer) {
+                            ++gpu_native_stats.lit_instances;
+                            // Logical joint-light references; the packet
+                            // keeps only the shared physical records above.
+                            while(mask) {
+                                ++gpu_native_stats.selected_light_records;
+                                mask&=mask-1;
+                            }
+                        }
+                    }
                 }
             }
             // Preserve the same occurrence numbering as the ordinary mesh

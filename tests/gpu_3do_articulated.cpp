@@ -160,6 +160,25 @@ int main() {
            affine_local.lights[0].local_position[0]==-0.5f);
     auto singular=left;singular[0]=0;
     assert(articulated_world_light_mask(lit.common.lights,singular,1)==0);
+    // Full union must preserve high bits after compaction too, not just
+    // when they happened to be remapped into the first 32 positions.
+    gpu_3do_articulated_packet full;
+    full.common.resize_lights(64);
+    for(unsigned i=0;i<64;++i) {
+        full.common.lights[i].native_id=i;
+        full.common.lights[i].local_position={{0,0,0}};
+        full.common.lights[i].radius=1;
+    }
+    full.light_masks={articulated_world_light_mask(full.common.lights,left,1),
+                      (uint64_t(1)<<32)|(uint64_t(1)<<63)};
+    assert(full.light_masks[0]==~uint64_t(0));
+    compact_articulated_world_lights(full);
+    assert(full.common.num_lights==64 && full.light_masks[0]==~uint64_t(0) &&
+           full.light_masks[1]==((uint64_t(1)<<32)|(uint64_t(1)<<63)));
+    auto high=full.common;high.transform=left;
+    localize_articulated_world_lights(high,full.light_masks[1]);
+    assert(high.num_lights==2 && high.lights[0].native_id==32 &&
+           high.lights[1].native_id==63);
     gpu_3do_articulated_packet empty;
     empty.common.resize_lights(1);empty.light_masks={0};
     compact_articulated_world_lights(empty);
