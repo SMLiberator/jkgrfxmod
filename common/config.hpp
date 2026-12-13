@@ -92,6 +92,7 @@ namespace jkgm {
         bool experimental_articulated_3do_local_pose = false; // full-rate placement-relative palette parity experiment
         bool experimental_articulated_3do_mutation_audit = false; // diagnostic model/Thing invalidation and stable-anchor predictions
         bool experimental_articulated_3do_cached_pose = false; // guarded renderer-only pose reuse, including idle puppets and frozen KEYs
+        int experimental_3do_animation_fps_limit = 0; // renderer-only diagnostic pose sampling
         bool experimental_articulated_3do_cached_pose_verify = false; // debug only: native evaluation and comparison instead of bypass
         bool experimental_collision_broadphase = false; // fast native sphere misses
         bool experimental_collision_plane_fast = false; // fast native plane misses
