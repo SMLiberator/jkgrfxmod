@@ -4488,7 +4488,7 @@ namespace {
                 observe_articulated_model(model,now):nullptr;
             static_ready=direct_model_read_value(state.rd+0x18U,freeze) && !freeze &&
                 obs && now>=obs->last_change_ms && now-obs->last_change_ms>=3000U &&
-                !get_camera_to_mat_controls().has_requests() &&
+                !jkgm::get_camera_to_mat_controls().has_requests() &&
                 !(the_config->enable_decals &&
                   (gpu_frame_serial<=native_decal_capture_until ||
                    native_decal_active_things.count(active_native_shadow_owner)));
