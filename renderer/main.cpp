@@ -2289,8 +2289,7 @@ namespace {
         auto &p=cached_draw_pose_profile;
         if(freeze){if(count_rejects)++p.idle_frozen;return false;}
         if(!rd_puppet)return !owner_puppet;
-        if(!the_config->experimental_articulated_3do_cached_idle_puppets ||
-           !idle_draw_abi_matches())return false;
+        if(!idle_draw_abi_matches())return false;
         auto const result=read_idle_draw_inputs(direct_model_read,rd,owner_puppet,
                                                 plan.node_count,inputs,rotations);
         if(result==idle_draw_result::ok)return true;
@@ -3814,8 +3813,7 @@ namespace {
                 bool known=observe_articulated_activity(rd,activity,busy) && observed;
                 // Exact snapshots protect reuse; this signature only resets
                 // settling when any relevant procedural input changes.
-                if(cached_draw_pose_enabled() &&
-                   the_config->experimental_articulated_3do_cached_idle_puppets && !busy) {
+                if(cached_draw_pose_enabled() && !busy) {
                     idle_draw_inputs inputs{};
                     procedural_read_buffer rotations;
                     if(!cached_draw_inputs(rd,plan,inputs,rotations,false))known=false;
@@ -5901,7 +5899,6 @@ namespace {
                  " local_pose=",the_config->experimental_articulated_3do_local_pose,
                  " mutation_audit=",the_config->experimental_articulated_3do_mutation_audit,
                  " cached_pose=",the_config->experimental_articulated_3do_cached_pose,
-                 " cached_idle_puppets=",the_config->experimental_articulated_3do_cached_idle_puppets,
                  " frozen_verify_only=",the_config->experimental_articulated_3do_cached_pose_verify,
                  " cached_pose_verify=",the_config->experimental_articulated_3do_cached_pose_verify,
                  " profile=",the_config->profile_articulated_3do,
@@ -7205,8 +7202,7 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                         " idle_frozen=",c.idle_frozen," idle_unreadable=",c.idle_unreadable,
                         " idle_resize=",c.idle_resize," procedural_samples=",c.procedural_samples,
                         " event_logs=",c.event_logs," event_logs_suppressed=",c.event_logs_suppressed,
-                        " idle_abi_ready=",the_config->experimental_articulated_3do_cached_idle_puppets &&
-                            idle_draw_abi_matches(),
+                        " idle_abi_ready=",idle_draw_abi_matches(),
                         " idle_retained=",idle_pose_entries.size()," idle_bytes=",idle_pose_bytes,
                         " NOTE=renderer_only;no_native_stamp_writes;exact_reachable_procedural_guard;fingerprint_guard;geometry_independent");
                 }
