@@ -1,5 +1,6 @@
 #include "renderer/gpu_3do_articulated.hpp"
 #include "renderer/native_3do_direct_model.hpp"
+#include "renderer/articulated_cached_pose.hpp"
 #include "renderer/sprite_decal_moving_receiver.hpp"
 #include <cassert>
 #include <limits>
@@ -27,6 +28,20 @@ static gpu_3do_geometry triangle(uintptr_t material) {
     return g;
 }
 int main() {
+    // Geometry epochs and authored GeoSets are not pose identity.
+    {
+    cached_draw_pose_stamp a{1,2,3,4,5,6,7,0,8},b=a;
+    b.mesh=99;b.geoset=3;assert(a==b);
+    ++b.model_pose;assert(!(a==b));b=a;++b.layout;assert(!(a==b));
+    b=a;++b.target;assert(!(a==b));b=a;++b.uncertainty;assert(!(a==b));
+    // A meshless ancestor with nonzero procedural rotation is still posed.
+    direct_model_plan idle_plan{};idle_plan.node_count=4;
+    idle_plan.nodes={{0,0,0},{0x20000U,2,1}};
+    procedural_read_buffer rotations{};
+    rotations[0][0]=0x80000000U;assert(idle_draw_authored_rotations(idle_plan,rotations));
+    rotations[3][0]=0x3f800000U;assert(idle_draw_authored_rotations(idle_plan,rotations));
+    rotations[0][1]=0x3f800000U;assert(!idle_draw_authored_rotations(idle_plan,rotations));
+    }
     auto g=triangle(17);
     gpu_3do_geometry dummy;
     // Two nodes may reference exactly the same native/cached mesh.

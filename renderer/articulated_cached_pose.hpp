@@ -10,12 +10,13 @@ namespace jkgm {
 // Renderer-only guard. These are observed/validated identities, not a
 // native animation stamp. A failed guard must resume the original accessor.
 struct cached_draw_pose_stamp {
+    // mesh/geoset are diagnostic context only, never pose validity.
     uint64_t model_pose=0,layout=0,target=0,mesh=0,uncertainty=0;
     uint32_t rd=0,model=0,geoset=0,nodes=0;
     bool operator==(cached_draw_pose_stamp const &b) const {
         return model_pose==b.model_pose && layout==b.layout &&
-            target==b.target && mesh==b.mesh && uncertainty==b.uncertainty &&
-            rd==b.rd && model==b.model && geoset==b.geoset && nodes==b.nodes;
+            target==b.target && uncertainty==b.uncertainty &&
+            rd==b.rd && model==b.model && nodes==b.nodes;
     }
 };
 // JKGM(5) builder 0x43f160, procedural array load 0x43f8c5,
@@ -64,6 +65,17 @@ idle_draw_result read_idle_draw_inputs(Read const &read,uint32_t rd,
         return idle_draw_result::unreadable;
     out={header[0],owner_puppet,header[4],header[3],header[5]};
     return idle_draw_result::ok;
+}
+// A dormant puppet can share the authored model's baked geometry only
+// if all reachable procedural rotation components are zero, including
+// non-drawable ancestors. Accept either representation of float zero.
+inline bool idle_draw_authored_rotations(direct_model_plan const &plan,
+    procedural_read_buffer const &rotations) {
+    for(auto const &node:plan.nodes) {
+        if(node.node>=plan.node_count || node.node>=rotations.size())return false;
+        for(auto word:rotations[node.node])if(word&0x7fffffffU)return false;
+    }
+    return true;
 }
 // All root-reachable entries, including non-drawable ancestors and
 // currently amputated subtrees, but not disconnected dummy nodes.
