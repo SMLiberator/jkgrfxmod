@@ -1,5 +1,6 @@
 #include "renderer/gpu_3do_articulated.hpp"
 #include "renderer/native_3do_direct_model.hpp"
+#include "renderer/sprite_decal_moving_receiver.hpp"
 #include <cassert>
 #include <limits>
 using namespace jkgm;
@@ -128,6 +129,41 @@ int main() {
     auto legacy=articulated_render_legacy(refs[3]);
     assert(legacy.id==17 && legacy.articulated_joint==0 && legacy.ambient==0.75f &&
            legacy.geometry==shared_mesh && legacy.articulated==state);
+    // Decal-only receivers preserve full-instance expansion identity/order,
+    // without expanding packets or borrowing pointers to vector elements.
+    shared_source->mesh_addresses={123,123};
+    shared_source->mesh_revisions={456,456};
+    packets[0].common.shadow_owner=77;
+    packets[0].decal_model=88;
+    packets[0].geoset=2;
+    packets[0].occurrences={1,2};
+    ordinary[0].geometry=shared_mesh;
+    auto receiver=std::make_shared<gpu_3do_decal_receiver_state>();
+    receiver->decal_receiver_thing=99;
+    receiver->decal_receiver_model=88;
+    receiver->decal_receiver_mesh=123;
+    receiver->decal_receiver_revision=456;
+    ordinary[0].decal_receiver=receiver;
+    ordinary[1].geometry=shared_mesh;
+    ordinary[1].decal_receiver=receiver;
+    ordinary[1].is_projected_decal=true;
+    std::vector<sprite_decal_receiver_view> decal_receivers;
+    collect_sprite_decal_receivers(ordinary,packets,decal_receivers);
+    assert(decal_receivers.size()==3);
+    assert(decal_receivers[0].receiver.decal_receiver_thing==77 &&
+           decal_receivers[0].receiver.decal_receiver_mesh==123 &&
+           decal_receivers[0].receiver.decal_receiver_revision==456 &&
+           decal_receivers[0].receiver.decal_receiver_geoset==2 &&
+           decal_receivers[0].receiver.decal_receiver_occurrence==1 &&
+           decal_receivers[0].geometry==shared_mesh.get() &&
+           decal_receivers[0].transform==unpack_articulated_3do_joint(a.joints[1]));
+    assert(decal_receivers[1].receiver.decal_receiver_occurrence==2 &&
+           decal_receivers[1].transform==unpack_articulated_3do_joint(a.joints[0]) &&
+           decal_receivers[2].receiver.decal_receiver_thing==99);
+    ordinary.reserve(32);
+    assert(decal_receivers[2].geometry==shared_mesh.get());
+    collect_sprite_decal_receivers(ordinary,{},decal_receivers);
+    assert(decal_receivers.size()==1 && decal_receivers[0].receiver.decal_receiver_thing==99);
     // All 64 slots, with holes in the source list and a high-bit light.
     gpu_3do_articulated_packet lit;
     lit.common.resize_lights(64);

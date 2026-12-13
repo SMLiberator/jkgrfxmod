@@ -17566,7 +17566,6 @@ void main() {
             bool const direct_allowed=direct_requested &&
                 !the_config->experimental_impostors &&
                 !the_config->experimental_auto_3do_lod &&
-                !the_config->enable_decals &&
                 !the_config->enable_sector_crossing_lighting &&
                 !the_config->enable_sun_shadows &&
                 !the_config->experimental_sun_caustics &&

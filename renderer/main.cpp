@@ -6805,16 +6805,16 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_3do_instances(
 {
     std::vector<gpu_3do_instance> out;
     if(direct_packets)direct_packets->clear();
-    // A receiver-bearing packet still requires the legacy full instance
-    // for frame-end decal resolution. Never partially transfer a frame.
-    bool const direct=direct_packets && pending_early_impostor_owners.empty() &&
-        std::none_of(pending_articulated_models.begin(),pending_articulated_models.end(),
-            [](gpu_3do_articulated_packet const &p){return p.decal_model!=0;});
+    // Resolve decals from ordinary instances AND compact packet receivers
+    // before ownership transfer. Projected decals append ordinary draws;
+    // packet insertion offsets still refer to the original geometry order.
+    bool const direct=direct_packets && pending_early_impostor_owners.empty();
+    if(!direct)expand_articulated_models();
+    append_moving_sprite_decals();
     if(direct) {
         direct_packets->swap(pending_articulated_models);
         pending_articulated_joint_count=0;
-    } else expand_articulated_models();
-    append_moving_sprite_decals();
+    }
     // Static SPRs can be submitted before their receiving Thing. Resolve
     // receiver-specific fragments only after the full native snapshot exists.
     if(!pending_early_impostor_owners.empty()) {
@@ -9091,7 +9091,8 @@ namespace {
         float const *size,float const *offset,float roll,
         jkgm::sprite_instance_info const &info,
         jkgm::sprite_decal_resource const &resource,
-        uint32_t sprite_owner,uint32_t sprite_signature);
+        uint32_t sprite_owner,uint32_t sprite_signature,
+        std::vector<jkgm::sprite_decal_receiver_view> const &gpu_receivers);
 
     void log_moving_decal_state(
         char const *reason,uint64_t sprite_key,
@@ -9180,6 +9181,10 @@ namespace {
     void append_moving_sprite_decals()
     {
         if(!the_config || !the_config->enable_decals)return;
+        std::vector<jkgm::sprite_decal_receiver_view> gpu_receivers;
+        if(!pending_moving_decal_requests.empty() || !moving_sprite_decals.empty())
+            jkgm::collect_sprite_decal_receivers(
+                pending_gpu_instances,pending_articulated_models,gpu_receivers);
         // Resolve requests AFTER all visible GPU 3DOs have been collected,
         // regardless of whether Sith drew their SPR before or after them.
         // Allow a few attempts if the receiver was culled on the first frame,
@@ -9199,7 +9204,7 @@ namespace {
                 request.key,request.world,request.sprite,nullptr,
                 request.pose,request.size.data(),request.offset.data(),
                 request.roll,request.info,request.resource,
-                request.owner,request.signature);
+                request.owner,request.signature,gpu_receivers);
             // Do not remove the independently projected STATIC geometry.
             // A large SPR can overlap both a dropped gun and the floor.
             // Each receiver owns its own clipped portion and lifetime;
@@ -9285,9 +9290,8 @@ namespace {
                 // enemy using the same model draws later in the frame.
                 // Prefer the exact per-Thing selection captured inside
                 // rdModel3_DrawMesh; use the default only as a fallback.
-                for(auto const &inst:pending_gpu_instances) {
-                    if(inst.is_projected_decal ||
-                       inst.receiver_state().decal_receiver_thing!=root.receiver.thing_key ||
+                for(auto const &inst:gpu_receivers) {
+                    if(inst.receiver_state().decal_receiver_thing!=root.receiver.thing_key ||
                        inst.receiver_state().decal_receiver_model!=root.receiver.model ||
                        inst.receiver_state().decal_receiver_geoset==0xffffffffU)
                         continue;
@@ -9346,10 +9350,9 @@ namespace {
                 // Both render paths refer to the SAME native Thing+mesh.
                 // Material warm-up may change rendering path frame-to-frame.
                 auto const receiver=std::find_if(
-                    pending_gpu_instances.begin(),pending_gpu_instances.end(),
-                    [&](jkgm::gpu_3do_instance const &instance) {
-                        return !instance.is_projected_decal &&
-                            instance.receiver_state().decal_receiver_thing==
+                    gpu_receivers.begin(),gpu_receivers.end(),
+                    [&](jkgm::sprite_decal_receiver_view const &instance) {
+                        return instance.receiver_state().decal_receiver_thing==
                                 fragment.receiver.thing_key &&
                             instance.receiver_state().decal_receiver_model==
                                 fragment.receiver.model &&
@@ -9364,7 +9367,7 @@ namespace {
                                 :instance.receiver_state().decal_receiver_occurrence==
                                      fragment.occurrence);
                     });
-                if(receiver!=pending_gpu_instances.end()) {
+                if(receiver!=gpu_receivers.end()) {
                     transform=receiver->transform;
                     found=true;
                 }
@@ -9723,7 +9726,8 @@ namespace {
         float const *size,float const *offset,float roll,
         jkgm::sprite_instance_info const &info,
         jkgm::sprite_decal_resource const &resource,
-        uint32_t sprite_owner,uint32_t sprite_signature)
+        uint32_t sprite_owner,uint32_t sprite_signature,
+        std::vector<jkgm::sprite_decal_receiver_view> const &gpu_receivers)
     {
         auto trace_probe=[&](char const *outcome,uint32_t triangles=0U) {
             if(!the_config || !the_config->profile_renderer)return;
@@ -9731,7 +9735,7 @@ namespace {
             if(logs++>=80U)return;
             LOG_INFO("SPR moving probe outcome=",outcome,
                      " sprite=",sprite_key,
-                     " gpu_instances=",pending_gpu_instances.size(),
+                     " gpu_instances=",gpu_receivers.size(),
                      " native_instances=",native_moving_decal_receivers.size(),
                      " triangles=",triangles);
         };
@@ -9757,7 +9761,7 @@ namespace {
             moving_sprite_decals.erase(existing);
         }
         if(sprite_owner<0x10000U || sprite_signature==0 ||
-           (pending_gpu_instances.empty() &&
+           (gpu_receivers.empty() &&
             native_moving_decal_receivers.empty()) ||
            moving_sprite_decals.size()>=1024U)
             return false;
@@ -9826,8 +9830,8 @@ namespace {
             best_native=native?index:invalid;
             best_gpu=native?invalid:index;
         };
-        for(size_t i=0;i<pending_gpu_instances.size();++i) {
-            auto const &inst=pending_gpu_instances[i];
+        for(size_t i=0;i<gpu_receivers.size();++i) {
+            auto const &inst=gpu_receivers[i];
             if(!inst.receiver_state().decal_receiver_thing || !inst.receiver_state().decal_receiver_model ||
                !inst.receiver_state().decal_receiver_mesh ||
                !jkgm::sprite_decal_moving_receiver_near(
@@ -9867,10 +9871,10 @@ namespace {
         // Multiple independently moving nodes may intersect one projector.
         uint64_t const receiver_thing=best_native!=invalid
             ?native_moving_decal_receivers[best_native].thing
-            :pending_gpu_instances[best_gpu].receiver_state().decal_receiver_thing;
+            :gpu_receivers[best_gpu].receiver_state().decal_receiver_thing;
         uintptr_t const receiver_model=best_native!=invalid
             ?native_moving_decal_receivers[best_native].model
-            :pending_gpu_instances[best_gpu].receiver_state().decal_receiver_model;
+            :gpu_receivers[best_gpu].receiver_state().decal_receiver_model;
         jkgm::sprite_axes aligned{};
         if(!jkgm::sprite_decal_attachment_axes(
                 source_axes,best_normal,aligned))return false;
@@ -9898,7 +9902,7 @@ namespace {
         };
         uint32_t const captured_geo=best_native!=invalid
             ?native_moving_decal_receivers[best_native].geoset
-            :pending_gpu_instances[best_gpu].receiver_state().decal_receiver_geoset;
+            :gpu_receivers[best_gpu].receiver_state().decal_receiver_geoset;
         uint32_t const hit_geoset=captured_geo!=0xffffffffU
             ?captured_geo
             :jkgm::read_sprite_decal_active_geoset(
@@ -9926,10 +9930,9 @@ namespace {
             projector.width*projector.width+
             projector.height*projector.height)+
             jkgm::sprite_decal_projection_max_depth;
-        for(auto const &inst:pending_gpu_instances) {
+        for(auto const &inst:gpu_receivers) {
             if(pieces.size()>=max_decal_mesh_fragments)break;
-            if(inst.is_projected_decal ||
-               inst.receiver_state().decal_receiver_thing!=receiver_thing ||
+            if(inst.receiver_state().decal_receiver_thing!=receiver_thing ||
                inst.receiver_state().decal_receiver_model!=receiver_model ||
                !jkgm::sprite_decal_moving_receiver_near(
                    inst,best_position,extent))continue;
@@ -10039,10 +10042,10 @@ namespace {
             };
             uintptr_t const source_mesh=best_native!=invalid
                 ?native_moving_decal_receivers[best_native].mesh
-                :pending_gpu_instances[best_gpu].receiver_state().decal_receiver_mesh;
+                :gpu_receivers[best_gpu].receiver_state().decal_receiver_mesh;
             auto const &source_pose=best_native!=invalid
                 ?native_moving_decal_receivers[best_native].transform
-                :pending_gpu_instances[best_gpu].transform;
+                :gpu_receivers[best_gpu].transform;
             auto const alternate=jkgm::enumerate_sprite_decal_lod_meshes(
                 read,uintptr_t(uint32_t(receiver_thing>>32U))+0xc4U,
                 receiver_model,source_mesh,source_pose,hit_geoset);

@@ -3,14 +3,66 @@
 // hierarchy mesh. Only built when a sprite is first projected; never built
 // for steady-state moving-decal rendering.
 #include "sprite_decal_static_mesh.hpp"
-#include "gpu_3do_preview.hpp"
+#include "gpu_3do_articulated.hpp"
 #include <algorithm>
 #include <cmath>
 #include <vector>
 
 namespace jkgm {
+// A receiver-only snapshot. No lights, draw metadata or shared-ptr
+// allocations per joint. Geometry is borrowed until frame-end resolution
+// completes; both ordinary instances and compact packets own their sources.
+struct sprite_decal_receiver_view {
+    gpu_3do_geometry const *geometry=nullptr;
+    gpu_3do_matrix34 transform{};
+    gpu_3do_decal_receiver_state receiver{};
+    gpu_3do_decal_receiver_state const &receiver_state() const {return receiver;}
+};
+inline void collect_sprite_decal_receivers(
+    std::vector<gpu_3do_instance> const &ordinary,
+    std::vector<gpu_3do_articulated_packet> const &packets,
+    std::vector<sprite_decal_receiver_view> &out) {
+    out.clear();
+    auto append_ordinary=[&](gpu_3do_instance const &inst) {
+        auto const &receiver=inst.receiver_state();
+        if(!inst.is_projected_decal && inst.geometry &&
+           receiver.decal_receiver_thing && receiver.decal_receiver_model &&
+           receiver.decal_receiver_mesh)
+            out.push_back({inst.geometry.get(),inst.transform,receiver});
+    };
+    size_t cursor=0;
+    // Match compatibility expansion order, including repeated mesh
+    // occurrences, visible-slot order and packets at the same insertion.
+    for(auto const &packet:packets) {
+        while(cursor<packet.insertion && cursor<ordinary.size())
+            append_ordinary(ordinary[cursor++]);
+        if(!packet.decal_model || !packet.common.shadow_owner ||
+           !packet.common.articulated || !packet.common.articulated->source ||
+           packet.occurrences.size()!=packet.visible.size())continue;
+        auto const &state=*packet.common.articulated;
+        auto const &source=*state.source;
+        for(size_t i=0;i<packet.visible.size();++i) {
+            auto const k=packet.visible[i];
+            if(k>=state.pose.joints.size() || k>=source.mesh_geometry.size() ||
+               k>=source.mesh_addresses.size() || k>=source.mesh_revisions.size() ||
+               !source.mesh_geometry[k] || !source.mesh_addresses[k])continue;
+            gpu_3do_decal_receiver_state receiver{};
+            receiver.decal_receiver_thing=packet.common.shadow_owner;
+            receiver.decal_receiver_model=packet.decal_model;
+            receiver.decal_receiver_mesh=source.mesh_addresses[k];
+            receiver.decal_receiver_revision=source.mesh_revisions[k];
+            receiver.decal_receiver_geoset=packet.geoset;
+            receiver.decal_receiver_occurrence=packet.occurrences[i];
+            out.push_back({source.mesh_geometry[k].get(),
+                unpack_articulated_3do_joint(state.pose.joints[k]),receiver});
+        }
+    }
+    while(cursor<ordinary.size())append_ordinary(ordinary[cursor++]);
+}
+
+template<class Receiver>
 inline bool sprite_decal_moving_receiver_near(
-    gpu_3do_instance const &inst,decal_vec3 const &world_point,
+    Receiver const &inst,decal_vec3 const &world_point,
     float distance=0.5f)
 {
     if(!inst.geometry || !gpu_3do_matrix_finite(inst.transform) ||
@@ -44,8 +96,9 @@ inline bool sprite_decal_moving_receiver_near(
         radius>distance && delta2<=radius*radius;
 }
 
+template<class Receiver>
 inline decal_world_geometry sprite_decal_moving_receiver_world(
-    gpu_3do_instance const &inst,uint32_t max_triangles=8192U)
+    Receiver const &inst,uint32_t max_triangles=8192U)
 {
     decal_world_geometry world{};
     if(!inst.geometry || !gpu_3do_matrix_finite(inst.transform))return world;
