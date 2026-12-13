@@ -192,8 +192,22 @@ void main() {
     vec4 model_origin=view_origin;
     #ifdef JKGM_ARTICULATED_JOINTS
     int pose_base=articulated_pose_base;
+    vec4 root_right=view_right,root_forward=view_forward,root_up=view_up,root_origin=view_origin;
 #ifdef JKGM_OPAQUE_GROUP_MDI
     if(pose_base==-1)pose_base=int(gl_BaseInstance);
+    else if(pose_base==-2147483647) {
+        // BaseInstance points at a transient root record in the reserved
+        // tail of the persistent joint buffer, not at the joint palette.
+        int root_base=int(gl_BaseInstance)*3;
+        vec4 a=articulated_joint_rows[root_base];
+        vec4 b=articulated_joint_rows[root_base+1];
+        vec4 c=articulated_joint_rows[root_base+2];
+        root_right=vec4(a.x,b.x,c.x,0.0);
+        root_forward=vec4(a.y,b.y,c.y,0.0);
+        root_up=vec4(a.z,b.z,c.z,0.0);
+        root_origin=vec4(a.w,b.w,c.w,1.0);
+        pose_base=-int(articulated_joint_rows[root_base+3].x)-2;
+    }
 #endif
     bool local_palette=pose_base<=-2;
     if(pose_base>0 || local_palette) {
@@ -207,11 +221,11 @@ void main() {
         model_up=vec4(r0.z,r1.z,r2.z,0.0);
         model_origin=vec4(r0.w,r1.w,r2.w,1.0);
         if(local_palette) {
-            mat3 root=mat3(view_right.xyz,view_forward.xyz,view_up.xyz);
+            mat3 root=mat3(root_right.xyz,root_forward.xyz,root_up.xyz);
             model_right=vec4(root*model_right.xyz,0.0);
             model_forward=vec4(root*model_forward.xyz,0.0);
             model_up=vec4(root*model_up.xyz,0.0);
-            model_origin=vec4(root*model_origin.xyz+view_origin.xyz,1.0);
+            model_origin=vec4(root*model_origin.xyz+root_origin.xyz,1.0);
         }
     } else
     #endif

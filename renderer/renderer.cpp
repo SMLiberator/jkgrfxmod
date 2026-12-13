@@ -8194,7 +8194,8 @@ void main() {
             // The existing collector remains authoritative in this parity stage.
             static thread_local std::unordered_map<articulated_3do_draw_state const *,int> articulated_offsets;
             static thread_local uint64_t articulated_palette_serial=0;
-            uint64_t local_hits=0,local_uploads=0,local_bytes=0,local_fallbacks=0;
+            uint64_t local_hits=0,local_uploads=0,local_bytes=0,local_fallbacks=0,
+                local_draw_calls=0,local_draw_ranges=0,local_mdi_calls=0,local_mdi_commands=0;
             bool const persistent_local_enabled=the_config->experimental_articulated_3do_persistent_palette;
             auto retain_local_palette=[&](articulated_3do_draw_state const &state)->int {
                 if(!persistent_local_enabled || !state.cached_owner || !state.cached_local_joints)return 0;
@@ -8202,6 +8203,12 @@ void main() {
                 if(joints.empty() || joints.size()!=state.pose.joints.size())return 0;
                 size_t const bytes=joints.size()*sizeof(articulated_3do_joint);
                 size_t const cap=std::min<size_t>(modern_gl::instance_ssbo_bytes,8U*1024U*1024U);
+                // Reserve 256 ordered MDI root records, two joint-sized
+                // slots each. Keep the tail aligned to the std430 row layout.
+                constexpr size_t root_slots=512U;
+                size_t const slots=cap/sizeof(articulated_3do_joint);
+                if(slots<=root_slots){++local_fallbacks;return 0;}
+                size_t const palette_cap=(slots-root_slots)*sizeof(articulated_3do_joint);
                 auto const key=std::make_pair(state.cached_owner,state.source->id);
                 auto it=articulated_local_entries.find(key);
                 if(it!=articulated_local_entries.end() &&
@@ -8218,7 +8225,7 @@ void main() {
                 bool const replace=it!=articulated_local_entries.end() &&
                     it->second.joints && it->second.joints->size()==joints.size();
                 size_t const offset=replace?it->second.offset:articulated_local_used;
-                if(offset>cap || bytes>cap-offset) {
+                if(offset>palette_cap || bytes>palette_cap-offset) {
                     articulated_local_reset_pending=true;++local_fallbacks;return 0;
                 }
                 modern_gl::instance_stream::clear_errors();
@@ -8367,6 +8374,7 @@ void main() {
             bool const joint_mdi_enabled=joint_alpha_enabled && modern_gl::opaque_group_mdi &&
                 modern_gl::api.multi_draw_elements_indirect && the_config->experimental_articulated_3do_alpha_mdi;
             static thread_local std::vector<modern_gl::indexed_indirect_command> joint_commands;
+            static thread_local std::vector<articulated_3do_joint> joint_mdi_roots;
             // Survey consecutive sorted pairs, even when the experiment is
             // disabled. Cross-Thing matches are an upper bound before MDI
             // instance-state compatibility, not permission to merge.
@@ -9165,14 +9173,17 @@ void main() {
                 size_t mdi_source_count=0U,mdi_instanced_calls=0U,mdi_instanced_ranges=0U;
                 uint64_t mdi_triangles=0;
                 bool joint_mdi_drawn=false;
-                if(joint_mdi_enabled && joint_shared && articulated_base>0 &&
+                if(joint_mdi_enabled && joint_shared && articulated_base!=0 &&
                    effective_capture_reflection_mode(material.reflection_mode)!=4 &&
                    effective_capture_reflection_mode(material.reflection_mode)!=5 &&
                    effective_capture_reflection_mode(material.reflection_mode)!=6) {
                     auto const &lead=articulated_render_base(inst);
                     std::array<uint32_t,11> lead_state{};
                     if(capture_model_state(inst,context.reversed_winding,lead_state)) {
-                        joint_commands.clear();
+                        joint_commands.clear();joint_mdi_roots.clear();
+                        bool const local_mdi=articulated_base<=-2;
+                        size_t const root_start=local_mdi && articulated_local_capacity/sizeof(articulated_3do_joint)>512U
+                            ?articulated_local_capacity/sizeof(articulated_3do_joint)-512U:0U;
                         size_t end=draw_start;
                         bool different=false;
                         for(;end<draws.size() && end-draw_start<256U;++end) {
@@ -9187,10 +9198,21 @@ void main() {
                                state!=lead_state || b.thing_opacity!=lead.thing_opacity ||
                                b.thing_dither!=lead.thing_dither)break;
                             auto const pose=articulated_offsets.find(b.articulated.get());
-                            if(pose==articulated_offsets.end() || pose->second<=0)break;
+                            if(pose==articulated_offsets.end() ||
+                               (local_mdi?(pose->second>=-1 || !root_start):pose->second<=0))break;
                             uint64_t const first=uint64_t(d.group->offset)+offset;
                             if(first>gpu_mesh.num_indices || d.group->count>gpu_mesh.num_indices-first)break;
-                            joint_commands.push_back({d.group->count,1U,uint32_t(first),0,uint32_t(pose->second)});
+                            uint32_t command_base=uint32_t(pose->second);
+                            if(local_mdi) {
+                                auto const root=gpu_3do_native_modelview(native_view,b.articulated->cached_placement);
+                                if(!gpu_3do_matrix_finite(root))break;
+                                command_base=uint32_t(root_start+joint_mdi_roots.size());
+                                joint_mdi_roots.push_back(pack_articulated_3do_joint(root));
+                                articulated_3do_joint meta{};
+                                meta.x[0]=float(-pose->second-2); // exact integer in bounded 8 MiB storage
+                                joint_mdi_roots.push_back(meta);
+                            }
+                            joint_commands.push_back({d.group->count,1U,uint32_t(first),0,command_base});
                             different|=&b!=&lead;
                         }
                         // Require an actual cross-Thing extension beyond the
@@ -9205,14 +9227,26 @@ void main() {
                                 glBufferData(modern_gl::draw_indirect_buffer,
                                     GLsizeiptr(joint_commands.size()*sizeof(modern_gl::indexed_indirect_command)),
                                     joint_commands.data(),GL_STREAM_DRAW);
-                                if(glGetError()==GL_NO_ERROR) {
-                                    prog.set_articulated_pose_base(-1);
+                                bool uploaded=glGetError()==GL_NO_ERROR;
+                                if(uploaded && local_mdi) {
+                                    GLint prior_ssbo=0;glGetIntegerv(0x90D3,&prior_ssbo);
+                                    glBindBuffer(modern_gl::shader_storage_buffer,articulated_local_buffer);
+                                    glBufferSubData(modern_gl::shader_storage_buffer,
+                                        GLintptr(root_start*sizeof(articulated_3do_joint)),
+                                        GLsizeiptr(joint_mdi_roots.size()*sizeof(articulated_3do_joint)),
+                                        joint_mdi_roots.data());
+                                    uploaded=glGetError()==GL_NO_ERROR;
+                                    glBindBuffer(modern_gl::shader_storage_buffer,GLuint(prior_ssbo));
+                                }
+                                if(uploaded) {
+                                    prog.set_articulated_pose_base(local_mdi?-2147483647:-1);
                                     modern_gl::api.multi_draw_elements_indirect(GL_TRIANGLES,
                                         gpu_mesh.raw_index_type(),nullptr,GLsizei(joint_commands.size()),0);
                                     prog.set_articulated_pose_base(articulated_base);
                                     joint_mdi_drawn=true;draw_end=end;
                                     emitted_subranges=joint_commands.size();
                                     ++joint_mdi_calls;joint_mdi_commands+=emitted_subranges;
+                                    if(local_mdi){++local_mdi_calls;local_mdi_commands+=emitted_subranges;}
                                 }
                             }
                             glBindBuffer(modern_gl::draw_indirect_buffer,GLuint(previous));
@@ -9390,6 +9424,7 @@ void main() {
                     }
                 }
                 if(the_config->profile_renderer) {
+                    if(articulated_base<=-2){++local_draw_calls;local_draw_ranges+=draw_end-draw_start;}
                     ++profile_frame.gpu_draw_calls;
                     size_t const source_count=mdi_source_count?mdi_source_count:
                         (compact_members?model_batch_count:draw_end-draw_start);
@@ -9480,6 +9515,10 @@ void main() {
             };
             if(gpu_groups_active)gpu_group_lease.bind_commands();
             submit_draws();
+            if(ordinary_pass && articulated_pass && gpu_profiling && gpu_3do_present_serial%120U==0U)
+                LOG_INFO("PERF articulated_local_draw sample frame=",gpu_3do_present_serial,
+                    " alpha=",transparent," calls=",local_draw_calls," ranges=",local_draw_ranges,
+                    " mdi_calls=",local_mdi_calls," mdi_commands=",local_mdi_commands);
             if(active_local_palette) {
                 glBindBufferBase(modern_gl::shader_storage_buffer,modern_gl::articulated_joint_binding,articulated_joint_buffer);
                 active_local_palette=false;
