@@ -91,9 +91,8 @@ namespace jkgm {
         bool experimental_articulated_3do_direct = false; // main-camera compact joint references; secondary consumers fall back
         bool experimental_articulated_3do_local_pose = false; // full-rate placement-relative palette parity experiment
         bool experimental_articulated_3do_mutation_audit = false; // diagnostic model/Thing invalidation and stable-anchor predictions
-        bool experimental_articulated_3do_cached_pose = false; // guarded renderer-only native draw-pose bypass
+        bool experimental_articulated_3do_cached_pose = false; // guarded renderer-only native draw-pose bypass, including frozen KEYs
         bool experimental_articulated_3do_cached_idle_puppets = false; // exact procedural input guard for idle rdPuppets
-        bool experimental_articulated_3do_cached_frozen_puppets = false; // pre-native frozen palette verification only
         bool experimental_articulated_3do_cached_pose_verify = false; // full-rate native comparison of bypass candidates
         bool experimental_collision_broadphase = false; // fast native sphere misses
         bool experimental_collision_plane_fast = false; // fast native plane misses

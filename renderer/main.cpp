@@ -2131,11 +2131,18 @@ namespace {
         return the_config && the_config->experimental_articulated_3do_local_pose &&
             the_config->experimental_articulated_3do_mutation_audit;
     }
+    // Cache eligibility and required mutation tracking are production
+    // settings; diagnostic local-pose roundtrips and profiling are optional.
     bool cached_draw_pose_enabled() {
-        return articulated_mutation_audit_enabled() &&
+        return the_config && the_config->use_gpu_cache &&
             the_config->experimental_articulated_3do &&
             the_config->experimental_articulated_3do_whole_model &&
             the_config->experimental_articulated_3do_cached_pose;
+    }
+    bool model_pose_tracking_requested() {
+        return the_config && the_config->use_gpu_cache &&
+            (the_config->experimental_baked_3do || cached_draw_pose_enabled() ||
+             articulated_mutation_audit_enabled());
     }
     uint64_t articulated_audit_ms() {
         return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2301,7 +2308,7 @@ namespace {
     // population settling at once does not drown the aggregate counters.
     void log_articulated_pose_event(char const *event,uint32_t model,uint32_t rd,
         int node=-1,double delta=0,bool mismatch=false) {
-        if(!the_config->profile_articulated_3do)return;
+        if(!the_config->profile_renderer || !the_config->profile_articulated_3do)return;
         auto &p=cached_draw_pose_profile;
         if(!mismatch && p.event_logs>=32U) {++p.event_logs_suppressed;return;}
         // Reserve another 32 entries for actual mismatches, even when
@@ -2317,7 +2324,7 @@ namespace {
     // Sample each admission reason per model per 120-frame window, not
     // every instance of a cloned car or every repeated mesh rejection.
     void log_3do_admission(uint32_t model,uint32_t rd,unsigned reason,char const *label) {
-        if(!the_config->profile_articulated_3do)return;
+        if(!the_config->profile_renderer || !the_config->profile_articulated_3do)return;
         static uint64_t window=~uint64_t(0);
         static std::unordered_set<uint64_t> seen;
         auto const current=gpu_frame_serial/120U;
@@ -2610,7 +2617,10 @@ namespace {
             marker_zero_relays=0,marker_other_relays=0,hook_ns=0,audit_ns=0;
     } key_event_profile;
     bool key_event_hooks=false;
-    bool key_event_enabled() {return key_event_hooks && procedural_event_enabled();}
+    bool key_event_tracking_requested() {
+        return cached_draw_pose_enabled() || procedural_event_enabled();
+    }
+    bool key_event_enabled() {return key_event_hooks && key_event_tracking_requested();}
     // Read the currently attached identity before reading the puppet.
     // A recycled or detached pointer must never become a valid prediction.
     bool read_key_event_identity(uint32_t rd,key_event_identity &id) {
@@ -2754,7 +2764,7 @@ namespace {
         key_fade_in_hook::detach,key_fade_out_hook::detach,key_speed_hook::detach,key_noise_hook::detach,
         key_priority_hook::detach,key_reset_hook::detach};
     void install_key_event_audit(bool advance_hook_ready) {
-        if(!procedural_event_enabled())return;
+        if(!key_event_tracking_requested())return;
         // AdvanceTrack is already intercepted by the KEY callback relay.
         // Use that wrapper, not a second detour of the same entry point.
         using jkgm::cog_vm_fast::patch;
@@ -2836,7 +2846,8 @@ namespace {
         key_event_snapshot current{};
         if(!read_key_event_identity(rd,id) || id.model!=model || id.puppet!=puppet ||
            !read_key_event_snapshot(id,current)){++p.audit_read_rejects;return;}
-        ++p.samples;classify_key_event_snapshot(current);
+        ++p.samples;
+        if(procedural_event_enabled())classify_key_event_snapshot(current);
         auto it=key_event_entries.find(puppet);
         if(it!=key_event_entries.end() && (!(it->second.id==id) || !it->second.valid)) {
             key_event_entries.erase(it);it=key_event_entries.end();++p.identity_resets;
@@ -2850,7 +2861,7 @@ namespace {
             auto const d=compare_key_events(e.expected,current);
             if(d.changed())++p.misses;
             else {++p.matches;if(e.dirty)++p.dirty_matches;}
-            if(d.changed() || e.pending_fields) {
+            if(procedural_event_enabled() && (d.changed() || e.pending_fields)) {
                 auto &logs=cached_draw_pose_profile;
                 if(logs.event_logs<64U) {
                     ++logs.event_logs;
@@ -2895,19 +2906,16 @@ namespace {
             " audit_us_avg=",double(p.audit_ns)/1000.0/double(frames),
             " NOTE=observed_puppets_only;exclusive_puppet_categories;track_categories_overlap;no_cache_policy_change");
         key_event_profile={};
-        for(auto it=key_event_entries.begin();it!=key_event_entries.end();)
-            if(gpu_frame_serial-it->second.frame>600U)it=key_event_entries.erase(it);
-            else ++it;
     }
-    // Diagnostic KEY coverage and frozen-pose verification. Neither
-    // may supply cached matrices to the production draw path yet.
+    // KEY coverage and guarded frozen-pose reuse. The audit-only
+    // coverage path remains available when production reuse is disabled.
     // JKGM(5) 43f1b4..43f25b: KEY count +38, records +3c,
     // stride 2c, node index +20, entry count +24, entries +28.
     // 43f2f9..43f355: KEY type +2c & hierarchy type +48 selects
     // signed high/low priority, status&2 contributes, records indexed
     // by hierarchy node ID. Cursor scratch has 64 slots per track.
     bool frozen_pose_cache_requested() {
-        return the_config && the_config->experimental_articulated_3do_cached_frozen_puppets;
+        return cached_draw_pose_enabled();
     }
     struct key_coverage {
         std::array<uint32_t,16> header{};
@@ -3277,7 +3285,7 @@ namespace {
             ++p.input_resets;it->second=std::move(current);++p.anchors;return;
         }
         if(key_stability_entries.size()>=2048U){++p.capacity;return;}
-        if(masked) {
+        if(masked && the_config->profile_renderer && the_config->profile_articulated_3do) {
             auto &logs=cached_draw_pose_profile;
             if(logs.event_logs<32U) {
                 ++logs.event_logs;
@@ -3309,7 +3317,7 @@ namespace {
             " prefilter_us_avg=",double(p.prefilter_ns)/1000.0/double(frames),
             " candidate_us_avg=",double(p.ns)/1000.0/double(frames),
             " NOTE=frame_scoped_KEY_coverage;strict_frozen_full_weight_dominator;fresh_native_only;no_cache_policy_change");
-        if(the_config->experimental_articulated_3do_cached_frozen_puppets) {
+        if(frozen_pose_cache_requested()) {
             LOG_INFO("PERF frozen_cached_pose frames=",frames,
                 " verify_only=",the_config->experimental_articulated_3do_cached_pose_verify,
                 " verify_enabled=",the_config->experimental_articulated_3do_cached_pose_verify,
@@ -3330,6 +3338,12 @@ namespace {
                 " NOTE=renderer_only;native_confirmed_anchor;periodic_native_refresh;KEY_payload_guard;cursor_indices_read_only;model_fingerprint_guard;no_global_mesh_stamp;no_native_stamp_writes");
         }
         key_coverage_profile={};
+    }
+    // Production cache expiry must not depend on profiling samples.
+    void trim_key_pose_caches() {
+        for(auto it=key_event_entries.begin();it!=key_event_entries.end();)
+            if(gpu_frame_serial-it->second.frame>600U)it=key_event_entries.erase(it);
+            else ++it;
         for(auto it=key_coverage_cache.begin();it!=key_coverage_cache.end();)
             if(gpu_frame_serial-it->second.frame>600U)it=key_coverage_cache.erase(it);else ++it;
         for(auto it=key_stability_entries.begin();it!=key_stability_entries.end();)
@@ -5888,7 +5902,6 @@ namespace {
                  " mutation_audit=",the_config->experimental_articulated_3do_mutation_audit,
                  " cached_pose=",the_config->experimental_articulated_3do_cached_pose,
                  " cached_idle_puppets=",the_config->experimental_articulated_3do_cached_idle_puppets,
-                 " cached_frozen_puppets=",the_config->experimental_articulated_3do_cached_frozen_puppets,
                  " frozen_verify_only=",the_config->experimental_articulated_3do_cached_pose_verify,
                  " cached_pose_verify=",the_config->experimental_articulated_3do_cached_pose_verify,
                  " profile=",the_config->profile_articulated_3do,
@@ -6960,10 +6973,10 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
     std::vector<gpu_3do_instance> out;
     out.swap(pending_impostor_models);
     if(gpu_frame_serial%120U==0U) {
-        if(the_config && the_config->experimental_articulated_3do) {
+        if(the_config && the_config->experimental_articulated_3do)
             trim_articulated_profile_sources();
-            trim_articulated_local_poses();
-        }
+        trim_articulated_local_poses();
+        trim_key_pose_caches();
         if(the_config && the_config->profile_renderer && the_config->impostor_early_model) {
             LOG_INFO("IMPOSTOR early window attempts=",early_impostor_attempts,
                      " hits=",early_impostor_hits," native_nodes_skipped=",early_impostor_nodes,
@@ -7258,8 +7271,9 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
     } else {direct_pose_profile={};articulated_profile={};articulated_local_profile={};
         cached_draw_pose_profile={};
         procedural_event_entries.clear();procedural_event_profile={};
-        key_event_entries.clear();key_event_profile={};
-        key_coverage_cache.clear();key_stability_entries.clear();key_coverage_profile={};
+        // These KEY maps are production inputs, not profiling state.
+        // Level reset and periodic expiry own their lifetime.
+        key_event_profile={};key_coverage_profile={};
         articulated_mutation_profile={};
         articulated_audit_last_events=mesh_revision::pose_events();
         articulated_audit_last_pyr=mesh_revision::pose_pyr_events();}
@@ -15661,10 +15675,10 @@ namespace {
         bool const wrap_mesh=the_config && the_config->use_gpu_cache &&
                               register_verb;
         if(wrap_mesh) {
-            bool const audit=articulated_mutation_audit_enabled();
-            bool const decoder=audit && reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))==
+            bool const tracking=model_pose_tracking_requested();
+            bool const decoder=tracking && reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))==
                 0x00400000U && cog_helpers_match();
-            mesh_revision::begin(register_verb,audit,decoder?direct_model_read:nullptr);
+            mesh_revision::begin(register_verb,tracking,decoder?direct_model_read:nullptr);
         }
         jk_register_forward=wrap_mesh ?
             mesh_revision::register_mutator : register_verb;

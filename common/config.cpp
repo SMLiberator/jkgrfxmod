@@ -383,8 +383,6 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("experimental_articulated_3do_cached_pose").get_to(rv->experimental_articulated_3do_cached_pose);
         if(j.contains("experimental_articulated_3do_cached_idle_puppets"))
             j.at("experimental_articulated_3do_cached_idle_puppets").get_to(rv->experimental_articulated_3do_cached_idle_puppets);
-        if(j.contains("experimental_articulated_3do_cached_frozen_puppets"))
-            j.at("experimental_articulated_3do_cached_frozen_puppets").get_to(rv->experimental_articulated_3do_cached_frozen_puppets);
         if(j.contains("experimental_articulated_3do_cached_pose_verify"))
             j.at("experimental_articulated_3do_cached_pose_verify").get_to(rv->experimental_articulated_3do_cached_pose_verify);
         if(j.contains("experimental_articulated_3do_mutation_audit"))
