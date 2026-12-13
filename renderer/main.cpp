@@ -2891,8 +2891,12 @@ namespace {
     // 43f2f9..43f355: KEY type +2c & hierarchy type +48 selects
     // signed high/low priority, status&2 contributes, records indexed
     // by hierarchy node ID. Cursor scratch has 64 slots per track.
+    bool frozen_pose_cache_requested() {
+        return the_config && the_config->experimental_articulated_3do_cached_frozen_puppets;
+    }
     struct key_coverage {
         std::array<uint32_t,16> header{};
+        std::array<uint64_t,2> resource{};
         uint64_t mask=0,frame=0;
         bool valid=false;
     };
@@ -2907,18 +2911,25 @@ namespace {
             verify_input_rejects=0,verify_matrix_rejects=0,verify_candidates=0,
             verify_matches=0,verify_mismatches=0,verify_joints=0,
             audit_cross_mesh_epoch_matches=0,verify_cross_mesh_epoch_candidates=0,
-            verify_lookup_ns=0,verify_restore_ns=0,verify_compare_ns=0;
+            verify_lookup_ns=0,verify_restore_ns=0,verify_compare_ns=0,
+            resource_rejects=0,cursor_rejects=0,resource_changes=0,
+            resource_bytes=0,bypasses=0,queue_fallbacks=0,
+            native_confirm_waits=0,periodic_refreshes=0;
         double max_error=0,verify_max_error=0;
     } key_coverage_profile;
-    // Only share within a frame until KEY allocation/free tracking exists.
-    // Re-read the header even on hits. Rebuild record coverage next frame.
-    bool read_key_coverage(uint32_t key,key_coverage &out) {
+    // Coverage-only diagnostics can share within a frame. For actual reuse
+    // never trust a retained KEY address (including same-frame address reuse).
+    // Read current headers, records and entry payloads, with a bounded cost.
+    // Two independent word fingerprints are a content guard, not a lifetime
+    // hook; no retained resource is ever dereferenced by a cached draw.
+    bool read_key_coverage(uint32_t key,key_coverage &out,
+        uint32_t const *cursor_indices=nullptr,float cursor=0.0f) {
         auto &p=key_coverage_profile;
         std::array<uint32_t,16> header{};
         if(!direct_model_read(key,header.data(),sizeof(header)))return false;
         auto it=key_coverage_cache.find(key);
-        if(it!=key_coverage_cache.end() && it->second.frame==gpu_frame_serial &&
-           it->second.header==header) {
+        if(!cursor_indices && it!=key_coverage_cache.end() &&
+           it->second.frame==gpu_frame_serial && it->second.header==header) {
             ++p.coverage_hits;out=it->second;return out.valid;
         }
         if(it==key_coverage_cache.end() && key_coverage_cache.size()>=4096U)
@@ -2930,6 +2941,20 @@ namespace {
         bool ok=count<=64U;
         std::array<uint32_t,64U*11U> records{};
         if(ok && count)ok=direct_model_read(base,records.data(),size_t(count)*44U);
+        constexpr size_t resource_limit=512U*1024U;
+        size_t resource_bytes=sizeof(header)+size_t(count)*44U;
+        fresh.resource={14695981039346656037ULL,0x9e3779b97f4a7c15ULL};
+        auto mix=[&](uint32_t const *words,size_t n) {
+            for(size_t i=0;i<n;++i) {
+                fresh.resource[0]=(fresh.resource[0]^words[i])*1099511628211ULL;
+                fresh.resource[1]^=uint64_t(words[i])+0x9e3779b97f4a7c15ULL+
+                    (fresh.resource[1]<<6U)+(fresh.resource[1]>>2U);
+            }
+        };
+        if(ok && cursor_indices) {
+            mix(header.data(),header.size());mix(records.data(),size_t(count)*11U);
+        }
+        std::vector<uint32_t> payload;
         for(unsigned n=0;ok && n<count;++n) {
             auto const *node=records.data()+11U*n;
             uint32_t const entries=node[9];
@@ -2938,8 +2963,32 @@ namespace {
                !jkgm::direct_model_span(node[10],uint64_t(entries)*56U) ||
                !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(node[10])),
                                   size_t(entries)*56U)){ok=false;break;}
+            if(cursor_indices) {
+                size_t const bytes=size_t(entries)*56U;
+                if(bytes>resource_limit-resource_bytes) {
+                    ++p.resource_rejects;ok=false;break;
+                }
+                payload.resize(bytes/4U);
+                if(!direct_model_read(node[10],payload.data(),bytes)) {
+                    ++p.resource_rejects;ok=false;break;
+                }
+                resource_bytes+=bytes;
+                mix(payload.data(),payload.size());
+                uint32_t const index=cursor_indices[n];
+                if(index>=entries) {++p.cursor_rejects;ok=false;break;}
+                float entry_frame=0;
+                std::memcpy(&entry_frame,&payload[size_t(index)*14U],4U);
+                // The builder's per-node indices may lag while a track is
+                // masked; they must never be ahead of its playback cursor.
+                // Leave them untouched: native evaluation catches up from
+                // the last index, and native track reset/wrap clears them.
+                if(!std::isfinite(entry_frame) || entry_frame>cursor) {
+                    ++p.cursor_rejects;ok=false;break;
+                }
+            }
             fresh.mask|=uint64_t(1)<<n;
         }
+        if(cursor_indices)p.resource_bytes+=resource_bytes;
         fresh.valid=ok;
         key_coverage_cache[key]=fresh;out=fresh;
         if(ok)++p.coverage_builds;else ++p.coverage_rejects;
@@ -2950,15 +2999,18 @@ namespace {
         uint64_t relevant=0;
         std::array<uint64_t,4> coverage{};
         std::array<uint32_t,4> types{};
+        std::array<std::array<uint64_t,2>,4> resources{};
         std::array<key_track_words,4> inputs{};
         bool operator==(key_effective_state const &b) const {
             return contributing==b.contributing && effective==b.effective &&
                 halted==b.halted && overridden==b.overridden && relevant==b.relevant &&
-                coverage==b.coverage && types==b.types && inputs==b.inputs;
+                coverage==b.coverage && types==b.types && resources==b.resources &&
+                inputs==b.inputs;
         }
     };
     enum class key_coverage_result {stable,live,no_frozen,unknown};
-    key_coverage_result classify_key_coverage(key_event_snapshot const &snapshot,
+    key_coverage_result classify_key_coverage(key_event_identity const &id,
+        key_event_snapshot const &snapshot,
         uint32_t model,jkgm::direct_model_plan const &plan,key_effective_state &out) {
         out={};
         if(snapshot.paused || !plan.node_count || plan.node_count>64U)
@@ -2995,7 +3047,30 @@ namespace {
                a[2]>0x7fffffffU || a[3]>0x7fffffffU)
                 return key_coverage_result::unknown;
             key_coverage key{};
-            if(!read_key_coverage(a[10],key))return key_coverage_result::unknown;
+            std::array<uint32_t,64> indices{};
+            uint32_t const *cursor_indices=nullptr;
+            float cursor=0.0f;
+            if(frozen_pose_cache_requested()) {
+                float speed=0.0f,previous=0.0f;
+                std::memcpy(&speed,&a[4],4U);
+                std::memcpy(&cursor,&a[8],4U);
+                std::memcpy(&previous,&a[9],4U);
+                // Verified track layout: 8-byte puppet header, 0x134-byte
+                // tracks, 64 derived cursor indices at +0x20..+0x11f.
+                // Never cache reverse, invalid or unreadable cursor state.
+                if(!std::isfinite(speed) || speed<0.0f ||
+                   !std::isfinite(cursor) || cursor<0.0f ||
+                   !std::isfinite(previous) || previous<0.0f ||
+                   !direct_model_read(uintptr_t(id.puppet)+8U+t*0x134U+0x20U,
+                                      indices.data(),sizeof(indices))) {
+                    ++key_coverage_profile.cursor_rejects;
+                    return key_coverage_result::unknown;
+                }
+                cursor_indices=indices.data();
+            }
+            if(!read_key_coverage(a[10],key,cursor_indices,cursor))
+                return key_coverage_result::unknown;
+            out.resources[t]=key.resource;
             out.coverage[t]=key.mask & out.relevant;
             out.types[t]=key.header[0x2cU/4U];
             if(status&2U)out.contributing|=1U<<t;
@@ -3038,7 +3113,8 @@ namespace {
     struct key_stability_entry {
         key_event_identity id{};
         key_effective_state effective{};
-        uint64_t frame=0,pose=0,layout=0,mesh=0,acquired_ms=0;
+        uint64_t frame=0,pose=0,layout=0,mesh=0,acquired_ms=0,last_native_frame=0;
+        bool native_confirmed=false;
         jkgm::cached_draw_pose_stamp stamp{};
         uint32_t rotation_ptr=0,cut_ptr=0,matrix_ptr=0,owner_puppet=0;
         std::vector<uint32_t> cuts;
@@ -3046,15 +3122,11 @@ namespace {
         std::vector<jkgm::gpu_3do_matrix34> local;
     };
     std::map<uint64_t,key_stability_entry> key_stability_entries;
-    bool frozen_pose_verification_enabled() {
-        return the_config && the_config->experimental_articulated_3do_cached_frozen_puppets &&
-            the_config->experimental_articulated_3do_cached_pose_verify;
-    }
     void audit_key_stability(uint32_t rd,uint32_t model,
         jkgm::direct_model_plan const &plan,void const *placement,uint32_t matrices,
         bool freshly_evaluated) {
         using namespace jkgm;
-        if(!key_event_enabled() || !active_native_impostor_owner ||
+        if(!key_event_enabled() || key_event_stack || !active_native_impostor_owner ||
            !active_native_shadow_owner)return;
         auto const start=std::chrono::steady_clock::now();
         auto &p=key_coverage_profile;
@@ -3097,7 +3169,7 @@ namespace {
             ++p.unknown;key_stability_entries.erase(owner);return;
         }
         key_effective_state effective{};
-        auto const result=classify_key_coverage(snapshot,model,plan,effective);
+        auto const result=classify_key_coverage(id,snapshot,model,plan,effective);
         if(result!=key_coverage_result::stable) {
             if(result==key_coverage_result::unknown)++p.unknown;
             else ++p.still_live;
@@ -3109,14 +3181,14 @@ namespace {
         else ++p.fully_frozen;
         // Exact procedural and cut inputs, native authored model revision
         // (independent fingerprint), placement-relative native matrices.
-        // In frozen verification only, unrelated mesh epochs must not
-        // reset a pose anchor. Keep the full model fingerprint, targeted
-        // revision and uncertainty epoch, and still compare fresh native
-        // matrices. The legacy coverage-only audit retains its mesh guard.
+        // Unrelated mesh epochs must not reset a frozen cache anchor.
+        // Keep the full model fingerprint, targeted revision and uncertainty
+        // epoch. The legacy coverage-only audit retains its mesh guard.
         auto const *observed=observe_articulated_model(model,articulated_audit_ms());
         uint32_t rotation_ptr=0,cut_ptr=0,allocation=0,stamp=0,frame=0;
         key_stability_entry current{};
         current.id=id;current.effective=effective;current.frame=gpu_frame_serial;
+        current.last_native_frame=gpu_frame_serial;
         current.acquired_ms=articulated_audit_ms();
         current.cuts.resize(plan.node_count);current.rotations.resize(plan.node_count);
         if(!observed ||
@@ -3133,7 +3205,7 @@ namespace {
         current.pose=observed->pose_revision;current.layout=observed->layout_revision;
         current.mesh=mesh_revision::current();
         current.stamp={current.pose,current.layout,observed->targeted.revision,
-            frozen_pose_verification_enabled()?0U:current.mesh,
+            frozen_pose_cache_requested()?0U:current.mesh,
             mesh_revision::pose_uncertainty_epoch(),rd,model,plan.geoset,plan.node_count};
         current.rotation_ptr=rotation_ptr;current.cut_ptr=cut_ptr;current.matrix_ptr=matrices;
         if(!direct_model_read_value(uintptr_t(id.owner)+0x12cU,current.owner_puppet)) {
@@ -3176,10 +3248,15 @@ namespace {
                 } else {
                     ++p.audit_matches;
                     if(old.mesh!=current.mesh)++p.audit_cross_mesh_epoch_matches;
+                    // Arm actual reuse only after two distinct fresh-native
+                    // frames agree; keep the original native-derived anchor.
+                    if(old.last_native_frame!=current.frame)it->second.native_confirmed=true;
+                    it->second.last_native_frame=current.frame;
                     it->second.frame=current.frame;
                 }
                 return;
             }
+            if(old.effective.resources!=current.effective.resources)++p.resource_changes;
             ++p.input_resets;it->second=std::move(current);++p.anchors;return;
         }
         if(key_stability_entries.size()>=2048U){++p.capacity;return;}
@@ -3217,7 +3294,8 @@ namespace {
             " NOTE=frame_scoped_KEY_coverage;strict_frozen_full_weight_dominator;fresh_native_only;no_cache_policy_change");
         if(the_config->experimental_articulated_3do_cached_frozen_puppets) {
             LOG_INFO("PERF frozen_cached_pose frames=",frames,
-                " verify_only=true verify_enabled=",the_config->experimental_articulated_3do_cached_pose_verify,
+                " verify_only=",the_config->experimental_articulated_3do_cached_pose_verify,
+                " verify_enabled=",the_config->experimental_articulated_3do_cached_pose_verify,
                 " attempts=",p.verify_attempts," settling=",p.verify_settling,
                 " stamp_rejects=",p.verify_stamp_rejects," input_rejects=",p.verify_input_rejects,
                 " matrix_rejects=",p.verify_matrix_rejects," candidates=",p.verify_candidates,
@@ -3227,7 +3305,12 @@ namespace {
                 " lookup_us_avg=",double(p.verify_lookup_ns)/1000.0/double(frames),
                 " restore_us_avg=",double(p.verify_restore_ns)/1000.0/double(frames),
                 " compare_us_avg=",double(p.verify_compare_ns)/1000.0/double(frames),
-                " bypasses=0 NOTE=pre_native_reconstruction;fresh_native_comparison;previous_frame_anchor;no_wall_clock_settle;model_fingerprint_guard;no_global_mesh_stamp;no_native_stamp_writes");
+                " bypasses=",p.bypasses," queue_fallbacks=",p.queue_fallbacks,
+                " native_confirm_waits=",p.native_confirm_waits,
+                " periodic_refreshes=",p.periodic_refreshes,
+                " resource_rejects=",p.resource_rejects," resource_changes=",p.resource_changes,
+                " resource_bytes=",p.resource_bytes," cursor_rejects=",p.cursor_rejects,
+                " NOTE=renderer_only;native_confirmed_anchor;periodic_native_refresh;KEY_payload_guard;cursor_indices_read_only;model_fingerprint_guard;no_global_mesh_stamp;no_native_stamp_writes");
         }
         key_coverage_profile={};
         for(auto it=key_coverage_cache.begin();it!=key_coverage_cache.end();)
@@ -3258,17 +3341,14 @@ namespace {
         if(reason)*reason="ok";
         return true;
     }
-    // First frozen-cache integration is deliberately verification-only.
-    // Reuse the independently acquired fixed anchor, but perform the
-    // production-style guard and reconstruction BEFORE the native accessor.
-    // Never feed this scratch to the renderer yet: KEY lifetime and
-    // cursor-scratch invalidation still need production coverage.
-    bool prepare_frozen_cached_verification(uint32_t rd,uint32_t model,
+    // Validate a native-derived frozen anchor before the native accessor.
+    // Verification and functional modes use the same resource/input guards.
+    bool prepare_frozen_cached_draw(uint32_t rd,uint32_t model,
         jkgm::direct_model_plan const &plan,uint32_t const *cuts,
         void const *placement,cached_draw_scratch &scratch) {
         using namespace jkgm;
-        if(!key_event_enabled() || !cached_draw_pose_enabled() ||
-           !frozen_pose_verification_enabled() ||
+        if(!key_event_enabled() || key_event_stack || !cached_draw_pose_enabled() ||
+           !frozen_pose_cache_requested() ||
            !active_native_impostor_owner || !active_native_shadow_owner)return false;
         auto it=key_stability_entries.find(active_native_shadow_owner);
         if(it==key_stability_entries.end())return false;
@@ -3282,11 +3362,18 @@ namespace {
         uint64_t const now_ms=articulated_audit_ms();
         if((old.frame!=gpu_frame_serial && old.frame+1U!=gpu_frame_serial) ||
            now_ms<old.acquired_ms)return reject(p.verify_input_rejects);
-        // Verification cannot change the drawn pose. Test on the next
-        // fresh native frame instead of inheriting the baked-cache 3s
-        // settling gates, which can otherwise starve the comparison.
+        // Only reuse a previous-frame anchor. No baked-cache settling timer.
         if(old.frame==gpu_frame_serial) {
             ++p.verify_settling;p.verify_lookup_ns+=elapsed_native_ns(start);return false;
+        }
+        bool const verify=the_config->experimental_articulated_3do_cached_pose_verify;
+        if(!verify && !old.native_confirmed) {
+            ++p.native_confirm_waits;p.verify_lookup_ns+=elapsed_native_ns(start);return false;
+        }
+        // Periodically force real native preparation even in bypass mode.
+        // This exercises native cursor catch-up and re-audits the fixed anchor.
+        if(!verify && gpu_frame_serial-old.last_native_frame>=120U) {
+            ++p.periodic_refreshes;p.verify_lookup_ns+=elapsed_native_ns(start);return false;
         }
         cached_draw_pose_stamp stamp{};
         if(!read_cached_draw_stamp(rd,model,plan,stamp,nullptr,nullptr,false))
@@ -3309,9 +3396,10 @@ namespace {
            old.cuts.size()!=plan.node_count || old.rotations.size()!=plan.node_count)
             return reject(p.verify_input_rejects);
         key_effective_state effective{};
-        if(classify_key_coverage(snapshot,model,plan,effective)!=key_coverage_result::stable ||
-           !(effective==old.effective))
+        if(classify_key_coverage(id,snapshot,model,plan,effective)!=key_coverage_result::stable)
             return reject(p.verify_input_rejects);
+        if(effective.resources!=old.effective.resources)++p.resource_changes;
+        if(!(effective==old.effective))return reject(p.verify_input_rejects);
         procedural_read_buffer rotations;
         std::array<uint32_t,64> current_cuts{};
         if(plan.node_count>current_cuts.size() ||
@@ -4490,12 +4578,15 @@ namespace {
         bool const candidate=reuse_allowed && (refreshed_pose || verify) &&
             prepare_cached_draw(state.rd,model,plan,cuts.data(),placement,cached_scratch);
         if(reuse_allowed && !refreshed_pose && !verify)++cached_draw_pose_profile.already_native;
-        bool const bypass=candidate && refreshed_pose && !verify;
-        // Separate from the existing idle-cache candidate and its counters.
-        // Only a stale native stamp gives us an independent fresh evaluation.
-        bool const frozen_verify_candidate=reuse_allowed && verify && refreshed_pose &&
-            !candidate && prepare_frozen_cached_verification(state.rd,model,plan,
+        bool const idle_bypass=candidate && refreshed_pose && !verify;
+        // Frozen candidates share the renderer-owned matrix path, but keep
+        // independent counters and anchor retention. Native-current wins.
+        bool const frozen_candidate=reuse_allowed && refreshed_pose &&
+            !candidate && prepare_frozen_cached_draw(state.rd,model,plan,
                 cuts.data(),placement,cached_scratch);
+        bool const frozen_bypass=frozen_candidate && !verify;
+        bool const bypass=idle_bypass || frozen_bypass;
+        auto const frozen_owner=active_native_shadow_owner;
         if(refreshed_pose && !bypass) {
             using accessor_fn=int(__cdecl *)(void *,float const *,unsigned,float *);
             float root[12]{};
@@ -4517,7 +4608,7 @@ namespace {
             }
             if(!pose_ok || !validate_matrices())return false;
         } else if(profiling && !bypass)record_direct_pose(state.rd,plan.node_count,false,true,0);
-        if(frozen_verify_candidate)
+        if(frozen_candidate && verify)
             compare_frozen_cached_verification(state.rd,model,plan,cuts.data(),matrices);
         audit_key_stability(state.rd,model,plan,placement,matrices,refreshed_pose && !bypass);
         if(candidate && verify) {
@@ -4657,7 +4748,12 @@ namespace {
         };
         if(!queued) {
             rollback();
-            if(bypass) {
+            if(frozen_bypass) {
+                ++key_coverage_profile.queue_fallbacks;
+                key_stability_entries.erase(frozen_owner);
+                log_articulated_pose_event("frozen_queue_fallback",model,state.rd);
+            }
+            if(idle_bypass) {
                 ++cached_draw_pose_profile.queue_fallbacks;
                 log_articulated_pose_event("queue_fallback",model,state.rd);
                 auto it=articulated_local_poses.find(active_native_shadow_owner);
@@ -4665,7 +4761,16 @@ namespace {
             }
             return false;
         }
-        if(bypass) {
+        if(frozen_bypass) {
+            ++key_coverage_profile.bypasses;
+            // Extend only the continuity stamp, never re-acquire from
+            // reconstructed matrices. Do not keep an iterator over queue calls.
+            auto it=key_stability_entries.find(frozen_owner);
+            if(it!=key_stability_entries.end() && it->second.id.rd==state.rd &&
+               it->second.id.model==model && it->second.frame+1U==gpu_frame_serial)
+                it->second.frame=gpu_frame_serial;
+        }
+        if(idle_bypass) {
             ++cached_draw_pose_profile.bypasses;
             auto it=articulated_local_poses.find(active_native_shadow_owner);
             if(it!=articulated_local_poses.end()) {
@@ -5616,7 +5721,7 @@ namespace {
                  " cached_pose=",the_config->experimental_articulated_3do_cached_pose,
                  " cached_idle_puppets=",the_config->experimental_articulated_3do_cached_idle_puppets,
                  " cached_frozen_puppets=",the_config->experimental_articulated_3do_cached_frozen_puppets,
-                 " frozen_verify_only=true",
+                 " frozen_verify_only=",the_config->experimental_articulated_3do_cached_pose_verify,
                  " cached_pose_verify=",the_config->experimental_articulated_3do_cached_pose_verify,
                  " profile=",the_config->profile_articulated_3do,
                  " whole_owner_needed=",the_config->use_gpu_cache &&
