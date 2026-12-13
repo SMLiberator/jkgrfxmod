@@ -17,6 +17,39 @@ namespace jkgm {
 inline bool skip_3do_requires_size(int mode,bool static_pose,bool single_mesh) {
     return mode==1 || (mode==2 && !static_pose && !single_mesh);
 }
+// Combined mode 2 reserves baked geometry for stable, unanimated models.
+inline bool skip_3do_combined_mode(int mode,bool articulated_whole) {
+    return mode==2 && articulated_whole;
+}
+inline bool skip_3do_route_baked(bool requested,bool combined,bool static_ready) {
+    return requested && (!combined || static_ready);
+}
+// Keep revision-stamped baked geometry separate from representative
+// impostor poses and legacy skip modes. GeoSet and node/mesh identities
+// remain part of the source key; no Thing or world-placement identity.
+struct baked_model_pose_identity {
+    uint64_t pose=0,layout=0,target=0,uncertainty=0;
+};
+inline constexpr uint64_t whole_source_animated_key=uint64_t(1)<<32;
+inline constexpr uint64_t whole_source_baked_pose_key=uint64_t(1)<<33;
+inline std::vector<uint64_t> whole_model_source_key(
+    uint32_t model,uint32_t geoset,bool animated,
+    baked_model_pose_identity const *pose=nullptr) {
+    std::vector<uint64_t> key{model,uint64_t(geoset)|
+        (animated?whole_source_animated_key:0U)|
+        (pose?whole_source_baked_pose_key:0U)};
+    if(pose) {
+        key.push_back(pose->pose);key.push_back(pose->layout);
+        key.push_back(pose->target);key.push_back(pose->uncertainty);
+    }
+    return key;
+}
+inline size_t whole_model_source_mesh_count(std::vector<uint64_t> const &key) {
+    if(key.size()<2U)return 0;
+    size_t const prefix=(key[1]&whole_source_baked_pose_key)?6U:2U;
+    if(key.size()<prefix || (key.size()-prefix)%2U)return 0;
+    return (key.size()-prefix)/2U;
+}
 struct direct_model_node {
     uint32_t mesh=0,node=0,depth=0;
 };

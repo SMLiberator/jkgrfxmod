@@ -558,8 +558,8 @@ namespace {
     uint64_t early_impostor_single_hits=0;
     uint64_t skip_geometry_attempts=0,skip_geometry_hits=0,skip_geometry_nodes=0,skip_geometry_sources=0;
     uint64_t skip_geometry_size_rejects=0,skip_geometry_decal_rejects=0;
-    // Separate representative animated and non-animated poses of the same model.
-    constexpr uint64_t skip_animated_key=uint64_t(1)<<32;
+    uint64_t combined_static_candidates=0,combined_articulated_routes=0,
+        combined_baked_warm=0,combined_baked_cached_misses=0;
     enum class early_impostor_block : size_t {
         renderer,revision,source,distance,camera_mat,owner,capacity,count
     };
@@ -572,7 +572,7 @@ namespace {
         if(end<=first || ((!geometry_only || publish_impostor) && pending_impostor_models.size()>=16384U))return;
         size_t const source_limit=geometry_only?512U:128U;
         bool const single=end-first==1U;
-        if(single && key.size()!=4U)return;
+        if(single && whole_model_source_mesh_count(key)!=1U)return;
         auto const &seed=pending_gpu_instances[first];
         if(!seed.impostor_owner_eligible || !seed.shadow_owner ||
            seed.thing_opacity<0.999f)return;
@@ -4243,8 +4243,11 @@ namespace {
                                   uint64_t &mesh_count,float ambient,int light_mode,
                                   bool &source_rejected,
                                   PrepareAux const &prepare_aux,
-                                  bool geometry_only=false,bool static_pose=false) {
+                                  bool geometry_only=false,bool static_pose=false,
+                                  jkgm::baked_model_pose_identity const *baked_pose=nullptr,
+                                  bool *source_found=nullptr) {
         using namespace jkgm;
+        if(source_found)*source_found=false;
         if(!geometry_only && !the_config->impostor_early_model)return false;
         if(geometry_only && the_config->profile_renderer)++skip_geometry_attempts;
         // Receiver snapshots depend on original mesh identity. Keep the
@@ -4284,9 +4287,9 @@ namespace {
         if(!geometry_only && the_config->profile_renderer)++early_impostor_attempts;
         uint64_t const source_revision=mesh_revision::source_current();
         uint64_t const material_revision=mesh_revision::material_current();
-        std::vector<uint64_t> key;
-        key.reserve(2U+size_t(plan.node_count)*2U);
-        key.push_back(model);key.push_back(uint64_t(plan.geoset)|(geometry_only && !static_pose?skip_animated_key:0U));
+        auto key=whole_model_source_key(model,plan.geoset,
+            geometry_only && !static_pose,baked_pose);
+        key.reserve(key.size()+size_t(plan.node_count)*2U);
         uint32_t final_mesh=0;
         uint64_t nodes=0;
         bool const complete=visit_direct_model_meshes(plan,cuts,
@@ -4320,9 +4323,10 @@ namespace {
                 key.push_back(node.node);key.push_back(entry.id);
                 return true;
             });
-        if(!complete || key.size()<4U)return false;
+        if(!complete || !whole_model_source_mesh_count(key))return false;
         auto const source=whole_impostor_sources.find(key);
         if(source==whole_impostor_sources.end())return false;
+        if(source_found)*source_found=true;
         gpu_3do_instance proxy{};
         proxy.id=source->second.id;
         proxy.geometry=source->second.geometry;
@@ -4472,19 +4476,23 @@ namespace {
                                          mesh_revision::active());
         bool hit=false;
         bool const auto_lod=the_config->experimental_auto_3do_lod;
-        bool const whole=allow_whole && the_renderer &&
+        bool const whole_requested=allow_whole && the_renderer &&
             the_config->experimental_impostors &&
             the_config->impostor_whole_model && !auto_lod &&
             active_native_impostor_owner && active_native_thing_opacity.opacity>=0.999f &&
             !active_native_model_camera_hud && state.modes.geo==4;
-        // Use one stable source for the whole-model atlas and its 3D
-        // counterpart, without changing native model state or enabling QEM.
-        bool const skip_whole=allow_whole && the_renderer &&
+        // Mode 2 plus articulated whole models is the combined policy.
+        // Standalone modes 1/2/3 retain their existing distance/freeze rules.
+        bool const combined=jkgm::skip_3do_combined_mode(
+            the_config->experimental_skip_3do_mode,
+            the_config->experimental_articulated_3do &&
+            the_config->experimental_articulated_3do_whole_model);
+        bool const skip_requested=allow_whole && the_renderer &&
             the_config->experimental_skip_3do_mode!=0 && !auto_lod &&
             (!the_config->experimental_impostors || the_config->impostor_whole_model) && active_native_impostor_owner &&
             active_native_thing_opacity.opacity>=0.999f && !active_native_model_camera_hud && state.modes.geo==4;
         bool static_pose=false;
-        if(skip_whole) {
+        if(skip_requested) {
             uint32_t anim=0,puppet=0,rd_puppet=0;
             auto const owner=uintptr_t(active_native_shadow_owner>>32U);
             static_pose=direct_model_read_value(owner+0x128U,anim) &&
@@ -4492,6 +4500,33 @@ namespace {
                 direct_model_read_value(state.rd+0x14U,rd_puppet) &&
                 !anim && !puppet && !rd_puppet;
         }
+        // A model with no puppet may still be posed through model COG verbs.
+        // Use the existing authoritative fingerprint, targeted revision and
+        // settling interval, never the unrelated global mesh epoch as a key.
+        jkgm::baked_model_pose_identity baked_pose{};
+        bool static_ready=static_pose;
+        if(combined && skip_requested && static_ready) {
+            uint32_t freeze=0;
+            auto const now=articulated_audit_ms();
+            auto const *obs=mesh_revision::pose_tracking_ready()?
+                observe_articulated_model(model,now):nullptr;
+            static_ready=direct_model_read_value(state.rd+0x18U,freeze) && !freeze &&
+                obs && now>=obs->last_change_ms && now-obs->last_change_ms>=3000U &&
+                !get_camera_to_mat_controls().has_requests() &&
+                !(the_config->enable_decals &&
+                  (gpu_frame_serial<=native_decal_capture_until ||
+                   native_decal_active_things.count(active_native_shadow_owner)));
+            if(static_ready)
+                baked_pose={obs->pose_revision,obs->layout_revision,obs->targeted.revision,
+                            mesh_revision::pose_uncertainty_epoch()};
+        }
+        bool skip_whole=jkgm::skip_3do_route_baked(skip_requested,combined,static_ready);
+        // In combined mode never reserve the animated path for a frozen
+        // representative whole-model atlas. Static models can still publish
+        // their baked source to the existing impostor machinery.
+        bool whole=whole_requested && (!combined || skip_whole);
+        auto const *baked_identity=combined && skip_whole?&baked_pose:nullptr;
+        if(profiling && baked_identity)++combined_static_candidates;
         bool const force_lod0=auto_lod || (whole && !skip_whole);
         retry_authored=whole && !skip_whole;
         auto const authored_lod0=[&] {
@@ -4525,11 +4560,11 @@ namespace {
         if(!gpu_span_readable(placement,48))return false;
         uint32_t early_last_mesh=0;
         uint64_t early_mesh_count=0;
-        bool source_rejected=false;
+        bool source_rejected=false,baked_source_found=false;
         if((whole || skip_whole) && try_early_whole_impostor(plan,cuts.data(),model,placement,
                                               early_last_mesh,early_mesh_count,state.ambient,
                                               state.modes.light,source_rejected,prepare_aux,
-                                              skip_whole,static_pose)) {
+                                              skip_whole,static_pose,baked_identity,&baked_source_found)) {
             set_direct_model_global(0x73c320U,state.rd);
             set_direct_model_global(0x73c210U,model);
             set_direct_model_global(0x73c1ecU,1U);
@@ -4550,8 +4585,22 @@ namespace {
             }
             return true;
         }
+        // A known baked source that cannot submit this frame needs no
+        // repeated warmup. Let the articulated/cached-pose path try instead.
+        // Missing sources still use complete ordinary mesh snapshots once
+        // they are ready, so a combined packet cannot starve baked warmup.
+        if(combined) {
+            if(skip_whole && baked_source_found) {
+                skip_whole=false;whole=false;baked_identity=nullptr;
+                if(profiling)++combined_baked_cached_misses;
+            }
+            if(profiling) {
+                if(skip_whole)++combined_baked_warm;
+                else ++combined_articulated_routes;
+            }
+        }
         // A rejected source does not need another GeoSet 0 submission.
-        if(source_rejected && !skip_whole && !authored_lod0())return false;
+        if(source_rejected && !combined && !skip_whole && !authored_lod0())return false;
         auto validate_matrices=[&] {
             auto const begin=direct_pose_clock(profiling);
             bool const valid=direct_model_read_value(state.rd+0x20,matrices) &&
@@ -4696,8 +4745,11 @@ namespace {
         uint64_t meshes=0;
         uint32_t last_mesh=0;
         std::vector<uint64_t> whole_key;
-        if(whole || skip_whole){whole_key.reserve(2U+size_t(plan.node_count)*2U);
-                  whole_key.push_back(model);whole_key.push_back(uint64_t(plan.geoset)|(skip_whole && !static_pose?skip_animated_key:0U));}
+        if(whole || skip_whole) {
+            whole_key=jkgm::whole_model_source_key(model,plan.geoset,
+                skip_whole && !static_pose,baked_identity);
+            whole_key.reserve(whole_key.size()+size_t(plan.node_count)*2U);
+        }
         auto const queue_start=profiling?std::chrono::steady_clock::now():
                                         std::chrono::steady_clock::time_point{};
         bool const submitted_whole=whole_articulated && articulated &&
@@ -6834,9 +6886,15 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
                 " attempts=",skip_geometry_attempts," hits=",skip_geometry_hits,
                 " native_nodes_skipped=",skip_geometry_nodes," sources_built=",skip_geometry_sources,
                 " size_rejects=",skip_geometry_size_rejects," decal_rejects=",skip_geometry_decal_rejects,
-                " cached_sources=",whole_impostor_sources.size());
+                " cached_sources=",whole_impostor_sources.size(),
+                " combined_static_candidates=",combined_static_candidates,
+                " combined_articulated_routes=",combined_articulated_routes,
+                " combined_baked_warm=",combined_baked_warm,
+                " combined_baked_cached_misses=",combined_baked_cached_misses);
         skip_geometry_attempts=skip_geometry_hits=skip_geometry_nodes=skip_geometry_sources=0;
         skip_geometry_size_rejects=skip_geometry_decal_rejects=0;
+        combined_static_candidates=combined_articulated_routes=
+            combined_baked_warm=combined_baked_cached_misses=0;
         early_impostor_attempts=early_impostor_hits=early_impostor_nodes=early_impostor_single_hits=0;
         early_impostor_blocked.fill(0);
         for(auto it=whole_impostor_sources.begin();it!=whole_impostor_sources.end();) {
@@ -6855,6 +6913,8 @@ void jkgm::reset_gpu_3do_instances()
     whole_impostor_sources.clear();
     skip_geometry_attempts=skip_geometry_hits=skip_geometry_nodes=skip_geometry_sources=0;
     skip_geometry_size_rejects=skip_geometry_decal_rejects=0;
+    combined_static_candidates=combined_articulated_routes=
+        combined_baked_warm=combined_baked_cached_misses=0;
     pending_gpu_instances.clear();
     pending_articulated_models.clear();pending_articulated_joint_count=0;
     moving_mesh_occurrences.clear();
