@@ -545,6 +545,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         };
         if(j.contains("experimental_baked_3do"))
             j.at("experimental_baked_3do").get_to(rv->experimental_baked_3do);
+        if(j.contains("debug_3do_preparation"))
+            j.at("debug_3do_preparation").get_to(rv->debug_3do_preparation);
         if(j.contains("impostor_debug_mode")) {
             auto const &v=j.at("impostor_debug_mode");
             if(v.is_boolean())rv->impostor_debug_mode=v.get<bool>()?1:0;

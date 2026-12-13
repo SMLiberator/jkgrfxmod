@@ -553,6 +553,7 @@ namespace {
     };
     std::map<std::vector<uint64_t>,whole_impostor_source> whole_impostor_sources;
     std::vector<jkgm::gpu_3do_instance> pending_impostor_models;
+    std::vector<jkgm::gpu_3do_preparation_debug_item> pending_preparation_debug;
     std::unordered_set<uint64_t> pending_early_impostor_owners;
     uint64_t early_impostor_attempts=0,early_impostor_hits=0,early_impostor_nodes=0;
     uint64_t early_impostor_single_hits=0;
@@ -4430,6 +4431,7 @@ namespace {
     template<class PrepareAux>
     bool try_direct_model_draw(void *thing,void *placement,int &result,
                                bool allow_whole,bool &retry_authored,
+                               jkgm::gpu_3do_preparation_route &debug_route,
                                PrepareAux const &prepare_aux) {
         retry_authored=false;
         bool const profiling=the_config->profile_renderer;
@@ -4552,6 +4554,8 @@ namespace {
             if(direct_model_read_value(0x73c32cU,drawn))
                 set_direct_model_global(0x73c32cU,drawn+1U);
             result=1;
+            debug_route=bake_whole ? jkgm::gpu_3do_preparation_route::baked
+                                  : jkgm::gpu_3do_preparation_route::early_impostor;
             if(profiling) {
                 ++native_totals.direct_drawn;
                 ++direct_pose_profile.early_models;
@@ -4884,6 +4888,11 @@ namespace {
         if(direct_model_read_value(0x73c32cU,drawn))
             set_direct_model_global(0x73c32cU,drawn+1U);
         result=1;
+        // Verification-only candidates and ordinary live articulated
+        // submissions are red. A successful renderer-owned pose bypass
+        // remains yellow even if it used the ordinary per-mesh queue.
+        debug_route=bypass ? jkgm::gpu_3do_preparation_route::cached_articulated
+                           : jkgm::gpu_3do_preparation_route::live;
         if(profiling) {
             ++native_totals.direct_drawn;
             if(force_lod0)++native_totals.model_lod0_forced;
@@ -5361,17 +5370,51 @@ namespace {
             return result;
         };
         int result=0;
+        auto debug_route=jkgm::gpu_3do_preparation_route::live;
+        bool native_fallback=false;
         if(the_config && the_config->use_gpu_cache) {
             bool retry_authored=false;
-            bool drawn=try_direct_model_draw(thing,placement,result,true,retry_authored,prepare_aux);
+            bool drawn=try_direct_model_draw(thing,placement,result,true,retry_authored,debug_route,prepare_aux);
             if(!drawn && retry_authored)
-                drawn=try_direct_model_draw(thing,placement,result,false,retry_authored,prepare_aux);
+                drawn=try_direct_model_draw(thing,placement,result,false,retry_authored,debug_route,prepare_aux);
             if(!drawn) {
                 if(profiling)++native_totals.direct_fallbacks;
+                native_fallback=true;
                 result=draw_native();
             }
-        } else result=draw_native();
+        } else {
+            native_fallback=true;
+            result=draw_native();
+        }
         uint64_t const engine_ns=profiling?elapsed_native_ns(engine_start):0;
+        if(the_config && the_config->debug_3do_preparation && result!=0 &&
+           !camera_hud && !(flags&0x20U) && have_thing_flags && owner_signature &&
+           hud_owner>=0x10000U && uintptr_t(hud_owner)+0xc4U==rd) {
+            jkgm::gpu_3do_preparation_debug_item item{};
+            // Do not change owner acquisition/eligibility merely to debug it.
+            item.owner=(uint64_t(hud_owner)<<32U)|owner_signature;
+            item.route=debug_route;
+            item.allow_bounds=native_fallback || !owner_key;
+            if(item.allow_bounds) {
+                if(own_world_position_valid && own_lod_radius_valid) {
+                    item.center=own_world_position;
+                    item.radius=own_lod_radius;
+                } else {
+                    uint32_t owner_model=0;
+                    float radius=0.0f;
+                    std::array<float,9> basis{};
+                    if(native_model_ptr>=0x10000U &&
+                       read(uintptr_t(hud_owner)+0xc8U,&owner_model,4U) &&
+                       owner_model==native_model_ptr &&
+                       read(uintptr_t(hud_owner)+0xb8U,item.center.data(),sizeof(item.center)) &&
+                       read(uintptr_t(native_model_ptr)+0x5cU,&radius,sizeof(radius)) &&
+                       read(uintptr_t(hud_owner)+0x88U,basis.data(),sizeof(basis))) {
+                        item.radius=radius*jkgm::planar_reflection_radius_scale(basis);
+                    }
+                }
+            }
+            pending_preparation_debug.push_back(item);
+        }
         active_native_model_thing_flags=previous_flags;
         active_native_impostor_owner=previous_impostor_owner;
         active_native_model_camera_hud=previous_camera_hud;
@@ -6831,6 +6874,12 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_3do_instances(
     ++gpu_frame_serial;
     return out;
 }
+std::vector<jkgm::gpu_3do_preparation_debug_item> jkgm::consume_gpu_3do_preparation_debug()
+{
+    std::vector<gpu_3do_preparation_debug_item> out;
+    out.swap(pending_preparation_debug);
+    return out;
+}
 std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
 {
     std::vector<gpu_3do_instance> out;
@@ -6880,6 +6929,7 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
 }
 void jkgm::reset_gpu_3do_instances()
 {
+    pending_preparation_debug.clear();
     pending_impostor_models.clear();
     pending_early_impostor_owners.clear();
     early_impostor_attempts=early_impostor_hits=early_impostor_nodes=early_impostor_single_hits=0;

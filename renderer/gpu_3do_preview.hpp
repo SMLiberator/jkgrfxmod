@@ -521,6 +521,19 @@ namespace jkgm {
         uint64_t nonrigid_lit_cached=0; // visible GPU mesh with transformed lights
         uint64_t ready_material_refs=0,ready_ns=0,ready_cache_hits=0;
     };
+    // Debug-only per-Thing records, outside the hot instance/packet ABI.
+    // These describe the ACTUAL native preparation decision, not GPU batching.
+    enum class gpu_3do_preparation_route : unsigned {
+        live=1, cached_articulated=2, baked=3, early_impostor=4
+    };
+    struct gpu_3do_preparation_debug_item {
+        uint64_t owner=0;
+        gpu_3do_preparation_route route=gpu_3do_preparation_route::live;
+        std::array<float,3> center{};
+        float radius=0.0f;
+        bool allow_bounds=false;
+    };
+    std::vector<gpu_3do_preparation_debug_item> consume_gpu_3do_preparation_debug();
     gpu_3do_native_stats consume_gpu_3do_native_stats();
     // force_shadow_only keeps the native visible draw while capturing a
     // depth-only caster, including when the normal GPU render path falls back.

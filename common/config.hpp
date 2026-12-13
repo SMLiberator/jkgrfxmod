@@ -111,6 +111,7 @@ namespace jkgm {
         bool profile_audio = false; // read-only A3D/DirectSound DLL diagnostics
         bool use_gpu_cache = true; // unified GPU 3DO, sprite, and SithWorld rendering
         bool experimental_baked_3do = false; // stable non-animated whole-model preparation bypass
+        bool debug_3do_preparation = false; // main-view model preparation path outlines
         bool experimental_impostors = false;
         int impostor_debug_mode = 0; // 0 normal, 1 force, 2 perimeter, 3 alpha, 4 failures, 5 view count, 6 refinement impact, 7 hole filling
         bool impostor_whole_model = false; // representative full hierarchy pose
