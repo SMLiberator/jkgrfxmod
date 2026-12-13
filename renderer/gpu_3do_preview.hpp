@@ -395,6 +395,11 @@ namespace jkgm {
         uint32_t decal_receiver_occurrence=0;
     };
     struct articulated_3do_draw_state;
+    // Main-view diagnostic only; zero leaves the ordinary material unchanged.
+    enum class gpu_3do_preparation_route : uint8_t {
+        none=0, live_per_mesh=1, live_articulated=2,
+        cached_per_mesh=3, cached_articulated=4, baked=5
+    };
     struct gpu_3do_instance {
         uint64_t id=0;
         std::shared_ptr<gpu_3do_geometry const> geometry;
@@ -402,6 +407,7 @@ namespace jkgm {
         // Optional GPU parity bridge; ordinary mesh state remains authoritative.
         std::shared_ptr<articulated_3do_draw_state const> articulated;
         uint32_t articulated_joint=0;
+        gpu_3do_preparation_route preparation_debug_route=gpu_3do_preparation_route::none;
         // JK's rdCamera light list is Thing-dependent: snapshot when the mesh
         // hook runs, NOT at present(), after another Thing changes it.
         float ambient=1.0f, attenuation=0.0f;
@@ -521,19 +527,6 @@ namespace jkgm {
         uint64_t nonrigid_lit_cached=0; // visible GPU mesh with transformed lights
         uint64_t ready_material_refs=0,ready_ns=0,ready_cache_hits=0;
     };
-    // Debug-only per-Thing records, outside the hot instance/packet ABI.
-    // These describe the ACTUAL native preparation decision, not GPU batching.
-    enum class gpu_3do_preparation_route : unsigned {
-        live=1, cached_articulated=2, baked=3, early_impostor=4
-    };
-    struct gpu_3do_preparation_debug_item {
-        uint64_t owner=0;
-        gpu_3do_preparation_route route=gpu_3do_preparation_route::live;
-        std::array<float,3> center{};
-        float radius=0.0f;
-        bool allow_bounds=false;
-    };
-    std::vector<gpu_3do_preparation_debug_item> consume_gpu_3do_preparation_debug();
     gpu_3do_native_stats consume_gpu_3do_native_stats();
     // force_shadow_only keeps the native visible draw while capturing a
     // depth-only caster, including when the normal GPU render path falls back.

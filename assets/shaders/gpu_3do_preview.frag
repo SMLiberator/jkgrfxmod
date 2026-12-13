@@ -169,6 +169,8 @@ uniform int normal_mapped_diffuse; // opt-in: added real-time diffuse only
 uniform float ambient_light;
 uniform float effective_light_mode;
 uniform vec3 colormap_tint;
+// 0 = ordinary material; red/orange/yellow/green/cyan = preparation route.
+uniform int preparation_debug_route;
 uniform vec4 jk_color_filter,jk_color_tint,jk_color_add_fade;
 uniform vec3 thing_sector_tint_delta; // own SithSector - camera SithSector
 uniform int nonrigid_light_transform;
@@ -1073,6 +1075,18 @@ void main() {
     if(gpu_material_discard(albedo.a,alpha_mode,alpha_cutoff,
                             preserve_emission,transparent_pass!=0,
                             post_exempt_pass!=0)) discard;
+    // Use the actual material coverage and existing lighting/depth pipeline.
+    // Preserve texture luminance and alpha, with a strong diagnostic hue.
+    if(preparation_debug_route!=0) {
+        vec3 color=preparation_debug_route==1?vec3(1.0,0.015,0.015):
+                   preparation_debug_route==2?vec3(1.0,0.24,0.015):
+                   preparation_debug_route==3?vec3(1.0,0.85,0.015):
+                   preparation_debug_route==4?vec3(0.015,1.0,0.03):
+                                              vec3(0.015,0.85,1.0);
+        float luma=dot(albedo.rgb,vec3(0.2126,0.7152,0.0722));
+        albedo.rgb=mix(albedo.rgb,color*(0.16+0.84*luma),0.85);
+        emission=mix(emission,color*dot(emission,vec3(0.2126,0.7152,0.0722)),0.85);
+    }
     // For opaque masks/dither the surviving fragments write full coverage.
     if(post_exempt_pass!=0 &&
        (alpha_mode==0 || alpha_mode==2 || alpha_mode==4))

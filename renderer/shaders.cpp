@@ -1027,6 +1027,7 @@ jkgm::shaders::gpu_3do_preview_shader::gpu_3do_preview_shader(
     , jk_color_add_fade(gl::get_uniform_location(the_program,"jk_color_add_fade"))
     , thing_sector_tint_delta(gl::get_uniform_location(the_program,"thing_sector_tint_delta"))
     , colormap_tint(gl::get_uniform_location(the_program,"colormap_tint"))
+    , preparation_debug_route(gl::get_uniform_location(the_program,"preparation_debug_route"))
     , sector_crossing_count(gl::get_uniform_location(the_program,"sector_crossing_count"))
     , sector_crossing_per_vertex(gl::get_uniform_location(
           the_program,"sector_crossing_per_vertex"))
@@ -1386,6 +1387,11 @@ void jkgm::shaders::gpu_3do_preview_shader::set_palette_fullbright(bool enabled)
     gl::set_uniform_integer(palette_fullbright_sampler,11);
     gl::set_uniform_integer(has_palette_fullbright,enabled?1:0);
 }
+void jkgm::shaders::gpu_3do_preview_shader::set_preparation_debug_route(int route)
+{
+    gl::set_uniform_integer(preparation_debug_route,route);
+}
+
 void jkgm::shaders::gpu_3do_preview_shader::set_colormap_tint(
     std::array<float,3> const &tint)
 {

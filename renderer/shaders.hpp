@@ -365,7 +365,7 @@ namespace jkgm {
                                     emissive_only;
             gl::uniform_location_id jk_color_filter,jk_color_tint,jk_color_add_fade;
             gl::uniform_location_id thing_sector_tint_delta;
-            gl::uniform_location_id colormap_tint;
+            gl::uniform_location_id colormap_tint,preparation_debug_route;
             gl::uniform_location_id sector_crossing_count;
             gl::uniform_location_id sector_crossing_per_vertex;
             gl::uniform_location_id sector_crossing_planes;
@@ -467,6 +467,7 @@ namespace jkgm {
                               std::array<float,12> const *native_view=nullptr,
                               uint64_t light_mask=0,bool upload_lights=true);
             void set_colormap_tint(std::array<float,3> const &tint);
+            void set_preparation_debug_route(int route);
             void set_solid_fullbright(bool enabled);
             void set_palette_fullbright(bool enabled);
             void set_thing_sector_tint_delta(std::array<float,3> const &delta);

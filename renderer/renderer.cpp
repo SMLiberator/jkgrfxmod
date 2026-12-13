@@ -1139,68 +1139,6 @@ void main() {
         }
     };
 
-    // An optional ID-mask replay; no production shader variants, instance
-    // records, G-buffer attachment layout or optimization gates are changed.
-    class preparation_debug_shader : public opengl_shader {
-        gl::uniform_location_id mode_,r_,f_,u_,o_,projection_,tag_,rect_;
-        gl::uniform_location_id albedo_,depth_mask_,uv_,alpha_,scroll_;
-    public:
-        explicit preparation_debug_shader(fs::path const &root)
-            :opengl_shader("3do_preparation_debug",
-                root/"shaders/3do_preparation_debug.vert",
-                root/"shaders/3do_preparation_debug.frag"),
-             mode_(gl::get_uniform_location(the_program,"mode")),
-             r_(gl::get_uniform_location(the_program,"model_right")),
-             f_(gl::get_uniform_location(the_program,"model_forward")),
-             u_(gl::get_uniform_location(the_program,"model_up")),
-             o_(gl::get_uniform_location(the_program,"model_origin")),
-             projection_(gl::get_uniform_location(the_program,"projection")),
-             tag_(gl::get_uniform_location(the_program,"owner_tag")),
-             rect_(gl::get_uniform_location(the_program,"rect_ndc")),
-             albedo_(gl::get_uniform_location(the_program,"albedo_map")),
-             depth_mask_(gl::get_uniform_location(the_program,"depth_or_mask")),
-             uv_(gl::get_uniform_location(the_program,"uv_params")),
-             alpha_(gl::get_uniform_location(the_program,"alpha_params")),
-             scroll_(gl::get_uniform_location(the_program,"uv_scroll")) {}
-        void set_mode(int mode) {
-            gl::set_uniform_integer(mode_,mode);
-            gl::set_uniform_integer(albedo_,0);
-            gl::set_uniform_integer(depth_mask_,1);
-        }
-        void set_projection(float h,float aspect,float far_plane) {
-            gl::set_uniform_vector(projection_,make_point(h,aspect,1.0f/far_plane,0.0f));
-        }
-        void set_model(gpu_3do_matrix34 const &m) {
-            gl::set_uniform_vector(r_,make_point(m[0],m[1],m[2]));
-            gl::set_uniform_vector(f_,make_point(m[3],m[4],m[5]));
-            gl::set_uniform_vector(u_,make_point(m[6],m[7],m[8]));
-            gl::set_uniform_vector(o_,make_point(m[9],m[10],m[11]));
-        }
-        void set_tag(unsigned id,gpu_3do_preparation_route route) {
-            gl::set_uniform_vector(tag_,make_point(float(id&255U),
-                float((id>>8U)&255U),float(unsigned(route)),1.0f));
-        }
-        void set_material(gpu_3do_texture const &m,float face_opacity,
-                          gpu_3do_alpha_mode policy) {
-            float const w=gpu_3do_model_uv_extent(m.width);
-            float const h=gpu_3do_model_uv_extent(m.height);
-            bool const transformed=m.authored_primary_mode==1;
-            gl::set_uniform_vector(uv_,make_point(
-                (transformed?get<0>(m.authored_primary_uv):1.0f)/w,
-                (transformed?get<1>(m.authored_primary_uv):1.0f)/h,
-                transformed?get<2>(m.authored_primary_uv):0.0f,
-                transformed?get<3>(m.authored_primary_uv):0.0f));
-            gl::set_uniform_vector(alpha_,make_point(m.albedo_source==1?1.0f:0.0f,
-                m.alpha_cutoff,get<3>(m.tint)*face_opacity,float(int(policy))));
-            gl::set_uniform_vector(scroll_,m.albedo_scroll);
-        }
-        void set_rect(gpu_thing_occlusion_screen_rect const &rect,
-                      gpu_3do_preparation_route route) {
-            gl::set_uniform_vector(rect_,make_point(rect.left,rect.right,rect.bottom,rect.top));
-            set_tag(0U,route);
-        }
-    };
-
     class renderer_impl : public renderer {
     private:
         config const *the_config;
@@ -2036,12 +1974,6 @@ void main() {
             gpu_3do_matrix34 sprite_pose{};
         };
         std::vector<thing_occlusion_debug_proxy> thing_occlusion_debug_proxies;
-        std::unique_ptr<preparation_debug_shader> preparation_debug_program;
-        std::unique_ptr<offscreen_capture_target> preparation_debug_target;
-        std::vector<gpu_3do_preparation_debug_item> frame_preparation_debug;
-        std::vector<std::pair<gpu_thing_occlusion_screen_rect,gpu_3do_preparation_route>>
-            preparation_debug_bounds;
-        bool preparation_debug_ready=false;
         uint64_t thing_occlusion_debug_ns_window=0;
         uint64_t thing_occlusion_debug_draws_window=0;
         uint64_t thing_occlusion_debug_frames_window=0;
@@ -3224,11 +3156,6 @@ void main() {
                 cube_capture_program.reset();
                 planar_receiver_program.reset();
                 planar_receiver_queries.reset();
-                preparation_debug_program.reset();
-                preparation_debug_target.reset();
-                preparation_debug_ready=false;
-                preparation_debug_bounds.clear();
-                frame_preparation_debug.clear();
                 thing_occlusion_program.reset();
                 thing_occlusion_queries.reset();
                 thing_occlusion_cost_history.clear();
@@ -3323,9 +3250,6 @@ void main() {
             world_frame_material_cache.clear();
             world_frame_material_hits=world_frame_material_misses=0;
             world_frame_lights={};
-                    preparation_debug_ready=false;
-                    preparation_debug_bounds.clear();
-                    frame_preparation_debug.clear();
                     frame_articulated_refs.clear();
                     frame_articulated_packets.clear();
                     frame_gpu_3do_instances.clear();
@@ -4452,7 +4376,6 @@ void main() {
                 present_after_hud();
                 // Debug view replaces the final gameplay image, including HUD.
                 // Screenshot hotkeys therefore capture the projected probe.
-                draw_3do_preparation_debug();
                 draw_reflection_debug_view();
                 if(gpu_timing) {
                     present_gpu_queries.timestamp(postfx_overlays,false);
@@ -6458,6 +6381,25 @@ void main() {
             bool post_exempt,bool decals_only,bool gpu_profiling,size_t pass_index)
         {
             using render_instance_type=typename Instances::value_type;
+            bool const debug_preparation=the_config->debug_3do_preparation &&
+                !post_exempt && !decals_only;
+            auto debug_route=[&](auto const &inst) -> int {
+                if(!debug_preparation)return 0;
+                auto const &base=articulated_render_base(inst);
+                if(base.camera_hud || base.shadow_only || base.is_sprite_quad ||
+                   base.is_projected_decal || base.skybox_vertex_lighting ||
+                   base.transient_procedural || base.saber_trail_active ||
+                   base.impostor_early_proxy)return 0;
+                return int(base.preparation_debug_route);
+            };
+            // Diagnostic colors share normal instancing within each route.
+            // Distinct routes must never borrow a first-member tint.
+            auto capture_model_state=[&](auto const &inst,bool reversed,
+                                         std::array<uint32_t,11> &state) {
+                if(!gpu_3do_instancing_capture_state(articulated_render_base(inst),reversed,state))return false;
+                if(debug_preparation)state[10]|=uint32_t(debug_route(inst))<<8U;
+                return true;
+            };
             auto instance_candidate=[](auto const &inst) {
                 return gpu_3do_instancing_instance_candidate(
                     articulated_render_base(inst),articulated_render_id(inst),
@@ -6558,6 +6500,7 @@ void main() {
             }
             auto initialize_preview_program=[&](shaders::gpu_3do_preview_shader &prog) {
             prog.use_program();
+            prog.set_preparation_debug_route(0);
             prog.set_smoke_half_resolution(false);
             prog.set_rigid_normal_transform(false);
             if(modern_gl::articulated_joint_ssbo)prog.set_articulated_pose_base(0);
@@ -7161,7 +7104,7 @@ void main() {
                 bool const indexed_state_valid=collect_model_batches &&
                     articulated_render_id(inst)!=0U && !articulated_render_base(inst).is_sprite_quad &&
                     !articulated_render_base(inst).camera_hud && !articulated_render_base(inst).is_projected_decal &&
-                    gpu_3do_instancing_capture_state(articulated_render_base(inst),context.reversed_winding,model_state);
+                    capture_model_state(inst,context.reversed_winding,model_state);
                 bool model_class_ready=false;
                 // All omitted state is instance-invariant for this strict
                 // candidate subset. The class includes exact geometry,
@@ -8385,8 +8328,7 @@ void main() {
                    instance_candidate(inst) &&
                    !group.saber_trail_join && !group.saber_trail_tip_bridge) {
                     std::array<uint32_t,11> state{};
-                    if(gpu_3do_instancing_capture_state(articulated_render_base(inst),
-                           draw.context->reversed_winding,state)) {
+                    if(capture_model_state(inst,draw.context->reversed_winding,state)) {
                         size_t end=draw_start+1;
                         while(end<draws.size() &&
                               end-draw_start<shaders::gpu_3do_preview_shader::max_sprite_instances) {
@@ -8398,8 +8340,7 @@ void main() {
                                next.policy!=draw.policy || next.instance==draw.instance ||
                                !instance_candidate(other) ||
                                articulated_render_base(other).sprite_depth_bias!=0.0f ||
-                               !gpu_3do_instancing_capture_state(articulated_render_base(other),
-                                   next.context->reversed_winding,other_state) ||
+                               !capture_model_state(other,next.context->reversed_winding,other_state) ||
                                other_state!=state)break;
                             ++end;
                         }
@@ -8566,6 +8507,7 @@ void main() {
                     // per-fragment point lights. This is an instance choice,
                     // not a property of the shared mesh or material.
                     auto const &lighting=articulated_render_base(inst);
+                    if(debug_preparation)prog.set_preparation_debug_route(debug_route(inst));
                     bool const shared=articulated_render_world_lights(inst);
                     // Adjacent joints reuse the already uploaded packet
                     // list; only their masks and ordinary draw state change.
@@ -10164,185 +10106,6 @@ void main() {
         // so ordinary visible geometry does not acquire x-ray silhouettes.
         // Native-only fallback has no GPU triangles to replay: show a
         // distinctly rectangular red bound instead, without changing its path.
-        void build_3do_preparation_debug()
-        {
-            if(!the_config->debug_3do_preparation)return;
-            preparation_debug_ready=false;
-            preparation_debug_bounds.clear();
-            if(frame_preparation_debug.empty() || !frame_screen ||
-               mode!=renderer_mode::ingame)return;
-            if(!frame_gpu_3do_camera.valid)
-                frame_gpu_3do_camera=capture_gpu_preview_camera();
-            auto const &cam=frame_gpu_3do_camera;
-            if(!cam.valid || !cam.perspective)return;
-            float const h=std::tan(cam.camera.fov*0.008726646259971648f);
-            float const aspect=get<x>(internal_scr_res_f)/get<y>(internal_scr_res_f);
-            if(!std::isfinite(h) || h<=0.0f || !std::isfinite(aspect) ||
-               aspect<=0.0f || !std::isfinite(cam.far_plane) || cam.far_plane<=0.0f)
-                return;
-            struct tagged_thing {
-                gpu_3do_preparation_debug_item item;
-                unsigned id=0;
-                bool replayed=false;
-            };
-            std::unordered_map<uint64_t,tagged_thing> tagged;
-            for(auto const &item:frame_preparation_debug) {
-                auto found=tagged.find(item.owner);
-                if(found!=tagged.end()) {
-                    // Mixed submissions conservatively report the least
-                    // optimized actual route. Preserve a valid fallback bound.
-                    auto &old=found->second.item;
-                    if(unsigned(item.route)<unsigned(old.route))old.route=item.route;
-                    if(item.allow_bounds && !old.allow_bounds) {
-                        old.allow_bounds=true;old.center=item.center;old.radius=item.radius;
-                    }
-                } else if(tagged.size()<65535U) {
-                    unsigned const id=unsigned(tagged.size()+1U);
-                    tagged.emplace(item.owner,tagged_thing{item,id,false});
-                }
-            }
-            if(tagged.empty())return;
-            offscreen_capture_gl_scope restore;
-            if(!preparation_debug_program)
-                preparation_debug_program=std::make_unique<preparation_debug_shader>(
-                    the_config->data_path);
-            if(!preparation_debug_target)
-                preparation_debug_target=std::make_unique<offscreen_capture_target>();
-            if(preparation_debug_target->ensure(get<x>(conf_scr_res),get<y>(conf_scr_res))) {
-                glBindFramebuffer(GL_FRAMEBUFFER,preparation_debug_target->framebuffer());
-                glViewport(0,0,get<x>(conf_scr_res),get<y>(conf_scr_res));
-                glDisable(GL_BLEND);
-                glDisable(GL_SCISSOR_TEST);
-                glDisable(GL_STENCIL_TEST);
-                glDisable(GL_POLYGON_OFFSET_FILL);
-                glDisable(GL_FRAMEBUFFER_SRGB);
-                glDisable(GL_DITHER);
-                glDisable(GL_CLIP_DISTANCE0);
-                glDisable(GL_CLIP_DISTANCE1);
-                glDisable(GL_CLIP_DISTANCE2);
-                glEnable(GL_DEPTH_TEST);
-                glDepthFunc(GL_LEQUAL);
-                glDepthMask(GL_TRUE);
-                glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
-                glClearColor(0,0,0,0);
-                glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-                auto &shader=*preparation_debug_program;
-                shader.use_program();
-                shader.set_mode(0);
-                shader.set_projection(h,aspect,cam.far_plane);
-                gl::set_active_texture_unit(1);
-                gl::bind_texture(gl::texture_bind_target::texture_2d,
-                                 frame_screen->get_resolved_depth_texture());
-                gl::set_active_texture_unit(0);
-                auto replay=[&](auto const &instances) {
-                    for(auto const &inst:instances) {
-                        auto const &base=articulated_render_base(inst);
-                        auto const &geo=articulated_render_geometry(inst);
-                        if(!geo || base.shadow_only || base.camera_hud ||
-                           base.skybox_vertex_lighting || base.is_sprite_quad ||
-                           base.is_projected_decal || base.transient_procedural ||
-                           base.saber_trail_active || base.thing_opacity<=0.0f ||
-                           base.impostor_early_proxy)continue;
-                        auto tag=tagged.find(base.shadow_owner);
-                        if(tag==tagged.end() ||
-                           tag->second.item.route==gpu_3do_preparation_route::early_impostor)
-                            continue;
-                        auto mesh=gpu_3do_gl_cache.find(articulated_render_id(inst));
-                        if(mesh==gpu_3do_gl_cache.end())continue;
-                        auto const &transform=articulated_render_transform(inst);
-                        auto const modelview=gpu_3do_native_modelview(cam.native_view,transform);
-                        if(!gpu_3do_matrix_finite(modelview))continue;
-                        shader.set_model(modelview);
-                        shader.set_tag(tag->second.id,tag->second.item.route);
-                        gl::bind_vertex_array(mesh->second->vao);
-                        bool const reversed=gpu_3do_reversed_winding(transform);
-                        for(auto const &group:geo->groups) {
-                            if(!group.count || group.offset>mesh->second->num_indices ||
-                               group.count>mesh->second->num_indices-group.offset)continue;
-                            bool const solid=base.effective_geometry_mode==3 || group.solid_color;
-                            uint64_t const key=(uint64_t(group.material)<<32U) |
-                                uint32_t(group.cel) | (solid?(uint64_t(1)<<63U):0U);
-                            auto found=gpu_frame_material_cache.find(key);
-                            if(found==gpu_frame_material_cache.end())continue;
-                            auto const &mat=found->second;
-                            bool const fading=base.thing_opacity<0.999f;
-                            auto const policy=choose_gpu_3do_alpha_mode(
-                                (group.face_type&2U)!=0U || (fading && !base.thing_dither),
-                                mat.alpha,mat.masked,mat.special||mat.emissive_only,
-                                mat.opacity,mat.dithered||(fading&&base.thing_dither));
-                            float const opacity=base.thing_opacity*
-                                ((group.face_type&2U)?90.0f/255.0f:1.0f);
-                            shader.set_material(mat,opacity,policy);
-                            gl::bind_texture(gl::texture_bind_target::texture_2d,mat.texture);
-                            if((group.face_type&1U) || group.nonplanar)
-                                glDisable(GL_CULL_FACE);
-                            else {
-                                glEnable(GL_CULL_FACE);
-                                glCullFace(reversed?GL_FRONT:GL_BACK);
-                            }
-                            glDrawElements(GL_TRIANGLES,GLsizei(group.count),
-                                mesh->second->raw_index_type(),
-                                reinterpret_cast<void const *>(mesh->second->index_offset(group.offset)));
-                            tag->second.replayed=true;
-                        }
-                    }
-                };
-                if(!frame_articulated_packets.empty())
-                    replay(frame_articulated_refs);
-                else if(!frame_impostor_crossfade_instances.empty())
-                    replay(frame_impostor_crossfade_instances);
-                else replay(frame_gpu_3do_instances);
-                preparation_debug_ready=true;
-            }
-            for(auto const &entry:tagged) {
-                auto const &tag=entry.second;
-                if(tag.replayed || !tag.item.allow_bounds ||
-                   tag.item.route==gpu_3do_preparation_route::early_impostor)continue;
-                gpu_thing_occlusion_bound bound{};
-                bound.center=tag.item.center;bound.radius=tag.item.radius;bound.valid=true;
-                gpu_thing_occlusion_screen_rect rect{};
-                if(gpu_thing_occlusion_project_sphere_rect(bound,cam.native_view,h,aspect,rect))
-                    preparation_debug_bounds.emplace_back(rect,tag.item.route);
-            }
-        }
-        // Present the completed frame's mask after grading, bloom, display
-        // gamma and other effects. No secondary cameras receive this overlay.
-        void draw_3do_preparation_debug()
-        {
-            if(!the_config->debug_3do_preparation || mode!=renderer_mode::ingame ||
-               !preparation_debug_program ||
-               (!preparation_debug_ready && preparation_debug_bounds.empty()))return;
-            offscreen_capture_gl_scope restore;
-            gl::bind_framebuffer(gl::framebuffer_bind_target::any,gl::default_framebuffer);
-            glViewport(0,0,get<x>(conf_scr_res),get<y>(conf_scr_res));
-            glDisable(GL_BLEND);
-            glDisable(GL_SCISSOR_TEST);
-            glDisable(GL_STENCIL_TEST);
-            glDisable(GL_DEPTH_TEST);
-            glDisable(GL_CULL_FACE);
-            glDisable(GL_CLIP_DISTANCE0);
-            glDisable(GL_CLIP_DISTANCE1);
-            glDisable(GL_CLIP_DISTANCE2);
-            glDepthMask(GL_FALSE);
-            glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
-            gl::bind_vertex_array(ogs->postmdl.vao);
-            auto &shader=*preparation_debug_program;
-            shader.use_program();
-            if(preparation_debug_ready && preparation_debug_target) {
-                shader.set_mode(1);
-                gl::set_active_texture_unit(1);
-                gl::bind_texture_raw(GL_TEXTURE_2D,preparation_debug_target->color_texture());
-                glDrawArrays(GL_TRIANGLES,0,3);
-            }
-            if(!preparation_debug_bounds.empty()) {
-                shader.set_mode(2);
-                for(auto const &entry:preparation_debug_bounds) {
-                    shader.set_rect(entry.first,entry.second);
-                    glDrawArrays(GL_LINE_LOOP,0,4);
-                }
-            }
-        }
-
         void draw_gpu_thing_occlusion_debug()
         {
             if(!the_config->experimental_3do_occlusion_culling ||
@@ -17838,8 +17601,6 @@ void main() {
                 !get_global_env_capture_controls().snapshot();
             frame_gpu_3do_instances=consume_gpu_3do_instances(
                 direct_allowed?&frame_articulated_packets:nullptr);
-            if(the_config->debug_3do_preparation)
-                frame_preparation_debug=consume_gpu_3do_preparation_debug();
             if(!frame_articulated_packets.empty()) {
                 auto const begin=profiling?profile_clock::now():profile_clock::time_point{};
                 build_articulated_render_refs(frame_gpu_3do_instances,
@@ -18110,8 +17871,6 @@ void main() {
                     profile_frame.timings[profile_idx(profile_stage::transparent_pass)]);
                 draw_game_transparency_pass(trimdl, posterize_lighting);
             }
-            if(the_config->debug_3do_preparation)
-                build_3do_preparation_debug();
             if(scene_gpu_timing)scene_gpu_queries.end();
             scene_gpu_timing=false;
             // DirectDraw HUD is composited AFTER post-processing in end_frame,
