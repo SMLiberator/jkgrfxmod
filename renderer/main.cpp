@@ -118,6 +118,7 @@
 #include "sun.hpp"
 #include "sun_skybox_thing.hpp"
 #include <Windows.h>
+#include <psapi.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -536,6 +537,7 @@ namespace {
     // Capture fallback draws only for Things with existing decals.
     std::unordered_set<uint64_t> native_decal_active_things;
     void append_moving_sprite_decals();
+    void log_renderer_cpu_memory();
     void clear_moving_sprite_decals();
     uint64_t next_gpu_id=1;
     uint64_t gpu_frame_serial=1;
@@ -6931,6 +6933,8 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_3do_instances(
     bool const direct=direct_packets && pending_early_impostor_owners.empty();
     if(!direct)expand_articulated_models();
     append_moving_sprite_decals();
+    if(the_config && the_config->profile_renderer && gpu_frame_serial%120U==0U)
+        log_renderer_cpu_memory();
     if(direct) {
         direct_packets->swap(pending_articulated_models);
         pending_articulated_joint_count=0;
@@ -9183,6 +9187,92 @@ namespace {
         std::vector<moving_sprite_decal_fragment> fragments;
     };
     std::unordered_map<uint64_t,moving_sprite_decal> moving_sprite_decals;
+
+    // Count retained capacities once per immutable geometry, not upload traffic.
+    // Do not touch lazy group-order/plane caches potentially used by workers.
+    struct geometry_memory_sample {
+        uint64_t vertices=0,indices=0,metadata=0,objects=0;
+        uint64_t total() const {return vertices+indices+metadata;}
+        void add(jkgm::gpu_3do_geometry const &g) {
+            ++objects;
+            vertices+=uint64_t(g.vertices.capacity())*sizeof(jkgm::gpu_3do_vertex);
+            indices+=uint64_t(g.indices.capacity())*sizeof(uint32_t);
+            metadata+=sizeof(g)+
+                uint64_t(g.groups.capacity())*sizeof(jkgm::gpu_3do_group)+
+                uint64_t(g.face_planes.capacity())*sizeof(jkgm::gpu_3do_face_plane)+
+                uint64_t(g.material_refs.capacity()+g.solid_material_refs.capacity())*
+                    sizeof(std::pair<uintptr_t,int32_t>);
+        }
+    };
+    void log_renderer_cpu_memory() {
+        using namespace jkgm;
+        std::unordered_set<gpu_3do_geometry const *> seen;
+        geometry_memory_sample native,whole,shared,articulated_meshes,decals;
+        uint64_t native_metadata=0,whole_metadata=0,decal_metadata=0;
+        size_t single_sources=0,merged_sources=0,static_pieces=0,moving_fragments=0;
+        for(auto const &pair:gpu_mesh_cache) {
+            auto const &entry=pair.second;
+            native_metadata+=sizeof(pair)+entry.snapshot_failure_detail.capacity();
+            if(entry.geometry && seen.insert(entry.geometry.get()).second)native.add(*entry.geometry);
+        }
+        for(auto const &pair:whole_impostor_sources) {
+            auto const &entry=pair.second;
+            whole_metadata+=sizeof(pair)+uint64_t(pair.first.capacity())*sizeof(uint64_t);
+            if(entry.single_mesh)++single_sources;else ++merged_sources;
+            if(entry.geometry && seen.insert(entry.geometry.get()).second) {
+                if(entry.single_mesh)shared.add(*entry.geometry);else whole.add(*entry.geometry);
+            }
+        }
+        for(auto const &pair:articulated_sources)
+            if(pair.second.geometry)
+                for(auto const &g:pair.second.geometry->mesh_geometry)
+                    if(g && seen.insert(g.get()).second)articulated_meshes.add(*g);
+        for(auto const &pair:sprite_gpu_decals) {
+            auto const &pieces=pair.second.pieces;
+            static_pieces+=pieces.size();
+            decal_metadata+=sizeof(pair)+uint64_t(pieces.capacity())*sizeof(cached_static_decal_piece);
+            for(auto const &piece:pieces)
+                if(piece.geometry && seen.insert(piece.geometry.get()).second)decals.add(*piece.geometry);
+        }
+        for(auto const &pair:moving_sprite_decals) {
+            auto const &fragments=pair.second.fragments;
+            moving_fragments+=fragments.size();
+            decal_metadata+=sizeof(pair)+uint64_t(fragments.capacity())*sizeof(moving_sprite_decal_fragment);
+            for(auto const &fragment:fragments)
+                if(fragment.geometry && seen.insert(fragment.geometry.get()).second)decals.add(*fragment.geometry);
+        }
+        LOG_INFO("PERF memory_cpu_geometry frame=",gpu_frame_serial,
+            " native_entries=",gpu_mesh_cache.size()," native_objects=",native.objects,
+            " native_vertex_bytes=",native.vertices," native_index_bytes=",native.indices,
+            " native_geometry_metadata_bytes=",native.metadata,
+            " native_entry_bytes_est=",native_metadata,
+            " whole_single_sources=",single_sources," whole_merged_sources=",merged_sources,
+            " whole_merged_bytes=",whole.total()," whole_shared_only_bytes=",shared.total(),
+            " whole_entry_bytes_est=",whole_metadata,
+            " articulated_combined_bytes=",articulated_source_bytes,
+            " articulated_original_only_bytes=",articulated_meshes.total(),
+            " NOTE=retained_CPU_capacity;unique_original_geometry;whole_includes_baked_and_impostor;excludes_allocator_and_lazy_caches");
+        LOG_INFO("PERF memory_cpu_decals frame=",gpu_frame_serial,
+            " static_decals=",sprite_gpu_decals.size()," static_pieces=",static_pieces,
+            " moving_decals=",moving_sprite_decals.size()," moving_fragments=",moving_fragments,
+            " geometry_bytes=",decals.total()," entry_bytes_est=",decal_metadata,
+            " native_receiver_capacity_bytes=",uint64_t(native_moving_decal_receivers.capacity())*sizeof(native_moving_decal_receiver),
+            " active_receivers=",native_decal_active_things.size(),
+            " NOTE=retained_CPU_capacity;projected_pieces_and_fragments;excludes_world_receiver_BVH_and_allocator");
+        using memory_query=BOOL (WINAPI *)(HANDLE,PPROCESS_MEMORY_COUNTERS,DWORD);
+        static auto const query=reinterpret_cast<memory_query>(
+            GetProcAddress(GetModuleHandleW(L"kernel32.dll"),"K32GetProcessMemoryInfo"));
+        PROCESS_MEMORY_COUNTERS_EX counters{};
+        counters.cb=sizeof(counters);
+        bool const ok=query && query(GetCurrentProcess(),
+            reinterpret_cast<PPROCESS_MEMORY_COUNTERS>(&counters),sizeof(counters));
+        LOG_INFO("PERF memory_process frame=",gpu_frame_serial," available=",ok,
+            " working_set_bytes=",uint64_t(counters.WorkingSetSize),
+            " peak_working_set_bytes=",uint64_t(counters.PeakWorkingSetSize),
+            " private_commit_bytes=",uint64_t(counters.PrivateUsage),
+            " NOTE=Windows_process_accounting_including_Wine_guest;not_host_RAM_or_VRAM");
+    }
+
 
     // Sprite callbacks may run before their receiving model draws. Defer
     // automatic moving receiver discovery until the frame is complete, when
