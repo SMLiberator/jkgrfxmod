@@ -28,10 +28,8 @@ struct articulated_3do_source {
     uint64_t id=0; // filled by live cache, not builder
     std::vector<uint64_t> mesh_ids;
     // Borrow immutable original snapshots for compatibility consumers.
-    // Native addresses are opaque decal identity keys, never dereferenced.
+    // Native mesh identity belongs to the per-Thing receiver packet.
     std::vector<std::shared_ptr<gpu_3do_geometry const>> mesh_geometry;
-    std::vector<uintptr_t> mesh_addresses;
-    std::vector<uint64_t> mesh_revisions;
 };
 struct articulated_3do_limits {
     size_t vertices=65536U,indices=262144U,groups=262144U,planes=262144U;

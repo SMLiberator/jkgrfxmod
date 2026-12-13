@@ -1281,14 +1281,14 @@ void main() {
                     auto inst=articulated_render_legacy(ref);
                     if(ref.compact() && ref.packet->decal_model) {
                         auto const &packet=*ref.packet;
-                        auto const &source=*packet.common.articulated->source;
                         auto const it=std::find(packet.visible.begin(),packet.visible.end(),ref.slot);
                         if(it!=packet.visible.end()) {
                             gpu_3do_decal_receiver_state receiver{};
                             receiver.decal_receiver_thing=inst.shadow_owner;
                             receiver.decal_receiver_model=packet.decal_model;
-                            receiver.decal_receiver_mesh=source.mesh_addresses[ref.slot];
-                            receiver.decal_receiver_revision=source.mesh_revisions[ref.slot];
+                            auto const i=size_t(it-packet.visible.begin());
+                            receiver.decal_receiver_mesh=packet.decal_mesh_addresses[i];
+                            receiver.decal_receiver_revision=packet.decal_mesh_revisions[i];
                             receiver.decal_receiver_geoset=packet.geoset;
                             receiver.decal_receiver_occurrence=packet.occurrences[size_t(it-packet.visible.begin())];
                             inst.decal_receiver=std::make_shared<gpu_3do_decal_receiver_state const>(receiver);

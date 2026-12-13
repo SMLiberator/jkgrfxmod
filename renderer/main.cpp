@@ -2136,6 +2136,7 @@ namespace {
     struct articulated_prepared_mesh {
         native_mesh header{};
         cached_gpu_mesh *cache=nullptr;
+        uintptr_t native_address=0;
     };
     struct articulated_prepared_queue {
         std::array<uint16_t,1024> by_node{};
@@ -4254,8 +4255,7 @@ namespace {
             uint64_t(s.groups.capacity())*sizeof(jkgm::gpu_3do_group)+
             uint64_t(s.face_planes.capacity())*sizeof(jkgm::gpu_3do_face_plane)+
             uint64_t(s.native_nodes.capacity()+s.joint_index_offsets.capacity())*sizeof(uint32_t)+
-            uint64_t(s.mesh_ids.capacity()+s.mesh_revisions.capacity())*sizeof(uint64_t)+
-            uint64_t(s.mesh_addresses.capacity())*sizeof(uintptr_t)+
+            uint64_t(s.mesh_ids.capacity())*sizeof(uint64_t)+
             uint64_t(s.mesh_geometry.capacity())*sizeof(std::shared_ptr<jkgm::gpu_3do_geometry const>)+
             uint64_t(s.material_refs.capacity()+s.solid_material_refs.capacity())*
                 sizeof(std::pair<uintptr_t,int32_t>);
@@ -4333,7 +4333,9 @@ namespace {
         key.reserve(3U+plan.nodes.size()*2U);
         parts.reserve(plan.nodes.size());
         if(prepared)prepared->meshes.reserve(plan.nodes.size());
-        key.push_back(model);key.push_back(plan.geoset);key.push_back(plan.node_count);
+        // Geometry layout and immutable mesh IDs identify the combined
+        // source. Native model identity, placement and pose do not.
+        key.push_back(0U);key.push_back(plan.geoset);key.push_back(plan.node_count);
         // ALL root-reachable drawable nodes, including amputated subtrees.
         // Reuse validated immutable mesh snapshots; no camera-frustum
         // filtering, no native reads of stale cut-node matrices.
@@ -4344,7 +4346,7 @@ namespace {
             if(!direct_model_read(node.mesh,&m,sizeof(m))) {complete=false;break;}
             if(m.num_vertices<=0 || m.num_faces<=0) {
                 if(prepared) {
-                    prepared->meshes.push_back({m,nullptr});
+                    prepared->meshes.push_back({m,nullptr,uintptr_t(node.mesh)});
                     prepared->by_node[node.node]=uint16_t(prepared->meshes.size());
                 }
                 continue;
@@ -4366,7 +4368,7 @@ namespace {
                 complete=false;break;
             }
             if(prepared) {
-                prepared->meshes.push_back({m,&e});
+                prepared->meshes.push_back({m,&e,uintptr_t(node.mesh)});
                 prepared->by_node[node.node]=uint16_t(prepared->meshes.size());
             }
             if(e.geometry->groups.empty())continue;
@@ -4429,8 +4431,6 @@ namespace {
                     ++p.build_rejects;return {};
                 }
                 geometry->mesh_geometry.push_back(found->second.geometry);
-                geometry->mesh_addresses.push_back(uintptr_t(n->mesh));
-                geometry->mesh_revisions.push_back(found->second.source_signature);
             }
             entry.geometry=geometry;
             entry.bytes=articulated_owned_bytes(*geometry)+
@@ -4658,8 +4658,6 @@ namespace {
         if(source.native_nodes.size()!=pose.joints.size() ||
            pose.active.size()!=pose.joints.size() ||
            source.mesh_geometry.size()!=pose.joints.size() ||
-           source.mesh_addresses.size()!=pose.joints.size() ||
-           source.mesh_revisions.size()!=pose.joints.size() ||
            source.mesh_ids.size()!=pose.joints.size())return reject(p.whole_layout_rejects);
         // Sample this Thing's actual native light list. A nonempty list
         // no longer disqualifies a packet; masks preserve joint selection.
@@ -4747,9 +4745,15 @@ namespace {
                 packet.decal_model=active_native_decal_model;
                 packet.geoset=geoset;
                 packet.occurrences.reserve(packet.visible.size());
-                for(auto k:packet.visible)
+                packet.decal_mesh_addresses.reserve(packet.visible.size());
+                packet.decal_mesh_revisions.reserve(packet.visible.size());
+                for(auto k:packet.visible) {
+                    auto const *part=prepared.find(source.native_nodes[k]);
+                    packet.decal_mesh_addresses.push_back(part->native_address);
+                    packet.decal_mesh_revisions.push_back(part->cache->source_signature);
                     packet.occurrences.push_back(++moving_mesh_occurrences[
-                        {active_native_shadow_owner,source.mesh_addresses[k]}]);
+                        {active_native_shadow_owner,part->native_address}]);
+                }
             }
             for(auto k:packet.visible)
                 prepared.find(source.native_nodes[k])->cache->last_used_frame=gpu_frame_serial;
@@ -4801,8 +4805,8 @@ namespace {
                     gpu_3do_decal_receiver_state receiver{};
                     receiver.decal_receiver_thing=inst.shadow_owner;
                     receiver.decal_receiver_model=packet.decal_model;
-                    receiver.decal_receiver_mesh=src.mesh_addresses[k];
-                    receiver.decal_receiver_revision=src.mesh_revisions[k];
+                    receiver.decal_receiver_mesh=packet.decal_mesh_addresses[i];
+                    receiver.decal_receiver_revision=packet.decal_mesh_revisions[i];
                     receiver.decal_receiver_geoset=packet.geoset;
                     receiver.decal_receiver_occurrence=packet.occurrences[i];
                     inst.decal_receiver=std::make_shared<gpu_3do_decal_receiver_state const>(receiver);

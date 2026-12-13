@@ -497,6 +497,9 @@ namespace jkgm {
         std::vector<std::shared_ptr<gpu_3do_crossing_state const>> crossing;
         std::vector<uint16_t> visible;
         std::vector<uint32_t> occurrences;
+        // Visible-slot order, only populated for native decal receivers.
+        std::vector<uintptr_t> decal_mesh_addresses;
+        std::vector<uint64_t> decal_mesh_revisions;
         uintptr_t decal_model=0;
         uint32_t geoset=0;
     };

@@ -157,8 +157,6 @@ int main() {
            legacy.geometry==shared_mesh && legacy.articulated==state);
     // Decal-only receivers preserve full-instance expansion identity/order,
     // without expanding packets or borrowing pointers to vector elements.
-    shared_source->mesh_addresses={123,123};
-    shared_source->mesh_revisions={456,456};
     packets[0].common.shadow_owner=77;
     packets[0].decal_model=88;
     packets[0].geoset=2;
