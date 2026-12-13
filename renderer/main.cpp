@@ -2312,6 +2312,236 @@ namespace {
             " owner_key=",active_native_shadow_owner,
             " frame=",gpu_frame_serial," native_node=",node," delta=",delta);
     }
+    // Audit-only native head and turret writers. Never change the original
+    // call, procedural values or renderer cache eligibility. Verified on
+    // JKGM(5): Thing+0xc4 rdThing, +0x128 PUP class, +0x74 signature.
+    struct procedural_identity {
+        uint32_t owner=0,signature=0,model=0,array=0,count=0,pup=0;
+        bool operator==(procedural_identity const &b) const {
+            return owner==b.owner && signature==b.signature && model==b.model &&
+                array==b.array && count==b.count && pup==b.pup;
+        }
+    };
+    struct procedural_writer_sample {
+        procedural_identity id{};
+        std::array<int32_t,4> nodes{{-1,-1,-1,-1}};
+        std::array<jkgm::procedural_rotation,4> values{};
+        unsigned slots=0;
+    };
+    struct procedural_event_entry {
+        procedural_identity id{};
+        std::vector<jkgm::procedural_rotation> expected;
+        std::array<uint64_t,16> dirty{};
+        uint64_t frame=0,revision=0,last_change_ms=0;
+    };
+    std::map<uint32_t,procedural_event_entry> procedural_event_entries;
+    struct procedural_event_totals {
+        uint64_t head_calls=0,aim_calls=0,resolved=0,changed_calls=0,
+            unchanged_calls=0,changed_joints=0,tracked_changes=0,
+            read_rejects=0,identity_rejects=0,prewrite_misses=0,
+            audit_samples=0,audit_initial=0,audit_matches=0,audit_misses=0,
+            audit_dirty_matches=0,audit_read_rejects=0,audit_capacity=0,
+            identity_resets=0,hook_ns=0,audit_ns=0;
+    } procedural_event_profile;
+    bool procedural_event_hooks=false;
+    bool procedural_event_enabled() {
+        return articulated_mutation_audit_enabled() && the_config->profile_renderer &&
+            the_config->profile_articulated_3do;
+    }
+    bool read_procedural_identity(uint32_t owner,procedural_identity &id) {
+        uint32_t type=0;
+        id={};id.owner=owner;
+        if(!owner || !direct_model_read_value(uintptr_t(owner)+0x74U,id.signature) ||
+           !direct_model_read_value(uintptr_t(owner)+0xc4U,type) ||
+           !direct_model_read_value(uintptr_t(owner)+0x128U,id.pup))return false;
+        if(type!=1U)return true;
+        return direct_model_read_value(uintptr_t(owner)+0xc8U,id.model) &&
+            direct_model_read_value(uintptr_t(owner)+0xe8U,id.array) &&
+            (!id.array || (direct_model_read_value(uintptr_t(id.model)+0x54U,id.count) &&
+                           id.count<=1024U));
+    }
+    bool capture_procedural_writer(uint32_t owner,bool aim,procedural_writer_sample &out) {
+        out={};
+        if(!read_procedural_identity(owner,out.id))return false;
+        auto const &id=out.id;
+        if(!id.pup || !id.array || !id.count)return true;
+        if(aim) {
+            out.slots=2;
+            if(!direct_model_read(uintptr_t(id.pup)+0x105cU,out.nodes.data(),8U))return false;
+        } else {
+            out.slots=4;
+            if(!direct_model_read(uintptr_t(id.pup)+0x1044U,out.nodes.data(),8U) ||
+               !direct_model_read(uintptr_t(id.pup)+0x1054U,out.nodes.data()+2,8U))return false;
+        }
+        for(unsigned i=0;i<out.slots;++i) {
+            int32_t const n=out.nodes[i];
+            if(n<0 || uint32_t(n)>=id.count){out.nodes[i]=-1;continue;}
+            bool duplicate=false;
+            for(unsigned j=0;j<i;++j)if(out.nodes[j]==n)duplicate=true;
+            if(duplicate){out.nodes[i]=-1;continue;}
+            if(!direct_model_read(uintptr_t(id.array)+uint32_t(n)*12U,
+                                  out.values[i].data(),12U))return false;
+        }
+        return true;
+    }
+    void finish_procedural_writer(procedural_writer_sample const &before,bool aim) {
+        auto &p=procedural_event_profile;
+        procedural_writer_sample after{};
+        if(!capture_procedural_writer(before.id.owner,aim,after)){++p.read_rejects;return;}
+        if(!(before.id==after.id) || before.nodes!=after.nodes ||
+           before.slots!=after.slots){++p.identity_rejects;return;}
+        ++p.resolved;
+        auto it=procedural_event_entries.find(before.id.owner+0xc4U);
+        auto *entry=it!=procedural_event_entries.end() && it->second.id==before.id
+            ? &it->second : nullptr;
+        bool changed=false,tracked=false;
+        for(unsigned i=0;i<before.slots;++i) {
+            if(before.nodes[i]<0)continue;
+            unsigned const n=unsigned(before.nodes[i]);
+            if(entry && n<entry->expected.size() && entry->expected[n]!=before.values[i])
+                ++p.prewrite_misses;
+            if(before.values[i]==after.values[i])continue;
+            changed=true;++p.changed_joints;
+            if(entry && n<entry->expected.size()) {
+                entry->expected[n]=after.values[i];
+                entry->dirty[n/64U]|=uint64_t(1)<<(n%64U);
+                tracked=true;++p.tracked_changes;
+            }
+        }
+        if(changed)++p.changed_calls;else ++p.unchanged_calls;
+        if(tracked){++entry->revision;entry->last_change_ms=articulated_audit_ms();}
+    }
+    using procedural_head_fn=void(__cdecl *)(void *,void const *);
+    using procedural_aim_fn=void(__cdecl *)(void *);
+    procedural_head_fn real_procedural_head=reinterpret_cast<procedural_head_fn>(0x004ed4e0U);
+    procedural_aim_fn real_procedural_aim=reinterpret_cast<procedural_aim_fn>(0x004ed600U);
+    void __cdecl hooked_procedural_head(void *owner,void const *angles) {
+        if(!procedural_event_enabled()){real_procedural_head(owner,angles);return;}
+        auto const start=std::chrono::steady_clock::now();
+        auto &p=procedural_event_profile;++p.head_calls;
+        procedural_writer_sample before{};
+        bool const ok=capture_procedural_writer(uint32_t(reinterpret_cast<uintptr_t>(owner)),false,before);
+        p.hook_ns+=elapsed_native_ns(start);
+        real_procedural_head(owner,angles);
+        auto const finish=std::chrono::steady_clock::now();
+        if(ok)finish_procedural_writer(before,false);else ++p.read_rejects;
+        p.hook_ns+=elapsed_native_ns(finish);
+    }
+    void __cdecl hooked_procedural_aim(void *owner) {
+        if(!procedural_event_enabled()){real_procedural_aim(owner);return;}
+        auto const start=std::chrono::steady_clock::now();
+        auto &p=procedural_event_profile;++p.aim_calls;
+        procedural_writer_sample before{};
+        bool const ok=capture_procedural_writer(uint32_t(reinterpret_cast<uintptr_t>(owner)),true,before);
+        p.hook_ns+=elapsed_native_ns(start);
+        real_procedural_aim(owner);
+        auto const finish=std::chrono::steady_clock::now();
+        if(ok)finish_procedural_writer(before,true);else ++p.read_rejects;
+        p.hook_ns+=elapsed_native_ns(finish);
+    }
+    void install_procedural_event_audit() {
+        if(!procedural_event_enabled())return;
+        using jkgm::cog_vm_fast::patch;
+        patch<8> const head{0x004ed4e0U,{0x8b,0x4c,0x24,0x04,0x8b,0x54,0x24,0x08}};
+        patch<8> const aim{0x004ed600U,{0x8b,0x54,0x24,0x04,0x56,0x57,0x8b,0x82}};
+        patch<7> const head_load{0x004ed52cU,{0x8b,0x99,0xe8,0x00,0x00,0x00,0x85}};
+        patch<7> const aim_load{0x004ed620U,{0x8b,0xb2,0xe8,0x00,0x00,0x00,0x8b}};
+        if(reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))!=0x00400000U ||
+           !head.matches(head.original) || !aim.matches(aim.original) ||
+           !head_load.matches(head_load.original) || !aim_load.matches(aim_load.original)) {
+            LOG_WARNING("ARTICULATED procedural event audit unsupported executable");return;
+        }
+        LONG error=DetourTransactionBegin();
+        if(error!=NO_ERROR)return;
+        error=DetourUpdateThread(GetCurrentThread());
+        if(error==NO_ERROR)error=DetourAttach(&(PVOID &)real_procedural_head,hooked_procedural_head);
+        if(error==NO_ERROR)error=DetourAttach(&(PVOID &)real_procedural_aim,hooked_procedural_aim);
+        if(error!=NO_ERROR){DetourTransactionAbort();LOG_WARNING("ARTICULATED procedural event audit attach failed ",error);return;}
+        error=DetourTransactionCommit();
+        procedural_event_hooks=error==NO_ERROR;
+        LOG_INFO("ARTICULATED procedural event audit ready=",procedural_event_hooks,
+            " NOTE=head_and_turret_native_writers;read_only;not_authoritative");
+    }
+    void uninstall_procedural_event_audit() {
+        if(!procedural_event_hooks)return;
+        if(DetourTransactionBegin()!=NO_ERROR)return;
+        LONG error=DetourUpdateThread(GetCurrentThread());
+        if(error==NO_ERROR)error=DetourDetach(&(PVOID &)real_procedural_head,hooked_procedural_head);
+        if(error==NO_ERROR)error=DetourDetach(&(PVOID &)real_procedural_aim,hooked_procedural_aim);
+        if(error!=NO_ERROR){DetourTransactionAbort();return;}
+        if(DetourTransactionCommit()==NO_ERROR)procedural_event_hooks=false;
+    }
+    void audit_procedural_events(uint32_t rd,uint32_t model,jkgm::direct_model_plan const &plan) {
+        if(!procedural_event_hooks || !procedural_event_enabled() ||
+           !active_native_impostor_owner || rd<0x100c4U)return;
+        auto const start=std::chrono::steady_clock::now();
+        auto &p=procedural_event_profile;
+        uint32_t puppet=0,cuts=0,allocation=0;
+        procedural_identity id{};
+        if(!direct_model_read_value(rd+0x14U,puppet) || !puppet)return;
+        if(!read_procedural_identity(rd-0xc4U,id) || id.model!=model ||
+           id.count!=plan.node_count || !id.count || !id.array ||
+           !direct_model_read_value(rd+0x28U,cuts) || cuts<0x10008U ||
+           !direct_model_read_value(cuts-8U,allocation) ||
+           (allocation&0x7fffU)<8U || ((allocation&0x7fffU)-8U)/4U<id.count) {
+            ++p.audit_read_rejects;return;
+        }
+        jkgm::procedural_read_buffer current{};
+        if(!direct_model_read(id.array,current.data(),size_t(id.count)*12U)){
+            ++p.audit_read_rejects;return;
+        }
+        ++p.audit_samples;
+        auto it=procedural_event_entries.find(rd);
+        if(it!=procedural_event_entries.end() && !(it->second.id==id)) {
+            procedural_event_entries.erase(it);it=procedural_event_entries.end();++p.identity_resets;
+        }
+        if(it==procedural_event_entries.end()) {
+            // Diagnostic only, bounded to 2048 identities (24 MiB maximum).
+            if(procedural_event_entries.size()>=2048U){++p.audit_capacity;return;}
+            procedural_event_entry entry{};
+            entry.id=id;entry.frame=gpu_frame_serial;
+            entry.expected.assign(current.begin(),current.begin()+id.count);
+            procedural_event_entries.emplace(rd,std::move(entry));++p.audit_initial;
+        } else {
+            auto &entry=it->second;entry.frame=gpu_frame_serial;
+            bool match=true;
+            for(auto const &node:plan.nodes) {
+                unsigned const n=node.node;
+                if(n>=id.count)continue;
+                bool const dirty=(entry.dirty[n/64U]&(uint64_t(1)<<(n%64U)))!=0;
+                if(current[n]!=entry.expected[n]) {
+                    ++p.audit_misses;match=false;
+                    log_articulated_pose_event("procedural_event_miss",model,rd,int(n),0,true);
+                } else if(dirty)++p.audit_dirty_matches;
+            }
+            if(match)++p.audit_matches;
+            std::copy_n(current.begin(),id.count,entry.expected.begin());
+            entry.dirty.fill(0);
+        }
+        p.audit_ns+=elapsed_native_ns(start);
+    }
+    void report_procedural_event_audit(uint64_t frames) {
+        if(!procedural_event_hooks || !procedural_event_enabled())return;
+        auto const &p=procedural_event_profile;
+        LOG_INFO("PERF procedural_pose_events frames=",frames,
+            " head_calls=",p.head_calls," aim_calls=",p.aim_calls," resolved=",p.resolved,
+            " changed_calls=",p.changed_calls," unchanged_calls=",p.unchanged_calls,
+            " changed_joints=",p.changed_joints," tracked_changes=",p.tracked_changes,
+            " read_rejects=",p.read_rejects," identity_rejects=",p.identity_rejects,
+            " prewrite_misses=",p.prewrite_misses," audit_samples=",p.audit_samples,
+            " audit_initial=",p.audit_initial," audit_matches=",p.audit_matches,
+            " audit_misses=",p.audit_misses," audit_dirty_matches=",p.audit_dirty_matches,
+            " audit_read_rejects=",p.audit_read_rejects," audit_capacity=",p.audit_capacity,
+            " identity_resets=",p.identity_resets," retained=",procedural_event_entries.size(),
+            " hook_us_avg=",double(p.hook_ns)/1000.0/double(frames),
+            " audit_us_avg=",double(p.audit_ns)/1000.0/double(frames),
+            " NOTE=two_verified_writers;expected_values_vs_reachable_nodes;no_cache_policy_change");
+        procedural_event_profile={};
+        for(auto it=procedural_event_entries.begin();it!=procedural_event_entries.end();) {
+            if(gpu_frame_serial-it->second.frame>600U)it=procedural_event_entries.erase(it);
+            else ++it;
+        }
+    }
     void invalidate_cached_draw(articulated_local_entry &e) {
         e.draw_valid=false;
         e.audit.anchored=false;
@@ -3399,6 +3629,7 @@ namespace {
             return valid;
         };
         if(!validate_matrices())return false;
+        audit_procedural_events(state.rd,model,plan);
         // Native accessor refreshes the full joint array on a stale frame.
         // Its entry is already used by the independent capture and collision
         // paths; validate the same executable signature before invoking it.
@@ -5681,6 +5912,7 @@ void jkgm::reset_gpu_3do_instances()
     articulated_sources.clear();articulated_source_bytes=0;articulated_profile={};
     articulated_local_poses.clear();articulated_local_bytes=0;articulated_local_profile={};
     cached_draw_pose_profile={};
+    procedural_event_entries.clear();procedural_event_profile={};
     articulated_model_observations.clear();articulated_mutation_profile={};
     mesh_revision::clear_pose_targets();
     articulated_audit_last_events=mesh_revision::pose_events();
@@ -5893,6 +6125,7 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                 }
                 trim_articulated_profile_sources();
             }
+            report_procedural_event_audit(p.frames);
             cached_draw_pose_profile={};
             articulated_mutation_profile={};
             articulated_local_profile={};
@@ -5901,6 +6134,7 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
         }
     } else {direct_pose_profile={};articulated_profile={};articulated_local_profile={};
         cached_draw_pose_profile={};
+        procedural_event_entries.clear();procedural_event_profile={};
         articulated_mutation_profile={};
         articulated_audit_last_events=mesh_revision::pose_events();
         articulated_audit_last_pyr=mesh_revision::pose_pyr_events();}
@@ -14994,6 +15228,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpRese
             the_config->experimental_simulation_profiling);
         jkgm::native_cog_labels::install();
         if(the_config->profile_renderer)install_direct_pose_timing();
+        install_procedural_event_audit();
         jkgm::native_cog_strings::install();
         jkgm::cog_vm_fast::install(the_config->experimental_cog_vm_fast,
                                    the_config->experimental_cog_vm_direct_dispatch);
@@ -15027,6 +15262,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpRese
         jkgm::native_simulation_profile::uninstall();
         jkgm::cog_vm_fast::uninstall();
         jkgm::native_cog_strings::uninstall();
+        uninstall_procedural_event_audit();
         uninstall_direct_pose_timing();
         jkgm::native_cog_labels::uninstall();
         jkgm::collision_fast::uninstall_sector();
