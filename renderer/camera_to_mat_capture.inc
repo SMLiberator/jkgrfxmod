@@ -408,7 +408,7 @@
                         }
                     };
                     for(auto const &inst:offscreen.nodes)draw_model(inst);
-                    for(auto const &inst:frame_gpu_3do_instances)
+                    for(auto const &inst:secondary_3do_instances())
                         if(!inst.shadow_owner ||
                            !acquired.count(inst.shadow_owner))
                             draw_model(inst);

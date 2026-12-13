@@ -83,7 +83,7 @@
             // survives this invocation (animated cels and COG overrides).
             std::unordered_map<void const *,int> probe_modes;
             std::unordered_map<void const *,std::vector<gpu_3do_group const *>> shared_groups;
-            for(auto const &instance:frame_gpu_3do_instances) {
+            for(auto const &instance:secondary_3do_instances()) {
                 if(instance.impostor_early_proxy || !instance.shadow_owner ||
                    visited.count(instance.shadow_owner)!=0U ||
                    !instance.owning_thing_world_position_valid ||
@@ -151,7 +151,7 @@
             // It is outside the per-Thing probe budget.
             bool shared_requested=false;
             if(realtime_supported) {
-                for(auto const &inst:frame_gpu_3do_instances) {
+                for(auto const &inst:secondary_3do_instances()) {
                     if(inst.impostor_early_proxy || !inst.geometry || inst.shadow_only || inst.camera_hud ||
                        inst.is_sprite_quad || inst.is_projected_decal ||
                        inst.thing_opacity<=0.0f)continue;
@@ -636,10 +636,10 @@
                 reflection_capture_buffer_scope<gpu_3do_instance const *> model_lease(
                     capture_models,&probe_model_pointers);
                 capture_models.reserve(capture_offscreen.nodes.size()+
-                                       frame_gpu_3do_instances.size());
+                                       secondary_3do_instances().size());
                 for(auto const &inst:capture_offscreen.nodes)
                     capture_models.push_back(&inst);
-                for(auto const &inst:frame_gpu_3do_instances)
+                for(auto const &inst:secondary_3do_instances())
                     if(!inst.impostor_early_proxy &&
                        !frame_early_impostor_owners.count(inst.shadow_owner) &&
                        (!inst.shadow_owner || !acquired.count(inst.shadow_owner)) &&

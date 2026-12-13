@@ -270,6 +270,10 @@ inline uint32_t articulated_render_joint(gpu_3do_instance const &i) {return i.ar
 inline uint32_t articulated_render_joint(articulated_render_ref const &i) {
     return i.compact()?i.slot:i.ordinary->articulated_joint;
 }
+inline std::shared_ptr<gpu_3do_crossing_state const> const &articulated_render_crossing(gpu_3do_instance const &i) {return i.crossing_lighting;}
+inline std::shared_ptr<gpu_3do_crossing_state const> const &articulated_render_crossing(articulated_render_ref const &i) {
+    return i.compact() && !i.packet->crossing.empty()?i.packet->crossing[i.slot]:articulated_render_base(i).crossing_lighting;
+}
 // Only for legacy helpers needing a complete value, not collection/storage.
 inline gpu_3do_instance const &articulated_render_legacy(gpu_3do_instance const &i) {return i;}
 inline gpu_3do_instance articulated_render_legacy(articulated_render_ref const &i) {
@@ -279,6 +283,7 @@ inline gpu_3do_instance articulated_render_legacy(articulated_render_ref const &
         out.geometry=articulated_render_geometry(i);
         out.transform=i.matrix;
         out.articulated_joint=i.slot;
+        out.crossing_lighting=articulated_render_crossing(i);
         if(articulated_render_world_lights(i))
             localize_articulated_world_lights(out,articulated_render_light_mask(i));
     }

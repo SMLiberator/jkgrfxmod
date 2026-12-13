@@ -1262,6 +1262,51 @@ void main() {
         std::vector<gpu_3do_instance> frame_gpu_3do_instances;
         std::vector<gpu_3do_articulated_packet> frame_articulated_packets;
         std::vector<articulated_render_ref> frame_articulated_refs;
+        // Materialize only on actual secondary-pass demand, once per frame.
+        // Never append to ordinary storage while compact refs point into it.
+        std::vector<gpu_3do_instance> frame_articulated_compat;
+        bool frame_articulated_compat_ready=false;
+        uint64_t articulated_compat_frames=0,articulated_compat_joints=0,
+                 articulated_compat_ns=0,articulated_block_impostors=0,
+                 articulated_block_auto_lod=0;
+        std::vector<gpu_3do_instance> const &secondary_3do_instances() {
+            if(frame_articulated_packets.empty())return frame_gpu_3do_instances;
+            if(!frame_articulated_compat_ready) {
+                auto const started=the_config->profile_renderer?profile_clock::now():profile_clock::time_point{};
+                frame_articulated_compat.clear();
+                frame_articulated_compat.reserve(frame_articulated_refs.size());
+                for(auto const &ref:frame_articulated_refs) {
+                    auto inst=articulated_render_legacy(ref);
+                    if(ref.compact() && ref.packet->decal_model) {
+                        auto const &packet=*ref.packet;
+                        auto const &source=*packet.common.articulated->source;
+                        auto const it=std::find(packet.visible.begin(),packet.visible.end(),ref.slot);
+                        if(it!=packet.visible.end()) {
+                            gpu_3do_decal_receiver_state receiver{};
+                            receiver.decal_receiver_thing=inst.shadow_owner;
+                            receiver.decal_receiver_model=packet.decal_model;
+                            receiver.decal_receiver_mesh=source.mesh_addresses[ref.slot];
+                            receiver.decal_receiver_revision=source.mesh_revisions[ref.slot];
+                            receiver.decal_receiver_geoset=packet.geoset;
+                            receiver.decal_receiver_occurrence=packet.occurrences[size_t(it-packet.visible.begin())];
+                            inst.decal_receiver=std::make_shared<gpu_3do_decal_receiver_state const>(receiver);
+                        }
+                    }
+                    frame_articulated_compat.emplace_back(std::move(inst));
+                }
+                frame_articulated_compat_ready=true;
+                if(the_config->profile_renderer) {
+                    ++articulated_compat_frames;
+                    articulated_compat_joints+=frame_articulated_refs.size()-frame_gpu_3do_instances.size();
+                    articulated_compat_ns+=elapsed_profile_ns(started,profile_clock::now());
+                }
+            }
+            return frame_articulated_compat;
+        }
+        void clear_articulated_compat() {
+            frame_articulated_compat.clear();
+            frame_articulated_compat_ready=false;
+        }
         uint64_t articulated_direct_frames=0,articulated_direct_models=0,
                  articulated_direct_joints=0,articulated_direct_build_ns=0,
                  articulated_direct_blocked_frames=0;
@@ -3250,6 +3295,7 @@ void main() {
             world_frame_material_cache.clear();
             world_frame_material_hits=world_frame_material_misses=0;
             world_frame_lights={};
+                    clear_articulated_compat();
                     frame_articulated_refs.clear();
                     frame_articulated_packets.clear();
                     frame_gpu_3do_instances.clear();
@@ -6401,7 +6447,7 @@ void main() {
                 return true;
             };
             auto instance_candidate=[](auto const &inst) {
-                return gpu_3do_instancing_instance_candidate(
+                return !articulated_render_crossing(inst) && gpu_3do_instancing_instance_candidate(
                     articulated_render_base(inst),articulated_render_id(inst),
                     !!articulated_render_geometry(inst));
             };
@@ -7477,7 +7523,7 @@ void main() {
                         articulated_render_base(inst).sprite_depth_bias==0.0f &&
                         !articulated_render_base(inst).is_projected_decal && !articulated_render_base(inst).shadow_only &&
                         !articulated_render_base(inst).transient_procedural &&
-                        articulated_render_base(inst).num_lights==0U && !articulated_render_base(inst).crossing_lighting &&
+                        articulated_render_base(inst).num_lights==0U && !articulated_render_crossing(inst) &&
                         !tex.has_environment && !tex.has_environment2 &&
                         !tex.has_normal && !tex.has_normal2 &&
                         !tex.has_surface &&
@@ -8213,7 +8259,7 @@ void main() {
                 // only remove pixel lighting and multi-sector interpolation
                 // when they are not used by this draw.
                 bool const vertex_lit_single_sector=simple_eligible && !fluid &&
-                    !articulated_render_base(inst).is_sprite_flare && !articulated_render_base(inst).crossing_lighting &&
+                    !articulated_render_base(inst).is_sprite_flare && !articulated_render_crossing(inst) &&
                     !pixel_lighting;
                 bool const direct_specular=specular.first>0.0f &&
                     (sun_active || point_specular_active);
@@ -8300,7 +8346,7 @@ void main() {
                     articulated_render_base(inst).sprite_depth_bias==0.0f &&
                     !articulated_render_base(inst).is_projected_decal && !articulated_render_base(inst).shadow_only &&
                     !articulated_render_base(inst).transient_procedural &&
-                    articulated_render_base(inst).num_lights==0U && !articulated_render_base(inst).crossing_lighting &&
+                    articulated_render_base(inst).num_lights==0U && !articulated_render_crossing(inst) &&
                     !material.has_environment &&
                     !material.has_environment2 &&
                     !material.has_normal &&
@@ -8372,7 +8418,7 @@ void main() {
                         if(!articulated_render_base(other).is_sprite_quad || articulated_render_base(other).camera_hud ||
                            articulated_render_base(other).is_sprite_flare ||
                            articulated_render_base(other).sprite_depth_bias!=0.0f ||
-                           articulated_render_base(other).num_lights!=0U || articulated_render_base(other).crossing_lighting ||
+                           articulated_render_base(other).num_lights!=0U || articulated_render_crossing(other) ||
                            articulated_render_id(other)!=articulated_render_id(inst) || next.group!=draw.group ||
                            next.policy!=draw.policy ||
                            articulated_render_base(other).ambient!=articulated_render_base(inst).ambient ||
@@ -8576,7 +8622,7 @@ void main() {
                         : std::array<float,3>{{1.0f,1.0f,1.0f}});
                     // Zero sector count preserves the existing fast path.
                     if(crossing_buffer_ready)
-                        prog.set_sector_crossing(articulated_render_base(inst).crossing_lighting.get(),
+                        prog.set_sector_crossing(articulated_render_crossing(inst).get(),
                             allow_sector_effects &&
                             !articulated_render_base(inst).camera_hud && !articulated_render_base(inst).is_projected_decal &&
                             !articulated_render_base(inst).is_sprite_quad,
@@ -9342,16 +9388,22 @@ void main() {
             hiz_thing_build_serial=0;
             if(use_hiz_thing_backend() && (gun_batch.size() || gun_transparent_batch.size())) {
                 hiz_thing_before_gun=true;
-                bool const candidates=!thing_occlusion_cost_history.empty() ||
-                    std::any_of(frame_gpu_3do_instances.begin(),frame_gpu_3do_instances.end(),
-                        [this](gpu_3do_instance const &i) {
-                            return i.geometry && i.shadow_owner && !i.is_sprite_quad &&
+                auto has_candidates=[this](auto const &instances) {
+                    return std::any_of(instances.begin(),instances.end(),
+                        [this](auto const &ref) {
+                            auto const &i=articulated_render_base(ref);
+                            auto const &geometry=articulated_render_geometry(ref);
+                            return geometry && i.shadow_owner && !i.is_sprite_quad &&
                                 !i.camera_hud && !i.shadow_only && !i.skybox_vertex_lighting &&
                                 !i.is_projected_decal && !i.transient_procedural &&
                                 !i.saber_trail_active && i.owning_thing_world_position_valid &&
-                                i.geometry->cached_group_triangle_count()>=
+                                geometry->cached_group_triangle_count()>=
                                     size_t(the_config->gpu_3do_occlusion_min_triangles);
                         });
+                };
+                bool const candidates=!thing_occlusion_cost_history.empty() ||
+                    (frame_articulated_packets.empty()?has_candidates(frame_gpu_3do_instances):
+                        has_candidates(frame_articulated_refs));
                 if(candidates && hiz_thing_tests.available())build_hiz_thing_depth();
             }
 
@@ -9609,45 +9661,52 @@ void main() {
                 }
                 return *previous_candidate;
             };
-            for(auto const &inst:frame_gpu_3do_instances) {
-                if(!inst.geometry || !inst.shadow_owner ||
-                   inst.shadow_only || inst.camera_hud ||
-                   inst.skybox_vertex_lighting || inst.is_projected_decal ||
-                   inst.transient_procedural || inst.saber_trail_active)
-                    continue;
-                if(inst.is_sprite_quad) {
-                    // Flare visibility is resolved at the emitter; depth
-                    // bias invalidates ordinary geometry-proxy assumptions.
-                    if(inst.is_sprite_flare ||
-                       inst.sprite_depth_bias!=0.0f ||
-                       !inst.sprite_proxy_state().sprite_occlusion_resource ||
-                       inst.world_lighting_exempt)continue;
-                    // Geometry is a camera-facing quad, not a rdModel3:
-                    // its actual world-space axes/offset/scale bound ALL
-                    // pixels, including thick fluid-blend smoke sprites.
-                    auto const bound=gpu_sprite_occlusion_bound(inst.transform);
-                    if(!gpu_thing_occlusion_bound_valid(bound))continue;
+            auto collect_candidates=[&](auto const &instances) {
+                for(auto const &ref:instances) {
+                    auto const &inst=articulated_render_base(ref);
+                    auto const &geometry=articulated_render_geometry(ref);
+                    auto const &transform=articulated_render_transform(ref);
+                    if(!geometry || !inst.shadow_owner ||
+                       inst.shadow_only || inst.camera_hud ||
+                       inst.skybox_vertex_lighting || inst.is_projected_decal ||
+                       inst.transient_procedural || inst.saber_trail_active)
+                        continue;
+                    if(inst.is_sprite_quad) {
+                        // Flare visibility is resolved at the emitter; depth
+                        // bias invalidates ordinary geometry-proxy assumptions.
+                        if(inst.is_sprite_flare ||
+                           inst.sprite_depth_bias!=0.0f ||
+                           !inst.sprite_proxy_state().sprite_occlusion_resource ||
+                           inst.world_lighting_exempt)continue;
+                        // Geometry is a camera-facing quad, not a rdModel3:
+                        // its actual world-space axes/offset/scale bound ALL
+                        // pixels, including thick fluid-blend smoke sprites.
+                        auto const bound=gpu_sprite_occlusion_bound(transform);
+                        if(!gpu_thing_occlusion_bound_valid(bound))continue;
+                        auto &c=candidate_for(inst.shadow_owner);
+                        c.owner=inst.shadow_owner;
+                        c.sprite=true;
+                        c.sprite_resource=inst.sprite_proxy_state().sprite_occlusion_resource;
+                        c.sprite_bound=bound;
+                        c.sprite_pose=transform;
+                        c.sprite_id=inst.sprite_proxy_state().sprite_occlusion_quad_id
+                            ?inst.sprite_proxy_state().sprite_occlusion_quad_id:articulated_render_id(ref);
+                        c.sprite_geometry=inst.sprite_proxy_state().sprite_occlusion_quad
+                            ?inst.sprite_proxy_state().sprite_occlusion_quad:geometry;
+                        c.position=bound.center;
+                        c.triangles+=geometry->cached_group_triangle_count();
+                        continue;
+                    }
+                    if(!inst.owning_thing_world_position_valid)continue;
                     auto &c=candidate_for(inst.shadow_owner);
                     c.owner=inst.shadow_owner;
-                    c.sprite=true;
-                    c.sprite_resource=inst.sprite_proxy_state().sprite_occlusion_resource;
-                    c.sprite_bound=bound;
-                    c.sprite_pose=inst.transform;
-                    c.sprite_id=inst.sprite_proxy_state().sprite_occlusion_quad_id
-                        ?inst.sprite_proxy_state().sprite_occlusion_quad_id:inst.id;
-                    c.sprite_geometry=inst.sprite_proxy_state().sprite_occlusion_quad
-                        ?inst.sprite_proxy_state().sprite_occlusion_quad:inst.geometry;
-                    c.position=bound.center;
-                    c.triangles+=inst.geometry->cached_group_triangle_count();
-                    continue;
+                    c.position=inst.owning_thing_world_position;
+                    c.early_impostor=c.early_impostor || inst.impostor_early_proxy;
+                    c.triangles+=geometry->cached_group_triangle_count();
                 }
-                if(!inst.owning_thing_world_position_valid)continue;
-                auto &c=candidate_for(inst.shadow_owner);
-                c.owner=inst.shadow_owner;
-                c.position=inst.owning_thing_world_position;
-                c.early_impostor=c.early_impostor || inst.impostor_early_proxy;
-                c.triangles+=inst.geometry->cached_group_triangle_count();
-            }
+            };
+            if(frame_articulated_packets.empty())collect_candidates(frame_gpu_3do_instances);
+            else collect_candidates(frame_articulated_refs);
             {
                 auto &history=thing_occlusion_cost_history;
                 for(auto const &native:
@@ -10702,7 +10761,7 @@ void main() {
             float nearest_other_distance2=std::numeric_limits<float>::max();
             auto const light_bounds=spotlight_shadow_volume_bounds(view);
             {
-                for(auto const &instance:frame_gpu_3do_instances) {
+                for(auto const &instance:secondary_3do_instances()) {
                     // SithThing 0x20 skybox/UI meshes are visible but must
                     // never cost a spotlight depth pass or shadow the scene.
                     // Shadow-only sprite quads are oriented toward the sun,
@@ -11117,7 +11176,7 @@ void main() {
                 bool has_bounds=false;
             };
             std::map<uint64_t,candidate> keyed;
-            for(auto const &inst:frame_gpu_3do_instances) {
+            for(auto const &inst:secondary_3do_instances()) {
                 if(!inst.geometry || !inst.casts_sun_shadows ||
                    !inst.dynamic_sun_caster || !inst.shadow_owner ||
                    inst.is_projected_decal || inst.impostor_early_proxy)continue;
@@ -11812,10 +11871,10 @@ void main() {
             uint64_t candidate_sample_index=0;
             // Verify exact source geometry and pose for each slot. Do not
             // assume frame submission order is stable between frames.
-            sun_static_geometry_cache.resize(frame_gpu_3do_instances.size());
+            sun_static_geometry_cache.resize(secondary_3do_instances().size());
             for(size_t instance_idx=0;
-                instance_idx<frame_gpu_3do_instances.size();++instance_idx) {
-                auto const &instance=frame_gpu_3do_instances[instance_idx];
+                instance_idx<secondary_3do_instances().size();++instance_idx) {
+                auto const &instance=secondary_3do_instances()[instance_idx];
                 if(instance.impostor_early_proxy) {
                     if(the_config->impostor_sun_shadows) {
                         impostor_sun_caster caster{};
@@ -12065,7 +12124,7 @@ void main() {
                       the_config->enable_sun_dynamic_shadows) {
                 // The dynamic atlas stays live when cascades retain their
                 // previously validated projection.
-                for(auto const &inst:frame_gpu_3do_instances) {
+                for(auto const &inst:secondary_3do_instances()) {
                     if(!inst.impostor_early_proxy || !inst.dynamic_sun_caster)continue;
                     impostor_sun_caster caster{};
                     if(prepare_impostor_sun_caster(inst,direction,caster))
@@ -12098,7 +12157,7 @@ void main() {
                gpu_3do_present_serial%120U==0U) {
                 size_t transformed=0,moving=0,in_atlas=0,excluded=0;
                 size_t logged=0;
-                for(auto const &inst:frame_gpu_3do_instances) {
+                for(auto const &inst:secondary_3do_instances()) {
                     if(!inst.geometry || inst.is_projected_decal)continue;
                     auto const &m=inst.transform;
                     float lengths[3]{};
@@ -12138,7 +12197,7 @@ void main() {
                 // source owner, not just the number of successful tiles.
                 std::unordered_set<uint64_t> moving_owners;
                 size_t moving_parts=0,unknown_owner_parts=0,listed=0;
-                for(auto const &inst:frame_gpu_3do_instances) {
+                for(auto const &inst:secondary_3do_instances()) {
                     if(!inst.geometry || !inst.casts_sun_shadows ||
                        !inst.dynamic_sun_caster || inst.is_projected_decal)
                         continue;
@@ -13402,7 +13461,7 @@ void main() {
                     hash_float(coefficient);
                     hash_fluid_color(mat);
                 }
-                for(auto const &inst:frame_gpu_3do_instances) {
+                for(auto const &inst:secondary_3do_instances()) {
                     // SPR, projected decal, camera/HUD and ephemeral VFX
                     // must NEVER be caustic transmission surfaces.
                     if(!inst.geometry || inst.is_sprite_quad ||
@@ -14213,7 +14272,7 @@ void main() {
                     the_config->experimental_gpu_visibility_audit==2
                     ?&hiz_depth.view(modern_gl::hiz_depth_pyramid::main_view):nullptr;
                 if(visibility_audit.prepare(modern_gl::hiz_depth_pyramid::main_view,
-                    frame_gpu_3do_instances,
+                    secondary_3do_instances(),
                     [](gpu_3do_instance const& inst)->gpu_3do_instance const& {return inst;},
                     gpu_3do_present_serial))
                     visibility_audit.run(modern_gl::hiz_depth_pyramid::main_view,
@@ -16355,7 +16414,7 @@ void main() {
             if(!the_config->enable_sector_crossing_lighting ||
                !the_config->use_gpu_cache ||
                mode!=renderer_mode::ingame ||
-               frame_gpu_3do_instances.empty())return;
+               (frame_gpu_3do_instances.empty() && frame_articulated_packets.empty()))return;
             // Spotlight cookie sampler2D units 12..15 and sun shadow
             // sampler2DShadow units 16..18 must never alias the plane
             // samplerBuffer. On GL 3.3 devices with only 16 fragment
@@ -16484,15 +16543,28 @@ void main() {
                 identity_cmp,the_config->enable_baked_overbright,
                 profile?&profile_crossing:nullptr);
             uint32_t crossing=0;
-            for(auto &instance:frame_gpu_3do_instances) {
-                instance.crossing_lighting=sector_crossing_stage_instance(
+            auto stage_crossing=[&](gpu_3do_instance const &instance) {
+                return sector_crossing_stage_instance(
                     sector_crossing_world,sector_crossing_ranges,
                     instance,read,true,identity_cmp,
                     the_config->enable_baked_overbright,
                     profile?&profile_crossing:nullptr,
                     portal_mode,the_config->experimental_sector_crossing_blend_width,
                     portal_mode?&frame_lighting:nullptr);
+            };
+            for(auto &instance:frame_gpu_3do_instances) {
+                instance.crossing_lighting=stage_crossing(instance);
                 if(instance.crossing_lighting)++crossing;
+            }
+            for(auto &packet:frame_articulated_packets) {
+                for(auto slot:packet.visible) {
+                    auto const instance=articulated_render_legacy(articulated_render_ref(packet,slot));
+                    auto lighting=stage_crossing(instance);
+                    if(!lighting)continue;
+                    if(packet.crossing.empty())packet.crossing.resize(packet.common.articulated->pose.joints.size());
+                    packet.crossing[slot]=std::move(lighting);
+                    ++crossing;
+                }
             }
             if(profile) {
                 profile_crossing_us+=elapsed_profile_us(
@@ -16501,7 +16573,7 @@ void main() {
             }
             if(profile && gpu_3do_present_serial%120U==0U) {
                 LOG_INFO("SECTOR CROSSING model_instances=",
-                    frame_gpu_3do_instances.size(),
+                    (frame_articulated_packets.empty()?frame_gpu_3do_instances.size():frame_articulated_refs.size()),
                     " crossing=",crossing,
                     " budget=",sector_crossing_candidates::capacity);
                 LOG_INFO("SECTOR CROSSING owner-proof window_frames=",
@@ -16998,14 +17070,14 @@ void main() {
             reflection_capture_buffer_scope<gpu_3do_instance const *> planar_model_lease(
                 planar_models,&planar_model_pointers);
             planar_models.reserve(offscreen.nodes.size()+
-                                  frame_gpu_3do_instances.size());
+                                  secondary_3do_instances().size());
             for(auto const &inst:offscreen.nodes)
                 planar_models.push_back(&inst);
             reflection_thing_exclusion_cache excluded_thing_types;
             auto read_thing_type=[](uintptr_t at,void *dst,size_t n) {
                 return engine_material_debug::read_bytes(at,dst,n);
             };
-            for(auto const &inst:frame_gpu_3do_instances)
+            for(auto const &inst:secondary_3do_instances())
                 if(!inst.impostor_early_proxy &&
                    !frame_early_impostor_owners.count(inst.shadow_owner) &&
                    (!inst.shadow_owner || !acquired_owners.count(inst.shadow_owner)) &&
@@ -17579,26 +17651,21 @@ void main() {
             global_env_retired.clear();
             world_frame_material_hits=world_frame_material_misses=0;
             world_frame_lights={};
+            clear_articulated_compat();
             frame_articulated_refs.clear();
             frame_articulated_packets.clear();
-            // Secondary consumers still expect stable full mesh instances.
-            // Keep their exact old snapshot until each is ported; the new
-            // direct experiment is deliberately fail-open for those features.
+            // Secondary consumers use a lazy compatibility snapshot. Only
+            // geometry replacement features still need the old main path.
             bool const direct_requested=the_config->experimental_articulated_3do &&
                 the_config->experimental_articulated_3do_whole_model &&
                 the_config->experimental_articulated_3do_direct;
             bool const direct_allowed=direct_requested &&
                 !the_config->experimental_impostors &&
-                !the_config->experimental_auto_3do_lod &&
-                !the_config->enable_sector_crossing_lighting &&
-                !the_config->enable_sun_shadows &&
-                !the_config->experimental_sun_caustics &&
-                !(the_config->enable_spotlights && the_config->enable_spotlight_shadows) &&
-                !the_config->experimental_3do_occlusion_culling &&
-                !the_config->experimental_gpu_visibility_audit &&
-                !the_config->enable_reflection_capture &&
-                !get_camera_to_mat_controls().has_requests() &&
-                !get_global_env_capture_controls().snapshot();
+                !the_config->experimental_auto_3do_lod;
+            if(profiling && direct_requested) {
+                if(the_config->experimental_impostors)++articulated_block_impostors;
+                if(the_config->experimental_auto_3do_lod)++articulated_block_auto_lod;
+            }
             frame_gpu_3do_instances=consume_gpu_3do_instances(
                 direct_allowed?&frame_articulated_packets:nullptr);
             if(!frame_articulated_packets.empty()) {
@@ -17619,7 +17686,14 @@ void main() {
                     " blocked_frames=",articulated_direct_blocked_frames,
                     " ref_bytes=",sizeof(articulated_render_ref),
                     " ref_build_us_avg=",double(articulated_direct_build_ns)/120000.0,
-                    " NOTE=window_totals;main_camera_only;secondary_features_use_legacy");
+                    " block_impostors=",articulated_block_impostors,
+                    " block_auto_lod=",articulated_block_auto_lod,
+                    " compat_frames=",articulated_compat_frames,
+                    " compat_joints=",articulated_compat_joints,
+                    " compat_us_avg=",double(articulated_compat_ns)/120000.0,
+                    " NOTE=window_totals;secondary_snapshot_on_demand;compat_counts_completed_frames");
+                articulated_block_impostors=articulated_block_auto_lod=0;
+                articulated_compat_frames=articulated_compat_joints=articulated_compat_ns=0;
                 articulated_direct_frames=articulated_direct_models=articulated_direct_joints=
                     articulated_direct_build_ns=articulated_direct_blocked_frames=0;
             }
@@ -17766,7 +17840,7 @@ void main() {
                 if(the_config->enable_sun_shadows &&
                    the_config->profile_renderer_verbose) {
                     size_t excluded=0,casters=0;
-                    for(auto const &inst:frame_gpu_3do_instances) {
+                    for(auto const &inst:secondary_3do_instances()) {
                         if(!inst.geometry || inst.is_projected_decal)continue;
                         if(inst.casts_sun_shadows)++casters;
                         else ++excluded;
@@ -17989,6 +18063,7 @@ void main() {
 
             // Reset state:
             ++impostor_preparation_epoch;
+            clear_articulated_compat();
             frame_articulated_refs.clear();
             frame_articulated_packets.clear();
             frame_gpu_3do_instances.clear();

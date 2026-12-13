@@ -493,6 +493,8 @@ namespace jkgm {
         // positions, and one mask per palette slot selects its lights.
         // Expanded ordinary instances always restore mesh-local positions.
         std::vector<uint64_t> light_masks;
+        // Optional main-view lighting, indexed by palette slot, not Thing.
+        std::vector<std::shared_ptr<gpu_3do_crossing_state const>> crossing;
         std::vector<uint16_t> visible;
         std::vector<uint32_t> occurrences;
         uintptr_t decal_model=0;
