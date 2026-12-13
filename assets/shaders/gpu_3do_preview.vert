@@ -191,8 +191,12 @@ void main() {
     vec4 model_up=view_up;
     vec4 model_origin=view_origin;
     #ifdef JKGM_ARTICULATED_JOINTS
-    if(articulated_pose_base>0) {
-        int base=(articulated_pose_base-1+int(local_joint))*3;
+    int pose_base=articulated_pose_base;
+#ifdef JKGM_OPAQUE_GROUP_MDI
+    if(pose_base==-1)pose_base=int(gl_BaseInstance);
+#endif
+    if(pose_base>0) {
+        int base=(pose_base-1+int(local_joint))*3;
         vec4 r0=articulated_joint_rows[base];
         vec4 r1=articulated_joint_rows[base+1];
         vec4 r2=articulated_joint_rows[base+2];

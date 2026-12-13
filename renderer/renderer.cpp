@@ -1344,7 +1344,7 @@ void main() {
         GLuint sector_crossing_plane_texture=0;
         GLuint sector_crossing_plane_buffer=0;
         GLuint model_instance_texture=0,model_instance_buffer=0;
-        GLuint articulated_joint_buffer=0;
+        GLuint articulated_joint_buffer=0,articulated_alpha_command_buffer=0;
         uint64_t articulated_draws=0,articulated_indices=0,articulated_uploads=0,
                  articulated_upload_bytes=0,articulated_upload_failures=0,
                  articulated_geometry_uploads=0,articulated_geometry_failures=0,
@@ -3195,6 +3195,7 @@ void main() {
                 if(model_instance_texture)glDeleteTextures(1,&model_instance_texture);
                 if(model_instance_buffer)glDeleteBuffers(1,&model_instance_buffer);
                 if(articulated_joint_buffer)glDeleteBuffers(1,&articulated_joint_buffer);
+                if(articulated_alpha_command_buffer)glDeleteBuffers(1,&articulated_alpha_command_buffer);
                 persistent_instance_stream.release();
                 capture_instance_stream.release();
                 if(capture_instance_buffer)glDeleteBuffers(1,&capture_instance_buffer);
@@ -8283,6 +8284,10 @@ void main() {
                 joint_alpha_state_breaks=0,joint_alpha_guard_breaks=0,
                 joint_alpha_same_thing_pairs=0,joint_alpha_cross_thing_pairs=0,
                 joint_alpha_runs=0,joint_alpha_extra_ranges=0,joint_alpha_state_reuses=0;
+            uint64_t joint_mdi_calls=0,joint_mdi_commands=0,joint_mdi_failures=0;
+            bool const joint_mdi_enabled=joint_alpha_enabled && modern_gl::opaque_group_mdi &&
+                modern_gl::api.multi_draw_elements_indirect && the_config->experimental_articulated_3do_alpha_mdi;
+            static thread_local std::vector<modern_gl::indexed_indirect_command> joint_commands;
             // Survey consecutive sorted pairs, even when the experiment is
             // disabled. Cross-Thing matches are an upper bound before MDI
             // instance-state compatibility, not permission to merge.
@@ -9071,7 +9076,67 @@ void main() {
                 size_t emitted_subranges=1U;
                 size_t mdi_source_count=0U,mdi_instanced_calls=0U,mdi_instanced_ranges=0U;
                 uint64_t mdi_triangles=0;
-                if(buffered_model_batches && compact_members) {
+                bool joint_mdi_drawn=false;
+                if(joint_mdi_enabled && joint_shared && articulated_base>0 &&
+                   effective_capture_reflection_mode(material.reflection_mode)!=4 &&
+                   effective_capture_reflection_mode(material.reflection_mode)!=5 &&
+                   effective_capture_reflection_mode(material.reflection_mode)!=6) {
+                    auto const &lead=articulated_render_base(inst);
+                    std::array<uint32_t,11> lead_state{};
+                    if(capture_model_state(inst,context.reversed_winding,lead_state)) {
+                        joint_commands.clear();
+                        size_t end=draw_start;
+                        bool different=false;
+                        for(;end<draws.size() && end-draw_start<256U;++end) {
+                            auto const &d=draws[end];
+                            auto const &other=*d.instance;
+                            auto const &b=articulated_render_base(other);
+                            uint32_t offset=0;
+                            std::array<uint32_t,11> state{};
+                            if(!joint_range_state_equal(draw,d) || !joint_range_offset(d,offset) ||
+                               b.articulated->source!=lead.articulated->source ||
+                               !capture_model_state(other,d.context->reversed_winding,state) ||
+                               state!=lead_state || b.thing_opacity!=lead.thing_opacity ||
+                               b.thing_dither!=lead.thing_dither)break;
+                            auto const pose=articulated_offsets.find(b.articulated.get());
+                            if(pose==articulated_offsets.end() || pose->second<=0)break;
+                            uint64_t const first=uint64_t(d.group->offset)+offset;
+                            if(first>gpu_mesh.num_indices || d.group->count>gpu_mesh.num_indices-first)break;
+                            joint_commands.push_back({d.group->count,1U,uint32_t(first),0,uint32_t(pose->second)});
+                            different|=&b!=&lead;
+                        }
+                        // Require an actual cross-Thing extension beyond the
+                        // already available same-Thing multi-draw.
+                        if(different && end>draw_end) {
+                            modern_gl::instance_stream::clear_errors();
+                            GLint previous=0;
+                            glGetIntegerv(0x8F43,&previous); // DRAW_INDIRECT_BUFFER_BINDING
+                            if(!articulated_alpha_command_buffer)glGenBuffers(1,&articulated_alpha_command_buffer);
+                            if(articulated_alpha_command_buffer) {
+                                glBindBuffer(modern_gl::draw_indirect_buffer,articulated_alpha_command_buffer);
+                                glBufferData(modern_gl::draw_indirect_buffer,
+                                    GLsizeiptr(joint_commands.size()*sizeof(modern_gl::indexed_indirect_command)),
+                                    joint_commands.data(),GL_STREAM_DRAW);
+                                if(glGetError()==GL_NO_ERROR) {
+                                    prog.set_articulated_pose_base(-1);
+                                    modern_gl::api.multi_draw_elements_indirect(GL_TRIANGLES,
+                                        gpu_mesh.raw_index_type(),nullptr,GLsizei(joint_commands.size()),0);
+                                    prog.set_articulated_pose_base(articulated_base);
+                                    joint_mdi_drawn=true;draw_end=end;
+                                    emitted_subranges=joint_commands.size();
+                                    ++joint_mdi_calls;joint_mdi_commands+=emitted_subranges;
+                                }
+                            }
+                            glBindBuffer(modern_gl::draw_indirect_buffer,GLuint(previous));
+                            if(!joint_mdi_drawn)++joint_mdi_failures;
+                        }
+                    }
+                }
+                if(joint_mdi_drawn) {
+                    // Uniforms still describe the lead; never borrow a
+                    // different Thing's state on the following draw.
+                    active_instance=nullptr;
+                } else if(buffered_model_batches && compact_members) {
                     bool const gpu_command=gpu_groups_active && draw.gpu_job!=0U;
                     bool const command_offset=gpu_command && modern_gl::opaque_group_mdi;
                     prog.set_buffered_instances(command_offset?0:static_cast<int>(
@@ -9350,6 +9415,8 @@ void main() {
                     " cross_thing_potential_pairs=",joint_alpha_cross_thing_pairs,
                     " extended_runs=",joint_alpha_runs," extra_ranges=",joint_alpha_extra_ranges,
                     " shared_state_reuses=",joint_alpha_state_reuses,
+                    " mdi_enabled=",joint_mdi_enabled," mdi_calls=",joint_mdi_calls,
+                    " mdi_commands=",joint_mdi_commands," mdi_failures=",joint_mdi_failures,
                     " NOTE=sampled_sorted_pairs;cross_thing_upper_bound;no_reordering");
             if(ordinary_pass && modern_gl::articulated_joint_ssbo && gpu_profiling &&
                gpu_3do_present_serial%120U==0U && transparent)
