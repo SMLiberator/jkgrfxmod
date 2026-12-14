@@ -5597,7 +5597,8 @@ namespace {
         // hierarchy pose evaluation. Mutations and incompatible passes still
         // return to the original live renderer path.
         const unsigned early_limit=animation_fps_limit();
-        if(early_limit && allow_whole && !whole && !bake_whole && !auto_lod &&
+        if(early_limit && the_config->experimental_3do_animation_early_submit &&
+           allow_whole && !whole && !bake_whole && !auto_lod &&
            the_config->experimental_articulated_3do &&
            the_config->experimental_articulated_3do_whole_model &&
            state.modes.geo==4 && !active_native_model_camera_hud &&
@@ -7122,6 +7123,7 @@ namespace {
                  " frozen_verify_only=",the_config->experimental_articulated_3do_cached_pose_verify,
                  " cached_pose_verify=",the_config->experimental_articulated_3do_cached_pose_verify,
                  " animation_fps_limit=",animation_fps_limit(),
+                 " animation_early_submit=",the_config->experimental_3do_animation_early_submit,
                  " profile=",the_config->profile_articulated_3do,
                  " whole_owner_needed=",the_config->use_gpu_cache &&
                      the_config->experimental_articulated_3do &&
