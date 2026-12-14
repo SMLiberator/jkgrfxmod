@@ -2238,7 +2238,7 @@ namespace {
         idle_pose_entry pose;
         std::array<uint32_t,6> identity{};
         uint32_t owner_puppet=0,model_hierarchy=0;
-        uint64_t sampled_at_us=0,source_id=0;
+        uint64_t sampled_at_us=0,source_id=0,topology_revision=0;
         unsigned sampled_fps=0;
     };
     std::map<uint64_t,limited_pose_entry> limited_pose_entries;
@@ -4011,8 +4011,9 @@ namespace {
            !e.model_hierarchy ||
            !direct_model_read_value(uintptr_t(model)+0x58U,hierarchy) ||
            hierarchy!=e.model_hierarchy ||
+           e.topology_revision!=mesh_revision::topology_target(model,hierarchy) ||
            !fps_limited_structure_epochs_match(pose.draw_stamp,
-               rd,model,plan.geoset,plan.node_count,mesh_revision::current(),
+               rd,model,plan.geoset,plan.node_count,
                mesh_revision::pose_uncertainty_epoch()) ||
            !cached_draw_cuts_match(pose,cuts,plan.node_count) ||
            !cached_draw_nodes_match(pose,plan,cuts))return reject();
@@ -4065,6 +4066,7 @@ namespace {
            !read_cached_draw_stamp(rd,model,plan,pose.draw_stamp,nullptr,nullptr,false)) {
             reject();return;
         }
+        fresh.topology_revision=mesh_revision::topology_target(model,fresh.model_hierarchy);
         gpu_3do_matrix34 placement{};
         std::memcpy(placement.data(),native_placement,sizeof(placement));
         gpu_3do_inverse_basis inverse{};
@@ -5436,12 +5438,13 @@ namespace {
                         sample.model_hierarchy &&
                         direct_model_read_value(uintptr_t(model)+0x58U,hierarchy) &&
                         hierarchy==sample.model_hierarchy &&
+                        sample.topology_revision==
+                            mesh_revision::topology_target(model,hierarchy) &&
                         limited_pose_identity(state.rd,plan,identity,puppet) &&
                         identity==sample.identity &&
                         puppet==sample.owner_puppet &&
                         fps_limited_structure_epochs_match(pose.draw_stamp,
                             state.rd,model,plan.geoset,plan.node_count,
-                            mesh_revision::current(),
                             mesh_revision::pose_uncertainty_epoch()) &&
                         pose.draw_local.size()==plan.node_count &&
                         cached_draw_cuts_match(pose,cuts.data(),plan.node_count);

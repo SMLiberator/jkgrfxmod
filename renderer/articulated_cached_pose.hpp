@@ -21,14 +21,16 @@ struct cached_draw_pose_stamp {
 };
 // The *rendered* animation is deliberately sampled at the configured FPS.
 // A model-level COG pose edit, just like a KEY cursor/procedural rotation,
-// may wait until the next sample. Only resource/identity uncertainty forces
-// immediate fallback. This does not change native gameplay pose evaluation.
+// may wait until the next sample. The *global* mesh mutation counter is not
+// a Thing's pose revision: an unrelated model's mesh edit must not reset
+// every actor's FPS limit. The caller separately checks the tracked targeted
+// topology epoch, source identity, and per-Thing structural allocation.
 inline bool fps_limited_structure_epochs_match(cached_draw_pose_stamp const &saved,
     uint32_t rd,uint32_t model,uint32_t geoset,uint32_t nodes,
-    uint64_t mesh_epoch,uint64_t uncertainty) {
+    uint64_t uncertainty) {
     return saved.rd==rd && saved.model==model &&
         saved.geoset==geoset && saved.nodes==nodes &&
-        saved.mesh==mesh_epoch && saved.uncertainty==uncertainty;
+        saved.uncertainty==uncertainty;
 }
 // A fixed clock bucket can permit two adjacent samples milliseconds apart
 // on opposite sides of its boundary. Enforce a minimum elapsed interval per
