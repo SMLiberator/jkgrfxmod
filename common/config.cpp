@@ -389,6 +389,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("experimental_articulated_3do_alpha_batching").get_to(rv->experimental_articulated_3do_alpha_batching);
         if(j.contains("experimental_3do_animation_fps_limit"))
             j.at("experimental_3do_animation_fps_limit").get_to(rv->experimental_3do_animation_fps_limit);
+        if(j.contains("experimental_3do_animation_early_submit"))
+            j.at("experimental_3do_animation_early_submit").get_to(rv->experimental_3do_animation_early_submit);
         if(j.contains("experimental_articulated_3do_cached_pose_verify"))
             j.at("experimental_articulated_3do_cached_pose_verify").get_to(rv->experimental_articulated_3do_cached_pose_verify);
         if(j.contains("experimental_articulated_3do_mutation_audit"))
