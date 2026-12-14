@@ -8207,6 +8207,14 @@ void main() {
             // The existing collector remains authoritative in this parity stage.
             static thread_local std::unordered_map<articulated_3do_draw_state const *,int> articulated_offsets;
             static thread_local uint64_t articulated_palette_serial=0;
+            // Kept across the opaque/alpha pair, like articulated_offsets.
+            static thread_local size_t articulated_uploaded_palette_slots=0;
+            static thread_local std::unordered_set<uint64_t> audited_joint_source_ids;
+            static thread_local std::unordered_map<uint64_t,
+                std::pair<uint64_t,uint64_t>> joint_source_by_owner;
+            uint64_t joint_draw_ranges_checked=0,joint_draw_range_mismatches=0,
+                joint_palette_range_mismatches=0,joint_source_checks=0,
+                joint_source_mismatches=0,joint_owner_source_changes=0;
             uint64_t local_hits=0,local_uploads=0,local_bytes=0,local_fallbacks=0,
                 local_parity_rejects=0,local_audit_joints=0,
                 local_draw_calls=0,local_draw_ranges=0,local_mdi_calls=0,local_mdi_commands=0;
@@ -8297,6 +8305,7 @@ void main() {
                the_config->experimental_articulated_3do;
             if(articulated_pass && (!reuse_alpha || articulated_palette_serial!=gpu_3do_present_serial)) {
                 articulated_offsets.clear();articulated_palette_serial=0;
+                articulated_uploaded_palette_slots=0;
                 if(articulated_local_reset_pending) {
                     articulated_local_entries.clear();articulated_local_used=0;
                     articulated_local_reset_pending=false;
@@ -8348,8 +8357,14 @@ void main() {
                         }
                     }
                     glBindBuffer(modern_gl::shader_storage_buffer,GLuint(previous));
-                    if(uploaded){++articulated_uploads;articulated_upload_bytes+=palette.size()*sizeof(articulated_3do_joint);}
-                    else {++articulated_upload_failures;articulated_offsets.clear();}
+                    if(uploaded){
+                        articulated_uploaded_palette_slots=palette.size();
+                        ++articulated_uploads;
+                        articulated_upload_bytes+=palette.size()*sizeof(articulated_3do_joint);
+                    } else {
+                        ++articulated_upload_failures;articulated_offsets.clear();
+                        articulated_uploaded_palette_slots=0;
+                    }
                 }
                 articulated_palette_serial=gpu_3do_present_serial;
             }
@@ -8770,6 +8785,109 @@ void main() {
                             articulated_index_base=src.joint_index_offsets[slot];
                             articulated_base=offset->second;
                             gpu_3do_last_drawn[src.id]=gpu_3do_present_serial;
+                            // Profiling-only proof that the actual indexed
+                            // mesh range addresses the intended joint slot,
+                            // and that the selected palette offset is inside
+                            // the SSBO contents uploaded for this pass.
+                            // A different player model can reorder palette
+                            // allocations without changing any Thing's pose.
+                            if(gpu_profiling) {
+                                static uint64_t detailed_joint_logs=0;
+                                const auto owner=state.cached_owner;
+                                if(owner && joint_source_by_owner.size()<8192U) {
+                                    auto [where,inserted]=joint_source_by_owner.emplace(
+                                        owner,std::make_pair(src.id,gpu_3do_present_serial));
+                                    if(!inserted) {
+                                        if(where->second.first!=src.id) {
+                                            ++joint_owner_source_changes;
+                                            if(detailed_joint_logs<96U) {
+                                                ++detailed_joint_logs;
+                                                LOG_INFO("PERF articulated_gpu_source_change owner_key=",owner,
+                                                    " frame=",gpu_3do_present_serial,
+                                                    " previous_source=",where->second.first,
+                                                    " source=",src.id," joint_slot=",slot,
+                                                    " palette_base=",articulated_base,
+                                                    " NOTE=source_rebind_not_necessarily_glitch");
+                                            }
+                                        }
+                                        where->second={src.id,gpu_3do_present_serial};
+                                    }
+                                }
+                                if(audited_joint_source_ids.size()>=16384U)
+                                    audited_joint_source_ids.clear();
+                                if(audited_joint_source_ids.insert(src.id).second) {
+                                    ++joint_source_checks;
+                                    size_t bad=0,first_group=0,first_vertex=0;
+                                    const bool arrays_ok=src.vertex_joints.size()==src.vertices.size() &&
+                                        src.groups.size()==src.group_joints.size() &&
+                                        src.mesh_ids.size()==src.native_nodes.size() &&
+                                        src.joint_index_offsets.size()==src.native_nodes.size();
+                                    if(!arrays_ok)++bad;
+                                    if(arrays_ok)for(size_t g=0;g<src.groups.size();++g) {
+                                        auto const &range=src.groups[g];
+                                        if(range.offset>src.indices.size() ||
+                                           range.count>src.indices.size()-range.offset ||
+                                           src.group_joints[g]>=src.native_nodes.size()) {
+                                            if(!bad){first_group=g;first_vertex=0;}
+                                            ++bad;continue;
+                                        }
+                                        for(size_t n=range.offset;n<range.offset+range.count;++n) {
+                                            auto const vertex=src.indices[n];
+                                            if(vertex>=src.vertex_joints.size() ||
+                                               src.vertex_joints[vertex]!=src.group_joints[g]) {
+                                                if(!bad){first_group=g;first_vertex=vertex;}
+                                                ++bad;break;
+                                            }
+                                        }
+                                    }
+                                    if(bad) {
+                                        ++joint_source_mismatches;
+                                        if(detailed_joint_logs<96U) {
+                                            ++detailed_joint_logs;
+                                            LOG_INFO("PERF articulated_gpu_source_layout_mismatch source=",src.id,
+                                                " owner_key=",owner," frame=",gpu_3do_present_serial,
+                                                " errors=",bad," first_group=",first_group,
+                                                " first_vertex=",first_vertex,
+                                                " arrays_ok=",arrays_ok,
+                                                " nodes=",src.native_nodes.size(),
+                                                " vertices=",src.vertices.size(),
+                                                " indices=",src.indices.size());
+                                        }
+                                    }
+                                }
+                                ++joint_draw_ranges_checked;
+                                const uint64_t start=uint64_t(articulated_index_base)+group.offset;
+                                const bool valid_range=start<=src.indices.size() &&
+                                    group.count<=src.indices.size()-size_t(start);
+                                bool valid_slot=valid_range;
+                                if(valid_slot)for(size_t n=size_t(start);
+                                    n<size_t(start)+group.count;++n) {
+                                    auto const vertex=src.indices[n];
+                                    if(vertex>=src.vertex_joints.size() ||
+                                       src.vertex_joints[vertex]!=slot) {
+                                        valid_slot=false;break;
+                                    }
+                                }
+                                const bool palette_ok=articulated_base<=-2 ||
+                                    (articulated_base>0 &&
+                                     size_t(articulated_base-1)+slot<
+                                        articulated_uploaded_palette_slots);
+                                if(!valid_slot)++joint_draw_range_mismatches;
+                                if(!palette_ok)++joint_palette_range_mismatches;
+                                if((!valid_slot || !palette_ok) && detailed_joint_logs<96U) {
+                                    ++detailed_joint_logs;
+                                    LOG_INFO("PERF articulated_gpu_joint_mismatch owner_key=",owner,
+                                        " frame=",gpu_3do_present_serial," source=",src.id,
+                                        " node=",slot<src.native_nodes.size()?src.native_nodes[slot]:~0U,
+                                        " slot=",slot," index_base=",articulated_index_base,
+                                        " group_offset=",group.offset," count=",group.count,
+                                        " index_range_valid=",valid_range,
+                                        " vertex_slots_valid=",valid_slot,
+                                        " palette_base=",articulated_base,
+                                        " palette_slots_uploaded=",articulated_uploaded_palette_slots,
+                                        " palette_slot_valid=",palette_ok);
+                                }
+                            }
                             ++articulated_draws;articulated_indices+=group.count;
                         }
                     }
@@ -9558,6 +9676,19 @@ void main() {
             };
             if(gpu_groups_active)gpu_group_lease.bind_commands();
             submit_draws();
+            if(ordinary_pass && articulated_pass && gpu_profiling && gpu_3do_present_serial%120U==0U) {
+                LOG_INFO("PERF articulated_gpu_joint_audit frame=",gpu_3do_present_serial,
+                    " alpha=",transparent,
+                    " checked_draw_ranges=",joint_draw_ranges_checked,
+                    " bad_draw_ranges=",joint_draw_range_mismatches,
+                    " bad_palette_ranges=",joint_palette_range_mismatches,
+                    " new_source_checks=",joint_source_checks,
+                    " bad_sources=",joint_source_mismatches,
+                    " owner_source_changes=",joint_owner_source_changes,
+                    " active_palette_slots=",articulated_uploaded_palette_slots,
+                    " tracked_owners=",joint_source_by_owner.size(),
+                    " NOTE=profiling_only;CPU_geometry_and_palette_bounds;no_native_pose_calls");
+            }
             if(ordinary_pass && articulated_pass && gpu_profiling && gpu_3do_present_serial%120U==0U)
                 LOG_INFO("PERF articulated_local_draw sample frame=",gpu_3do_present_serial,
                     " alpha=",transparent," calls=",local_draw_calls," ranges=",local_draw_ranges,
