@@ -3,6 +3,33 @@
 #include <initializer_list>
 using namespace jkgm;
 int main() {
+    // Test the same grouping helpers used by the renderer.
+    {
+        struct item { int mode,key,id; };
+        auto mode=[](item const &d){return d.mode;};
+        auto key=[](item const &d){return std::make_pair(d.key,d.id);};
+        std::vector<std::pair<std::pair<int,int>,item>> scratch;
+        std::vector<item> mixed{
+            {2,2,0},{2,1,1},{0,0,2},{2,2,3},{2,1,4},
+            {1,2,5},{1,1,6},{0,0,7},{2,1,8}};
+        assert(!gpu_3do_alpha_single_commutative_run(mixed,mode));
+        auto stats=gpu_3do_alpha_reorder_runs(mixed,mode,key,scratch);
+        assert(stats.runs==3 && stats.ranges==6);
+        int expected[]={1,0,2,4,3,6,5,7,8};
+        for(size_t i=0;i<mixed.size();++i)assert(mixed[i].id==expected[i]);
+        std::vector<item> homogeneous{{2,2,0},{2,1,1},{2,2,2}};
+        assert(gpu_3do_alpha_single_commutative_run(homogeneous,mode));
+        stats=gpu_3do_alpha_reorder_runs(homogeneous,mode,key,scratch);
+        assert(stats.runs==1 && stats.ranges==3);
+        assert(homogeneous[0].id==1 && homogeneous[1].id==0 && homogeneous[2].id==2);
+        std::vector<item> normal{{0,2,0},{0,1,1}};
+        assert(!gpu_3do_alpha_single_commutative_run(normal,mode));
+        stats=gpu_3do_alpha_reorder_runs(normal,mode,key,scratch);
+        assert(stats.runs==0 && normal[0].id==0 && normal[1].id==1);
+        std::vector<item> empty;
+        assert(!gpu_3do_alpha_single_commutative_run(empty,mode));
+        assert(gpu_3do_alpha_reorder_runs(empty,mode,key,scratch).runs==0);
+    }
     auto solid=choose_gpu_3do_alpha_mode(false,false,false,false,1.f);
     auto mixed=choose_gpu_3do_alpha_mode(false,true,false,false,1.f);
     auto masked=choose_gpu_3do_alpha_mode(false,true,true,false,1.f);

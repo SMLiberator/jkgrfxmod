@@ -7861,7 +7861,42 @@ void main() {
                     draws.swap(merged_draws);
                 }
             }
-            if(transparent && !(post_exempt &&
+            bool const order_independent_alpha=ordinary_pass && transparent &&
+                the_config->enable_gpu_instancing &&
+                the_config->experimental_order_independent_alpha;
+            // Restrict this experiment to ordinary map-free rigid ranges.
+            // All other draws are barriers, even if their blend equations
+            // could commute in isolation.
+            auto commutative_mode=[&](pending_draw const &d) -> int {
+                auto const &m=*d.texture;
+                if(m.blend!=material_blend_mode::additive &&
+                   m.blend!=material_blend_mode::multiply)return 0;
+                auto const &inst=*d.instance;
+                auto const &b=articulated_render_base(inst);
+                if(d.policy!=gpu_3do_alpha_mode::blend_only ||
+                   !instance_candidate(inst) || b.is_sprite_flare ||
+                   b.sprite_depth_bias!=0.0f || d.group->saber_trail_join ||
+                   d.group->saber_trail_tip_bridge ||
+                   m.reflection_mode!=0 || m.has_environment || m.has_environment2 ||
+                   m.has_normal || m.has_normal2 || m.has_surface || m.has_matcap ||
+                   get<0>(m.clearcoat_params)>0.0f || m.displacement_factor!=0.0f ||
+                   m.emissive_only || !std::isfinite(m.opacity))return 0;
+                std::array<uint32_t,11> state{};
+                if(!capture_model_state(inst,d.context->reversed_winding,state))return 0;
+                return m.blend==material_blend_mode::additive?1:2;
+            };
+            auto alpha_batch_key=[&](pending_draw const &d) {
+                std::array<uint32_t,11> state{};
+                capture_model_state(*d.instance,d.context->reversed_winding,state);
+                return std::make_tuple(articulated_render_id(*d.instance),
+                    reinterpret_cast<uintptr_t>(articulated_render_geometry(*d.instance).get()),
+                    reinterpret_cast<uintptr_t>(d.group),
+                    reinterpret_cast<uintptr_t>(d.texture),
+                    static_cast<int>(d.policy),state,d.order);
+            };
+            bool const skip_alpha_depth_sort=order_independent_alpha &&
+                gpu_3do_alpha_single_commutative_run(draws,commutative_mode);
+            if(transparent && !skip_alpha_depth_sort && !(post_exempt &&
                                 !the_config->camera_hud_depth_sort)) {
                 // JK's own translucent polygons are depth-sorted. Our faces
                 // need a GPU-path equivalent. Sorting index *ranges* does not
@@ -7899,6 +7934,20 @@ void main() {
                         std::rotate(draws.begin()+i,draws.begin()+i+1,
                                     draws.begin()+tail+1);
                 }
+            }
+            // Preserve all ordering barriers after the saber layer fixup.
+            // A homogeneous eligible list needs no depth sort at all.
+            if(order_independent_alpha) {
+                using alpha_key_type=decltype(alpha_batch_key(std::declval<pending_draw const &>()));
+                static thread_local std::vector<std::pair<alpha_key_type,pending_draw>> alpha_order_scratch;
+                auto const stats=gpu_3do_alpha_reorder_runs(
+                    draws,commutative_mode,alpha_batch_key,alpha_order_scratch);
+                if(gpu_profiling && gpu_3do_present_serial%120U==0U)
+                    LOG_INFO("PERF order_independent_alpha frame=",gpu_3do_present_serial,
+                        " depth_sort_skipped=",skip_alpha_depth_sort,
+                        " grouped_runs=",stats.runs," grouped_ranges=",stats.ranges,
+                        " total_ranges=",draws.size(),
+                        " NOTE=same_mode_runs_only;no_cross_mode_reordering");
             }
             // One streaming buffer for this opaque pass. Transform rows
             // use stable context indices; membership lists pack four IDs per
@@ -8662,13 +8711,15 @@ void main() {
                         :std::min(compact_members->size()-compact_offset,
                             size_t(shaders::gpu_3do_preview_shader::max_sprite_instances));
                 }
-                // Adjacent exact-state alpha instances only. Do not reorder
-                // even one transparent range, and do not batch view-dependent
-                // materials, fades, per-Thing lights, or special effects.
+                // Adjacent exact-state alpha instances. Normal transparency
+                // retains its painter order; the experimental same-mode
+                // multiply/additive path may already have grouped compatible
+                // ranges above. All existing instance-state guards remain.
                 if(transparent && !post_exempt && !decals_only &&
                    the_config->enable_gpu_instancing &&
                    !articulated_render_base(inst).is_sprite_quad && simple_eligible &&
-                   material.blend==material_blend_mode::normal &&
+                   (material.blend==material_blend_mode::normal ||
+                    (order_independent_alpha && commutative_mode(draw)!=0)) &&
                    !(specular.first>0.0f && (sun_active || point_specular_active)) &&
                    instance_candidate(inst) &&
                    !group.saber_trail_join && !group.saber_trail_tip_bridge) {
@@ -8741,8 +8792,8 @@ void main() {
                 // Merge only consecutive entries with identical draw state:
                 // glMultiDrawElements preserves their index-range order,
                 // so the painter order, alpha blending and depth tests are
-                // unchanged. Never reorder alpha ranges by material as in
-                // the opaque path.
+                // unchanged within the established order (including any
+                // opt-in commutative runs grouped before submission).
                 while(!compact_members && sprite_batch_count==0 && model_batch_count==0 &&
                       draw_end<draws.size()) {
                     auto const &other=draws[draw_end];

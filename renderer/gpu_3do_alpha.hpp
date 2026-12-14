@@ -3,6 +3,10 @@
 // A texture containing both opaque and translucent texels participates
 // in *both* render passes; the fragment shader selects disjoint pixels.
 #include <cmath>
+#include <algorithm>
+#include <cstddef>
+#include <utility>
+#include <vector>
 namespace jkgm {
     enum class gpu_3do_alpha_mode : int {
         solid=0, mixed=1, masked=2, blend_only=3, dithered=4
@@ -45,6 +49,51 @@ namespace jkgm {
         return ordinary_scene && debug_mode==3 &&
                original==gpu_3do_alpha_mode::mixed
             ? gpu_3do_alpha_mode::blend_only : original;
+    }
+    // Nonzero modes name independently commutative blend operations.
+    // A zero or a change of mode is a hard ordering barrier. The caller
+    // must exclude effects that read/write changing destination/depth state.
+    template<class Draw,class Mode>
+    inline bool gpu_3do_alpha_single_commutative_run(
+        std::vector<Draw> const &draws,Mode mode)
+    {
+        if(draws.empty())return false;
+        auto const first=mode(draws.front());
+        return first!=0 && std::all_of(draws.begin()+1,draws.end(),
+            [&](Draw const &d){return mode(d)==first;});
+    }
+    struct gpu_3do_alpha_run_stats {
+        size_t runs=0,ranges=0;
+    };
+    // Group consecutive same-mode runs in the established painter order.
+    // Decorate once per range: avoid state extraction per comparison.
+    template<class Draw,class Mode,class Key>
+    inline gpu_3do_alpha_run_stats gpu_3do_alpha_reorder_runs(
+        std::vector<Draw> &draws,Mode mode,Key key,
+        std::vector<std::pair<decltype(key(std::declval<Draw const &>())),Draw>> &scratch)
+    {
+        gpu_3do_alpha_run_stats stats;
+        for(size_t start=0;start<draws.size();) {
+            auto const operation=mode(draws[start]);
+            if(operation==0){++start;continue;}
+            size_t end=start+1;
+            while(end<draws.size() && mode(draws[end])==operation)++end;
+            if(end-start>1) {
+                scratch.clear();
+                scratch.reserve(end-start);
+                for(size_t i=start;i<end;++i)
+                    scratch.emplace_back(key(draws[i]),draws[i]);
+                std::sort(scratch.begin(),scratch.end(),
+                    [](auto const &a,auto const &b){return a.first<b.first;});
+                for(size_t i=start;i<end;++i)
+                    draws[i]=std::move(scratch[i-start].second);
+                ++stats.runs;
+                stats.ranges+=end-start;
+            }
+            start=end;
+        }
+        scratch.clear();
+        return stats;
     }
     // Emissive-only material coverage is independent of albedo alpha:
     // emission must blend additively even when the base is fully invisible.
