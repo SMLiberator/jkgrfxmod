@@ -2193,7 +2193,9 @@ namespace {
             whole_lit_models=0,whole_lit_joints=0,whole_light_records=0,
             whole_queue_ns=0,expanded_joints=0,expand_ns=0,
             model_memo_hits=0,model_memo_misses=0,model_memo_invalidations=0,
-            model_memo_audits=0,model_memo_mismatches=0,model_memo_hit_ns=0;
+            model_memo_audits=0,model_memo_mismatches=0,model_memo_hit_ns=0,
+            model_memo_cross_frame_hits=0,model_memo_expirations=0,
+            model_memo_capacity_skips=0;
     } articulated_profile;
     constexpr uint64_t articulated_profile_budget=64ULL*1024U*1024U;
     // Native evaluation acquires the anchor. Guarded reuse is renderer
@@ -4355,18 +4357,36 @@ namespace {
         std::vector<uint64_t> audit_source_key;
         uint64_t const memo_id=(uint64_t(model)<<32)|uint64_t(plan.geoset);
         uint64_t const mesh_epoch=mesh_revision::current();
-        // Refresh the memo once per rendered frame. A mutator between Thing
-        // draws changes mesh_epoch, and the next access fully revalidates.
+        // Cross-frame reuse is bounded by a full native validation at most
+        // 64 rendered frames apart. The actual mutable source remains owned
+        // by articulated_sources; the memo carries only detached snapshots.
+        // Global registered mesh mutator epoch is intentionally conservative:
+        // any mesh COG edit forces full source validation on the next draw.
+        constexpr uint64_t model_memo_max_age_frames=64U;
+        constexpr size_t model_memo_max_entries=512U;
         if(prepared) {
-            if(articulated_model_memo_frame!=gpu_frame_serial) {
-                articulated_model_memos.clear();
+            if(gpu_frame_serial<articulated_model_memo_frame ||
+               gpu_frame_serial-articulated_model_memo_frame>=64U) {
+                // Bound pinned metadata and avoid retaining unloaded models.
+                // This sweep never runs more than once per 64 frames.
+                for(auto stale=articulated_model_memos.begin();
+                    stale!=articulated_model_memos.end();) {
+                    if(stale->second.stamp.frame>gpu_frame_serial ||
+                       gpu_frame_serial-stale->second.stamp.frame>model_memo_max_age_frames)
+                        stale=articulated_model_memos.erase(stale);
+                    else ++stale;
+                }
                 articulated_model_memo_frame=gpu_frame_serial;
             }
             auto memo=articulated_model_memos.find(memo_id);
             if(memo==articulated_model_memos.end())++p.model_memo_misses;
-            else if(!memo->second.stamp.matches(model,gpu_frame_serial,mesh_epoch,plan)) {
+            else if(!memo->second.stamp.matches(model,gpu_frame_serial,mesh_epoch,plan,
+                                                model_memo_max_age_frames)) {
+                if(memo->second.stamp.frame<=gpu_frame_serial &&
+                   gpu_frame_serial-memo->second.stamp.frame>model_memo_max_age_frames)
+                    ++p.model_memo_expirations;
+                else ++p.model_memo_invalidations;
                 articulated_model_memos.erase(memo);
-                ++p.model_memo_invalidations;
             } else {
                 auto const begin=direct_pose_clock(the_config->profile_renderer);
                 it=articulated_sources.find(memo->second.source_key);
@@ -4392,6 +4412,8 @@ namespace {
                     prepared->source_cache=&it->second;
                     model_memo_hit=true;
                     ++p.model_memo_hits;++p.hits;
+                    if(memo->second.stamp.frame!=gpu_frame_serial)
+                        ++p.model_memo_cross_frame_hits;
                     p.acquire_ns+=elapsed_native_ns(start);
                     if(the_config->profile_renderer)
                         p.model_memo_hit_ns+=elapsed_native_ns(begin);
@@ -4533,7 +4555,10 @@ namespace {
                 memo.snapshots.push_back(*part.cache);
                 part.cache=&memo.snapshots.back();
             }
-            articulated_model_memos[memo_id]=std::move(memo);
+            if(articulated_model_memos.size()<model_memo_max_entries ||
+               articulated_model_memos.count(memo_id))
+                articulated_model_memos[memo_id]=std::move(memo);
+            else ++p.model_memo_capacity_skips;
         }
         } // Complete native mesh validation was needed for this model.
         it->second.last_used=gpu_frame_serial;
@@ -7767,6 +7792,8 @@ void jkgm::reset_gpu_3do_instances()
     direct_model_topologies.clear();
     clear_prepared_pose_memos();prepared_pose_profile={};
     articulated_sources.clear();articulated_source_bytes=0;articulated_profile={};
+    articulated_model_memos.clear();
+    articulated_model_memo_frame=~uint64_t(0);
     articulated_local_poses.clear();articulated_local_bytes=0;articulated_local_profile={};
     idle_pose_entries.clear();idle_pose_bytes=0;
     limited_pose_entries.clear();limited_pose_bytes=0;limited_pose_profile={};
@@ -7898,12 +7925,15 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                     " NOTE=whole_packet_and_compatibility_expansion;queue_timings_nested_in_traversal;counts_window_totals;expansion_at_frame_boundary;early_skips_excluded");
                 LOG_INFO("PERF articulated_model_memo frames=",p.frames,
                     " hits=",a.model_memo_hits," misses=",a.model_memo_misses,
+                    " cross_frame_hits=",a.model_memo_cross_frame_hits,
+                    " expirations=",a.model_memo_expirations,
                     " invalidations=",a.model_memo_invalidations,
                     " audits=",a.model_memo_audits,
                     " source_mismatches=",a.model_memo_mismatches,
+                    " capacity_skips=",a.model_memo_capacity_skips,
                     " hit_us_avg=",avg(a.model_memo_hit_ns),
                     " retained=",articulated_model_memos.size(),
-                    " NOTE=frame_scoped;native_mesh_headers_and_cache_lookups_bypassed;global_mutator_epoch_conservative;full_validation_on_miss");
+                    " NOTE=cross_frame_up_to_64;native_mesh_headers_and_cache_lookups_bypassed;global_mutator_epoch_conservative;full_validation_on_miss_and_expiry");
                 if(the_config->experimental_articulated_3do_local_pose) {
                     auto const &l=articulated_local_profile;
                     LOG_INFO("PERF articulated_local_pose frames=",p.frames,

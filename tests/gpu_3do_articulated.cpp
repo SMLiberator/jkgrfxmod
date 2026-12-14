@@ -89,6 +89,11 @@ int main() {
     assert(memo.matches(123,7,42,memo.plan));
     assert(!memo.matches(124,7,42,memo.plan));
     assert(!memo.matches(123,8,42,memo.plan));
+    assert(memo.matches(123,8,42,memo.plan,64));
+    assert(memo.matches(123,71,42,memo.plan,64));
+    assert(!memo.matches(123,72,42,memo.plan,64));
+    assert(!memo.matches(123,6,42,memo.plan,64)); // frame regression
+    assert(!memo.matches(123,8,43,memo.plan,64)); // native mutator epoch
     assert(!memo.matches(123,7,43,memo.plan));
     auto altered=memo.plan;
     altered.nodes[1].mesh=0x4000U;

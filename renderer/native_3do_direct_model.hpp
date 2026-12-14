@@ -54,8 +54,9 @@ struct direct_model_prepared_stamp {
     uint64_t frame=0,mutation=0;
     direct_model_plan plan;
     bool matches(uint32_t m,uint64_t f,uint64_t r,
-                 direct_model_plan const &candidate) const {
-        if(model!=m || frame!=f || mutation!=r ||
+                 direct_model_plan const &candidate,
+                 uint64_t max_age_frames=0) const {
+        if(model!=m || frame>f || f-frame>max_age_frames || mutation!=r ||
            plan.geoset!=candidate.geoset ||
            plan.geoset_address!=candidate.geoset_address ||
            plan.node_count!=candidate.node_count ||
