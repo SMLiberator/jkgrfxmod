@@ -161,7 +161,8 @@ inline bool sample_world_cache_surface_light(
     uint32_t identity_cmp=0U,char const **failure_reason=nullptr,
     bool overbright=false,
     world_cache_sector_frame_cache *sector_cache=nullptr,
-    uint32_t *owner_sector=nullptr)
+    uint32_t *owner_sector=nullptr,
+    world_cache_sector_frame_state *descriptor_state=nullptr)
 {
     // Optional diagnostic output, no extra reads or allocations on success.
     auto const reject=[&](char const *reason) {
@@ -195,25 +196,27 @@ inline bool sample_world_cache_surface_light(
     // +0x08 Extra, +0x0c colormap pointer, +0x10 tint[3]. That avoids an
     // additional VirtualQuery for every world surface on every frame.
     uint32_t sector=0;
-    if(mode!=0U || sector_tint || sector_cmp_tint) {
+    if(mode!=0U || sector_tint || sector_cmp_tint || descriptor_state) {
         if(!read_decal_u32(read,addr+0x08U,sector) ||
            !decal_native_address_ok(sector))return reject("native_sector_pointer_unreadable_or_invalid");
     }
     if(owner_sector)*owner_sector=sector;
     float sector_floor=0.0f;
-    if(sector_tint || sector_cmp_tint) {
+    if(descriptor_state && !sector_cache)return reject("missing_descriptor_sector_cache");
+    if(sector_tint || sector_cmp_tint || descriptor_state) {
         if((sector_tint && sector_tint->size()!=out.size()) ||
            (sector_cmp_tint && sector_cmp_tint->size()!=out.size()))
             return reject("sector_tint_output_size_mismatch");
-        if(sector_cache && sector_tint && sector_cmp_tint) {
+        if(sector_cache && (descriptor_state || (sector_tint && sector_cmp_tint))) {
             char const *sector_failure=nullptr;
             auto const *state=sector_cache->resolve(
                 read,sector,identity_cmp,&sector_failure);
             if(!state)return reject(sector_failure);
             sector_floor=state->extra_floor;
-            for(uint32_t i=0;i<count;++i) {
-                (*sector_tint)[base+i]=state->tint;
-                (*sector_cmp_tint)[base+i]=state->cmp_tint;
+            if(descriptor_state)*descriptor_state=*state;
+            if(sector_tint || sector_cmp_tint)for(uint32_t i=0;i<count;++i) {
+                if(sector_tint)(*sector_tint)[base+i]=state->tint;
+                if(sector_cmp_tint)(*sector_cmp_tint)[base+i]=state->cmp_tint;
             }
         } else {
             // Compatibility for callers requesting only one sector stream,
@@ -256,7 +259,7 @@ inline bool sample_world_cache_surface_light(
     }
     float extra=0.0f;
     if(!read(addr+0x44U,&extra,sizeof(extra)) ||
-       (!sector_tint &&
+       (!sector_tint && !descriptor_state &&
         !read(uintptr_t(sector)+0x08U,&sector_floor,sizeof(sector_floor))) ||
        !std::isfinite(extra) || !std::isfinite(sector_floor))return reject("native_extra_or_ambient_unreadable_or_nonfinite");
     // Native world faces use sector ExtraLight, not camera AmbientLight.

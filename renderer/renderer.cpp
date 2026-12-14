@@ -15114,9 +15114,10 @@ void main() {
             size_t const live_vertices=cache.mesh.vertices.size();
             if(cache.frame_light_rgb.size()!=live_vertices ||
                cache.frame_light_state.size()!=live_vertices ||
-               cache.frame_sector_tint.size()!=live_vertices ||
-               cache.frame_sector_cmp_tint.size()!=live_vertices ||
-               cache.frame_uv_offset.size()!=live_vertices)return;
+               (!cache.descriptor_mode &&
+                (cache.frame_sector_tint.size()!=live_vertices ||
+                 cache.frame_sector_cmp_tint.size()!=live_vertices ||
+                 cache.frame_uv_offset.size()!=live_vertices)))return;
             // In JKGM rdColormap_pIdentityMap lives at 0x73A414.
             // Native rdCache ignores this CMP's stored tint (even if zero).
             uint32_t identity_cmp=0;
@@ -15188,6 +15189,8 @@ void main() {
             auto stage_candidate=[&](world_cache_draw_candidate const &candidate,
                                       bool main_view)->bool {
                 world_cache_light_sample info{};
+                bool const compact=cache.descriptor_mode!=0;
+                world_cache_sector_frame_state sector{};
                 uint32_t native_sector_owner=0U;
                 char const *failure=nullptr;
                 if(!sample_world_cache_surface_light(
@@ -15195,10 +15198,11 @@ void main() {
                        candidate,cache.world.vertex_count,
                        cache.native_dynamic_light,cache.frame_light_rgb,
                        &info,&cache.frame_light_state,
-                       pixel_lighting,global_extra,&cache.frame_sector_tint,
-                       &cache.frame_sector_cmp_tint,identity_cmp,&failure,
+                       pixel_lighting,global_extra,
+                       compact?nullptr:&cache.frame_sector_tint,
+                       compact?nullptr:&cache.frame_sector_cmp_tint,identity_cmp,&failure,
                        the_config->enable_baked_overbright,
-                       &sector_frame_cache,&native_sector_owner)) {
+                       &sector_frame_cache,&native_sector_owner,compact?&sector:nullptr)) {
                     ++light_fallback;
                     ++light_read_rejected;
                     log_stage_rejection(candidate,"lighting",failure,info);
@@ -15206,7 +15210,7 @@ void main() {
                 }
                 // Native JK has already advanced SlideSurface UV offsets.
                 // The GPU mesh retains its immutable authored coordinates.
-                if(!write_world_cache_uv_animation(
+                if(!compact && !write_world_cache_uv_animation(
                        cache.mesh,cache.cached_surface_lookup,
                        candidate,cache.frame_uv_offset,&failure)) {
                     ++light_fallback;
@@ -15216,7 +15220,8 @@ void main() {
                 }
                 // FreeColorEffect or vanilla camera tint: suppress local tint
                 // only on submitted surfaces. Leave CMP colors untouched.
-                if(suppress_sector_tint) {
+                if(suppress_sector_tint && compact)sector.tint={};
+                else if(suppress_sector_tint) {
                     size_t const first=cache.mesh.indices[candidate.first_index];
                     size_t const count=size_t(candidate.count)/3U+2U;
                     std::fill_n(cache.frame_sector_tint.begin()+first,count,
@@ -15227,8 +15232,7 @@ void main() {
                     if(!stage_world_cache_sector_surface_descriptor(
                            cache.mesh,cache.cached_surface_lookup,candidate,
                            native_sector_owner,cache.sector_table,cache.sector_count,
-                           cache.frame_sector_tint,cache.frame_sector_cmp_tint,
-                           cache.frame_uv_offset,cache.frame_surface_sector_descriptors,
+                           sector.tint,sector.cmp_tint,cache.frame_surface_sector_descriptors,
                            cache.frame_sector_descriptors,&staged_sector)) {
                         ++light_fallback;
                         log_stage_rejection(candidate,"sector_descriptor",
@@ -15239,8 +15243,7 @@ void main() {
                 } else if(cache.descriptor_mode==1 &&
                           !stage_world_cache_surface_descriptor(
                               cache.mesh,cache.cached_surface_lookup,candidate,
-                              cache.frame_sector_tint,cache.frame_sector_cmp_tint,
-                              cache.frame_uv_offset,cache.frame_surface_descriptors)) {
+                              sector.tint,sector.cmp_tint,cache.frame_surface_descriptors)) {
                     ++light_fallback;
                     log_stage_rejection(candidate,"surface_descriptor",
                                         "surface_descriptor_stage_invalid",info);

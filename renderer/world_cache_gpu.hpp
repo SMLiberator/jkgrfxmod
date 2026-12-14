@@ -270,25 +270,23 @@ struct world_cache_gpu {
         gl::buffer_data(gl::buffer_bind_target::array,
             make_span(frame_light_state).as_const_bytes(),
             gl::buffer_usage::stream_draw);
-        frame_sector_tint.assign(mesh.vertices.size(),{{0.0f,0.0f,0.0f}});
-        uploaded_sector_tint=frame_sector_tint;
+        // Descriptor shaders read tint and scroll directly from their
+        // surface/sector buffers. Only the legacy VAO needs vertex mirrors.
         if(!descriptors_enabled) {
+            frame_sector_tint.assign(mesh.vertices.size(),{{0.0f,0.0f,0.0f}});
+            uploaded_sector_tint=frame_sector_tint;
             gl::bind_buffer(gl::buffer_bind_target::array,sector_tint);
             gl::buffer_data(gl::buffer_bind_target::array,
                 make_span(frame_sector_tint).as_const_bytes(),
                 gl::buffer_usage::stream_draw);
-        }
-        frame_sector_cmp_tint.assign(mesh.vertices.size(),{{1.0f,1.0f,1.0f}});
-        uploaded_sector_cmp_tint=frame_sector_cmp_tint;
-        if(!descriptors_enabled) {
+            frame_sector_cmp_tint.assign(mesh.vertices.size(),{{1.0f,1.0f,1.0f}});
+            uploaded_sector_cmp_tint=frame_sector_cmp_tint;
             gl::bind_buffer(gl::buffer_bind_target::array,sector_cmp_tint);
             gl::buffer_data(gl::buffer_bind_target::array,
                 make_span(frame_sector_cmp_tint).as_const_bytes(),
                 gl::buffer_usage::stream_draw);
-        }
-        frame_uv_offset.assign(mesh.vertices.size(),{{0.0f,0.0f}});
-        uploaded_uv_offset=frame_uv_offset;
-        if(!descriptors_enabled) {
+            frame_uv_offset.assign(mesh.vertices.size(),{{0.0f,0.0f}});
+            uploaded_uv_offset=frame_uv_offset;
             gl::bind_buffer(gl::buffer_bind_target::array,uv_animation);
             gl::buffer_data(gl::buffer_bind_target::array,
                 make_span(frame_uv_offset).as_const_bytes(),
