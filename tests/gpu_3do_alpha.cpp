@@ -36,6 +36,21 @@ int main() {
     assert(dither==gpu_3do_alpha_mode::dithered);
     assert(native_face_dither==gpu_3do_alpha_mode::dithered);
     assert(special_dither==gpu_3do_alpha_mode::blend_only);
+    for(auto original : {solid,mixed,masked,forced,special,faded,dither}) {
+        for(int mode=0;mode<=2;++mode)
+            assert(gpu_3do_debug_alpha_mode(original,mode,true)==original);
+        assert(gpu_3do_debug_alpha_mode(original,3,false)==original);
+        assert(gpu_3do_debug_alpha_mode(original,3,true)==
+            (original==mixed?gpu_3do_alpha_mode::blend_only:original));
+    }
+    auto const debug_blend=gpu_3do_debug_alpha_mode(mixed,3,true);
+    assert(!gpu_3do_draws_in_pass(debug_blend,false));
+    assert(gpu_3do_draws_in_pass(debug_blend,true));
+    for(float alpha : {0.3f,0.998f,0.999f,1.f}) {
+        assert(!gpu_3do_fragment_visible(debug_blend,false,alpha,0.5f));
+        assert(gpu_3do_fragment_visible(debug_blend,true,alpha,0.5f));
+    }
+    assert(!gpu_3do_fragment_visible(debug_blend,true,0.f,0.5f));
     assert(gpu_3do_draws_in_pass(dither,false));
     assert(!gpu_3do_draws_in_pass(dither,true));
     for(unsigned y=0;y<4;y++) for(unsigned x=0;x<4;x++) {

@@ -37,6 +37,15 @@ namespace jkgm {
         return active_saber_trail
             ? gpu_3do_alpha_mode::blend_only : original;
     }
+    // Diagnostic mode 3 changes only ordinary scene mixed-alpha routing.
+    // Preserve other modes, isolated HUD/decal passes, and capture policy.
+    inline constexpr gpu_3do_alpha_mode gpu_3do_debug_alpha_mode(
+        gpu_3do_alpha_mode original,int debug_mode,bool ordinary_scene)
+    {
+        return ordinary_scene && debug_mode==3 &&
+               original==gpu_3do_alpha_mode::mixed
+            ? gpu_3do_alpha_mode::blend_only : original;
+    }
     // Emissive-only material coverage is independent of albedo alpha:
     // emission must blend additively even when the base is fully invisible.
     // This works with or without a texture image.

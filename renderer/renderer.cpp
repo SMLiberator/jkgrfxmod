@@ -3641,7 +3641,8 @@ void main() {
             if(the_config->experimental_transparency_debug_mode)
                 LOG_WARNING("TRANSPARENCY DEBUG mode=",the_config->experimental_transparency_debug_mode,
                     " NOTE=1_skips_all_scene_alpha_draws;2_skips_cached_3do_sprite_alpha_only;"
-                    "opaque_pass_3do_alpha_classification_unchanged;not_for_gameplay");
+                    "3_routes_ordinary_cached_mixed_alpha_to_blend_only;"
+                    "mode_1_2_opaque_classification_unchanged;not_for_gameplay");
             modern_gl::opaque_group_mdi=the_config->experimental_gpu_opaque_groups &&
                 the_config->experimental_gpu_opaque_group_mdi && modern_gl::instance_ssbo_bytes!=0 &&
                 modern_gl::api.caps.draw_parameters && modern_gl::api.caps.multi_draw_indirect;
@@ -6767,6 +6768,7 @@ void main() {
             static thread_local std::map<sprite_batch_key,size_t> sprite_lookup;
             bool const ordinary_pass=!post_exempt && !decals_only;
             bool const prepare_both=ordinary_pass && !transparent;
+            uint64_t debug_mixed_to_blend_ranges=0;
             bool const reuse_alpha=ordinary_pass && transparent &&
                 ordinary_alpha_serial!=0 &&
                 ordinary_alpha_serial==gpu_3do_present_serial;
@@ -7554,7 +7556,15 @@ void main() {
                         }
                     }
                     auto const &tex=*resolved_texture;
-                    // Mixed-alpha faces belong to BOTH ordinary draw lists.
+                    // Apply the diagnostic after material/layout lookup but before
+                    // either draw list is populated. Mixed policies cannot have an
+                    // anchored opaque instancing slot (only solid/masked can).
+                    auto const effective_policy=gpu_3do_debug_alpha_mode(
+                        policy,the_config->experimental_transparency_debug_mode,ordinary_pass);
+                    if(prepare_both && effective_policy!=policy)
+                        ++debug_mixed_to_blend_ranges;
+                    policy=effective_policy;
+                    // Normal mixed-alpha faces belong to BOTH ordinary draw lists.
                     // Classify once without changing per-pass face ordering.
                     bool const opaque_eligible=prepare_both &&
                         gpu_3do_draws_in_pass(policy,false);
@@ -7672,7 +7682,7 @@ void main() {
             // remain stable until then, including across decal rendering.
             if(prepare_both) {
                 ordinary_alpha_serial=gpu_3do_present_serial;
-                // Audit alpha policy before either diagnostic skip mode.
+                // Audit effective alpha policy before either diagnostic skip mode.
                 // These are draw ranges, NOT measured pixels or GPU time.
                 if(the_config->profile_renderer && gpu_3do_present_serial%120U==0U) {
                     uint64_t mixed=0,blended=0,other=0;
@@ -7684,7 +7694,8 @@ void main() {
                         " mode=",the_config->experimental_transparency_debug_mode,
                         " mixed_ranges=",mixed," blend_only_ranges=",blended,
                         " other_ranges=",other,
-                        " NOTE=ordinary_alpha_draw_candidates;counts_not_pixels;"
+                        " mixed_to_blend_ranges=",debug_mixed_to_blend_ranges,
+                        " NOTE=effective_ordinary_alpha_draw_candidates;counts_not_pixels;"
                         "classification_still_runs_even_when_alpha_draws_skipped");
                 }
             }

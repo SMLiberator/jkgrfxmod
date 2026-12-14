@@ -95,7 +95,7 @@ namespace jkgm {
         bool experimental_articulated_3do_persistent_palette = true; // cached model-space GPU palettes
         bool experimental_articulated_3do_alpha_mdi = true; // ordered cross-Thing commands
         bool experimental_articulated_3do_alpha_batching = true; // ordered compatible joint ranges
-        int experimental_transparency_debug_mode = 0; // 0=normal; 1=skip entire scene alpha; 2=skip cached 3DO/sprite alpha
+        int experimental_transparency_debug_mode = 0; // 0=normal; 1=skip entire scene alpha; 2=skip cached 3DO/sprite alpha; 3=ordinary mixed to blend-only
         int experimental_3do_animation_fps_limit = 0; // renderer-only diagnostic pose sampling
         bool experimental_3do_animation_early_submit = false; // opt-in early pre-native shortcut; isolated regression A/B
         bool experimental_articulated_3do_cached_pose_verify = false; // debug only: native evaluation and comparison instead of bypass

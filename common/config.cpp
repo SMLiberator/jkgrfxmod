@@ -390,10 +390,10 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("experimental_transparency_debug_mode")) {
             auto const &mode=j.at("experimental_transparency_debug_mode");
             if(!mode.is_number_integer())throw std::runtime_error(
-                "experimental_transparency_debug_mode must be an integer from 0 to 2");
+                "experimental_transparency_debug_mode must be an integer from 0 to 3");
             int const value=mode.get<int>();
-            if(value<0 || value>2)throw std::runtime_error(
-                "experimental_transparency_debug_mode must be an integer from 0 to 2");
+            if(value<0 || value>3)throw std::runtime_error(
+                "experimental_transparency_debug_mode must be an integer from 0 to 3");
             rv->experimental_transparency_debug_mode=value;
         }
         if(j.contains("experimental_3do_animation_fps_limit"))
