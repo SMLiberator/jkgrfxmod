@@ -35,14 +35,16 @@ int main() {
     cached_draw_pose_stamp saved{};
     saved.rd=11;saved.model=23;saved.geoset=2;saved.nodes=33;
     saved.mesh=41;saved.target=47;saved.uncertainty=53;
-    assert(fps_limited_pose_epochs_match(saved,11,23,2,33,41,47,53));
-    assert(!fps_limited_pose_epochs_match(saved,12,23,2,33,41,47,53));
-    assert(!fps_limited_pose_epochs_match(saved,11,24,2,33,41,47,53));
-    assert(!fps_limited_pose_epochs_match(saved,11,23,0,33,41,47,53));
-    assert(!fps_limited_pose_epochs_match(saved,11,23,2,34,41,47,53));
-    assert(!fps_limited_pose_epochs_match(saved,11,23,2,33,42,47,53));
-    assert(!fps_limited_pose_epochs_match(saved,11,23,2,33,41,48,53));
-    assert(!fps_limited_pose_epochs_match(saved,11,23,2,33,41,47,54));
+    assert(fps_limited_structure_epochs_match(saved,11,23,2,33,41,53));
+    assert(!fps_limited_structure_epochs_match(saved,12,23,2,33,41,53));
+    assert(!fps_limited_structure_epochs_match(saved,11,24,2,33,41,53));
+    assert(!fps_limited_structure_epochs_match(saved,11,23,0,33,41,53));
+    assert(!fps_limited_structure_epochs_match(saved,11,23,2,34,41,53));
+    assert(!fps_limited_structure_epochs_match(saved,11,23,2,33,42,53));
+    assert(!fps_limited_structure_epochs_match(saved,11,23,2,33,41,54));
+    saved.target++; // model-level COG pose edits are sampled, not invalidations
+    saved.model_pose++;
+    assert(fps_limited_structure_epochs_match(saved,11,23,2,33,41,53));
     }
     // Geometry epochs and authored GeoSets are not pose identity.
     {

@@ -5392,10 +5392,9 @@ namespace {
                         limited_pose_identity(state.rd,plan,identity,puppet) &&
                         identity==sample.identity &&
                         puppet==sample.owner_puppet &&
-                        fps_limited_pose_epochs_match(pose.draw_stamp,
+                        fps_limited_structure_epochs_match(pose.draw_stamp,
                             state.rd,model,plan.geoset,plan.node_count,
                             mesh_revision::current(),
-                            mesh_revision::targeted_pose(model,hierarchy).revision,
                             mesh_revision::pose_uncertainty_epoch()) &&
                         pose.draw_local.size()==plan.node_count &&
                         cached_draw_cuts_match(pose,cuts.data(),plan.node_count) &&
@@ -5473,9 +5472,14 @@ namespace {
                                         auto world=std::make_shared<
                                             articulated_3do_draw_state>();
                                         world->source=source_it->second.geometry;
-                                        world->cached_owner=owner;
+                                        // Early FPS-limited packets deliberately
+                                        // use the established WORLD-space joint
+                                        // SSBO path first. Its correctness is
+                                        // already exercised by live articulated
+                                        // models; the persistent GPU-local path
+                                        // needs a separate visual parity audit.
+                                        world->cached_owner=0;
                                         world->cached_placement=world_placement;
-                                        world->cached_local_joints=cache.local;
                                         world->pose.active=cache.active;
                                         world->pose.joints.resize(cache.active.size());
                                         bool finite=true;
@@ -5505,6 +5509,18 @@ namespace {
                                         prepared_queue.source_cache=
                                             &source_it->second;
                                         prepare_aux();
+                                        // Ordinary direct submission installs
+                                        // these native globals before the mesh
+                                        // assembler runs. The early route must
+                                        // do the same, not after its packet is
+                                        // already queued.
+                                        set_direct_model_global(0x73c320U,state.rd);
+                                        set_direct_model_global(0x73c210U,model);
+                                        set_direct_model_global(0x73c1ecU,1U);
+                                        set_direct_model_global(0x73a420U,plan.geoset_address);
+                                        set_direct_model_global(0x73a5d8U,uint32_t(state.modes.geo));
+                                        set_direct_model_global(0x73c218U,uint32_t(state.modes.light));
+                                        set_direct_model_global(0x73a9e4U,uint32_t(state.modes.tex));
                                         direct_scope.state.geo_mode={
                                             true,std::optional<int32_t>(state.modes.geo)};
                                         direct_scope.state.light_mode={
@@ -8266,7 +8282,7 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                     " world_builds=",l.early_world_builds,
                     " world_hits=",l.early_world_hits,
                     " cpu_us_avg=",double(l.early_ns)/1000.0/p.frames,
-                    " NOTE=early_compact_articulated;no_native_pose_or_KEY_cursor_validation_between_samples");
+                    " NOTE=early_compact_articulated;world_palette_parity_route;no_native_pose_or_KEY_cursor_or_model_pose_revalidation_between_samples");
             }
             limited_pose_profile={};
             report_procedural_event_audit(p.frames);
