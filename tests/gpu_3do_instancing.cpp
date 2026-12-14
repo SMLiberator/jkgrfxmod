@@ -56,9 +56,21 @@ int main() {
         gpu_3do_alpha_mode::masked,false,0.6f,0.5f));
     assert(!gpu_3do_fragment_visible(
         gpu_3do_alpha_mode::masked,false,0.4f,0.5f));
+    // Authored material dithering shares screen-space coverage across
+    // instances, unlike a per-Thing fade with its own opacity/state.
+    auto const dithered=gpu_3do_alpha_mode::dithered;
+    assert(gpu_3do_instancing_opaque_policy(dithered));
+    assert(gpu_3do_instancing_conservative_candidate(a,shared->groups[0],dithered,false));
+    assert(gpu_3do_draws_in_pass(dithered,false));
+    assert(!gpu_3do_draws_in_pass(dithered,true));
+    assert(gpu_3do_fragment_visible(dithered,false,0.5f,0.5f,0U,0U));
+    assert(!gpu_3do_fragment_visible(dithered,false,0.5f,0.5f,1U,0U));
+    auto faded=a;faded.thing_dither=true;faded.thing_opacity=0.5f;
+    assert(!gpu_3do_instancing_conservative_candidate(faded,shared->groups[0],dithered,false));
+    faded.thing_opacity=1.0f;
+    assert(!gpu_3do_instancing_conservative_candidate(faded,shared->groups[0],dithered,false));
     for(auto policy:{gpu_3do_alpha_mode::mixed,
-                     gpu_3do_alpha_mode::blend_only,
-                     gpu_3do_alpha_mode::dithered}) {
+                     gpu_3do_alpha_mode::blend_only}) {
         assert(!gpu_3do_instancing_conservative_candidate(
             a,shared->groups[0],policy,false));
     }
@@ -161,7 +173,11 @@ int main() {
         assert(updated.anchored[0].group_index==1U && updated.anchored[1].group_index==0U);
         assert(collector.find_range(mesh,1U,0x1000U,solid,yes)!=slot);
         assert(collector.find_range(mesh,0U,0x2000U,solid,yes)!=slot);
-        assert(collector.find_range(mesh,0U,0x1000U,masked,yes)!=slot);
+        auto const masked_slot=collector.find_range(mesh,0U,0x1000U,masked,yes);
+        auto const dithered_slot=collector.find_range(mesh,0U,0x1000U,dithered,yes);
+        assert(masked_slot!=slot && dithered_slot!=slot && dithered_slot!=masked_slot);
+        assert(collector.append(dithered_slot,{1U}));
+        assert(collector.append(dithered_slot,{3U}));
         assert(collector.find_range(other,0U,0x1000U,solid,yes)!=slot);
         size_t const rejected=collector.find_range(mesh,0U,0x3000U,solid,no);
         assert(!collector.append(rejected,{4U}));

@@ -7558,7 +7558,7 @@ void main() {
                     auto const &tex=*resolved_texture;
                     // Apply the diagnostic after material/layout lookup but before
                     // either draw list is populated. Mixed policies cannot have an
-                    // anchored opaque instancing slot (only solid/masked can).
+                    // anchored opaque instancing slot (solid/masked/dithered can).
                     auto const effective_policy=gpu_3do_debug_alpha_mode(
                         policy,the_config->experimental_transparency_debug_mode,ordinary_pass);
                     if(prepare_both && effective_policy!=policy)

@@ -25,12 +25,14 @@ enum class gpu_3do_instancing_rejection : uint32_t {
     camera_hud, skybox_lighting, dither, opacity, per_thing_lights,
     crossing_lighting, nonrigid_lighting, invalid_state, local_probe, count
 };
-// Masked fragments discard by cutoff and write depth in the opaque pass.
-// Mixed-alpha, blended and dithered materials retain conservative handling.
+// Masked and material-dithered fragments discard by coverage and write
+// depth in the opaque pass. Mixed-alpha and blend-only remain separate.
+// Per-Thing fades/dither still require the instance eligibility guard.
 inline constexpr bool gpu_3do_instancing_opaque_policy(
     gpu_3do_alpha_mode policy) {
     return policy==gpu_3do_alpha_mode::solid ||
-           policy==gpu_3do_alpha_mode::masked;
+           policy==gpu_3do_alpha_mode::masked ||
+           policy==gpu_3do_alpha_mode::dithered;
 }
 inline constexpr uint32_t gpu_3do_instancing_rejection_bit(
     gpu_3do_instancing_rejection r) {
@@ -63,7 +65,7 @@ inline uint32_t gpu_3do_instancing_float_bits(float x) {
     std::memcpy(&bits,&x,sizeof(bits));
     return bits;
 }
-// Solid or masked opaque model draws without per-Thing lights or
+// Solid, masked or material-dithered opaque model draws without per-Thing lights or
 // view-dependent state.
 inline bool gpu_3do_instancing_instance_candidate(
     gpu_3do_instance const &inst,uint64_t id,bool has_geometry)
