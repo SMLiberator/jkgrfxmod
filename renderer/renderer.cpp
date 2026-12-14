@@ -1213,6 +1213,7 @@ void main() {
         std::vector<gpu_3do_instance const *> probe_model_pointers,planar_model_pointers;
         std::vector<float> probe_model_limits;
         std::vector<reflection_capture_parallel_visibility> probe_visibility_scratch;
+        std::vector<size_t> probe_world_indices;
         std::vector<reflection_capture_cull> probe_world_visibility_scratch;
         std::vector<reflection_capture_parallel_visibility> planar_visibility_scratch;
         std::vector<uint8_t> planar_world_visibility_scratch;
@@ -2341,6 +2342,10 @@ void main() {
             capture_gpu_ns{};
         uint64_t capture_gpu_samples=0,capture_gpu_skipped=0;
         std::array<uint64_t,3> capture_cpu_ns_window{};
+        struct world_stage_profile {
+            uint64_t main_us=0,secondary_us=0,upload_us=0;
+            uint64_t main_faces=0,secondary_faces=0,flushes=0,bytes=0;
+        } world_stage_window;
         // Completed offscreen refreshes: shared, cube, one-shot EnvMap.
         std::array<uint64_t,3> reflection_refreshes_window{};
 
@@ -2694,8 +2699,6 @@ void main() {
                      " caustics_capture=",lighting_us(2U),
                      " half_sun_visibility=",lighting_us(3U),
                      " opaque_composite=",lighting_us(4U),
-                     " world_ssr=",lighting_us(5U),
-                     " opaque_ssr=",lighting_us(6U),
                      " samples=",lighting_gpu_samples,
                      " ring_busy_skips=",lighting_gpu_skipped,
                      " supported=",lighting_gpu_queries.is_supported(),
@@ -2739,6 +2742,16 @@ void main() {
                      (capture_cpu_ns_window[2]/1000U)/frames,
                      " NOTE=wall_clock_CPU_includes_skipped_capture_checks");
             capture_cpu_ns_window.fill(0U);
+            auto const &world_stats=world_stage_window;
+            LOG_INFO("PERF world_prepare main_us_avg=",world_stats.main_us/frames,
+                " secondary_us_avg=",world_stats.secondary_us/frames,
+                " upload_us_avg=",world_stats.upload_us/frames,
+                " main_faces_avg=",double(world_stats.main_faces)/frames,
+                " extra_faces_avg=",double(world_stats.secondary_faces)/frames,
+                " flushes_avg=",double(world_stats.flushes)/frames,
+                " upload_bytes_avg=",world_stats.bytes/frames,
+                " NOTE=CPU;secondary_includes_portals_or_grouping;uploads_timed_separately;overlaps_capture");
+            world_stage_window={};
             LOG_INFO("PERF reflection_refreshes_completed shared=",
                      reflection_refreshes_window[0],
                      " cube=",reflection_refreshes_window[1],
@@ -9901,7 +9914,7 @@ void main() {
             if(cache.frame_render_candidates.empty()) {
                 if(planar_receiver_queries)planar_receiver_queries->invalidate();
                 if(thing_occlusion_queries)thing_occlusion_queries->invalidate();
-                return; // no receiver proof: fail open, capture normally
+                return; // no staged GPU receiver
             }
             auto const &cam=frame_world_cache_camera;
             auto const &plane=*planar_capture_plane;
@@ -15034,44 +15047,50 @@ void main() {
                 key,std::move(entry)).first->second;
         }
 
-        void draw_world_cache_preview()
+        // A single native snapshot feeds the main view and every capture.
+        // Only successful faces enter the upload queue. The main draw lists
+        // remain independent of any surfaces discovered by other cameras.
+        struct world_preparation {
+            bool ready=false,main_view=false,pixel_lighting=false,native_dynamic_ready=false;
+            bool suppress_sector_tint=false;
+            float global_extra=0.0f;
+            uint32_t identity_cmp=0;
+            size_t light_fallback=0,gouraud_faces=0,mode4_faces=0;
+            size_t light_read_rejected=0,uv_prepare_rejected=0;
+            size_t stage_rejections_logged=0;
+            std::map<std::string,size_t> sampled_stage_reasons;
+            world_cache_sector_frame_cache sector_frame_cache;
+        } world_prep;
+        std::vector<world_cache_draw_candidate> pending_world_uploads;
+
+        static bool read_world_bytes(uintptr_t ptr,void *dst,size_t len)
         {
-            if(!the_config->use_gpu_cache ||
-               !ogs->world_cache_preview_program || !world_cache_target ||
-               !world_cache_target->ready ||
-               !frame_world_cache_camera.valid ||
-               !frame_world_cache_camera.perspective)return;
+            if(!len || !engine_camera_detail::readable(ptr,len))return false;
+            std::memcpy(dst,reinterpret_cast<void const *>(ptr),len);
+            return true;
+        }
+
+        void prepare_world_cache()
+        {
+            profile_scope timer(the_config->profile_renderer,world_stage_window.main_us);
+            auto &prep=world_prep;
+            prep={};
+            pending_world_uploads.clear();
+            reflection_world_buckets.begin_frame();
+            if(!the_config->use_gpu_cache || !world_cache_target ||
+               !world_cache_target->ready || !frame_world_cache_camera.valid)return;
             auto &cache=*world_cache_target;
-            if(cache.sector_candidates.empty() &&
-               cache.sector_special_candidates.empty() &&
-               cache.sector_sky_candidates.empty())return;
             auto const &cam=frame_world_cache_camera;
             float const aspect=get<x>(internal_scr_res_f)/
                                get<y>(internal_scr_res_f);
             float const half_fov=std::tan(
                 cam.camera.fov*0.008726646259971648f);
-            if(!(std::isfinite(half_fov) && half_fov>0.0f &&
-                 std::isfinite(aspect) && aspect>0.0f &&
-                 std::isfinite(cam.far_plane) && cam.far_plane>0.1f))
-                return;
-
-            // Group GPU cache draws by native material and current cel.
-            // GPU G-buffer depth runs before the native LESS fallback.
-            static thread_local std::vector<world_cache_draw_candidate const*> ordered;
-            static thread_local std::vector<GLsizei> counts;
-            static thread_local std::vector<void const*> offsets;
-            ordered.clear();
-            counts.clear();
-            offsets.clear();
-            cache.frame_render_candidates.clear();
-            ordered.reserve(cache.sector_candidates.size()+
-                            cache.sector_special_candidates.size());
-            auto safe_read=[](uintptr_t ptr,void *dst,size_t len) {
-                if(!len || !engine_camera_detail::readable(ptr,len))
-                    return false;
-                std::memcpy(dst,reinterpret_cast<void const *>(ptr),len);
-                return true;
-            };
+            bool const stage_main_view=ogs->world_cache_preview_program &&
+                cam.perspective && std::isfinite(half_fov) && half_fov>0.0f &&
+                std::isfinite(aspect) && aspect>0.0f &&
+                std::isfinite(cam.far_plane) && cam.far_plane>0.1f;
+            cache.frame_render_candidates.reserve(cache.sector_candidates.size()+
+                                                  cache.sector_special_candidates.size());
             // GPU world geometry follows the SAME gpu_pixel_lighting
             // switch as GPU-cached 3DOs. When disabled, preserve JK's
             // native per-world-vertex Gouraud dynamic-light contributions.
@@ -15079,33 +15098,31 @@ void main() {
             auto const &world_lights=snapshot_world_frame_lights();
             auto const &point_lights=world_lights.point_lights;
             bool const camera_ready=world_lights.ready;
-            float const light_attenuation=world_lights.attenuation;
             // sithRender global Extra Light is a separate live world
             // floor adjustment. Camera Ambient remains Thing-only.
-            float global_extra=0.0f;
-            if(!safe_read(0x008D4098U,&global_extra,sizeof(global_extra)) ||
-               !std::isfinite(global_extra) ||
-               std::fabs(global_extra)>8.0f)
-                global_extra=0.0f;
+            if(!read_world_bytes(0x008D4098U,&prep.global_extra,sizeof(prep.global_extra)) ||
+               !std::isfinite(prep.global_extra) ||
+               std::fabs(prep.global_extra)>8.0f)
+                prep.global_extra=0.0f;
             // With pixel lighting enabled, an empty valid light list
             // still means zero pixel lights (never use stale native data).
             // When disabled, use JK's native world-vertex Gouraud light
             // buffer, except on verified zero-light frames: native JK
             // may leave scratch values from the previous lit frame.
-            bool const pixel_lighting=world_cache_use_pixel_lights(
+            prep.pixel_lighting=world_cache_use_pixel_lights(
                 the_config->gpu_pixel_lighting,camera_ready);
-            bool native_dynamic_ready=false;
-            if(pixel_lighting) {
+
+            if(prep.pixel_lighting) {
                 cache.native_dynamic_light.clear();
             } else if(camera_ready && point_lights.empty() &&
                       cache.world.vertex_count>0U &&
                       cache.world.vertex_count<=1000000U) {
                 cache.native_dynamic_light.assign(
                     cache.world.vertex_count,0.0f);
-                native_dynamic_ready=true;
+                prep.native_dynamic_ready=true;
             } else {
-                native_dynamic_ready=read_world_cache_dynamic_lights(
-                    safe_read,cache.loaded_world,cache.world.vertex_count,
+                prep.native_dynamic_ready=read_world_cache_dynamic_lights(
+                    read_world_bytes,cache.loaded_world,cache.world.vertex_count,
                     cache.native_dynamic_light);
             }
             // update_world() initializes all live arrays and matching GPU
@@ -15120,14 +15137,35 @@ void main() {
                  cache.frame_uv_offset.size()!=live_vertices)))return;
             // In JKGM rdColormap_pIdentityMap lives at 0x73A414.
             // Native rdCache ignores this CMP's stored tint (even if zero).
-            uint32_t identity_cmp=0;
-            if(!safe_read(0x0073A414U,&identity_cmp,sizeof(identity_cmp)) ||
-               !decal_native_address_ok(identity_cmp))
-                identity_cmp=0;
-            size_t light_fallback=0,gouraud_faces=0,mode4_faces=0;
-            size_t light_read_rejected=0,uv_prepare_rejected=0;
-            size_t stage_rejections_logged=0;
-            std::map<std::string,size_t> sampled_stage_reasons;
+            if(!read_world_bytes(0x0073A414U,&prep.identity_cmp,sizeof(prep.identity_cmp)) ||
+               !decal_native_address_ok(prep.identity_cmp))
+                prep.identity_cmp=0;
+            prep.suppress_sector_tint=
+                !the_config->enable_sector_crossing_lighting ||
+                native_sector_palette_mode().load(
+                    std::memory_order_relaxed)==1;
+            cache.staged_sector_indices.clear();
+            prep.ready=true;
+            prep.main_view=stage_main_view;
+            if(!stage_main_view)return;
+            auto stage_main=[&](world_cache_draw_candidate const &face) {
+                if(stage_world_face(face))cache.frame_render_candidates.push_back(face);
+            };
+            for(auto const &candidate:cache.sector_candidates)
+                stage_main(candidate);
+            // Even exclusively translucent native faces need their live
+            // lighting, sector tint and animated UVs uploaded here.
+            // They are submitted only in the later forward-alpha pass.
+            for(auto const &candidate:cache.sector_special_candidates)
+                stage_main(candidate);
+            if(the_config->profile_renderer)
+                world_stage_window.main_faces+=cache.frame_render_candidates.size();
+        }
+
+        bool stage_world_face(world_cache_draw_candidate const &candidate)
+        {
+            auto &cache=*world_cache_target;
+            auto &prep=world_prep;
             // Inspect a bounded number of exact failures on the regular
             // profiling cadence, not every native surface each frame.
             auto log_stage_rejection=[&](
@@ -15138,22 +15176,22 @@ void main() {
                    gpu_3do_present_serial%120U!=0U)return;
                 // Count every reason in a sampled frame, even when the
                 // per-surface detail limit has already been reached.
-                ++sampled_stage_reasons[std::string(stage)+"/"+
+                ++prep.sampled_stage_reasons[std::string(stage)+"/"+
                     (reason?reason:"unspecified")];
-                if(stage_rejections_logged>=12U)return;
-                ++stage_rejections_logged;
+                if(prep.stage_rejections_logged>=12U)return;
+                ++prep.stage_rejections_logged;
                 uint32_t sector=0,mode=0,indices=0,static_lights=0;
                 uintptr_t const base=cache.world.surfaces_addr+
                     uintptr_t(candidate.surface_index)*0x5cU;
-                safe_read(base+0x08U,&sector,sizeof(sector));
-                safe_read(base+0x20U,&mode,sizeof(mode));
-                safe_read(base+0x2cU,&indices,sizeof(indices));
-                safe_read(base+0x54U,&static_lights,sizeof(static_lights));
+                read_world_bytes(base+0x08U,&sector,sizeof(sector));
+                read_world_bytes(base+0x20U,&mode,sizeof(mode));
+                read_world_bytes(base+0x2cU,&indices,sizeof(indices));
+                read_world_bytes(base+0x54U,&static_lights,sizeof(static_lights));
                 // Raw samples aid MotS-style mono/RGB investigation without
                 // assuming the native JKGM loader stores interleaved RGB.
                 std::array<float,4> static_sample{};
                 bool const static_sample_readable=static_lights!=0U &&
-                    safe_read(uintptr_t(static_lights),
+                    read_world_bytes(uintptr_t(static_lights),
                               static_sample.data(),sizeof(static_sample));
                 LOG_INFO("WORLD CACHE staging reject world=",cache.loaded_world,
                          " surface=",candidate.surface_index,
@@ -15171,336 +15209,321 @@ void main() {
                                            static_sample[3],
                          " native_vertex_count=",cache.world.vertex_count,
                          " dynamic_lights=",cache.native_dynamic_light.size(),
-                         " pixel_lighting=",pixel_lighting?1:0,
+                         " pixel_lighting=",prep.pixel_lighting?1:0,
                          " first_index=",candidate.first_index,
                          " indices=",candidate.count,
                          " mat_ptr=",candidate.material,
                          " cel=",candidate.cel);
             };
-            bool const suppress_sector_tint=
-                !the_config->enable_sector_crossing_lighting ||
-                native_sector_palette_mode().load(
-                    std::memory_order_relaxed)==1;
-            // Share sector/CMP resolutions across the primary and reflected
-            // cameras for this frame, not across COG simulation frames.
-            world_cache_sector_frame_cache sector_frame_cache;
-            cache.staged_sector_indices.clear();
-            std::vector<world_cache_draw_candidate> reflection_staged;
-            auto stage_candidate=[&](world_cache_draw_candidate const &candidate,
-                                      bool main_view)->bool {
-                world_cache_light_sample info{};
-                bool const compact=cache.descriptor_mode!=0;
-                world_cache_sector_frame_state sector{};
-                uint32_t native_sector_owner=0U;
-                char const *failure=nullptr;
-                if(!sample_world_cache_surface_light(
-                       safe_read,cache.world.surfaces_addr,cache.mesh,
-                       candidate,cache.world.vertex_count,
-                       cache.native_dynamic_light,cache.frame_light_rgb,
-                       &info,&cache.frame_light_state,
-                       pixel_lighting,global_extra,
-                       compact?nullptr:&cache.frame_sector_tint,
-                       compact?nullptr:&cache.frame_sector_cmp_tint,identity_cmp,&failure,
-                       the_config->enable_baked_overbright,
-                       &sector_frame_cache,&native_sector_owner,compact?&sector:nullptr)) {
-                    ++light_fallback;
-                    ++light_read_rejected;
-                    log_stage_rejection(candidate,"lighting",failure,info);
+            world_cache_light_sample info{};
+            bool const compact=cache.descriptor_mode!=0;
+            world_cache_sector_frame_state sector{};
+            uint32_t native_sector_owner=0U;
+            char const *failure=nullptr;
+            if(!sample_world_cache_surface_light(
+                   read_world_bytes,cache.world.surfaces_addr,cache.mesh,
+                   candidate,cache.world.vertex_count,
+                   cache.native_dynamic_light,cache.frame_light_rgb,
+                   &info,&cache.frame_light_state,
+                   prep.pixel_lighting,prep.global_extra,
+                   compact?nullptr:&cache.frame_sector_tint,
+                   compact?nullptr:&cache.frame_sector_cmp_tint,prep.identity_cmp,&failure,
+                   the_config->enable_baked_overbright,
+                   &prep.sector_frame_cache,&native_sector_owner,compact?&sector:nullptr)) {
+                ++prep.light_fallback;
+                ++prep.light_read_rejected;
+                log_stage_rejection(candidate,"lighting",failure,info);
+                return false;
+            }
+            // Native JK has already advanced SlideSurface UV offsets.
+            // The GPU mesh retains its immutable authored coordinates.
+            if(!compact && !write_world_cache_uv_animation(
+                   cache.mesh,cache.cached_surface_lookup,
+                   candidate,cache.frame_uv_offset,&failure)) {
+                ++prep.light_fallback;
+                ++prep.uv_prepare_rejected;
+                log_stage_rejection(candidate,"uv_animation",failure,info);
+                return false;
+            }
+            // FreeColorEffect or vanilla camera tint: suppress local tint
+            // only on submitted surfaces. Leave CMP colors untouched.
+            if(prep.suppress_sector_tint && compact)sector.tint={};
+            else if(prep.suppress_sector_tint) {
+                size_t const first=cache.mesh.indices[candidate.first_index];
+                size_t const count=size_t(candidate.count)/3U+2U;
+                std::fill_n(cache.frame_sector_tint.begin()+first,count,
+                    std::array<float,3>{{0.0f,0.0f,0.0f}});
+            }
+            if(cache.descriptor_mode==2) {
+                uint32_t staged_sector=0U;
+                if(!stage_world_cache_sector_surface_descriptor(
+                       cache.mesh,cache.cached_surface_lookup,candidate,
+                       native_sector_owner,cache.sector_table,cache.sector_count,
+                       sector.tint,sector.cmp_tint,cache.frame_surface_sector_descriptors,
+                       cache.frame_sector_descriptors,&staged_sector)) {
+                    ++prep.light_fallback;
+                    log_stage_rejection(candidate,"sector_descriptor",
+                                        "surface_sector_stage_invalid",info);
                     return false;
                 }
-                // Native JK has already advanced SlideSurface UV offsets.
-                // The GPU mesh retains its immutable authored coordinates.
-                if(!compact && !write_world_cache_uv_animation(
-                       cache.mesh,cache.cached_surface_lookup,
-                       candidate,cache.frame_uv_offset,&failure)) {
-                    ++light_fallback;
-                    ++uv_prepare_rejected;
-                    log_stage_rejection(candidate,"uv_animation",failure,info);
-                    return false;
-                }
-                // FreeColorEffect or vanilla camera tint: suppress local tint
-                // only on submitted surfaces. Leave CMP colors untouched.
-                if(suppress_sector_tint && compact)sector.tint={};
-                else if(suppress_sector_tint) {
-                    size_t const first=cache.mesh.indices[candidate.first_index];
-                    size_t const count=size_t(candidate.count)/3U+2U;
-                    std::fill_n(cache.frame_sector_tint.begin()+first,count,
-                        std::array<float,3>{{0.0f,0.0f,0.0f}});
-                }
-                if(cache.descriptor_mode==2) {
-                    uint32_t staged_sector=0U;
-                    if(!stage_world_cache_sector_surface_descriptor(
-                           cache.mesh,cache.cached_surface_lookup,candidate,
-                           native_sector_owner,cache.sector_table,cache.sector_count,
-                           sector.tint,sector.cmp_tint,cache.frame_surface_sector_descriptors,
-                           cache.frame_sector_descriptors,&staged_sector)) {
-                        ++light_fallback;
-                        log_stage_rejection(candidate,"sector_descriptor",
-                                            "surface_sector_stage_invalid",info);
-                        return false;
+                cache.staged_sector_indices.push_back(staged_sector);
+            } else if(cache.descriptor_mode==1 &&
+                      !stage_world_cache_surface_descriptor(
+                          cache.mesh,cache.cached_surface_lookup,candidate,
+                          sector.tint,sector.cmp_tint,cache.frame_surface_descriptors)) {
+                ++prep.light_fallback;
+                log_stage_rejection(candidate,"surface_descriptor",
+                                    "surface_descriptor_stage_invalid",info);
+                return false;
+            }
+            if(info.mode==3U)++prep.gouraud_faces;
+            if(info.authored_mode==4U)++prep.mode4_faces;
+            pending_world_uploads.push_back(candidate);
+            return true;
+        }
+
+        // Called only after the planar receiver, interval, projection and
+        // framebuffer checks have admitted an actual refresh.
+        void prepare_planar_world(engine_camera const &reflected,
+                                  gpu_3do_matrix34 const &reflection_view)
+        {
+            auto &cache=*world_cache_target;
+            auto const &cam=frame_world_cache_camera;
+            profile_scope timer(the_config->profile_renderer,world_stage_window.secondary_us);
+            size_t const prior=pending_world_uploads.size();
+            auto reflected_frustum=cam.frustum;
+            reflected_frustum.clip_far=0; // No distance cull.
+            world_cache_frame_stats reflection_stats{};
+            reflection_stats.frustum_available=true;
+            std::vector<world_cache_draw_candidate> reflected_candidates;
+            std::vector<world_cache_draw_candidate> special_candidates;
+            std::vector<world_cache_draw_candidate> reflected_sky_candidates;
+            planar_reflection_portal_stats reflected_portal_stats{};
+            bool reflected_portals_used=false;
+            auto const portal_stage_start=profile_clock::now();
+            // Portal-first is the normal planar path. On missing
+            // topology/receiver evidence, fail open below.
+            {
+                // A virtual reflected eye may lie below the water,
+                // outside all JK sectors. Seed from real reflective
+                // RECEIVERS in the native main-camera sector list.
+                // Never reuse the main camera's sector visibility.
+                std::vector<uint32_t> receiver_seeds;
+                for(auto const &candidate:cache.frame_render_candidates) {
+                    if(candidate.surface_index>=
+                       cache.cached_surface_lookup.size())continue;
+                    auto const cached=
+                        cache.cached_surface_lookup[candidate.surface_index];
+                    if(cached>=cache.mesh.surfaces.size())continue;
+                    auto const &surface=cache.mesh.surfaces[cached];
+                    if(surface.first_index>=cache.mesh.indices.size())
+                        continue;
+                    auto const index=cache.mesh.indices[surface.first_index];
+                    if(index>=cache.mesh.vertices.size())continue;
+                    auto const &vertex=cache.mesh.vertices[index];
+                    float normal_dot=0.0f,plane_dist=-planar_capture_plane->offset;
+                    for(int axis=0;axis<3;++axis) {
+                        normal_dot+=vertex.normal[axis]*
+                            planar_capture_plane->normal[axis];
+                        plane_dist+=vertex.position[axis]*
+                            planar_capture_plane->normal[axis];
                     }
-                    cache.staged_sector_indices.push_back(staged_sector);
-                } else if(cache.descriptor_mode==1 &&
-                          !stage_world_cache_surface_descriptor(
-                              cache.mesh,cache.cached_surface_lookup,candidate,
-                              sector.tint,sector.cmp_tint,cache.frame_surface_descriptors)) {
-                    ++light_fallback;
-                    log_stage_rejection(candidate,"surface_descriptor",
-                                        "surface_descriptor_stage_invalid",info);
-                    return false;
+                    if(!std::isfinite(normal_dot) ||
+                       !std::isfinite(plane_dist) ||
+                       std::fabs(normal_dot)<0.999f ||
+                       std::fabs(plane_dist)>0.02f)continue;
+                    gpu_3do_group group{};
+                    group.material=candidate.material;
+                    group.cel=candidate.cel;
+                    auto const mat=resolve_gpu_3do_material(group);
+                    if(mat.reflection_mode!=4)continue;
+                    receiver_seeds.push_back(candidate.surface_index);
                 }
-                if(info.mode==3U)++gouraud_faces;
-                if(info.authored_mode==4U)++mode4_faces;
-                if(main_view) {
-                    ordered.push_back(&candidate);
-                    cache.frame_render_candidates.push_back(candidate);
-                } else reflection_staged.push_back(candidate);
-                return true;
-            };
-            for(auto const &candidate:cache.sector_candidates)
-                stage_candidate(candidate,true);
-            // Even exclusively translucent native faces need their live
-            // lighting, sector tint and animated UVs uploaded here.
-            // They are submitted only in the later forward-alpha pass.
-            for(auto const &candidate:cache.sector_special_candidates)
-                stage_candidate(candidate,true);
-            // The reflected camera may see faces that JK's primary portal
-            // traversal never staged. Prepare their LIVE vertex light, CMP,
-            // sector tint and UV offsets, but never submit them in the normal
-            // opaque or forward-alpha main-camera draw list.
-            if(the_config->enable_reflection_capture &&
-               the_config->enable_reflection_probes &&
-               the_config->enable_reflections &&
-               cam.frustum.far_plane>0.1f) {
-                select_planar_capture_plane(cam.camera);
-                if(planar_capture_plane) {
-                    auto const reflected=make_planar_reflection_camera(
-                        cam.camera,*planar_capture_plane);
-                    if(reflected.valid) {
-                        auto const reflection_view=
-                            planar_camera_native_view(reflected);
-                        auto reflected_frustum=cam.frustum;
-                        reflected_frustum.clip_far=0; // No distance cull.
-                        world_cache_frame_stats reflection_stats{};
-                        reflection_stats.frustum_available=true;
-                        std::vector<world_cache_draw_candidate> reflected_candidates;
-                        std::vector<world_cache_draw_candidate> special_candidates;
-                        std::vector<world_cache_draw_candidate> reflected_sky_candidates;
-                        planar_reflection_portal_stats reflected_portal_stats{};
-                        bool reflected_portals_used=false;
-                        auto const portal_stage_start=profile_clock::now();
-                        // Portal-first is the normal planar path. On missing
-                        // topology/receiver evidence, fail open below.
-                        {
-                            // A virtual reflected eye may lie below the water,
-                            // outside all JK sectors. Seed from real reflective
-                            // RECEIVERS in the native main-camera sector list.
-                            // Never reuse the main camera's sector visibility.
-                            std::vector<uint32_t> receiver_seeds;
-                            for(auto const &candidate:cache.frame_render_candidates) {
+                if(receiver_seeds.empty()) {
+                    reflected_portal_stats.reason=
+                        "no_main_camera_reflective_receivers";
+                } else if(!cache.reflected_portal_graph.ensure(
+                       read_world_bytes,cache.loaded_world,cache.revision,
+                       cache.world,cache.mesh,
+                       cache.cached_surface_lookup)) {
+                    reflected_portal_stats.reason="invalid_native_topology";
+                } else {
+                    std::vector<world_cache_sector_span> reflected_spans;
+                    std::vector<planar_reflection_portal_rect> sector_windows;
+                    std::vector<uint8_t> thing_sector_mask;
+                    float const aspect=
+                        float(get<x>(internal_scr_res_f))/
+                        float(get<y>(internal_scr_res_f));
+                    float const half_fov=std::tan(
+                        cam.camera.fov*0.008726646259971648f);
+                    reflected_portal_stats=
+                        cache.reflected_portal_graph.traverse(
+                            read_world_bytes,receiver_seeds,cache.mesh,
+                            cache.cached_surface_lookup,
+                            reflection_view,reflected.position,
+                            half_fov,aspect,reflected_spans,
+                            &sector_windows,&thing_sector_mask,the_config->fast_sector_mode);
+                    if(reflected_portal_stats.valid) {
+                        auto const stage=
+                            collect_world_cache_sector_candidates(
+                                read_world_bytes,cache.world.surfaces_addr,
+                                cache.mesh,cache.cached_surface_lookup,
+                                reflected_spans,cache.sector_seen_epochs,
+                                cache.sector_seen_epoch,
+                                reflected_candidates,
+                                &reflected_frustum,&reflection_view,
+                                &special_candidates,&reflected_sky_candidates);
+                        reflected_portals_used=stage.valid;
+                        if(stage.valid) {
+                            // Only publish masks produced by the
+                            // same reflected camera/world/frame.
+                            planar_thing_sector_visibility=
+                                std::move(thing_sector_mask);
+                            planar_thing_visibility_world=
+                                cache.loaded_world;
+                            planar_thing_visibility_frame=
+                                gpu_3do_present_serial;
+                            // As in native sithRender_RenderSectors,
+                            // use the inherited per-sector portal
+                            // frustum for final surface eligibility.
+                            auto within_window=[&](auto const &candidate) {
                                 if(candidate.surface_index>=
-                                   cache.cached_surface_lookup.size())continue;
-                                auto const cached=
-                                    cache.cached_surface_lookup[candidate.surface_index];
-                                if(cached>=cache.mesh.surfaces.size())continue;
-                                auto const &surface=cache.mesh.surfaces[cached];
-                                if(surface.first_index>=cache.mesh.indices.size())
-                                    continue;
-                                auto const index=cache.mesh.indices[surface.first_index];
-                                if(index>=cache.mesh.vertices.size())continue;
-                                auto const &vertex=cache.mesh.vertices[index];
-                                float normal_dot=0.0f,plane_dist=-planar_capture_plane->offset;
-                                for(int axis=0;axis<3;++axis) {
-                                    normal_dot+=vertex.normal[axis]*
-                                        planar_capture_plane->normal[axis];
-                                    plane_dist+=vertex.position[axis]*
-                                        planar_capture_plane->normal[axis];
-                                }
-                                if(!std::isfinite(normal_dot) ||
-                                   !std::isfinite(plane_dist) ||
-                                   std::fabs(normal_dot)<0.999f ||
-                                   std::fabs(plane_dist)>0.02f)continue;
-                                gpu_3do_group group{};
-                                group.material=candidate.material;
-                                group.cel=candidate.cel;
-                                auto const mat=resolve_gpu_3do_material(group);
-                                if(mat.reflection_mode!=4)continue;
-                                receiver_seeds.push_back(candidate.surface_index);
-                            }
-                            if(receiver_seeds.empty()) {
-                                reflected_portal_stats.reason=
-                                    "no_main_camera_reflective_receivers";
-                            } else if(!cache.reflected_portal_graph.ensure(
-                                   safe_read,cache.loaded_world,cache.revision,
-                                   cache.world,cache.mesh,
-                                   cache.cached_surface_lookup)) {
-                                reflected_portal_stats.reason="invalid_native_topology";
-                            } else {
-                                std::vector<world_cache_sector_span> reflected_spans;
-                                std::vector<planar_reflection_portal_rect> sector_windows;
-                                std::vector<uint8_t> thing_sector_mask;
-                                float const aspect=
-                                    float(get<x>(internal_scr_res_f))/
-                                    float(get<y>(internal_scr_res_f));
-                                float const half_fov=std::tan(
-                                    cam.camera.fov*0.008726646259971648f);
-                                reflected_portal_stats=
-                                    cache.reflected_portal_graph.traverse(
-                                        safe_read,receiver_seeds,cache.mesh,
-                                        cache.cached_surface_lookup,
-                                        reflection_view,reflected.position,
-                                        half_fov,aspect,reflected_spans,
-                                        &sector_windows,&thing_sector_mask,the_config->fast_sector_mode);
-                                if(reflected_portal_stats.valid) {
-                                    auto const stage=
-                                        collect_world_cache_sector_candidates(
-                                            safe_read,cache.world.surfaces_addr,
-                                            cache.mesh,cache.cached_surface_lookup,
-                                            reflected_spans,cache.sector_seen_epochs,
-                                            cache.sector_seen_epoch,
-                                            reflected_candidates,
-                                            &reflected_frustum,&reflection_view,
-                                            &special_candidates,&reflected_sky_candidates);
-                                    reflected_portals_used=stage.valid;
-                                    if(stage.valid) {
-                                        // Only publish masks produced by the
-                                        // same reflected camera/world/frame.
-                                        planar_thing_sector_visibility=
-                                            std::move(thing_sector_mask);
-                                        planar_thing_visibility_world=
-                                            cache.loaded_world;
-                                        planar_thing_visibility_frame=
-                                            gpu_3do_present_serial;
-                                        // As in native sithRender_RenderSectors,
-                                        // use the inherited per-sector portal
-                                        // frustum for final surface eligibility.
-                                        auto within_window=[&](auto const &candidate) {
-                                            if(candidate.surface_index>=
-                                               cache.cached_surface_lookup.size())
-                                                return true;
-                                            auto const cached=cache.cached_surface_lookup[
-                                                candidate.surface_index];
-                                            if(cached>=cache.mesh.surfaces.size())
-                                                return true;
-                                            auto const &range=cache.mesh.surfaces[cached];
-                                            return cache.reflected_portal_graph.surface_in_window(
-                                                candidate.surface_index,range.bounds_min,
-                                                range.bounds_max,reflection_view,
-                                                half_fov,aspect,sector_windows);
-                                        };
-                                        // Reflection sky apertures use the same
-                                        // independent per-sector portal windows.
-                                        planar_reflection_sky_visibility.assign(
-                                            cache.cached_surface_lookup.size(),0U);
-                                        for(auto const &sky:reflected_sky_candidates)
-                                            if(sky.surface_index<
-                                                   planar_reflection_sky_visibility.size() &&
-                                               within_window(sky))
-                                                planar_reflection_sky_visibility[
-                                                    sky.surface_index]=1U;
-                                        reflected_candidates.erase(
-                                            std::remove_if(reflected_candidates.begin(),
-                                                reflected_candidates.end(),
-                                                [&](auto const &candidate) {
-                                                    return !within_window(candidate);
-                                                }),
-                                            reflected_candidates.end());
-                                        special_candidates.erase(
-                                            std::remove_if(special_candidates.begin(),
-                                                special_candidates.end(),
-                                                [&](auto const &candidate) {
-                                                    return !within_window(candidate);
-                                                }),
-                                            special_candidates.end());
-                                    }
-                                    if(!stage.valid)
-                                        reflected_portal_stats.reason=
-                                            "reflected_sector_stage_invalid";
-                                }
-                            }
+                                   cache.cached_surface_lookup.size())
+                                    return true;
+                                auto const cached=cache.cached_surface_lookup[
+                                    candidate.surface_index];
+                                if(cached>=cache.mesh.surfaces.size())
+                                    return true;
+                                auto const &range=cache.mesh.surfaces[cached];
+                                return cache.reflected_portal_graph.surface_in_window(
+                                    candidate.surface_index,range.bounds_min,
+                                    range.bounds_max,reflection_view,
+                                    half_fov,aspect,sector_windows);
+                            };
+                            // Reflection sky apertures use the same
+                            // independent per-sector portal windows.
+                            planar_reflection_sky_visibility.assign(
+                                cache.cached_surface_lookup.size(),0U);
+                            for(auto const &sky:reflected_sky_candidates)
+                                if(sky.surface_index<
+                                       planar_reflection_sky_visibility.size() &&
+                                   within_window(sky))
+                                    planar_reflection_sky_visibility[
+                                        sky.surface_index]=1U;
+                            reflected_candidates.erase(
+                                std::remove_if(reflected_candidates.begin(),
+                                    reflected_candidates.end(),
+                                    [&](auto const &candidate) {
+                                        return !within_window(candidate);
+                                    }),
+                                reflected_candidates.end());
+                            special_candidates.erase(
+                                std::remove_if(special_candidates.begin(),
+                                    special_candidates.end(),
+                                    [&](auto const &candidate) {
+                                        return !within_window(candidate);
+                                    }),
+                                special_candidates.end());
                         }
-                        if(!reflected_portals_used) {
-                            // Any missing receiver or unverified pointer
-                            // FAILS OPEN: keep the original independent
-                            // full-world reflected-frustum path.
-                            reflected_candidates.clear();
-                            special_candidates.clear();
-                            reflected_candidates.reserve(
-                                cache.mesh.surfaces.size()/4U);
-                            for(auto const &surface:cache.mesh.surfaces)
-                                append_world_cache_candidate(
-                                    safe_read,cache.world.surfaces_addr,surface,
-                                    reflected_candidates,reflection_stats,
-                                    &reflected_frustum,&reflection_view,
-                                    &special_candidates);
-                        }
-                        if(the_config->profile_renderer &&
-                           gpu_3do_present_serial%120U==0U)
-                            LOG_INFO("PLANAR reflected_portals used=",
-                                reflected_portals_used?1:0,
-                                " reason=",reflected_portal_stats.reason,
-                                " seeds=",reflected_portal_stats.seed_sectors,
-                                 " eye_sector_seed=",reflected_portal_stats.eye_sector_seed?1:0,
-                                 " thing_candidate_sectors=",std::count(
-                                     planar_thing_sector_visibility.begin(),
-                                     planar_thing_sector_visibility.end(),uint8_t(1)),
-                                " sectors_total=",reflected_portal_stats.sectors_total,
-                                " sectors_visible=",reflected_portal_stats.visible_sectors,
-                                " fast_sector_mode=",reflected_portal_stats.fast_mode,
-                                 " sector_visits=",reflected_portal_stats.sectors_processed,
-                                 " portal_duplicates=",reflected_portal_stats.duplicate_portals_skipped,
-                                 " portal_polygon_clips=",reflected_portal_stats.polygon_clips,
-                                 " portal_tests=",reflected_portal_stats.portals_considered,
-                                " portal_passes=",reflected_portal_stats.portals_reached,
-                                " reachable_surfaces=",reflected_portal_stats.surfaces_reachable,
-                                " staged=",reflected_candidates.size()+
-                                             special_candidates.size(),
-                                " cached_world_surfaces=",cache.mesh.surfaces.size(),
-                                " stage_cpu_us=",elapsed_profile_us(
-                                    portal_stage_start,profile_clock::now()),
-                                " NOTE=independent_mirrored_camera_fail_open");
-                        reflected_candidates.insert(reflected_candidates.end(),
-                            special_candidates.begin(),special_candidates.end());
-                        std::unordered_set<uint32_t> ready;
-                        ready.reserve(cache.frame_render_candidates.size()+
-                                      reflected_candidates.size());
-                        for(auto const &c:cache.frame_render_candidates)
-                            ready.insert(c.surface_index);
-                        for(auto const &candidate:reflected_candidates) {
-                            if(candidate.passable_adjoin ||
-                               (candidate.face_type&0x2U)!=0U)continue;
-                            if(ready.insert(candidate.surface_index).second &&
-                               !stage_candidate(candidate,false))
-                                continue;
-                            planar_frame_candidates.push_back(candidate);
-                        }
+                        if(!stage.valid)
+                            reflected_portal_stats.reason=
+                                "reflected_sector_stage_invalid";
                     }
                 }
             }
-            if(ordered.empty() && cache.sector_sky_candidates.empty() &&
-               reflection_staged.empty()) {
-                // Still report diagnostic totals if every candidate failed
-                // before the GPU pass had anything to draw.
-                if(the_config->profile_renderer &&
-                   gpu_3do_present_serial%120U==0U && light_fallback>0) {
-                    LOG_INFO("WORLD CACHE all staged draws rejected world=",
-                             cache.loaded_world,
-                             " lighting_read_rejected=",light_read_rejected,
-                             " uv_prepare_rejected=",uv_prepare_rejected);
-                    for(auto const &entry:sampled_stage_reasons)
-                        LOG_INFO("WORLD CACHE staging reject summary world=",
-                                 cache.loaded_world," reason=",entry.first,
-                                 " surfaces=",entry.second);
-                }
-                return;
+            if(!reflected_portals_used) {
+                // Any missing receiver or unverified pointer
+                // FAILS OPEN: keep the original independent
+                // full-world reflected-frustum path.
+                reflected_candidates.clear();
+                special_candidates.clear();
+                reflected_candidates.reserve(
+                    cache.mesh.surfaces.size()/4U);
+                for(auto const &surface:cache.mesh.surfaces)
+                    append_world_cache_candidate(
+                        read_world_bytes,cache.world.surfaces_addr,surface,
+                        reflected_candidates,reflection_stats,
+                        &reflected_frustum,&reflection_view,
+                        &special_candidates);
             }
-            // Native portal visibility has already selected the only faces
-            // whose live vertex attributes need refreshing this frame.
-            // The full-upload fallback avoids dozens of small GL calls or
-            // stalling in glBufferSubData on heavily visible/fragmented maps.
-            auto stream_candidates=cache.frame_render_candidates;
-            stream_candidates.insert(stream_candidates.end(),
-                reflection_staged.begin(),reflection_staged.end());
+            if(the_config->profile_renderer &&
+               gpu_3do_present_serial%120U==0U)
+                LOG_INFO("PLANAR reflected_portals used=",
+                    reflected_portals_used?1:0,
+                    " reason=",reflected_portal_stats.reason,
+                    " seeds=",reflected_portal_stats.seed_sectors,
+                     " eye_sector_seed=",reflected_portal_stats.eye_sector_seed?1:0,
+                     " thing_candidate_sectors=",std::count(
+                         planar_thing_sector_visibility.begin(),
+                         planar_thing_sector_visibility.end(),uint8_t(1)),
+                    " sectors_total=",reflected_portal_stats.sectors_total,
+                    " sectors_visible=",reflected_portal_stats.visible_sectors,
+                    " fast_sector_mode=",reflected_portal_stats.fast_mode,
+                     " sector_visits=",reflected_portal_stats.sectors_processed,
+                     " portal_duplicates=",reflected_portal_stats.duplicate_portals_skipped,
+                     " portal_polygon_clips=",reflected_portal_stats.polygon_clips,
+                     " portal_tests=",reflected_portal_stats.portals_considered,
+                    " portal_passes=",reflected_portal_stats.portals_reached,
+                    " reachable_surfaces=",reflected_portal_stats.surfaces_reachable,
+                    " staged=",reflected_candidates.size()+
+                                 special_candidates.size(),
+                    " cached_world_surfaces=",cache.mesh.surfaces.size(),
+                    " stage_cpu_us=",elapsed_profile_us(
+                        portal_stage_start,profile_clock::now()),
+                    " NOTE=independent_mirrored_camera_fail_open");
+            reflected_candidates.insert(reflected_candidates.end(),
+                special_candidates.begin(),special_candidates.end());
+            for(auto const &candidate:reflected_candidates) {
+                if(candidate.passable_adjoin || (candidate.face_type&0x2U))continue;
+                if(!reflection_world_buckets.contains(candidate.surface_index)) {
+                    if(!stage_world_face(candidate))continue;
+                    reflection_world_buckets.remember(candidate);
+                }
+                planar_frame_candidates.push_back(candidate);
+            }
+            if(the_config->profile_renderer)
+                world_stage_window.secondary_faces+=pending_world_uploads.size()-prior;
+        }
+
+        // Resolve only the secondary view's new surfaces. Do this before
+        // launching workers so every lane sees immutable material groups.
+        template<class Visible>
+        void prepare_capture_world(Visible const &visible)
+        {
+            auto &cache=*world_cache_target;
+            profile_scope timer(the_config->profile_renderer,world_stage_window.secondary_us);
+            auto &groups=reflection_world_buckets;
+            groups.seed(cache.cached_surface_lookup.size(),cache.frame_render_candidates);
+            world_cache_frame_stats stats{};
+            std::vector<world_cache_draw_candidate> candidate;
+            candidate.reserve(1);
+            size_t const prior=pending_world_uploads.size();
+            groups.collect(cache.mesh,visible,[&](world_cache_surface_range const &range) {
+                candidate.clear();
+                append_world_cache_candidate(read_world_bytes,cache.world.surfaces_addr,
+                    range,candidate,stats,nullptr,nullptr,&candidate);
+                if(candidate.empty())return;
+                auto const &face=candidate.front();
+                if(face.passable_adjoin || stage_world_face(face))groups.remember(face);
+            });
+            if(the_config->profile_renderer && gpu_3do_present_serial%120U==0U) {
+                LOG_INFO("PERF capture_world cached=",cache.mesh.surfaces.size(),
+                    " selected=",groups.size()," groups=",groups.buckets().size(),
+                    " new_faces=",pending_world_uploads.size()-prior,
+                    " native_candidates=",stats.candidates+stats.special_candidates,
+                    " unreadable=",stats.unreadable);
+            }
+            if(the_config->profile_renderer)
+                world_stage_window.secondary_faces+=pending_world_uploads.size()-prior;
+        }
+
+        void upload_world_attributes()
+        {
+            if(pending_world_uploads.empty())return;
+            profile_scope timer(the_config->profile_renderer,world_stage_window.upload_us);
+            auto &cache=*world_cache_target;
+            auto const live_vertices=cache.mesh.vertices.size();
+            auto const &stream_candidates=pending_world_uploads;
             auto const stream=plan_world_cache_vertex_stream(
                 cache.mesh,stream_candidates);
             // Each live attribute has its own exact last-uploaded shadow.
@@ -15625,6 +15648,53 @@ void main() {
                     " bytes_surface_descriptors=",uploaded_bytes[5],
                     " bytes_sector_descriptors=",uploaded_bytes[6]);
             }
+            if(the_config->profile_renderer) {
+                ++world_stage_window.flushes;
+                for(auto n:uploaded_bytes)world_stage_window.bytes+=n;
+            }
+            pending_world_uploads.clear();
+            cache.staged_sector_indices.clear();
+        }
+
+        void draw_world_cache_preview()
+        {
+            if(!world_prep.main_view)return;
+            auto const &prep=world_prep;
+            auto &cache=*world_cache_target;
+            auto const &cam=frame_world_cache_camera;
+            float const aspect=get<x>(internal_scr_res_f)/
+                               get<y>(internal_scr_res_f);
+            float const half_fov=std::tan(
+                cam.camera.fov*0.008726646259971648f);
+            auto const &world_lights=snapshot_world_frame_lights();
+            auto const &point_lights=world_lights.point_lights;
+            bool const camera_ready=world_lights.ready;
+            float const light_attenuation=world_lights.attenuation;
+            bool const pixel_lighting=prep.pixel_lighting;
+            static thread_local std::vector<world_cache_draw_candidate const*> ordered;
+            static thread_local std::vector<GLsizei> counts;
+            static thread_local std::vector<void const*> offsets;
+            ordered.clear();
+            counts.clear();
+            offsets.clear();
+            ordered.reserve(cache.frame_render_candidates.size());
+            for(auto const &face:cache.frame_render_candidates)ordered.push_back(&face);
+            if(ordered.empty() && cache.sector_sky_candidates.empty()) {
+                // Still report diagnostic totals if every candidate failed
+                // before the GPU pass had anything to draw.
+                if(the_config->profile_renderer &&
+                   gpu_3do_present_serial%120U==0U && prep.light_fallback>0) {
+                    LOG_INFO("WORLD CACHE all staged draws rejected world=",
+                             cache.loaded_world,
+                             " lighting_read_rejected=",prep.light_read_rejected,
+                             " uv_prepare_rejected=",prep.uv_prepare_rejected);
+                    for(auto const &entry:prep.sampled_stage_reasons)
+                        LOG_INFO("WORLD CACHE staging reject summary world=",
+                                 cache.loaded_world," reason=",entry.first,
+                                 " surfaces=",entry.second);
+                }
+                return;
+            }
             std::sort(ordered.begin(),ordered.end(),
                 [](world_cache_draw_candidate const *a,
                    world_cache_draw_candidate const *b) {
@@ -15734,7 +15804,7 @@ void main() {
             world_cache_sky_info sky_info{};
             std::array<float,3> sky_angles{};
             bool const sky_params_ready=read_world_cache_sky_info(
-                safe_read,cache.loaded_world,sky_info) &&
+                read_world_bytes,cache.loaded_world,sky_info) &&
                 world_cache_sky_angles(cam.camera,sky_angles);
             if(sky_params_ready) {
                 // Sky shader uses the same VBO but a camera-space UV and
@@ -15909,8 +15979,8 @@ void main() {
             // Never enable it on the native-fallback compatibility path.
             if(the_config->experimental_native_world_draw_bypass) {
                 if(isolate_native_world_batches() && pixel_lighting &&
-                   unresolved==0U && light_read_rejected==0U &&
-                   uv_prepare_rejected==0U && (drawn || sky_drawn))
+                   unresolved==0U && prep.light_read_rejected==0U &&
+                   prep.uv_prepare_rejected==0U && (drawn || sky_drawn))
                     native_visibility_profile::publish_world_draw_cache(
                         cache.loaded_world,cache.world.vertices_addr,
                         cache.world.surfaces_addr,cache.world.vertex_count,
@@ -15951,12 +16021,12 @@ void main() {
                          " multi_draw_calls=",groups,
                          " unresolved_material=",unresolved,
                          " deferred_special=",skipped_alpha,
-                         " light_fallback=",light_fallback,
-                         " lighting_read_rejected=",light_read_rejected,
-                         " uv_prepare_rejected=",uv_prepare_rejected,
-                         " gouraud_faces=",gouraud_faces,
-                         " mode4_gouraud_faces=",mode4_faces);
-                for(auto const &entry:sampled_stage_reasons)
+                         " light_fallback=",prep.light_fallback,
+                         " lighting_read_rejected=",prep.light_read_rejected,
+                         " uv_prepare_rejected=",prep.uv_prepare_rejected,
+                         " gouraud_faces=",prep.gouraud_faces,
+                         " mode4_gouraud_faces=",prep.mode4_faces);
+                for(auto const &entry:prep.sampled_stage_reasons)
                     LOG_INFO("WORLD CACHE staging reject summary world=",
                              cache.loaded_world," reason=",entry.first,
                              " surfaces=",entry.second);
@@ -15971,14 +16041,14 @@ void main() {
                 LOG_INFO("WORLD CACHE light_state pixel_path_valid=",
                          pixel_lighting?1:0,
                          " native_dynamic_fallback_ready=",
-                         native_dynamic_ready?1:0,
+                         prep.native_dynamic_ready?1:0,
                          " native_isolation=",isolate_native_world_batches()?1:0,
-                         " global_extra=",global_extra,
+                         " global_extra=",prep.global_extra,
                          " pixel_lights=",active_lights.size(),
-                         " sector_cache_unique=",sector_frame_cache.states.size(),
-                         " sector_cache_hits=",sector_frame_cache.hits,
-                         " sector_cache_reads=",sector_frame_cache.reads,
-                         " sector_cache_read_failures=",sector_frame_cache.failed_reads);
+                         " sector_cache_unique=",prep.sector_frame_cache.states.size(),
+                         " sector_cache_hits=",prep.sector_frame_cache.hits,
+                         " sector_cache_reads=",prep.sector_frame_cache.reads,
+                         " sector_cache_read_failures=",prep.sector_frame_cache.failed_reads);
                 // Read-only material readiness survey for the special
                 // (translucent-flag/solid-adjoin) candidates. Read
                 // once per unique MAT/cel, sampled just every 120 frames.
@@ -17276,7 +17346,7 @@ void main() {
         void render_planar_capture()
         {
             planar_capture_ready=false;
-            if(!the_config->enable_reflections ||
+            if(!world_prep.main_view || !the_config->enable_reflections ||
                !the_config->enable_reflection_capture ||
                !the_config->enable_reflection_probes ||
                !the_config->use_gpu_cache ||
@@ -17284,6 +17354,9 @@ void main() {
                !ogs || !frame_world_cache_camera.valid ||
                !frame_world_cache_camera.perspective)
                 return;
+            // Planar textures are sampled only by the GPU main world.
+            // Empty receiver lists cannot benefit from a full mirrored pass.
+            if(world_cache_target->frame_render_candidates.empty())return;
             auto const &camera=frame_world_cache_camera.camera;
             select_planar_capture_plane(camera);
             if(!planar_capture_plane)return;
@@ -17378,6 +17451,10 @@ void main() {
             auto &shader=*planar_capture_program;
             auto const view=planar_camera_native_view(reflected);
             auto const begun=std::chrono::steady_clock::now();
+            reflection_world_buckets.seed(world_cache_target->cached_surface_lookup.size(),
+                                          world_cache_target->frame_render_candidates);
+            prepare_planar_world(reflected,view);
+            upload_world_attributes();
             size_t world_drawn=0,model_drawn=0,model_candidates=0;
             size_t world_culled=0,model_culled=0,thing_radius_culled=0;
             size_t thing_sector_culled=0;
@@ -18350,6 +18427,7 @@ void main() {
                         capture_cpu_ns_window[stage]+=
                             elapsed_profile_ns(started,profile_clock::now());
                 };
+                prepare_world_cache();
                 // Clear stale planar readiness even when capture is disabled.
                 profile_capture(0U,[&]{render_camera_to_mat_captures();});
                 profile_capture(1U,[&]{render_planar_capture();});
@@ -18358,6 +18436,7 @@ void main() {
                 profile_capture(2U,[&]{render_cube_capture();});
                 if(capture_timing)capture_gpu_queries.end();
                 if(scene_gpu_timing)scene_gpu_queries.timestamp(0U,true);
+                upload_world_attributes();
                 draw_game_gbuffer_pass(trimdl, posterize_lighting,lighting_timing);
                 if((the_config->experimental_hiz_mode || use_hiz_thing_backend()) && hiz_depth.ready() &&
                    profiling && gpu_3do_present_serial%120U==0U)

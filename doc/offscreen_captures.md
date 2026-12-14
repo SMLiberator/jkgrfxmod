@@ -75,3 +75,16 @@ ReloadMaterial(mapMat);                       // restore authored material
 ```
 
 Perspective captures include world sky apertures. They are scene captures, not a full replay of transparent sprites, particles, effects and postprocessing.
+
+## World preparation and profiling
+
+The renderer samples main-camera world surfaces before the first capture. A refreshing camera adds its own visible surfaces, including those outside the gameplay view. Surfaces already prepared in this frame reuse their lighting, sector tint and UV scroll. Each draw uses the current camera's visibility list. The upload queue drains before a capture reads it and before the main opaque pass. Multiple refreshes can therefore require more than one upload in a frame.
+
+Shared and Cube captures use the union of the six portal masks to limit surface preparation, then cull separately for each face. An incomplete set of masks allows the whole world through the initial filter. This case can cost more CPU time on large levels. Planar portal traversal and offscreen Thing acquisition run only for an admitted refresh.
+
+Enable `profile_renderer` and compare the same camera path, actors, resolution and refresh interval. Record frame time alongside `PERF capture_cpu_us_avg`, `PERF capture_gpu_us`, and `PERF reflection_refreshes_completed`. The following measurements help explain differences.
+
+- `PERF world_prepare` reports average main and secondary preparation time, upload time, additional staged surfaces, nonempty upload plans and bytes transferred per frame. A plan can transfer zero bytes when the data matches the previous upload. Secondary preparation and some uploads are included in capture timings.
+- `PERF capture_world` samples grouped world ranges per refreshing photo or cubemap. Compare `selected` with `cached` to see how much work the visibility filter removed. `new_faces` counts extra successfully staged faces.
+- For a visible Planar receiver with known reflected architecture, check `PLANAR reflected_portals` and `PLANAR capture` on refresh frames. Confirm that reflected world faces occlude Things. Repeat with a positive update interval and an occluded receiver.
+- Check a scrolling surface visible only in a reflection, then change its MAT or cel through COG. Compare the next completed capture with the main view. Exercise both serial and worker visibility, plus descriptor modes 0, 1 and 2.
