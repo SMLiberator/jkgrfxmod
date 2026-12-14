@@ -2,6 +2,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <unordered_map>
 #include <vector>
 
@@ -86,6 +87,24 @@ int main()
     assert(nodes[0].occurrence==1U && nodes[1].occurrence==2U);
     assert(nodes[1].world_transform[9]==30.0f);
     assert(nodes[0].owner==((uint64_t(thing)<<32)|23U));
+
+    planar_reflection_native_node_scratch scratch;
+    assert(collect_planar_reflection_native_nodes(
+        read,source,refresh,nodes,false,nullptr,&scratch));
+    assert(nodes.size()==2U && nodes.back().world_transform[9]==30.0f);
+    put(cuts+4U,uint32_t(0));
+    assert(collect_planar_reflection_native_nodes(
+        read,source,refresh,nodes,false,nullptr,&scratch));
+    assert(nodes.size()==4U && nodes.back().occurrence==2U);
+    put(cuts+4U,uint32_t(1));
+    put(pose+3U*sizeof(gpu_3do_matrix34),std::numeric_limits<float>::infinity());
+    assert(!collect_planar_reflection_native_nodes(
+        read,source,refresh,nodes,false,nullptr,&scratch));
+    assert(nodes.empty()); // No partial output after failure.
+    put(pose+3U*sizeof(gpu_3do_matrix34),identity[0]);
+    assert(collect_planar_reflection_native_nodes(
+        read,source,refresh,nodes,false,nullptr,&scratch));
+    assert(nodes.size()==2U);
 
     // Auto LOD must ALWAYS acquire authored GeoSet 0, even when JK's
     // per-Thing override still points to another GeoSet. Reflections do

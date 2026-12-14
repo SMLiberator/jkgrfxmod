@@ -1,4 +1,17 @@
 #version 330 core
+#if defined(JKGM_SIMPLE_FLARE) || defined(JKGM_SIMPLE_DECAL) || defined(JKGM_SIMPLE_FLUID)
+#define JKGM_SIMPLE_ALPHA 1
+#endif
+#if defined(JKGM_SIMPLE_OPAQUE) || defined(JKGM_SIMPLE_ALPHA)
+#define JKGM_SIMPLE_MATERIAL 1
+#endif
+#ifdef JKGM_SIMPLE_MATERIAL
+// Ordinary map-free ranges only: retain direct lighting, tint, fog and
+// identical alpha coverage; compile out advanced material and VFX paths.
+#undef JKGM_MATCAP_LAYER
+#undef JKGM_CLEARCOAT_LAYER
+#undef JKGM_REFLECTION_PROBE
+#endif
 #include "gbuffer_normal_packed.glsl"
 // Static GPU geometry with per-fragment opaque/translucent separation.
 // MIXED surfaces draw fully opaque pixels into the G-buffer and translucent
@@ -12,13 +25,25 @@ uniform vec2 albedo_scroll;
 uniform vec2 emissive_scroll;
 uniform vec4 albedo_factor;
 uniform vec3 emissive_factor;
-uniform vec4 fog_params;   // start, end, opacity, 0 planar linear / 1 radial linear / 2 radial exp
+uniform vec4 fog_params; // start, end, opacity, exp2 density
 uniform vec3 fog_color;
 uniform sampler2D scene_depth; // completed opaque depth, native units 32*Y
+#if defined(JKGM_SIMPLE_MATERIAL) && !defined(JKGM_SIMPLE_FLUID)
+const int smoke_half_resolution=0;
+#else
 uniform int smoke_half_resolution; // 1 during half-size fluid SPR rendering
+#endif
+#if defined(JKGM_SIMPLE_MATERIAL) && !defined(JKGM_SIMPLE_DECAL) && !defined(JKGM_SIMPLE_FLUID)
+const vec2 advanced_material_params=vec2(0.0,0.25);
+#else
 uniform vec2 advanced_material_params; // depth_clip, fluid thickness
+#endif
 uniform sampler2D displacement_map;
+#ifdef JKGM_SIMPLE_MATERIAL
+const float displacement_factor=0.0;
+#else
 uniform float displacement_factor;
+#endif
 uniform float alpha_cutoff;
 uniform float native_face_opacity;
 uniform float thing_opacity; // 3DO or SPR per-instance emissive fade multiplier
@@ -27,19 +52,55 @@ uniform int solid_fullbright; // exact 8-bit CMP light-table invariant for GeoMo
 uniform sampler2D palette_fullbright_mask;
 uniform int has_palette_fullbright;
 uniform int has_emissive;
+#if defined(JKGM_SIMPLE_ALPHA)
+const int transparent_pass=1;
+#elif defined(JKGM_SIMPLE_OPAQUE)
+const int transparent_pass=0;
+#else
 uniform int transparent_pass;
+#endif
+#ifdef JKGM_SIMPLE_MATERIAL
+const int post_exempt_pass=0;
+#else
 uniform int post_exempt_pass; // Camera Thing pass after post-processing
+#endif
+#ifdef JKGM_SIMPLE_MATERIAL
+const int camera_hud_thing=0;
+#else
 uniform int camera_hud_thing; // 0=world, 1=overlay HUD, 2=world-depth HUD
+#endif
 // Flag 0x20 on a GPU-cached Thing suppresses added sunlight/specular and
 // projected spotlights; a zero G-buffer normal also omits SSAO on this Thing.
 uniform int world_lighting_exempt;
 uniform int sprite_receiver; // 1=visible SPR; distinguish billboard receivers in G-buffer
+#if defined(JKGM_SIMPLE_MATERIAL) && !defined(JKGM_SIMPLE_FLARE)
+const float sprite_depth_bias=0.0;
+#else
+uniform float sprite_depth_bias; // SPR render-only Y, in JK units
+#endif
+#if defined(JKGM_SIMPLE_MATERIAL) && !defined(JKGM_SIMPLE_FLARE)
+const vec4 sprite_flare_center=vec4(0.0);
+#else
+uniform vec4 sprite_flare_center; // pixel X/Y, native depth, W=flare enabled
+#endif
 // Projected decal only: opaque G-buffer emissive.A stores diffuse JK light,
 // leaving emission RGB and all existing render targets unchanged.
+#if defined(JKGM_SIMPLE_DECAL)
+const int decal_receiver_lighting=1;
+#elif defined(JKGM_SIMPLE_MATERIAL)
+const int decal_receiver_lighting=0;
+#else
 uniform int decal_receiver_lighting;
+#endif
 uniform sampler2D decal_light_texture;
 uniform sampler2D decal_occlusion;
+#if defined(JKGM_SIMPLE_FLUID)
+const int blend_mode=3;
+#elif defined(JKGM_SIMPLE_OPAQUE)
+const int blend_mode=0;
+#else
 uniform int blend_mode; // 0 normal, 1 additive, 2 multiply, 3 fluid
+#endif
 uniform int emissive_only; // zero-alpha base, independently blended emission
 uniform int alpha_mode; // 0 solid, 1 mixed, 2 mask, 3 blend only, 4 dithered
 in vec2 pixel_uv;
@@ -67,28 +128,43 @@ uniform sampler2D clearcoat_surface_map,clearcoat_normal_map;
 uniform vec4 clearcoat_params; // strength, roughness, transmission
 uniform int clearcoat_enabled,clearcoat_has_surface,clearcoat_has_normal;
 #endif
-// Hemi: layers 0/1 are fixed up/down paraboloid disks with horizon overlap.
 // Cube: layers 0..5 are fixed-axis 90-degree perspective views.
 // Every layer has independent mipmaps; coverage alpha is sampled at LOD 0.
 #ifdef JKGM_REFLECTION_PROBE
-uniform sampler2DArray hemi_reflection_map;
+uniform sampler2DArray probe_reflection_map;
 #endif
-uniform vec3 hemi_right_axis,hemi_forward_axis,hemi_up_axis;
-uniform vec4 hemi_capture_info; // legacy x/y, ready, reflection mode
-uniform vec4 view_right, view_forward, view_up, view_origin;
+uniform vec2 probe_capture_info; // ready, reflection mode
+// Do not reconstruct fragment position or normals from draw-wide view_*
+// uniforms: those belong to only the first member of an instanced draw.
+flat in vec3 fragment_basis_right;
+flat in vec3 fragment_basis_forward;
+flat in vec3 fragment_basis_up;
+in vec3 fragment_native_view_position;
 uniform vec4 projection; // FOV scale for the deferred spotlight/sun normal
 uniform vec3 camera_right_axis,camera_forward_axis,camera_up_axis;
 uniform vec4 environment_info; // from enabled, reflection_mode, to enabled, progress
 uniform vec4 sun_direction; // view-space direction TOWARD sun
 uniform vec4 sun_color_intensity; // rgb, intensity
 uniform vec4 specular_params; // strength, roughness, metalness, has surface map
+#ifdef JKGM_SIMPLE_MATERIAL
+const vec4 normal_specular_params=vec4(0.0,1.0,0.0,0.0);
+#else
 uniform vec4 normal_specular_params; // has normal map, strength, unused, unused
+#endif
 uniform vec2 normal_specular_scroll;
 uniform vec2 normal_specular_scroll2;
 uniform vec3 local_eye;
 uniform int num_lights;
+#if defined(JKGM_DIFFUSE_ONLY) || defined(JKGM_SINGLE_SECTOR_GGX)
+const int pixel_dynamic_lighting=0;
+#else
 uniform int pixel_dynamic_lighting;
+#endif
+#ifdef JKGM_SIMPLE_MATERIAL
+const int normal_mapped_diffuse=0;
+#else
 uniform int normal_mapped_diffuse; // opt-in: added real-time diffuse only
+#endif
 uniform float ambient_light;
 uniform float effective_light_mode;
 uniform vec3 colormap_tint;
@@ -104,8 +180,12 @@ in vec3 local_fragment_position;
 in vec3 local_fragment_normal;
 // Available for cached 3DOs only. Sector plane tests use a GL 3.3
 // RGBA32F texture buffer rather than consuming huge GLSL uniform arrays.
+#if defined(JKGM_DIFFUSE_ONLY) || defined(JKGM_SINGLE_SECTOR_GGX)
+const int sector_crossing_count=0;
+#else
 uniform int sector_crossing_count;
-uniform int sector_crossing_per_vertex; // selects and blends color in vertex stage
+#endif
+uniform int sector_crossing_per_vertex; // 0 fragment, 1 vertex, 2 portal distance
 uniform samplerBuffer sector_crossing_planes;
 uniform vec3 sector_crossing_camera_origin;
 uniform vec4 sector_crossing_info[4]; // ambient, plane offset, plane count, interior flag
@@ -116,9 +196,11 @@ uniform vec4 sector_crossing_inner_max[4];
 uniform vec4 sector_crossing_cmp[4];
 uniform vec4 sector_crossing_tint[4];
 in vec3 sector_crossing_lit[4];
+in float sector_portal_distance;
 in vec3 sector_vertex_cmp;
 in vec3 sector_vertex_tint;
 int sector_crossing_slot=0;
+float sector_portal_weight=0.0;
 
 int select_sector_crossing_slot()
 {
@@ -126,9 +208,7 @@ int select_sector_crossing_slot()
     // Local vertex coordinates -> native view -> world. The existing
     // camera axes already contain the inverse of JK's rigid view basis.
     // Only models actually crossing sectors run this per-fragment work.
-    vec3 vp=view_right.xyz*local_fragment_position.x+
-            view_forward.xyz*local_fragment_position.y+
-            view_up.xyz*local_fragment_position.z+view_origin.xyz;
+    vec3 vp=fragment_native_view_position;
     vec3 world=sector_crossing_camera_origin+
         camera_right_axis*vp.x+camera_forward_axis*vp.y+
         camera_up_axis*vp.z;
@@ -170,16 +250,18 @@ int select_sector_crossing_slot()
 vec3 pixel_jk_color_at_brightness(float bright)
 {
     vec3 effective_cmp=sector_crossing_count>1
-        ? (sector_crossing_per_vertex!=0
-            ? sector_vertex_cmp
-            : sector_crossing_cmp[sector_crossing_slot].xyz)
+        ? (sector_crossing_per_vertex==2
+            ? mix(sector_crossing_cmp[0].xyz,sector_crossing_cmp[1].xyz,sector_portal_weight)
+            : (sector_crossing_per_vertex==1 ? sector_vertex_cmp
+               : sector_crossing_cmp[sector_crossing_slot].xyz))
         : colormap_tint;
     vec3 result=jk_light_color_cap(vec3(pow(max(bright,0.0),1.8)) *
                 pixel_light_vertex_rgb * effective_cmp);
     vec3 sector_tint=sector_crossing_count>1
-        ? (sector_crossing_per_vertex!=0
-            ? sector_vertex_tint
-            : sector_crossing_tint[sector_crossing_slot].xyz)
+        ? (sector_crossing_per_vertex==2
+            ? mix(sector_crossing_tint[0].xyz,sector_crossing_tint[1].xyz,sector_portal_weight)
+            : (sector_crossing_per_vertex==1 ? sector_vertex_tint
+               : sector_crossing_tint[sector_crossing_slot].xyz))
         : thing_sector_tint_delta;
     if(jk_color_filter.w>0.5 ||
        any(greaterThan(abs(sector_tint),vec3(0.00001)))) {
@@ -200,12 +282,22 @@ vec3 pixel_jk_color_at_brightness(float bright)
 // The baked vertex color stays authoritative. Dynamic lighting is evaluated
 // with precisely the same sample and composition formulas as world geometry.
 // 3DO-specific logic is limited to local-space transformations and light mode.
+vec3 sector_crossing_baked_color()
+{
+    if(sector_crossing_count>1) {
+        if(sector_crossing_per_vertex==2)
+            return mix(sector_crossing_lit[0],sector_crossing_lit[1],
+                       sector_portal_weight);
+        if(sector_crossing_per_vertex==0)
+            return sector_crossing_lit[sector_crossing_slot];
+    }
+    return jk_lit_rgb;
+}
 vec3 pixel_jk_diffuse_lighting(vec3 mapped_diffuse_normal)
 {
     float mode=pixel_light_state.z>3.5 ? 1.0 :
                min(pixel_light_state.z,effective_light_mode);
-    vec3 baked=sector_crossing_count>1 && sector_crossing_per_vertex==0
-        ? sector_crossing_lit[sector_crossing_slot] : jk_lit_rgb;
+    vec3 baked=sector_crossing_baked_color();
     if(mode<1.5 || num_lights==0) return baked;
 
     vec3 anchor=mode>=2.5 ? local_fragment_position
@@ -215,7 +307,7 @@ vec3 pixel_jk_diffuse_lighting(vec3 mapped_diffuse_normal)
     vec3 normal=normalize(mode>=2.5 ? mapped_diffuse_normal
                                     : pixel_light_face_normal);
     if(nonrigid_light_transform!=0) {
-        vec3 r=view_right.xyz,f=view_forward.xyz,u=view_up.xyz;
+        vec3 r=fragment_basis_right,f=fragment_basis_forward,u=fragment_basis_up;
         vec3 cr=cross(f,u),cf=cross(u,r),cu=cross(r,f);
         float determinant=dot(r,cr);
         normal=normalize(sign(determinant)*
@@ -225,8 +317,8 @@ vec3 pixel_jk_diffuse_lighting(vec3 mapped_diffuse_normal)
     for(int i=0;i<num_lights;i++) {
         vec3 delta=light_position_radius[i].xyz-anchor;
         if(nonrigid_light_transform!=0)
-            delta=view_right.xyz*delta.x+
-                  view_forward.xyz*delta.y+view_up.xyz*delta.z;
+            delta=fragment_basis_right*delta.x+
+                  fragment_basis_forward*delta.y+fragment_basis_up*delta.z;
         added+=light_color[i]*jk_point_sample(
             delta,normal,light_position_radius[i].w,
             light_intensity[i],attenuation_min,mode<2.5);
@@ -241,14 +333,19 @@ vec3 pixel_jk_diffuse_lighting(vec3 mapped_diffuse_normal)
 // Transform shaded normals with the node's inverse transpose. Raw
 // R/L/U columns are valid for vertex positions but not for normals on a
 // nonuniformly scaled 3DO node. Mirrored nodes retain their signed parity.
+// Per-fragment surface state prepared once after alpha/HUD rejection.
+mat3 surface_normal_transform;
+mat3 surface_tangent_frame;
+bool surface_tangent_valid;
+vec3 surface_geometric_normal;
+vec3 surface_base_local, surface_base_view, surface_coat_view;
+vec3 surface_to_eye, surface_map_value;
+
 vec3 gpu_view_normal_from_local(vec3 local_n)
 {
-    vec3 r=view_right.xyz, f=view_forward.xyz, u=view_up.xyz;
-    vec3 cr=cross(f,u), cf=cross(u,r), cu=cross(r,f);
-    float det=dot(r,cr);
-    vec3 n=abs(det)>1e-8
-        ? sign(det)*(cr*local_n.x+cf*local_n.y+cu*local_n.z)
-        : r*local_n.x+f*local_n.y+u*local_n.z;
+    vec3 n=surface_normal_transform[0]*local_n.x+
+           surface_normal_transform[1]*local_n.y+
+           surface_normal_transform[2]*local_n.z;
     vec3 projected=vec3(n.x,n.z,n.y);
     return dot(projected,projected)>1e-16
         ? normalize(projected) : vec3(0.0,0.0,1.0);
@@ -256,7 +353,7 @@ vec3 gpu_view_normal_from_local(vec3 local_n)
 
 vec3 mapped_local_normal(vec2 uv)
 {
-    vec3 n=normalize(local_fragment_normal);
+    vec3 n=surface_geometric_normal;
     if(normal_specular_params.x<0.5 && normal_specular_params.z<0.5)
         return n;
     vec2 slope=vec2(0.0);
@@ -268,17 +365,8 @@ vec3 mapped_local_normal(vec2 uv)
         vec3 texn2=texture(normal_map2,uv+normal_specular_scroll2).xyz*2.0-1.0;
         slope+=texn2.xy/max(texn2.z,0.05)*normal_specular_params.w;
     }
-    vec3 dp1=dFdx(local_fragment_position);
-    vec3 dp2=dFdy(local_fragment_position);
-    vec2 du1=dFdx(pixel_uv*uv_scale);
-    vec2 du2=dFdy(pixel_uv*uv_scale);
-    vec3 t=cross(dp2,n)*du1.x+cross(n,dp1)*du2.x;
-    vec3 b=cross(dp2,n)*du1.y+cross(n,dp1)*du2.y;
-    float basis=max(dot(t,t),dot(b,b));
-    if(basis<1e-16) return n;
-    float inv_basis=inversesqrt(basis);
-    return normalize(mat3(t*inv_basis,b*inv_basis,n)*
-                     normalize(vec3(slope,1.0)));
+    if(!surface_tangent_valid)return n;
+    return normalize(surface_tangent_frame*normalize(vec3(slope,1.0)));
 }
 
 #ifdef JKGM_MATCAP_LAYER
@@ -291,7 +379,7 @@ vec3 gpu_matcap_effect(vec2 uv)
     float roughness=clamp(matcap_params.w*mask.g,0.0,1.0);
     // Surface normals include the existing tangent-space normal layers,
     // but bypass reflection-direction, Fresnel and metalness calculations.
-    vec3 n=gpu_view_normal_from_local(mapped_local_normal(uv));
+    vec3 n=surface_base_view;
     if(n.z>0.0)n=-n;
     vec2 map_uv=clamp(
         vec2(0.5+0.5*n.x,0.5-0.5*n.y),vec2(0.001),vec2(0.999));
@@ -305,19 +393,12 @@ vec3 gpu_matcap_effect(vec2 uv)
 #ifdef JKGM_CLEARCOAT_LAYER
 vec3 gpu_clearcoat_local_normal(vec2 uv)
 {
-    vec3 n=normalize(local_fragment_normal);
+    vec3 n=surface_geometric_normal;
     if(clearcoat_has_normal==0)return n;
     vec3 texn=texture(clearcoat_normal_map,uv).xyz*2.0-1.0;
     vec2 slope=texn.xy/max(texn.z,0.05);
-    vec3 dp1=dFdx(local_fragment_position),dp2=dFdy(local_fragment_position);
-    vec2 du1=dFdx(pixel_uv*uv_scale),du2=dFdy(pixel_uv*uv_scale);
-    vec3 t=cross(dp2,n)*du1.x+cross(n,dp1)*du2.x;
-    vec3 b=cross(dp2,n)*du1.y+cross(n,dp1)*du2.y;
-    float basis=max(dot(t,t),dot(b,b));
-    if(basis<1e-16)return n;
-    float inv_basis=inversesqrt(basis);
-    return normalize(mat3(t*inv_basis,b*inv_basis,n)*
-                     normalize(vec3(slope,1.0)));
+    if(!surface_tangent_valid)return n;
+    return normalize(surface_tangent_frame*normalize(vec3(slope,1.0)));
 }
 vec3 gpu_clearcoat_values(vec2 uv)
 {
@@ -331,12 +412,7 @@ vec3 gpu_clearcoat_values(vec2 uv)
 }
 float gpu_clearcoat_fresnel(vec3 N)
 {
-    vec3 vp=view_origin.xyz+
-            view_right.xyz*local_fragment_position.x+
-            view_forward.xyz*local_fragment_position.y+
-            view_up.xyz*local_fragment_position.z;
-    vec3 V=-normalize(vec3(vp.x,vp.z,vp.y));
-    float nv=clamp(abs(dot(normalize(N),V)),0.0,1.0);
+    float nv=clamp(abs(dot(normalize(N),surface_to_eye)),0.0,1.0);
     return 0.04+0.96*pow(1.0-nv,5.0);
 }
 #endif
@@ -350,22 +426,22 @@ vec3 point_light_specular(vec3 base_color,vec2 uv,
 {
     if((coating?coat_strength<=0.0:specular_params.x<=0.0) ||
        num_lights==0)return vec3(0.0);
-    vec3 N=coating?coat_normal:mapped_local_normal(uv);
+    vec3 N=coating?coat_normal:surface_base_local;
     vec3 V=local_eye-local_fragment_position;
     if(nonrigid_light_transform!=0) {
         // Match scaled-mesh diffuse light attenuation: an affine local
         // distance is not a world distance. Normal and directions must
         // share a rigid camera-space basis for correct specular response.
-        N=gpu_view_normal_from_local(N);
-        vec3 v=view_right.xyz*V.x+
-               view_forward.xyz*V.y+view_up.xyz*V.z;
+        N=coating?surface_coat_view:surface_base_view;
+        vec3 v=fragment_basis_right*V.x+
+               fragment_basis_forward*V.y+fragment_basis_up*V.z;
         V=vec3(v.x,v.z,v.y);
     }
     V=normalize(V);
     if(dot(N,V)<0.0) N=-N;
     float NdotV=max(dot(N,V),0.0001);
     vec3 map_value=coating?vec3(1.0):
-        (specular_params.w>0.5?texture(surface_map,uv).rgb:vec3(1.0));
+        surface_map_value;
     float strength=coating?coat_strength:
         max(specular_params.x*map_value.r,0.0);
     if(strength<=0.0)return vec3(0.0);
@@ -382,8 +458,8 @@ vec3 point_light_specular(vec3 base_color,vec2 uv,
     for(int i=0;i<num_lights;i++) {
         vec3 delta=light_position_radius[i].xyz-local_fragment_position;
         if(nonrigid_light_transform!=0) {
-            vec3 d=view_right.xyz*delta.x+
-                   view_forward.xyz*delta.y+view_up.xyz*delta.z;
+            vec3 d=fragment_basis_right*delta.x+
+                   fragment_basis_forward*delta.y+fragment_basis_up*delta.z;
             delta=vec3(d.x,d.z,d.y);
         }
         float dist=length(delta);
@@ -420,16 +496,16 @@ vec3 gpu_environment_reflection(vec3 base_color,vec2 uv,out float metalness,
 {
     metalness=0.0;
     int mode=int(environment_info.y+0.5);
-    bool has_hemi=false;
+    bool has_probe=false;
 #ifdef JKGM_REFLECTION_PROBE
-    has_hemi=(mode==5 || mode==6 || mode==7) && hemi_capture_info.z>0.5 &&
-             abs(hemi_capture_info.w-float(mode))<0.5;
+    has_probe=(mode==6 || mode==7) && probe_capture_info.x>0.5 &&
+             abs(probe_capture_info.y-float(mode))<0.5;
 #endif
-    if((environment_info.x<0.5 && environment_info.z<0.5 && !has_hemi) ||
+    if((environment_info.x<0.5 && environment_info.z<0.5 && !has_probe) ||
        (coating?coat_strength<=0.0:specular_params.x<=0.0))
         return vec3(0.0);
     vec3 surf=coating?vec3(1.0):
-        (specular_params.w>0.5?texture(surface_map,uv).rgb:vec3(1.0));
+        surface_map_value;
     float strength=coating?coat_strength:max(specular_params.x*surf.r,0.0);
     if(strength<=0.0)return vec3(0.0);
     float roughness=coating?coat_roughness:
@@ -437,14 +513,9 @@ vec3 gpu_environment_reflection(vec3 base_color,vec2 uv,out float metalness,
     metalness=coating?0.0:
         clamp(specular_params.z*surf.b,0.0,1.0)*
         max(mix(environment_info.x,environment_info.z,
-                environment_info.w),has_hemi?1.0:0.0);
-    vec3 n_local=coating?coat_normal:mapped_local_normal(uv);
-    vec3 n=gpu_view_normal_from_local(n_local);
-    vec3 vp=view_origin.xyz+
-            view_right.xyz*local_fragment_position.x+
-            view_forward.xyz*local_fragment_position.y+
-            view_up.xyz*local_fragment_position.z;
-    vec3 v=normalize(vec3(vp.x,vp.z,vp.y)); // camera -> surface
+                environment_info.w),has_probe?1.0:0.0);
+    vec3 n=coating?surface_coat_view:surface_base_view;
+    vec3 v=-surface_to_eye; // camera -> surface
     if(dot(n,v)>0.0) n=-n;
     vec3 reflection=reflect(v,n);
     vec3 dir=reflection;
@@ -466,55 +537,16 @@ vec3 gpu_environment_reflection(vec3 base_color,vec2 uv,out float metalness,
         env_to=textureLod(env_map2,env_uv,lod).rgb;
     vec3 env=mix(env_from,env_to,environment_info.w);
 #ifdef JKGM_REFLECTION_PROBE
-    if(has_hemi) {
+    if(has_probe) {
         // The existing world reflection direction, including mapped normals,
         // drives both probes. Face order: +X, -X, +Y, -Y, +Z, -Z.
         vec3 world_dir=camera_right_axis*reflection.x+
                        camera_forward_axis*reflection.z+
                        camera_up_axis*reflection.y;
         vec2 capture_uv=vec2(0.5);
-        float softness=1.0;
         int layer=0;
         bool covered=false;
-        if(mode==5) {
-            // Fixed +Z/-Z dual paraboloid. Each disk covers 95 degrees from
-            // its pole; smoothly blend in the +/-5 degree horizon overlap.
-            vec3 d=normalize(world_dir);
-            float up_weight=smoothstep(
-                -0.087155743,0.087155743,d.z);
-            ivec3 dims=textureSize(hemi_reflection_map,0);
-            vec2 inset=0.5/vec2(dims.xy);
-            float capture_lod=roughness*log2(
-                max(float(max(dims.x,dims.y)),1.0));
-            vec3 weighted_color=vec3(0.0);
-            float weighted_coverage=0.0;
-            for(int hemisphere=0;hemisphere<2;++hemisphere) {
-                float weight=hemisphere==0?up_weight:1.0-up_weight;
-                if(weight<=0.00001)continue;
-                float axis_sign=hemisphere==0?1.0:-1.0;
-                float denom=1.0+axis_sign*d.z;
-                if(denom<=0.00001)continue;
-                // Keep lower hemisphere texel orientation consistent with
-                // the converter: local +Y is reversed on the bottom disk.
-                vec2 q=vec2(d.x,axis_sign*d.y)/denom;
-                vec2 uv_hemi=q*(0.5/1.091308501)+vec2(0.5);
-                if(any(lessThan(uv_hemi,vec2(0.0))) ||
-                   any(greaterThan(uv_hemi,vec2(1.0))))continue;
-                uv_hemi=clamp(uv_hemi,inset,vec2(1.0)-inset);
-                float alpha=textureLod(hemi_reflection_map,
-                    vec3(uv_hemi,float(hemisphere)),0.0).a;
-                if(alpha<=0.0001)continue;
-                vec4 color=textureLod(hemi_reflection_map,
-                    vec3(uv_hemi,float(hemisphere)),capture_lod);
-                if(color.a<=0.0001)continue;
-                float contribution=weight*alpha;
-                weighted_color+=(color.rgb/color.a)*contribution;
-                weighted_coverage+=contribution;
-            }
-            if(weighted_coverage>0.0001)
-                env=mix(env,weighted_color/weighted_coverage,
-                    clamp(weighted_coverage,0.0,1.0));
-        } else if(mode==6 || mode==7) {
+        {
             vec3 a=abs(world_dir);
             float major=0.0;
             vec3 face_right=vec3(0.0),face_up=vec3(0.0);
@@ -551,7 +583,7 @@ vec3 gpu_environment_reflection(vec3 base_color,vec2 uv,out float metalness,
             }
         }
         if(covered) {
-            ivec3 size=textureSize(hemi_reflection_map,0);
+            ivec3 size=textureSize(probe_reflection_map,0);
             // Avoid bilinear fetches past a face boundary at LOD 0.
             vec2 inset=0.5/vec2(size.xy);
             capture_uv=clamp(capture_uv,inset,vec2(1.0)-inset);
@@ -561,10 +593,10 @@ vec3 gpu_environment_reflection(vec3 base_color,vec2 uv,out float metalness,
             // roughness-filtered mip alpha to decide whether this direction
             // was captured: lower mip levels average sky/holes into the
             // result and made valid reflected geometry fade to EnvMap.
-            float coverage=textureLod(hemi_reflection_map,
+            float coverage=textureLod(probe_reflection_map,
                 vec3(capture_uv,float(layer)),0.0).a;
             if(coverage>0.0001) {
-                vec4 capture=textureLod(hemi_reflection_map,
+                vec4 capture=textureLod(probe_reflection_map,
                     vec3(capture_uv,float(layer)),capture_lod);
                 // Captured RGB is premultiplied by coverage. Unpremultiply
                 // only when its filtered mip actually contains scene color.
@@ -572,7 +604,7 @@ vec3 gpu_environment_reflection(vec3 base_color,vec2 uv,out float metalness,
                 if(capture.a>0.0001) {
                     capture.rgb/=capture.a;
                     env=mix(env,capture.rgb,
-                        clamp(coverage*softness,0.0,1.0));
+                        clamp(coverage,0.0,1.0));
                 }
             }
         }
@@ -603,20 +635,16 @@ vec3 gpu_sun_specular(vec3 base_color,vec2 uv,
        sun_color_intensity.w<=0.0 || sun_direction.w<0.5)
         return vec3(0.0);
     vec3 surface=coating?vec3(1.0):
-        (specular_params.w>0.5?texture(surface_map,uv).rgb:vec3(1.0));
+        surface_map_value;
     float strength=coating?coat_strength:
         max(specular_params.x*surface.r,0.0);
     if(strength<=0.0)return vec3(0.0);
     float roughness=coating?clamp(coat_roughness,0.08,1.0):
         clamp(specular_params.y*surface.g,0.08,1.0);
     float metalness=coating?0.0:clamp(specular_params.z*surface.b,0.0,1.0);
-    vec3 n_local=coating?coat_normal:mapped_local_normal(uv);
-    vec3 N=gpu_view_normal_from_local(n_local);
-    vec3 vp=view_origin.xyz+
-            view_right.xyz*local_fragment_position.x+
-            view_forward.xyz*local_fragment_position.y+
-            view_up.xyz*local_fragment_position.z;
-    vec3 V=-normalize(vec3(vp.x,vp.z,vp.y));
+    vec3 N=coating?surface_coat_view:surface_base_view;
+    vec3 vp=fragment_native_view_position;
+    vec3 V=surface_to_eye;
     if(dot(N,V)<0.0) N=-N;
     vec3 L=normalize(sun_direction.xyz);
     float NdotL=max(dot(N,L),0.0),NdotV=max(dot(N,V),0.0);
@@ -645,9 +673,7 @@ vec3 gpu_sun_specular(vec3 base_color,vec2 uv)
 // View position in JK units: X right, Y up, Z forward.
 vec3 gpu_view_position()
 {
-    vec3 p=view_origin.xyz+view_right.xyz*local_fragment_position.x+
-           view_forward.xyz*local_fragment_position.y+
-           view_up.xyz*local_fragment_position.z;
+    vec3 p=fragment_native_view_position;
     return vec3(p.x,p.z,p.y);
 }
 // The opaque scene depth remains full resolution at all times.
@@ -867,11 +893,88 @@ float dither_threshold()
     return gpu_material_dither_threshold();
 }
 
+void prepare_fragment_surface(vec2 uv)
+{
+    bool base_spec=specular_params.x>0.0;
+    bool base_mapped=normal_specular_params.x>0.5 ||
+                     normal_specular_params.z>0.5;
+    bool base_needed=base_spec || (normal_mapped_diffuse!=0 && base_mapped);
+    bool coat_needed=false,coat_mapped=false;
+#ifdef JKGM_MATCAP_LAYER
+    base_needed=base_needed || matcap_enabled!=0;
+#endif
+#ifdef JKGM_CLEARCOAT_LAYER
+    coat_needed=clearcoat_enabled!=0;
+    coat_mapped=coat_needed && clearcoat_has_normal!=0;
+#endif
+    if(!base_needed && !coat_needed)return;
+    vec3 r=fragment_basis_right,f=fragment_basis_forward,u=fragment_basis_up;
+    surface_normal_transform=mat3(r,f,u);
+    // Ordinary materials receive the signed cofactor matrix from the
+    // vertex shader. Only affine point-light distance evaluation needs
+    // the original basis; retain the exact singular fallback in that case.
+    if(nonrigid_light_transform!=0) {
+        vec3 cr=cross(f,u),cf=cross(u,r),cu=cross(r,f);
+        float det=dot(r,cr);
+        if(abs(det)>1e-8)
+            surface_normal_transform=mat3(sign(det)*cr,sign(det)*cf,sign(det)*cu);
+    }
+    surface_geometric_normal=normalize(local_fragment_normal);
+    surface_tangent_valid=false;
+    // Use draw-uniform conditions for derivatives, not per-pixel coat masks.
+    if((base_needed && base_mapped) || coat_mapped) {
+        vec3 n=surface_geometric_normal;
+        vec3 dp1=dFdx(local_fragment_position);
+        vec3 dp2=dFdy(local_fragment_position);
+        vec2 du1=dFdx(pixel_uv*uv_scale);
+        vec2 du2=dFdy(pixel_uv*uv_scale);
+        vec3 t=cross(dp2,n)*du1.x+cross(n,dp1)*du2.x;
+        vec3 b=cross(dp2,n)*du1.y+cross(n,dp1)*du2.y;
+        float basis=max(dot(t,t),dot(b,b));
+        if(basis>=1e-16) {
+            float inv_basis=inversesqrt(basis);
+            surface_tangent_frame=mat3(t*inv_basis,b*inv_basis,n);
+            surface_tangent_valid=true;
+        }
+    }
+    if(base_needed) {
+        surface_base_local=mapped_local_normal(uv);
+        surface_base_view=gpu_view_normal_from_local(surface_base_local);
+    }
+    if(base_spec) {
+#ifdef JKGM_SIMPLE_MATERIAL
+        surface_map_value=vec3(1.0);
+#else
+        surface_map_value=specular_params.w>0.5
+            ?texture(surface_map,uv).rgb:vec3(1.0);
+#endif
+    }
+    if(base_spec || coat_needed) {
+        vec3 vp=fragment_native_view_position;
+        surface_to_eye=-normalize(vec3(vp.x,vp.z,vp.y));
+    }
+}
+
 void main() {
     // gl_FragCoord.w is 1/clip.w, and clip.w is camera-forward Y.
     // This is the exact native 1/rhw linear depth (32*Y) even on large
     // triangles crossing the camera near plane; no vertex-depth clamping.
     float view_depth=32.0/max(gl_FragCoord.w,0.00000001);
+    // Lighting and fog retain the geometric depth. G-buffer and depth
+    // clipping use the authored rendering-only bias for classic sprites.
+    float effective_depth=view_depth+32.0*sprite_depth_bias;
+    if(sprite_flare_center.w>0.5) {
+        // Type 4 uses exactly one opaque-depth sample at its center.
+        // Its edges must never undergo ordinary per-pixel occlusion.
+        vec3 center=sprite_flare_center.xyz;
+        ivec2 dims=textureSize(scene_depth,0);
+        if(any(lessThan(center.xy,vec2(0.0))) ||
+           any(greaterThanEqual(center.xy,vec2(dims))) ||
+           !(center.z>0.0) || center.z>=65500.0) discard;
+        float opaque=texelFetch(scene_depth,ivec2(center.xy),0).r;
+        if(opaque<65500.0 &&
+           opaque+max(0.01,center.z*0.0005)<center.z) discard;
+    }
     if(smoke_half_resolution!=0) {
         // This FBO has stencil but not the full-resolution hardware depth.
         // A conservative 2x2 opaque footprint blocks smoke through walls.
@@ -882,23 +985,30 @@ void main() {
         closest=min(closest,texelFetch(scene_depth,min(p+ivec2(0,1),last),0).r);
         closest=min(closest,texelFetch(scene_depth,min(p+ivec2(1,1),last),0).r);
         if(closest<65500.0 &&
-           view_depth>closest+max(0.05,closest*0.0005)) discard;
+           effective_depth>closest+max(0.05,closest*0.0005)) discard;
     }
     // Camera + ThingFlag 0x20 behaves as a world-anchored GUI element:
     // remain immune to all postFX, but disappear behind opaque scene depth.
     // The final framebuffer has no attached scene depth after compositing.
     if(post_exempt_pass!=0 && camera_hud_thing==2) {
         float behind=texelFetch(scene_depth,ivec2(gl_FragCoord.xy),0).r;
-        if(behind<65500.0 && view_depth>behind+max(0.05,behind*0.0005)) discard;
+        if(behind<65500.0 &&
+           effective_depth>behind+max(0.05,behind*0.0005)) discard;
     }
     if(transparent_pass!=0 && advanced_material_params.x>0.5 &&
-       depth_clip_rejected(view_depth)) discard;
+       depth_clip_rejected(effective_depth)) discard;
     vec2 uv=gpu_parallax_uv(pixel_uv*uv_scale);
+#ifdef JKGM_EMISSION_ONLY
+    // Eligible materials have exactly zero base opacity and no specular
+    // or additional layers; base RGB cannot contribute to this pass.
+    vec4 albedo=vec4(0.0);
+#else
     vec4 texel=gpu_material_sample_albedo(
         albedo_map,albedo_map2,uv,albedo_scroll,has_texture,
         albedo_transition.x>0.5?1:2,
         albedo_transition.z>0.5?albedo_transition.y:0.0);
     vec4 albedo=texel*albedo_factor;
+#endif
     albedo.a*=native_face_opacity;
     if(decal_receiver_lighting!=0) {
         // Feather the actual box boundary per pixel, not per vertex:
@@ -956,17 +1066,21 @@ void main() {
         out_pigment=vec4(0.0);
         return;
     }
+#ifdef JKGM_EMISSION_ONLY
+    // Existing normal/additive forward composition at exactly alpha=0.
+    out_color=vec4(emission,0.0);
+    out_emissive=vec4(0.0);
+    out_normal=vec4(0.0);
+    out_depth=vec4(0.0);
+    out_pigment=vec4(0.0);
+#elif !defined(JKGM_HUD_ONLY)
     // GPU view-position units are JK units; fog/depth use 32x JK units.
     // Scene depth, HUD exemptions, and Fluid absorption remain unchanged.
-    float fog_depth=fog_params.w>0.5
-        ?length(gpu_view_position())*32.0:view_depth;
-    float fog_fraction=clamp((fog_depth-fog_params.x)/
-                    max(fog_params.y-fog_params.x,0.0001),0.0,1.0);
-    if(fog_params.w>1.5) {
-        float reach=max(fog_params.y+0.5*max(fog_params.x,0.0),1.0);
-        fog_fraction=1.0-exp(-2.302585093*max(fog_depth,0.0)/reach);
+    float fog=0.0;
+    if(fog_params.z!=0.0) {
+        float fog_depth=length(gpu_view_position())*32.0;
+        fog=(1.0-exp2(-fog_depth*fog_params.w))*fog_params.z;
     }
-    float fog=fog_fraction*fog_params.z;
     // Match the native vertex-by-vertex tint and lighting interpolation.
     // Keep it separate from alpha and from emissive output.
     float fullbright=solid_fullbright!=0 ? 1.0 :
@@ -975,6 +1089,12 @@ void main() {
     // The material's original baked JK RGB is untouched. The optional
     // perturbed normal is used only for ADDED sun, spotlight and pixel-point
     // light. Keep the geometric normal if this face has no normal texture.
+#ifdef JKGM_DIFFUSE_ONLY
+    // No normal maps or specular layers in this variant. Retain the
+    // interpolated geometry normal for G-buffer/forward light receivers.
+    vec3 diffuse_view_normal=view_normal;
+#else
+    prepare_fragment_surface(uv);
     vec3 diffuse_local_normal=local_fragment_normal;
     vec3 diffuse_view_normal=view_normal;
     bool const_normal_mapped_diffuse=
@@ -986,14 +1106,19 @@ void main() {
         world_lighting_exempt==0 && sprite_receiver==0 &&
         decal_receiver_lighting==0;
     if(const_normal_mapped_diffuse) {
-        diffuse_local_normal=mapped_local_normal(uv);
-        vec3 n=gpu_view_normal_from_local(diffuse_local_normal);
+        diffuse_local_normal=surface_base_local;
+        vec3 n=surface_base_view;
         float sh=max(projection.x,0.0001);
         float sv=sh/max(projection.y,0.0001);
         diffuse_view_normal=normalize(vec3(n.x*sh,n.y*sv,n.z));
     }
+#endif
     float env_metalness=0.0;
+#ifdef JKGM_SIMPLE_MATERIAL
+    vec3 env_reflection=vec3(0.0);
+#else
     vec3 env_reflection=gpu_environment_reflection(albedo.rgb,uv,env_metalness);
+#endif
     vec3 coat_specular=vec3(0.0),coat_local_normal=vec3(0.0);
     vec3 coat_values=vec3(0.0,0.1,1.0);
     float base_diffuse_trans=1.0,base_specular_trans=1.0;
@@ -1003,8 +1128,12 @@ void main() {
         // Evaluate derivatives before any per-pixel coverage branch.
         coat_local_normal=gpu_clearcoat_local_normal(uv);
         if(coat_values.x>0.0) {
-            vec3 coat_view_normal=gpu_view_normal_from_local(coat_local_normal);
-            float f=gpu_clearcoat_fresnel(coat_view_normal);
+            // Unmapped base and coat use the exact same normal.
+            surface_coat_view=(specular_params.x>0.0 &&
+                normal_specular_params.x<0.5 &&
+                normal_specular_params.z<0.5 && clearcoat_has_normal==0)
+                ?surface_base_view:gpu_view_normal_from_local(coat_local_normal);
+            float f=gpu_clearcoat_fresnel(surface_coat_view);
             base_specular_trans=clamp(1.0-coat_values.x*f,0.0,1.0);
             base_diffuse_trans=base_specular_trans*
                                mix(1.0,coat_values.z,coat_values.x);
@@ -1026,15 +1155,21 @@ void main() {
     // actually exists; follows the native replacement shader.
     // The vertex experiment has already selected and interpolated JK color.
     // Avoid all per-fragment sector bounds/plane traversal in that mode.
+#if defined(JKGM_DIFFUSE_ONLY) || defined(JKGM_SINGLE_SECTOR_GGX)
+    vec3 jk_fragment_lit=mix(jk_lit_rgb,vec3(1.0),fullbright);
+#else
     sector_crossing_slot=sector_crossing_count>1 &&
                          sector_crossing_per_vertex==0
         ? select_sector_crossing_slot() : 0;
+    if(sector_crossing_count>1 && sector_crossing_per_vertex==2)
+        sector_portal_weight=smoothstep(-sector_crossing_info[0].w,
+            sector_crossing_info[0].w,sector_portal_distance);
     vec3 jk_fragment_lit=mix(
         pixel_dynamic_lighting!=0
           ? pixel_jk_diffuse_lighting(diffuse_local_normal) :
-          (sector_crossing_count>1 && sector_crossing_per_vertex==0
-             ? sector_crossing_lit[sector_crossing_slot] : jk_lit_rgb),
+          sector_crossing_baked_color(),
         vec3(1.0),fullbright);
+#endif
     vec3 matcap_lit=vec3(0.0),matcap_unlit=vec3(0.0);
 #ifdef JKGM_MATCAP_LAYER
     vec3 matcap_effect=gpu_matcap_effect(uv);
@@ -1065,9 +1200,7 @@ void main() {
     if(decal_receiver_lighting!=0) {
         ivec2 pixel=ivec2(gl_FragCoord.xy);
         float illumination=clamp(
-            gbuffer_packing!=0
-                ?gbuffer_receiver_light(texelFetch(decal_light_texture,pixel,0))
-                :texelFetch(decal_light_texture,pixel,0).a,0.0,1.25);
+            gbuffer_receiver_light(texelFetch(decal_light_texture,pixel,0)),0.0,1.25);
         float occlusion=clamp(1.0-
             texelFetch(decal_occlusion,pixel,0).r,0.0,1.0);
         lit_rgb*=illumination*occlusion;
@@ -1076,8 +1209,12 @@ void main() {
     // Optional dynamic Thing point-light -> GGX highlights. JK currently
     // supplies scalar light intensity (not independent per-light RGB), so
     // these experimental highlights are neutral/white. Diffuse remains JK.
+#ifdef JKGM_DIFFUSE_ONLY
+    vec3 specular=vec3(0.0);
+#else
     vec3 specular=(gpu_sun_specular(albedo.rgb,uv)+env_reflection)*
                   base_specular_trans+coat_specular;
+#endif
     // Only forward-blended non-decal faces receive projected light.
     // Ordinary alpha-tested coverage already receives opaque-composite light.
     vec3 projected_light=vec3(0.0);
@@ -1090,10 +1227,12 @@ void main() {
             view_depth,diffuse_view_normal,albedo.rgb,clamp(albedo.a,0.0,1.0)) *
             (1.0-fog);
     }
+#ifndef JKGM_DIFFUSE_ONLY
     if(dynamic_light_specular_enabled!=0 && num_lights>0 &&
        specular_params.x>0.0)
         specular+=point_light_specular(albedo.rgb,uv)*
                   base_specular_trans;
+#endif
 #ifdef JKGM_CLEARCOAT_LAYER
     if(clearcoat_enabled!=0 && coat_values.x>0.0 &&
        dynamic_light_specular_enabled!=0 && num_lights>0)
@@ -1113,12 +1252,14 @@ void main() {
     // therefore be added directly to premultiplied RGB, never multiplied
     // by albedo alpha. With alpha=0 this acts as emission-only additive.
     float a=transparent_pass!=0 ? albedo.a : 1.0;
+    // Only the Fluid specialization or full shader can enter this branch.
+#if !defined(JKGM_SIMPLE_ALPHA) || defined(JKGM_SIMPLE_FLUID)
     if(transparent_pass!=0 && blend_mode==3) {
         // Native Fluid only multiplies diffuse pigment by absorption;
         // MAT/texture alpha affects the blend factor, not pigment RGB.
         // JK's original per-face vertex alpha is premultiplied before
         // gamma-1.8, unlike MAT alpha. Match that distinction here.
-        float absorption=fluid_absorption(view_depth);
+        float absorption=fluid_absorption(effective_depth);
         float opacity=albedo.a*absorption;
         float vertex_rgb_alpha=pow(clamp(native_face_opacity,0.0,1.0),1.8);
         vec3 diffuse=(lit_rgb*(1.0-fog)*vertex_rgb_alpha+
@@ -1127,7 +1268,9 @@ void main() {
         // an explicit per-Thing fade must attenuate the highlight too.
         out_color=vec4(diffuse+emission+specular*thing_opacity+
                        projected_light,opacity);
-    } else if(transparent_pass!=0 && blend_mode==2) {
+    } else
+#endif
+    if(transparent_pass!=0 && blend_mode==2) {
         // With (DST_COLOR, ZERO) the RGB output is a multiplier, not
         // premultiplied color. Alpha zero must multiply by WHITE (identity).
         // Match the native triangle path: emission biases the multiplier
@@ -1167,7 +1310,8 @@ void main() {
                                          sprite_receiver!=0 ? 2.0 : 1.0,
                                          dot(jk_fragment_lit,vec3(0.2126,0.7152,0.0722)));
     // Packed mode stores unlit pigment separately; depth remains R16F.
-    out_depth=vec4(view_depth,
+    out_depth=vec4(effective_depth,
                    albedo.rgb+matcap_lit*base_diffuse_trans);
     out_pigment=vec4(albedo.rgb+matcap_lit*base_diffuse_trans,1.0);
+#endif
 }

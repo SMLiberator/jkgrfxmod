@@ -26,9 +26,8 @@ namespace jkgm {
         bool enable_blur = true;
         bool enable_trails = true;
         bool enable_fog = true;
-        bool experimental_radial_fog = false; // camera-to-fragment fog distance, not forward depth
-        bool experimental_exponential_fog = false; // smooth radial attenuation with no hard clear radius
         bool enable_post = true;
+        bool experimental_bloom_optimization = true; // Bilinear filters, hierarchical accumulation and packed buffers.
         bool enable_hdr = false; // strict master switch for tone mapping, auto exposure and HDR tuning
         float auto_exposure_sensitivity = 0.4f; // 0=fixed exposure, 0..2=adaptive
         float hdr_exposure_compensation = 0.0f; // constant EV offset, used only with HDR
@@ -42,24 +41,39 @@ namespace jkgm {
         float default_specular_roughness = 0.85f;
         bool enable_dynamic_light_specular = false; // opt-in per-Thing point-light GGX on GPU cached 3DOs
         bool enable_baked_overbright = true; // authored vertex/ambient/extra limit: false=1, true=2 (combined HDR is unbounded)
+        int experimental_world_surface_descriptors = 2; // 0=legacy; 1=surface descriptors; 2=surface + shared sector descriptors
         bool gpu_pixel_lighting = false; // opt-in pixel dynamic lighting for all cached world/3DO geometry; false=JK Gouraud
         bool enable_normal_mapped_diffuse = false; // experimental: mapped normals for GPU world/3DO added sun, spot and pixel point light
         bool restore_cmp_lights = false; // opt-in indexed textured MAT fullbright pixels; GeoMode 3 always retains native HW fullbright
-        bool enable_sector_crossing_lighting = false; // experimental 3DO sector light/CMP/tint
-        bool experimental_sector_crossing_vertex = false; // A/B: vertex instead of fragment sector selection
+        bool enable_sector_crossing_lighting = true; // local sector tint and 3DO crossing light/CMP; false restores native camera tint
+        bool experimental_sector_crossing_vertex = true; // legacy A/B alias
+        int experimental_sector_crossing_mode = -1; // -1 legacy, 0 fragment, 1 vertex, 2 portal
+        float experimental_sector_crossing_blend_width = 0.05f; // half-width JKU
         bool enable_ssao = true;
-        bool enable_gbuffer_packing = false; // A/B compact color, emission, oct normals/light, and pigment
         bool retain_hom_pixels = true; // vanilla JK HOM default; false = Clear Display
         bool enable_parallax = true;
         bool enable_texture_filtering = true;
+        bool enable_texture_compression = false; // Eligible albedo: BC1 opaque, BC3 alpha; driver fallback.
         bool retro_mode = false; // CMP #0 RGB8 post-quantization, no dithering
         bool enable_posterized_lighting = false;
         bool enable_vsync = false;
+        double fps_limit = 0.0; // gameplay cap, 0 = disabled
         bool profile_renderer = false; // opt-in CPU and async GPU frame timings
+        bool experimental_collision_broadphase = false; // fast native sphere misses
+        bool experimental_collision_plane_fast = false; // fast native plane misses
+        bool experimental_collision_mesh_fast = false; // ordered mesh face traversal
+        bool experimental_cog_thing_in_view_fast = false; // native AI/COG search root-local axes and full-result exit
+        bool experimental_collision_sector_scan = false; // live ordered sector candidate rejection
+        int fast_sector_mode = 1; // 0 native, 1 optimized camera clip, 2 bounds
+        bool experimental_native_visibility_profiling = false; // native portal and Thing-sector traversal
+        bool experimental_native_visibility_prepared_frustum = false; // reuse validated root aperture in mode 2
+        bool experimental_simulation_profiling = false; // native physics/COG elapsed timings
+        bool experimental_cog_verb_profiling = false; // requires simulation profiling; optional per-verb clocks
+        bool experimental_cog_vm_fast = false; // scalar binary operations on the native stack
+        bool experimental_cog_vm_direct_dispatch = false; // flattened native opcode table
         bool profile_renderer_verbose = false; // opt-in detailed renderer diagnostics
         bool profile_audio = false; // read-only A3D/DirectSound DLL diagnostics
         bool use_gpu_cache = true; // unified GPU 3DO, sprite, and SithWorld rendering
-        bool experimental_packed_3do_vertices = false; // opt-in 52-byte compressed GPU 3DO vertices
         bool experimental_auto_3do_lod = false; // force native GeoSet 0; select automatically generated GPU mesh LODs
         float gpu_3do_auto_lod_lod1_radius_px = 90.0f; // enter generated LOD1 below this projected radius
         float gpu_3do_auto_lod_lod2_radius_px = 28.0f; // enter generated LOD2 below this projected radius
@@ -67,28 +81,22 @@ namespace jkgm {
         int gpu_3do_auto_lod_generation_budget = 1; // 0 = unlimited CPU generation attempts per frame
         int gpu_3do_auto_lod_min_object_triangles = 12; // total visible hierarchy triangles per Thing; 0=disabled
         bool experimental_3do_occlusion_culling = false; // async main camera GPU Thing submission
-        bool experimental_3do_native_occlusion_culling = false; // early rdModel3_Draw skip using completed GPU Thing queries
         int gpu_3do_occlusion_proxy_mode = 0; // 0=box; 1=nearest sphere depth; 2=center sphere depth (self-occlusion experiment)
         int gpu_3do_occlusion_query_budget = 128; // 0=unlimited stress test; 1..256 budgeted queries/frame
         int gpu_3do_occlusion_debug_view = 0; // 0=off, 1=x-ray wireframe proxies, 2=x-ray translucent filled proxies
         int gpu_3do_occlusion_min_triangles = 0; // test coverage: query any sized Thing, 0..50000
         bool experimental_planar_thing_discovery = false; // read-only 120-frame native 3DO diagnostics
-        bool enable_reflection_capture = true; // realtime shared/cube/hemi/planar; EnvMaps and COG capture independent
-        bool enable_reflection_probes = false; // specialized cube/hemi/planar; false uses shared
-        std::string debug_reflection_mode = "off"; // off, cube, hemi, shared; world-direction capture viewer
-        int reflection_capture_resolution = 128; // cube face/short planar dimension; hemi doubles this
+        bool enable_reflection_capture = true; // realtime shared/cube/planar; EnvMaps and COG capture independent
+        bool enable_reflection_probes = false; // specialized cube/planar; false uses shared
+        std::string debug_reflection_mode = "off"; // off, cube, shared; world-direction capture viewer
+        int reflection_capture_resolution = 128; // cube face/short planar dimension
         float reflection_capture_update_interval = 0.0f; // all realtime capture types; 0=every frame
         int envmap_capture_face_resolution = 128; // on-demand CaptureEnvMap: 128x128 faces -> 512x256 equirect
-        unsigned int reflection_probe_max_owners = 4U; // max independently cached hemi/cube owners
-        float reflection_probe_max_distance = 64.0f; // JK units; dedicated hemi/cube only, 0=unlimited
-        bool experimental_screen_space_reflections = false; // low-res cached-world and GPU 3DO SSR
-        float ssr_resolution_scale = 0.125f; // 0.125..1.0 of internal screen
-        int ssr_ray_steps = 32; // 4..96 depth search samples per half-res pixel
-        float ssr_ray_thickness = 0.6f; // world-space depth tolerance
-        float ssr_max_distance = 64.0f; // JK world units
-        bool enable_gpu_sprite_instancing = true; // compatible SPR instancing, disable for diagnostics
-        bool enable_gpu_3do_instancing = false; // opt-in exact opaque 3DO batches
-        bool experimental_multithreading = false; // opt-in CPU-only 3DO visibility workers
+        unsigned int reflection_probe_max_owners = 4U; // max independently cached cube owners
+        float reflection_probe_max_distance = 64.0f; // JK units; dedicated cube only, 0=unlimited
+        bool enable_gpu_instancing = true; // Compatible cached 3DO and SPR batches.
+        int render_multithreading_mode = 1; // 0=serial, 1=reflection only, 2=reflection and main camera
+        int render_worker_threads = 5; // background workers, 1..5; render thread participates
         bool experimental_half_res_fluid_sprites = false; // opt-in half-size fluid SPR layer
         unsigned int fluid_sprite_layer_budget = 0U; // 0=unlimited; 1..255 surviving layers per half-size pixel
         bool enable_saber_trails = true; // GPU-cached saber fan during marker 4/5 collision windows

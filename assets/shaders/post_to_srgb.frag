@@ -13,6 +13,12 @@ uniform sampler2D bloom_fbuf[num_bloom_layers];
 uniform float bloom_weight[num_bloom_layers];
 
 in vec2 vp_texcoords;
+#ifdef JKGM_POSTFX_VERTEX_CONSTANTS
+flat in float vp_exposure_gain;
+flat in vec3 vp_vignette_color;
+flat in float vp_grain_amount;
+flat in uint vp_grain_seed_hash;
+#endif
 
 layout(location = 0) out vec4 out_color;
 
@@ -37,6 +43,9 @@ uniform vec4 vignette_params = vec4(0.0, 0.0, 0.0, 0.0);
 // Film grain, set by the renderer from the SetFilmGrain COG verb.
 // x = amount (0 turns grain off), y = grain size in pixels, z = frame seed (new noise per value)
 uniform vec4 grain_params;
+#ifdef JKGM_GRAIN_ATLAS
+uniform sampler2D grain_noise_image;
+#endif
 
 // PCG integer hash (O'Neill; see Jarzynski & Olano, "Hash Functions for GPU Rendering")
 uint pcg_hash(uint v)
@@ -49,8 +58,23 @@ uint pcg_hash(uint v)
 // Uniform noise in [0, 1], one value per grain cell and seed
 float grain_noise(ivec2 cell, int seed)
 {
+#ifdef JKGM_GRAIN_ATLAS
+    // The existing 10-bit seed selects one of 16 tiles and 64 offsets.
+    // Wrap WITHIN the selected tile to avoid sampling adjacent patterns.
+    int tile=seed&15;
+    int phase=seed>>4;
+    ivec2 offset=ivec2(phase*37,phase*101);
+    ivec2 local_cell=(cell+offset)&ivec2(255);
+    ivec2 origin=ivec2(tile&3,tile>>2)*256;
+    return texelFetch(grain_noise_image,origin+local_cell,0).r;
+#else
+#ifdef JKGM_POSTFX_VERTEX_CONSTANTS
+    uint h = pcg_hash(uint(cell.x) + pcg_hash(uint(cell.y) + vp_grain_seed_hash));
+#else
     uint h = pcg_hash(uint(cell.x) + pcg_hash(uint(cell.y) + pcg_hash(uint(seed))));
+#endif
     return float(h) * (1.0 / 4294967295.0);
+#endif
 }
 
 
@@ -67,6 +91,49 @@ float filmic_luminance(float x)
                        (1.0-smoothstep(0.015,0.10,x));
     return clamp(mix(aces,soft_toe,toe_weight),0.0,1.0);
 }
+
+#ifdef JKGM_HDR_OPTIMIZED
+// Same filmic curve and toe as the scalar reference. Uniform endpoints
+// can skip an entire mapping style or the soft toe without pixel divergence.
+vec4 filmic_luminance4(vec4 x)
+{
+    vec4 aces=(x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14);
+    float softness=clamp(hdr_shadow_softness,0.0,1.0);
+    if(softness>0.0) {
+        vec4 soft_toe=x/(1.0+x);
+        vec4 toe_weight=softness*(1.0-smoothstep(vec4(0.015),vec4(0.10),x));
+        aces=mix(aces,soft_toe,toe_weight);
+    }
+    return clamp(aces,0.0,1.0);
+}
+
+vec3 hue_preserving_hdr(vec3 hdr,float lum,float mapped_lum)
+{
+    // Gamut compression and highlight desaturation are both lerps
+    // toward the SAME luminance. Combine their scales, not their curves.
+    vec3 mapped=hdr*(mapped_lum/max(lum,0.00001));
+    float peak=max(max(mapped.r,mapped.g),mapped.b);
+    float chroma_scale=min(1.0,
+        (1.0-mapped_lum)/max(peak-mapped_lum,0.00001));
+    float highlight_fade=0.08*smoothstep(0.7,2.5,lum);
+    return vec3(mapped_lum)+(mapped-vec3(mapped_lum))*
+        (chroma_scale*(1.0-highlight_fade));
+}
+
+vec3 optimized_hdr_tonemap(vec3 hdr)
+{
+    float crispness=clamp(hdr_color_crispness,0.0,1.0);
+    if(crispness>=1.0)
+        return filmic_luminance4(vec4(hdr,0.0)).rgb;
+
+    float lum=dot(hdr,vec3(0.2126,0.7152,0.0722));
+    if(crispness<=0.0)
+        return hue_preserving_hdr(hdr,lum,filmic_luminance4(vec4(lum)).r);
+
+    vec4 mapped=filmic_luminance4(vec4(hdr,lum));
+    return mix(hue_preserving_hdr(hdr,lum,mapped.a),mapped.rgb,crispness);
+}
+#endif
 
 void main()
 {
@@ -108,11 +175,18 @@ void main()
     if(hdr_enabled != 0) {
         // Fixed EV compensation works even when eye adaptation is disabled.
         // All exposure happens in linear HDR before tone mapping.
+#ifdef JKGM_POSTFX_VERTEX_CONSTANTS
+        vec3 hdr = max(color*vp_exposure_gain,vec3(0.0));
+#else
         float ev = hdr_exposure_compensation;
         if(exposure_enabled != 0)
             ev += texelFetch(exposure_image,ivec2(0),0).r;
         vec3 hdr = max(color*exp2(clamp(ev,-5.0,5.0)),vec3(0.0));
+#endif
 
+#ifdef JKGM_HDR_OPTIMIZED
+        color=optimized_hdr_tonemap(hdr);
+#else
         // Map luminance rather than R/G/B independently to retain hue.
         // Compress any out-of-gamut chroma toward mapped luminance instead
         // of clipping the strongest RGB channel into an oversaturated color.
@@ -139,13 +213,22 @@ void main()
             color=mix(consistent_color,crisp_color,
                       clamp(hdr_color_crispness,0.0,1.0));
         }
+#endif
     }
 
     // Apply color balancing
-    color += brightness;
-    color = (color - 0.5) * contrast + 0.5;
-    float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-    color = mix(vec3(luma), color, saturation);
+#ifdef JKGM_POSTFX_VERTEX_CONSTANTS
+    // Uniform conditions: no per-pixel divergence. Preserve the original
+    // arithmetic whenever a grade is actually requested.
+    if(brightness!=0.0 || contrast!=1.0 || saturation!=1.0) {
+#endif
+        color += brightness;
+        color = (color - 0.5) * contrast + 0.5;
+        float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+        color = mix(vec3(luma), color, saturation);
+#ifdef JKGM_POSTFX_VERTEX_CONSTANTS
+    }
+#endif
 
     // Apply tint
     //color.r = dot(color, vec3(0.494, 0.769, 0.686));
@@ -159,7 +242,11 @@ void main()
         vec2 uv = vp_texcoords - 0.5;
         float iris = 1.0 - clamp(vignette_strength - 1.0, 0.0, 1.0);
         float edge = smoothstep(0.4 * iris, max(0.8 * iris, 0.0001), length(uv));
+#ifdef JKGM_POSTFX_VERTEX_CONSTANTS
+        vec3 vignette_color = vp_vignette_color;
+#else
         vec3 vignette_color = pow(clamp(vignette_params.rgb, 0.0, 1.0), vec3(2.2));
+#endif
         float cover = clamp(edge * min(vignette_strength, 1.0), 0.0, 1.0);
         cover = mix(cover, 1.0, step(1.0, vignette_strength - 1.0));
         color = mix(color, vignette_color, cover);
@@ -167,19 +254,34 @@ void main()
 
     // Apply film grain, fading it out as the vignette takes over the whole screen so a
     // fade to black ends in real black
+#ifdef JKGM_POSTFX_VERTEX_CONSTANTS
+    float grain_amount = vp_grain_amount;
+#else
     float grain_amount = grain_params.x * (1.0 - clamp(vignette_strength - 1.0, 0.0, 1.0));
+#endif
     if(grain_amount > 0.0) {
         ivec2 cell = ivec2(floor(gl_FragCoord.xy / max(grain_params.y, 1.0)));
         float n = grain_noise(cell, int(grain_params.z)) - 0.5;
 
         // Work in gamma space so the grain looks equally strong in dark and bright areas, and
         // ease it off towards pure black and white where it would just clip.
+#ifdef JKGM_GRAIN_GAMMA_APPROX
+        // Gamma 2.0 approximates the existing 2.2 perceptual curve.
+        // An exact square-root/square round trip avoids generic powers.
+        vec3 g = sqrt(max(color,vec3(0.0)));
+#else
         vec3 g = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
+#endif
         float g_luma = clamp(dot(g, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
         float response = mix(0.6, 1.0, 4.0 * g_luma * (1.0 - g_luma));
 
         g += n * grain_amount * 0.5 * response;
+#ifdef JKGM_GRAIN_GAMMA_APPROX
+        g=max(g,vec3(0.0));
+        color=g*g;
+#else
         color = pow(max(g, vec3(0.0)), vec3(2.2));
+#endif
     }
 
     out_color = vec4(color, samp.a);

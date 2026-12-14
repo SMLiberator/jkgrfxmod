@@ -2,14 +2,14 @@
 in vec2 pixel_uv;
 in vec3 baked_light;
 in float clip_side;
-in float capture_forward_depth;
+in vec3 capture_view_position;
 uniform sampler2D albedo_map;
 uniform sampler2D emissive_map;
 uniform vec2 uv_scale,uv_scroll,emissive_scroll;
 uniform vec4 material_tint,emissive_factor;
 uniform int use_albedo,has_emissive,emissive_only;
 uniform float alpha_cutoff;
-uniform vec4 fog_params;
+uniform vec4 fog_params; // start, end, opacity, exp2 density
 uniform vec3 fog_color;
 uniform vec4 clip_plane_view;
 uniform int clip_enabled,orthographic_mode;
@@ -25,9 +25,7 @@ uniform vec2 capture_sky_offset,capture_sky_face_offset,capture_sky_viewport;
 out vec4 out_color;
 
 float capture_fog_fraction(float depth) {
-    return clamp((depth-fog_params.x)/
-                 max(fog_params.y-fog_params.x,0.0001),0.0,1.0)*
-           fog_params.z;
+    return (1.0-exp2(-max(depth,0.0)*fog_params.w))*fog_params.z;
 }
 
 void main() {
@@ -102,18 +100,24 @@ void main() {
     // already applies fog on the first leg. Decompose its existing fog
     // transmittance so the two contributions reconstruct the total rather
     // than fogging the near leg twice.
-    float total_depth=orthographic_mode!=0
-        ?32.0*max(capture_forward_depth,0.0)
-        :32.0/max(gl_FragCoord.w,0.00000001);
-    // No planar receiver for ordinary camera-to-MAT: all fog belongs to
-    // the secondary view. Planar reflections still subtract the near leg.
-    float plane_fraction=clip_enabled!=0 ? clamp(
-        -clip_plane_view.w/max(clip_side-clip_plane_view.w,0.0001),
-        0.0,1.0):0.0;
-    float fog_total=capture_fog_fraction(total_depth);
-    float fog_near=capture_fog_fraction(total_depth*plane_fraction);
-    float fog_far=clamp((fog_total-fog_near)/
-                        max(1.0-fog_near,0.00001),0.0,1.0);
+    float fog_far=0.0;
+    if(fog_params.z!=0.0) {
+        float total_depth=32.0*(orthographic_mode!=0
+            ?max(capture_view_position.y,0.0):length(capture_view_position));
+        // The main view already fogs the near leg of a planar ray.
+        // Preserve the opacity ceiling when decomposing transmittance.
+        if(clip_enabled!=0) {
+            float plane_fraction=clamp(
+                -clip_plane_view.w/max(clip_side-clip_plane_view.w,0.0001),
+                0.0,1.0);
+            float fog_total=capture_fog_fraction(total_depth);
+            float fog_near=capture_fog_fraction(total_depth*plane_fraction);
+            fog_far=clamp((fog_total-fog_near)/
+                          max(1.0-fog_near,0.00001),0.0,1.0);
+        } else {
+            fog_far=capture_fog_fraction(total_depth);
+        }
+    }
 
     if(emissive_only!=0) {
         // Add only emitted energy over captured opaque geometry; do not add

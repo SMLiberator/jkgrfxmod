@@ -2,6 +2,7 @@
 // Development-only native 3DO GPU bypass. Each immutable mesh is copied once,
 // including UV seams and per-face material references. Transforms are dynamic.
 #include "texture_units.hpp"
+#include "gpu_3do_compat.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -30,6 +31,7 @@ namespace jkgm {
     static_assert(sizeof(gpu_3do_vertex)==80,"Unexpected GPU vertex stride");
 
     constexpr unsigned gpu_3do_max_lights=16;
+    inline constexpr bool gpu_3do_inline_light_storage=false;
     // Samplers in the 3DO fragment program must not alias different
     // texture types. MATs/decals occupy 0..11, spotlight cookies 12..15,
     // and translucent sun shadow maps 16..18. The sector plane buffer is
@@ -104,6 +106,18 @@ namespace jkgm {
         std::array<float,3> anchor{};
         std::array<float,3> normal{};
     };
+    // Separate hot culling data from the original anchors, which are
+    // still needed by geometry transforms and exact edge-on fallback.
+    struct gpu_3do_compact_face_plane {
+        float nx,ny,nz,d;
+    };
+    static_assert(sizeof(gpu_3do_compact_face_plane)==16,
+                  "Unexpected compact face-plane stride");
+    struct gpu_3do_compact_plane_cache {
+        std::vector<gpu_3do_compact_face_plane> planes;
+        double max_anchor=0.0,max_normal=0.0;
+        bool valid=false;
+    };
     struct gpu_3do_group {
         uint32_t offset=0, count=0; // index-buffer range
         uintptr_t material=0;       // native JK rdMaterial pointer
@@ -133,6 +147,11 @@ namespace jkgm {
         bool native_translucent=false;
     };
     struct gpu_3do_geometry {
+        // A procedural SPR carries only face/MAT metadata, not 3DO vertices.
+        bool procedural_sprite=false;
+        std::array<float,4> procedural_sprite_uv{{0,1,0,1}}; // left,right,top,bottom (MAT pixels)
+        float procedural_sprite_extra_light=0.0f;
+        float procedural_sprite_light_mode=0.0f;
         std::vector<gpu_3do_face_plane> face_planes;
         std::vector<gpu_3do_vertex> vertices;
         std::vector<uint32_t> indices;
@@ -169,6 +188,10 @@ namespace jkgm {
             // This same immutable geometry may be displayed in the normal
             // view, planar, shadows, and many 2-/6-view reflection probes.
             // Union its groups' local bounds once, not once per camera.
+            std::once_flag compact_planes_once;
+            gpu_3do_compact_plane_cache compact_planes;
+            std::once_flag triangles_once;
+            size_t group_triangles=0;
             std::once_flag bounds_once;
             bool bounds_complete=false;
             std::array<float,3> bounds_min{},bounds_max{};
@@ -188,6 +211,41 @@ namespace jkgm {
             opaque_order_cache_owner &operator=(
                 opaque_order_cache_owner &&)=default;
         };
+        // Query preparation counts submitted group triangles, not the
+        // backing index array (procedural/partially used ranges may differ).
+        // The copy-resettable geometry cache also covers generated LODs.
+        size_t cached_group_triangle_count() const {
+            auto &cache=*opaque_order_state.state;
+            std::call_once(cache.triangles_once,[this,&cache] {
+                for(auto const &group:groups)
+                    cache.group_triangles+=group.count/3U;
+            });
+            return cache.group_triangles;
+        }
+        gpu_3do_compact_plane_cache const &cached_compact_planes() const {
+            auto &cache=*opaque_order_state.state;
+            std::call_once(cache.compact_planes_once,[this,&cache] {
+                auto &out=cache.compact_planes;
+                out.planes.reserve(face_planes.size());
+                for(auto const &p:face_planes) {
+                    double d=0.0;
+                    for(unsigned i=0;i<3;++i) {
+                        if(!std::isfinite(p.anchor[i]) ||
+                           !std::isfinite(p.normal[i]))return;
+                        out.max_anchor=std::max(out.max_anchor,
+                            std::fabs(double(p.anchor[i])));
+                        out.max_normal=std::max(out.max_normal,
+                            std::fabs(double(p.normal[i])));
+                        d+=double(p.anchor[i])*p.normal[i];
+                    }
+                    if(std::fabs(d)>std::numeric_limits<float>::max())return;
+                    out.planes.push_back({
+                        p.normal[0],p.normal[1],p.normal[2],float(d)});
+                }
+                out.valid=true;
+            });
+            return cache.compact_planes;
+        }
         std::vector<gpu_3do_group_submission> const &
         cached_group_submissions() const {
             auto &cache=*opaque_order_state.state;
@@ -293,6 +351,77 @@ namespace jkgm {
     struct gpu_3do_crossing_state {
         uint32_t count=0;
         std::array<gpu_3do_crossing_sector,4> sectors{};
+        std::array<float,4> portal_plane{};
+        float portal_width=0.0f;
+    };
+    // One setup per mesh instance, not per group. Bound rounding error
+    // for BOTH dot-product forms using mesh-wide coordinate/normal maxima.
+    // Near zero or extreme inputs use the original JK expression.
+    struct gpu_3do_face_plane_test {
+        gpu_3do_compact_face_plane const *planes=nullptr;
+        float margin=0.0f;
+    };
+    inline gpu_3do_face_plane_test prepare_gpu_3do_face_plane_test(
+        gpu_3do_geometry const &geo,std::array<float,3> const &eye,bool enabled)
+    {
+        if(!enabled || geo.face_planes.empty())return {};
+        auto const &cache=geo.cached_compact_planes();
+        if(!cache.valid)return {};
+        double eye_max=0.0;
+        for(float v:eye) {
+            if(!std::isfinite(v))return {};
+            eye_max=std::max(eye_max,std::fabs(double(v)));
+        }
+        double const extent=eye_max+cache.max_anchor;
+        double const magnitude=extent*cache.max_normal;
+        double const limit=double(std::numeric_limits<float>::max())/16.0;
+        if(extent>limit || magnitude>limit)return {};
+        // Generous bound covers rounding of the legacy subtractions,
+        // both dot products, cached d, and subnormal arithmetic.
+        float const margin=float(64.0*std::numeric_limits<float>::epsilon()*
+            magnitude+64.0*std::numeric_limits<float>::min());
+        return {cache.planes.data(),margin};
+    }
+    inline bool gpu_3do_group_has_facing_plane(
+        gpu_3do_geometry const &geo,gpu_3do_group const &group,
+        std::array<float,3> const &eye,gpu_3do_face_plane_test const &test)
+    {
+        if(test.planes) {
+            for(uint32_t p=group.plane_start;
+                p<group.plane_start+group.plane_count;++p) {
+                auto const &plane=test.planes[p];
+                float const side=eye[0]*plane.nx+eye[1]*plane.ny+
+                    eye[2]*plane.nz-plane.d;
+                if(side>test.margin)return true;
+                if(side< -test.margin)continue;
+                auto const &original=geo.face_planes[p];
+                if(gpu_3do_face_facing_camera(
+                    eye,original.anchor,original.normal))return true;
+            }
+        } else {
+            for(uint32_t p=group.plane_start;
+                p<group.plane_start+group.plane_count;++p) {
+                auto const &plane=geo.face_planes[p];
+                if(gpu_3do_face_facing_camera(
+                    eye,plane.anchor,plane.normal))return true;
+            }
+        }
+        return false;
+    }
+    // Optional immutable metadata. Reflection and ordinary static meshes
+    // do not own a sprite proxy or moving-decal receiver identity.
+    struct gpu_3do_sprite_proxy_state {
+        uintptr_t sprite_occlusion_resource=0;
+        uint64_t sprite_occlusion_quad_id=0;
+        std::shared_ptr<gpu_3do_geometry const> sprite_occlusion_quad;
+    };
+    struct gpu_3do_decal_receiver_state {
+        uint64_t decal_receiver_thing=0;
+        uintptr_t decal_receiver_model=0;
+        uintptr_t decal_receiver_mesh=0;
+        uint32_t decal_receiver_geoset=0xffffffffU;
+        uint64_t decal_receiver_revision=0;
+        uint32_t decal_receiver_occurrence=0;
     };
     struct gpu_3do_instance {
         uint64_t id=0;
@@ -305,22 +434,24 @@ namespace jkgm {
         // distances and inverse-transposed normals, not local distances.
         bool nonrigid_light_transform=false;
         bool is_projected_decal=false; // type-3 SPR, world- or receiver-local
-        bool is_sprite_quad=false; // ordinary SPR with shared GPU quad
+        bool is_sprite_quad=false; // ordinary SPR or flare with shared GPU quad
+        bool is_sprite_flare=false; // type-4: center-only opaque-depth test
+        float sprite_depth_bias=0.0f; // authored SPR Y, no geometric scaling
         bool transient_procedural=false; // particles/polylines: evict after this frame
         bool saber_trail_active=false; // diagnostics: procedural blade fan was appended
         float sprite_opacity=1.0f; // SetSpriteInfo opacity
         float thing_opacity=1.0f; // GetThingOpacity; per-Thing, not mesh state
         bool thing_dither=false; // opaque-pass screen-door fade
-        uintptr_t sprite_occlusion_resource=0; // native rdSprite pointer; 0 when not a Thing-owned SPR
-        // Stable identity of the model mesh this instance came from.
-        // Used by moving decals; zero when not captured or not an eligible
-        // moving receiver. Never infer ownership from shared mesh pointers.
-        uint64_t decal_receiver_thing=0;
-        uintptr_t decal_receiver_model=0;
-        uintptr_t decal_receiver_mesh=0;
-        uint32_t decal_receiver_geoset=0xffffffffU; // exact GeoSet chosen by JK for this draw
-        uint64_t decal_receiver_revision=0;
-        uint32_t decal_receiver_occurrence=0;
+        std::shared_ptr<gpu_3do_sprite_proxy_state const> sprite_proxy;
+        std::shared_ptr<gpu_3do_decal_receiver_state const> decal_receiver;
+        gpu_3do_sprite_proxy_state const &sprite_proxy_state() const {
+            static gpu_3do_sprite_proxy_state const empty{};
+            return sprite_proxy?*sprite_proxy:empty;
+        }
+        gpu_3do_decal_receiver_state const &receiver_state() const {
+            static gpu_3do_decal_receiver_state const empty{};
+            return decal_receiver?*decal_receiver:empty;
+        }
         bool shadow_only=false; // native 3DO remains JK-rendered; cache is for depth only
         uint32_t effective_geometry_mode=4; // min(Thing/mesh), face mode per group
         bool camera_hud=false; // SithThing type=camera: composite unlit after post
@@ -354,7 +485,17 @@ namespace jkgm {
         bool owning_thing_lod_radius_valid=false;
         std::shared_ptr<gpu_3do_crossing_state const> crossing_lighting;
         unsigned num_lights=0;
-        std::array<gpu_3do_light,gpu_3do_max_lights> lights{};
+        // Most cached meshes (including all independently acquired
+        // reflection nodes) have zero selected native point lights.
+        // Allocate only for the selected records. Ordinary vector value
+        // semantics preserve snapshot independence on instance copies,
+        // and moves transfer ownership through deferred render queues.
+        std::vector<gpu_3do_light> lights;
+        void resize_lights(unsigned count) {
+            count=std::min(count,gpu_3do_max_lights);
+            lights.resize(count);
+            num_lights=count;
+        }
     };
     struct gpu_3do_native_stats {
         uint64_t attempted=0,culled=0,queued=0,snapshots=0,ready_checks=0;
@@ -382,6 +523,7 @@ namespace jkgm {
         uint64_t material_native=0,lighting_native=0;
         uint64_t light_budget_clipped_meshes=0,light_budget_dropped=0;
         uint64_t light_records_skipped=0;
+        uint64_t lit_instances=0,selected_light_records=0;
         uint64_t nonrigid_lit_cached=0; // visible GPU mesh with transformed lights
         uint64_t ready_material_refs=0,ready_ns=0,ready_cache_hits=0;
     };

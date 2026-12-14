@@ -238,11 +238,11 @@
                     auto const info=fog.info.value();
                     shader.set_fog(make_point(info[0],info[1],
                         (the_config->enable_fog && !unlit)?info[2]:0.0f,
-                        0.0f),
+                        fog_density(info)),
                         make_point(fog_rgb[0],fog_rgb[1],fog_rgb[2]));
                     jk_palette_effect effect{};
-                    if(native_sector_palette_mode().load(
-                            std::memory_order_relaxed)!=0)
+                    if(!the_config->enable_sector_crossing_lighting ||
+                        native_sector_palette_mode().load(std::memory_order_relaxed)!=0)
                         effect=read_native_jk_hardware_color_effects();
                     shader.set_color_effects(
                         make_point(float(effect.filter[0]),
@@ -291,7 +291,7 @@
                         draw_reflection_capture_sky(
                             shader,camera,view,frustum,projection,
                             width,height,{{0.0f,0.0f,0.0f,0.0f}},
-                            false,false,false,
+                            false,false,
                             visible_surfaces.empty()?nullptr:&visible_surfaces);
                     shader.set_modelview(view,false);
                     shader.set_thing_fade(1.0f,0);
@@ -351,11 +351,11 @@
                             if(gpu_3do_gl_cache.size()>=8192U)return;
                             it=gpu_3do_gl_cache.emplace(inst.id,
                                 std::make_unique<gpu_3do_gl_mesh>(
-                                    the_config->experimental_packed_3do_vertices,
-                                    *inst.geometry)).first;
+                                    *inst.geometry,the_config->profile_renderer
+                                        ?&packed_3do_upload_profile:nullptr)).first;
                         }
                         shader.set_modelview(modelview,true,
-                            it->second->packed_vertex_format);
+                            it->second->vertex_format);
                         shader.set_model_lighting(inst.ambient,
                             inst.effective_light_mode,
                             make_point(inst.colormap_tint[0],
@@ -385,9 +385,9 @@
                             else gl::set_cull_face_enabled(true);
                             gl::draw_elements(gl::element_type::triangles,
                                 GLsizei(group.count),
-                                gl::index_type::uint32,
+                                it->second->gl_index_type(),
                                 static_cast<ptrdiff_t>(
-                                    group.offset*sizeof(uint32_t)));
+                                    it->second->index_offset(group.offset)));
                         }
                     };
                     for(auto const &inst:offscreen.nodes)draw_model(inst);

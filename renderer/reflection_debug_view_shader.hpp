@@ -1,5 +1,5 @@
 #pragma once
-// Read-only camera-oriented viewer of the actual two-/six-layer reflection
+// Read-only camera-oriented viewer of the actual six-layer reflection
 // capture texture. Does not modify native rdCamera or any capture projection.
 #include "shaders.hpp"
 #include "engine_camera_data.hpp"
@@ -7,7 +7,7 @@
 
 namespace jkgm {
 class reflection_debug_view_shader final : public opengl_shader {
-    gl::uniform_location_id sampler_,right_,forward_,up_,fov_,aspect_,mode_;
+    gl::uniform_location_id sampler_,right_,forward_,up_,fov_,aspect_;
 public:
     explicit reflection_debug_view_shader(fs::path const &root)
         :opengl_shader("reflection_debug_view",
@@ -18,13 +18,9 @@ public:
          forward_(gl::get_uniform_location(the_program,"camera_forward")),
          up_(gl::get_uniform_location(the_program,"camera_up")),
          fov_(gl::get_uniform_location(the_program,"tan_half_fov")),
-         aspect_(gl::get_uniform_location(the_program,"height_over_width")),
-         mode_(gl::get_uniform_location(the_program,"hemi_projection")) {}
+         aspect_(gl::get_uniform_location(the_program,"height_over_width")) {}
     void set_sampler(int slot) {
         gl::set_uniform_integer(sampler_,slot);
-    }
-    void set_projection(bool hemi) {
-        gl::set_uniform_integer(mode_,hemi?1:0);
     }
     void set_camera(engine_camera const &camera,int width,int height) {
         gl::set_uniform_vector(right_,make_point(

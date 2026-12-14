@@ -18,6 +18,14 @@ struct sector_crossing_plane {
     sector_crossing_vec3 normal{};
     float offset=0.0f; // dot(normal,world_position)+offset>=0 is inside
 };
+// Directed native portal: its plane points into the owning sector.
+struct sector_crossing_portal {
+    uint32_t destination=0;
+    sector_crossing_plane plane{};
+    std::vector<sector_crossing_vec3> polygon;
+    std::vector<sector_crossing_plane> aperture_edges;
+    sector_crossing_vec3 bounds_min{},bounds_max{};
+};
 struct sector_crossing_region {
     uint32_t id=0;
     uintptr_t native_sector=0;
@@ -27,6 +35,10 @@ struct sector_crossing_region {
     bool adjacency_valid=false; // false on malformed linked adjoin lists
     std::vector<uint32_t> adjoining; // native sector table indices, not IDs
     std::vector<sector_crossing_plane> planes;
+    // Independent from legacy volume validity: a bad polygon must not
+    // disable existing vertex/fragment sector classification.
+    bool portal_geometry_valid=false;
+    std::vector<sector_crossing_portal> portals;
 };
 struct sector_crossing_snapshot {
     uintptr_t world=0;
@@ -36,6 +48,25 @@ struct sector_crossing_snapshot {
     // Built on world capture; per-Thing lookup must never scan all sectors.
     std::unordered_map<uint32_t,uint32_t> index_by_id;
 };
+// A successfully captured world with fewer than two valid regions can
+// never stage a crossing descriptor. A failed/uninitialized capture is
+// not a cached negative result: retry it on a later frame.
+inline bool sector_crossing_snapshot_needs_no_planes(
+    sector_crossing_snapshot const &snapshot)
+{
+    return snapshot.world!=0U && snapshot.valid_count==1U;
+}
+inline bool sector_crossing_cache_matches(
+    sector_crossing_snapshot const &snapshot,
+    std::array<uint32_t,6> const &cached_signature,
+    uintptr_t world,std::array<uint32_t,6> const &signature,
+    bool plane_buffer_ready)
+{
+    return world!=0U && snapshot.world==world &&
+           cached_signature==signature &&
+           (plane_buffer_ready ||
+            sector_crossing_snapshot_needs_no_planes(snapshot));
+}
 inline bool sector_crossing_finite(sector_crossing_vec3 const &v) {
     return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
 }
@@ -105,9 +136,36 @@ struct sector_crossing_candidates {
     uint32_t count=0;
     bool overflow=false;
 };
+using sector_crossing_half_axes=std::array<sector_crossing_vec3,3>;
+inline double sector_crossing_support(sector_crossing_vec3 const &n,
+    double radius,sector_crossing_half_axes const *axes)
+{
+    if(!axes)return radius*std::sqrt(double(n[0])*n[0]+
+        double(n[1])*n[1]+double(n[2])*n[2]);
+    double support=0.0;
+    for(auto const &a:*axes)
+        support+=std::abs(double(n[0])*a[0]+double(n[1])*a[1]+double(n[2])*a[2]);
+    return support;
+}
+inline bool sector_crossing_bound_overlaps_box(
+    sector_crossing_vec3 const &center,float radius,
+    sector_crossing_vec3 const &lo,sector_crossing_vec3 const &hi,
+    sector_crossing_half_axes const *axes,double margin)
+{
+    if(!axes)return sector_crossing_sphere_overlaps_box(center,
+        float(double(radius)+margin),lo,hi);
+    for(int i=0;i<3;++i) {
+        sector_crossing_vec3 n{};n[i]=1.0f;
+        double extent=sector_crossing_support(n,radius,axes)+margin;
+        if(double(center[i])+extent<lo[i] ||
+           double(center[i])-extent>hi[i])return false;
+    }
+    return true;
+}
 inline sector_crossing_candidates sector_crossing_collect_candidates(
     sector_crossing_snapshot const &snapshot,
-    sector_crossing_vec3 const &origin,float radius,uint32_t owner_id)
+    sector_crossing_vec3 const &origin,float radius,uint32_t owner_id,
+    sector_crossing_half_axes const *axes=nullptr,double margin=0.0)
 {
     sector_crossing_candidates result{};
     if(!sector_crossing_finite(origin) ||
@@ -154,8 +212,8 @@ inline sector_crossing_candidates sector_crossing_collect_candidates(
                 static_cast<uint8_t>(visited[head].depth+1U)};
             // An intermediate nonoverlapping sector remains traversable
             // so that owner 1 -> sector 8 -> sector 3 still reaches 3.
-            if(!sector_crossing_sphere_overlaps_box(
-                   origin,radius,next.bounds_min,next.bounds_max))
+            if(!sector_crossing_bound_overlaps_box(
+                   origin,radius,next.bounds_min,next.bounds_max,axes,margin))
                 continue;
             if(result.count>=result.capacity) {
                 result={};result.overflow=true;return result;
@@ -179,6 +237,247 @@ inline uint32_t sector_crossing_select(
     }
     return owner_id;
 }
+inline double sector_crossing_plane_distance(
+    sector_crossing_plane const &p,sector_crossing_vec3 const &v)
+{
+    return double(p.normal[0])*v[0]+double(p.normal[1])*v[1]+
+           double(p.normal[2])*v[2]+p.offset;
+}
+inline bool sector_crossing_make_plane(
+    sector_crossing_vec3 const &normal,sector_crossing_vec3 const &anchor,
+    sector_crossing_plane &out)
+{
+    if(!sector_crossing_finite(normal)||!sector_crossing_finite(anchor))
+        return false;
+    double n2=0.0;
+    for(float n:normal)n2+=double(n)*n;
+    if(!std::isfinite(n2)||n2<1e-12)return false;
+    double const inv=1.0/std::sqrt(n2);
+    for(int i=0;i<3;++i)out.normal[i]=float(normal[i]*inv);
+    out.offset=float(-(double(out.normal[0])*anchor[0]+
+                       double(out.normal[1])*anchor[1]+
+                       double(out.normal[2])*anchor[2]));
+    return std::isfinite(out.offset);
+}
+// Reject nonconvex, nonplanar and degenerate apertures. Edge normals lie
+// in the portal plane, so distance to an edge also tests the projection.
+inline bool sector_crossing_make_portal(
+    uint32_t destination,sector_crossing_vec3 const &inward,
+    std::vector<sector_crossing_vec3> const &polygon,
+    sector_crossing_portal &out)
+{
+    if(polygon.size()<3U||polygon.size()>128U)return false;
+    sector_crossing_portal p{};
+    p.destination=destination;
+    if(!sector_crossing_make_plane(inward,polygon.front(),p.plane))
+        return false;
+    p.bounds_min=p.bounds_max=polygon.front();
+    sector_crossing_vec3 center{};
+    for(auto const &v:polygon) {
+        if(!sector_crossing_finite(v)||
+           std::abs(sector_crossing_plane_distance(p.plane,v))>0.0001)
+            return false;
+        for(int i=0;i<3;++i) {
+            p.bounds_min[i]=std::min(p.bounds_min[i],v[i]);
+            p.bounds_max[i]=std::max(p.bounds_max[i],v[i]);
+            center[i]+=v[i]/float(polygon.size());
+        }
+    }
+    for(size_t i=0;i<polygon.size();++i) {
+        auto const &a=polygon[i],&b=polygon[(i+1)%polygon.size()];
+        sector_crossing_vec3 e{{b[0]-a[0],b[1]-a[1],b[2]-a[2]}};
+        auto const &n=p.plane.normal;
+        sector_crossing_vec3 edge{{n[1]*e[2]-n[2]*e[1],
+            n[2]*e[0]-n[0]*e[2],n[0]*e[1]-n[1]*e[0]}};
+        sector_crossing_plane ep{};
+        if(!sector_crossing_make_plane(edge,a,ep))return false;
+        if(sector_crossing_plane_distance(ep,center)<0.0) {
+            for(auto &v:ep.normal)v=-v;
+            ep.offset=-ep.offset;
+        }
+        if(sector_crossing_plane_distance(ep,center)<=0.0001)
+            return false;
+        for(auto const &v:polygon)
+            if(sector_crossing_plane_distance(ep,v)<-0.0001)
+                return false;
+        p.aperture_edges.push_back(ep);
+    }
+    p.polygon=polygon;
+    out=std::move(p);
+    return true;
+}
+inline bool sector_crossing_same_plane(
+    sector_crossing_plane const &a,sector_crossing_plane const &b,
+    double sign=1.0)
+{
+    // Exact stored equality for the proof, rather than skipping an almost
+    // parallel but distinct wall. Mismatches only reduce audit coverage.
+    for(int i=0;i<3;++i)
+        if(double(a.normal[i])!=sign*double(b.normal[i]))return false;
+    return double(a.offset)==sign*double(b.offset);
+}
+inline bool sector_crossing_matching_portals(
+    sector_crossing_portal const &a,sector_crossing_portal const &b)
+{
+    if(!sector_crossing_same_plane(a.plane,b.plane,-1.0)||
+       a.polygon.size()!=b.polygon.size())return false;
+    // Reciprocal polygons can have opposite winding or a different start.
+    // Exact vertex equality is deliberately conservative.
+    for(auto const &v:a.polygon)
+        if(std::find(b.polygon.begin(),b.polygon.end(),v)==b.polygon.end())
+            return false;
+    return true;
+}
+// The portal plane must be an actual inward sector boundary. The
+// interior-box shortcut must not accept points on the opposite side.
+// Other solid walls do not clip this object's lighting: extending the
+// plane through the entire mesh is intentional, even outside the volumes.
+// Competing sectors/portals are checked separately by the caller.
+inline bool sector_crossing_portal_side_proof(
+    sector_crossing_region const &region,sector_crossing_plane const &shared)
+{
+    if(!region.valid||!sector_crossing_valid_box(
+           region.bounds_min,region.bounds_max))return false;
+    bool found=false;
+    for(auto const &p:region.planes)
+        if(sector_crossing_same_plane(p,shared)){found=true;break;}
+    if(!found)return false;
+    if(region.has_interior_box) {
+        sector_crossing_vec3 corner{};
+        for(int i=0;i<3;++i)
+            corner[i]=shared.normal[i]>=0.0f
+                ?region.interior_min[i]:region.interior_max[i];
+        if(sector_crossing_plane_distance(shared,corner)<0.0)return false;
+    }
+    return true;
+}
+// A sphere intersects a finite convex aperture if its center is close
+// enough to the plane and its projection lies inside the polygon, or
+// if it reaches a polygon edge/vertex. The affine refinement uses
+// separating half-spaces (conservative overlap, never containment).
+inline bool sector_crossing_portal_aperture_overlap(
+    sector_crossing_portal const &portal,sector_crossing_vec3 const &center,
+    float radius,sector_crossing_half_axes const *axes,double margin)
+{
+    bool projected_inside=true;
+    for(auto const &edge:portal.aperture_edges) {
+        double const d=sector_crossing_plane_distance(edge,center);
+        if(d < -sector_crossing_support(edge.normal,radius,axes)-margin)
+            return false;
+        if(d<0.0)projected_inside=false;
+    }
+    if(axes||projected_inside)return true;
+    double const reach=double(radius)+margin;
+    for(size_t i=0;i<portal.polygon.size();++i) {
+        auto const &v=portal.polygon[i];
+        auto const &w=portal.polygon[(i+1)%portal.polygon.size()];
+        double edge[3]{},delta[3]{},length2=0.0,projection=0.0;
+        for(int k=0;k<3;++k) {
+            edge[k]=double(w[k])-v[k];
+            delta[k]=double(center[k])-v[k];
+            length2+=edge[k]*edge[k];
+            projection+=delta[k]*edge[k];
+        }
+        if(length2<=0.0)continue;
+        double const t=std::clamp(projection/length2,0.0,1.0);
+        double distance2=0.0;
+        for(int k=0;k<3;++k) {
+            double const d=delta[k]-t*edge[k];
+            distance2+=d*d;
+        }
+        if(distance2<=reach*reach)return true;
+    }
+    return false;
+}
+enum class sector_crossing_portal_audit {
+    unavailable, no_near_portal, ambiguous, eligible
+};
+enum class sector_crossing_portal_rejection {
+    none, multiple, candidates, reciprocal, aperture, volume
+};
+constexpr float sector_crossing_portal_audit_width=0.05f;
+// Read-only single-portal eligibility. The sphere is a conservative bound
+// of the transformed mesh. Expand candidate selection by the transition
+// half-width so an approaching mesh can qualify before it crosses.
+inline sector_crossing_portal_audit sector_crossing_audit_portal(
+    sector_crossing_snapshot const &snapshot,
+    sector_crossing_vec3 const &center,float radius,uint32_t owner_id,
+    float width=sector_crossing_portal_audit_width,
+    sector_crossing_half_axes const *axes=nullptr,
+    sector_crossing_portal const **selected=nullptr,
+    sector_crossing_portal_rejection *rejection=nullptr)
+{
+    using status=sector_crossing_portal_audit;
+    using reason=sector_crossing_portal_rejection;
+    if(selected)*selected=nullptr;
+    if(rejection)*rejection=reason::none;
+    auto reject=[&](reason why) {
+        if(rejection)*rejection=why;
+        return status::ambiguous;
+    };
+    if(!sector_crossing_finite(center)||!std::isfinite(radius)||radius<0||
+       !std::isfinite(width)||width<=0)return status::unavailable;
+    auto const it=snapshot.index_by_id.find(owner_id);
+    if(it==snapshot.index_by_id.end()||it->second>=snapshot.sectors.size())
+        return status::unavailable;
+    auto const &owner=snapshot.sectors[it->second];
+    if(!owner.valid||!owner.adjacency_valid||!owner.portal_geometry_valid)
+        return status::unavailable;
+    double magnitude=1.0;
+    for(float v:center)magnitude=std::max(magnitude,std::abs(double(v)));
+    double const guard=0.001+2e-6*magnitude;
+    double const margin=double(width)+guard;
+    auto broad_overlap=[&](sector_crossing_portal const &p) {
+        return sector_crossing_bound_overlaps_box(
+                   center,radius,p.bounds_min,p.bounds_max,axes,margin) &&
+               std::abs(sector_crossing_plane_distance(p.plane,center))<=
+                   sector_crossing_support(p.plane.normal,radius,axes)+margin;
+    };
+    auto aperture_overlap=[&](sector_crossing_portal const &p) {
+        return sector_crossing_portal_aperture_overlap(
+            p,center,radius,axes,margin);
+    };
+    sector_crossing_portal const *portal=nullptr;
+    bool aperture_missed=false;
+    for(auto const &p:owner.portals) {
+        if(!broad_overlap(p))continue;
+        if(!aperture_overlap(p)){aperture_missed=true;continue;}
+        // Several coplanar apertures to the SAME neighbor represent one
+        // infinite lighting boundary, even with different polygon sizes.
+        if(portal && (p.destination!=portal->destination ||
+           !sector_crossing_same_plane(p.plane,portal->plane)))
+            return reject(reason::multiple);
+        if(!portal)portal=&p;
+    }
+    if(!portal)return aperture_missed
+        ?reject(reason::aperture):status::no_near_portal;
+    auto const choices=sector_crossing_collect_candidates(
+        snapshot,center,radius,owner_id,axes,margin);
+    if(choices.overflow||choices.count!=2||
+       choices.indices[1]!=portal->destination||
+       portal->destination>=snapshot.sectors.size())
+        return reject(reason::candidates);
+    auto const &neighbor=snapshot.sectors[portal->destination];
+    if(!neighbor.valid||!neighbor.adjacency_valid||
+       !neighbor.portal_geometry_valid)return status::unavailable;
+    sector_crossing_portal const *reverse=nullptr;
+    for(auto const &p:neighbor.portals) {
+        if(!broad_overlap(p)||!aperture_overlap(p))continue;
+        if(p.destination!=it->second)return reject(reason::multiple);
+        if(!sector_crossing_same_plane(portal->plane,p.plane,-1.0))
+            return reject(reason::reciprocal);
+        // At least one actual reciprocal polygon pair must match.
+        // Other coplanar subdivisions are the same lighting boundary.
+        if(sector_crossing_matching_portals(*portal,p))reverse=&p;
+    }
+    if(!reverse)return reject(reason::reciprocal);
+    if(!sector_crossing_portal_side_proof(owner,portal->plane)||
+       !sector_crossing_portal_side_proof(neighbor,reverse->plane))
+        return reject(reason::volume);
+    if(selected)*selected=portal;
+    return status::eligible;
+}
+
 // Capture bounding boxes, optional interior box and collision/movement
 // boundary planes from a JKGM native SithWorld. No pointers retained in
 // shader state; invalid sector geometry fails closed as one whole region.
@@ -303,6 +602,7 @@ bool sector_crossing_capture(Read const &read,uintptr_t world,
         uint32_t adjoin=0;
         bool links_ok=region.valid && read32(address+0x2cU,adjoin);
         uint32_t num_links=0;
+        bool portals_ok=links_ok;
         while(links_ok && adjoin!=0U) {
             if(adjoin<0x10000U || adjoin>=0x7ff00000U ||
                num_links++>=num_surfaces) {
@@ -322,7 +622,44 @@ bool sector_crossing_capture(Read const &read,uintptr_t world,
                 links_ok=false;break;
             }
             uint32_t neighbor=static_cast<uint32_t>(delta/0x98U);
-            if(neighbor!=i)region.adjoining.push_back(neighbor);
+            if(neighbor!=i) {
+                region.adjoining.push_back(neighbor);
+                // Adjoin +0x08 is its native SithSurface back-reference.
+                // Capture all geometric links, not only movement-enabled
+                // ones, matching the legacy lighting candidate graph.
+                uint32_t face=0,face_owner=0,face_adjoin=0,n=0,indices=0;
+                sector_crossing_vec3 normal{};
+                bool ok=portals_ok &&
+                    read32(uintptr_t(adjoin)+0x08U,face) &&
+                    face>=first_surface &&
+                    uint64_t(face)<uint64_t(first_surface)+
+                        uint64_t(num_surfaces)*0x5cU &&
+                    (face-first_surface)%0x5cU==0U &&
+                    read32(uintptr_t(face)+0x08U,face_owner) &&
+                    face_owner==address &&
+                    read32(uintptr_t(face)+0x0cU,face_adjoin) &&
+                    face_adjoin==adjoin &&
+                    read32(uintptr_t(face)+0x28U,n) && n>=3U && n<=128U &&
+                    read32(uintptr_t(face)+0x2cU,indices) &&
+                    indices>=0x10000U &&
+                    uint64_t(indices)+uint64_t(n)*4U<0x7ff00000U &&
+                    read(uintptr_t(face)+0x48U,normal.data(),12U);
+                std::vector<sector_crossing_vec3> polygon;
+                if(ok) {
+                    std::array<uint32_t,128> ids{};
+                    ok=read(indices,ids.data(),n*4U);
+                    if(ok)polygon.resize(n);
+                    for(uint32_t j=0;ok && j<n;++j)
+                        ok=ids[j]<vertex_count &&
+                           read(uintptr_t(vertices)+uintptr_t(ids[j])*12U,
+                                polygon[j].data(),12U);
+                }
+                sector_crossing_portal p{};
+                if(ok && sector_crossing_make_portal(
+                       neighbor,normal,polygon,p))
+                    region.portals.push_back(std::move(p));
+                else portals_ok=false;
+            } else portals_ok=false;
             adjoin=next;
         }
         if(links_ok) {
@@ -334,6 +671,8 @@ bool sector_crossing_capture(Read const &read,uintptr_t world,
         } else {
             region.adjoining.clear();
         }
+        region.portal_geometry_valid=links_ok && portals_ok;
+        if(!region.portal_geometry_valid)region.portals.clear();
         if(region.valid)
             out.index_by_id.emplace(region.id,i);
         out.sectors.push_back(std::move(region));

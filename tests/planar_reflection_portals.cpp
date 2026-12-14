@@ -138,10 +138,13 @@ int main() {
     constexpr uintptr_t indices=0x60000U;
     put(surfaces+0x5cU+0x28U,4U);
     put(surfaces+0x5cU+0x2cU,uint32_t(indices));
-    // Native rdFace.normal lives at SithSurface +0x44.
-    put(surfaces+0x5cU+0x44U,0U);
-    put(surfaces+0x5cU+0x48U,0xbf800000U); // -1.0f
-    put(surfaces+0x5cU+0x4cU,0U);
+    // Native rdFace.normal lives at SithSurface +0x48. Poison
+    // the preceding field: reading from +0x44 instead rotates the
+    // normal and can erroneously reject a visible portal.
+    put(surfaces+0x5cU+0x44U,0xbf800000U);
+    put(surfaces+0x5cU+0x48U,0U);
+    put(surfaces+0x5cU+0x4cU,0xbf800000U); // -1.0f
+    put(surfaces+0x5cU+0x50U,0U);
     auto put_float=[&](uintptr_t at,float value) {
         uint32_t bits=0;std::memcpy(&bits,&value,sizeof(bits));
         put(at,bits);
@@ -182,13 +185,46 @@ int main() {
     auto projected=planar_reflection_portal_clip_polygon(
         polygon,view,1.0f,1.0f,right_window,valid_clip);
     assert(valid_clip && projected.empty);
-    // Near-plane crossings are polygon-clipped, not widened to the full
-    // viewport just because an AABB has a corner behind the camera.
-    polygon[0][1]=-1.0f;
+    // Native near-plane handling: a surviving side-clipped aperture
+    // inherits exactly the parent window, even if every vertex is nearer
+    // than the clipping plane. This is not an unconditional full viewport.
+    planar_reflection_portal_rect parent{};
+    parent.left=-0.4f;parent.right=0.6f;
+    parent.bottom=-0.3f;parent.top=0.7f;
+    bool inherited=false;
+    std::vector<std::array<float,3>> close_portal{
+        {{-0.1f,0.02f,-0.1f}},{{0.1f,0.02f,-0.1f}},
+        {{0.1f,0.02f,0.1f}},{{-0.1f,0.02f,0.1f}}};
+    auto check_parent=[&] {
+        assert(valid_clip && inherited && !projected.empty);
+        assert(projected.left==parent.left && projected.right==parent.right &&
+               projected.bottom==parent.bottom && projected.top==parent.top);
+    };
     projected=planar_reflection_portal_clip_polygon(
-        polygon,view,1.0f,1.0f,{},valid_clip);
-    assert(valid_clip && !projected.empty);
-    assert(projected.left>=-1.0f && projected.right<=1.0f);
+        close_portal,view,1.0f,1.0f,parent,valid_clip,0.05f,&inherited);
+    check_parent();
+    // Tilt the portal across near without moving its near edge outside
+    // the inherited side planes.
+    close_portal={{{-0.004f,0.02f,-0.004f}},{{0.04f,0.2f,-0.04f}},
+                  {{0.04f,0.2f,0.04f}},{{-0.004f,0.02f,0.004f}}};
+    projected=planar_reflection_portal_clip_polygon(
+        close_portal,view,1.0f,1.0f,parent,valid_clip,0.05f,&inherited);
+    check_parent();
+    // A close portal outside the parent frustum must still be rejected.
+    for(auto &v:close_portal)v[0]+=1.0f;
+    projected=planar_reflection_portal_clip_polygon(
+        close_portal,view,1.0f,1.0f,parent,valid_clip,0.05f,&inherited);
+    assert(valid_clip && projected.empty && !inherited);
+    // Entirely behind the eye: ordinary side-plane rejection.
+    for(auto &v:close_portal){v[0]=0.1f*v[0];v[1]=-0.02f;}
+    projected=planar_reflection_portal_clip_polygon(
+        close_portal,view,1.0f,1.0f,parent,valid_clip,0.05f,&inherited);
+    assert(valid_clip && projected.empty && !inherited);
+    // Distant portals retain their narrow projected aperture.
+    projected=planar_reflection_portal_clip_polygon(
+        polygon,view,1.0f,1.0f,parent,valid_clip,0.05f,&inherited);
+    assert(valid_clip && !projected.empty && !inherited &&
+           projected.left>parent.left && projected.right<parent.right);
     // The traversal reads current COG-modified adjoin flags, not a stale
     // snapshot. Closing the first portal must isolate its destination.
     put(link0,0U);

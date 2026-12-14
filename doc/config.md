@@ -1,45 +1,43 @@
 # JkGRfxMod configuration additions and changes
 
-This page covers configuration options added or changed by **JkGRfxMod** relative to JkGfxMod. For unchanged display, antialiasing and window settings, use the original JkGfxMod configuration reference. Defaults here are taken from `common/config.hpp`; not every option appears in the sample `jkgm.json`.
+This page covers configuration options added or changed by **JkGRfxMod** relative to JkGfxMod. For unchanged display and window settings, use the original JkGfxMod configuration reference. Defaults here are taken from `common/config.hpp`; not every option appears in the sample `jkgm.json`.
 
 | Variable | Explanation | Syntax | Default value |
 |----------------|------------------------------|--------|---------------|
+| `antialiasing` | Adds `FXAA`, a single-sample spatial edge-search filter after tone mapping/bloom and before film grain, trails and HUD. Does not need `samples` or `min_sample_factor`; legacy MSAA/SSAA remain available. `null` disables AA. Scissored presentation falls back to no spatial AA. | `{ "type": "FXAA" }` | `null` (sample config retains MSAA) |
 | **use_vanilla_renderer** | At process startup, load the DLL but do not install JkGRfxMod rendering or COG hooks. The native Direct3D renderer must work on your system. This is not a live toggle. | boolean | `false` |
-| **profile_audio** | Log which A3D/DirectSound/OpenAL DLLs are already loaded during JK's menus and gameplay, including their paths, when the set changes. Does not load DLLs, change playback, or establish whether HRTF is active. Requires `log_path` to persist to disk. | boolean | `false` |
+| **profile_audio** | Log which A3D/DirectSound/OpenAL DLLs are already loaded during JK's menus and gameplay, including their paths, and native sound-buffer counts when they change. Does not load DLLs, change playback, or establish whether HRTF is active. Requires `log_path` to persist to disk. | boolean | `false` |
+| **fps_limit** | Optional sleep-based gameplay presentation limiter, independent of VSync. `0` disables it; fractional rates such as 59.94 are accepted. Caps real frame throughput without rewriting JK's simulation clock. Menus and the vanilla renderer are unaffected. With VSync enabled, its blocking time counts toward the cap; for standalone pacing use `enable_vsync=false`. Actual FPS can be lower due to render cost or OS scheduling. Restart to change. | number, `0` or 10–1000 FPS | `0` |
+| **fast_sector_mode** | Primary sector traversal: 0 native, 1 optimized polygon tests, 2 conservative bounds tests. Both fast modes visit sectors once and reject already scheduled destinations early. | integer 0–2 | `1` |
 | **profile_renderer** | Log CPU frame timings and geometry counters (requires `log_path`). Disable for normal gameplay. | boolean | `false` |
-| **enable_gbuffer_packing** | Use compact opaque color, emission, normal, light and depth formats to reduce memory bandwidth. Disable to retain full-precision G-buffer layouts; restart to change. | boolean | `false` |
 | **enable_saber_trails** | Draw a full-bright SideMat fan between the live and time-delayed saber tips, only during native KEY saber-damage marker windows (4=on, 5=off). Requires GPU caching and the verified native polyline hook. Swing state reads JKGM's native jkFlags directly; KEY/COG callbacks are not required. No new MAT is needed. | boolean | `true` |
 | **saber_trail_delay** | Temporal delay between the live blade and its following blade edge. Their relative movement expands/collapses the fan; it does not leave a static trail. Seconds, 0.005–0.25. | float | `0.06` |
 | **use_gpu_cache** | Enable unified GPU-cached 3DO meshes, ordinary sprites, and SithWorld rendering. Disable for a combined native-renderer comparison. Unsupported geometry may still require native fallback. Replaces the former `use_model_cache`, `use_sprite_cache`, and `world_cache_preview` switches. | boolean | `true` |
-| **experimental_packed_3do_vertices** | Pack compatible GPU 3DO vertices into 52-byte records; unsupported values retain the 80-byte layout. Enable `profile_renderer` to inspect packing results. | boolean | `false` |
+| **experimental_world_surface_descriptors** | World vertex A/B modes: `0` = legacy 32B vertex and five live vertex streams; `1` = 24B static XYZ/FP32 UV/surface-index vertex plus 48B descriptor per surface (normal, UV offset, live sector tint and CMP); `2` = same 24B static vertex, compact 32B surface descriptor (normal, UV offset, owning sector index) and shared 32B descriptor per native SithSector (live tint/CMP). Per-vertex Gouraud RGB/light state remain unchanged. Updates main/reflection faces and deduplicates sector updates; per-mesh support falls back from 2 to 1 to 0. Prior booleans remain accepted as aliases `false` → 0, `true` → 1. Requires restart. | integer 0–2 | `2` |
+| **enable_gpu_instancing** | Batch compatible cached 3DO groups and sprites. Disable for diagnostics. | boolean | `true` |
+| **experimental_bloom_optimization** | Use the optimized bloom pipeline: bilinear filters, hierarchical accumulation and packed RGB buffers where supported. Set false to use the original pipeline; restart to change. Independent of enable_bloom. | boolean | `true` |
+| **enable_texture_compression** | Compress eligible albedo textures using BC1 for opaque and BC3 for alpha; retain RGBA8 on unsupported or ineligible uploads. | boolean | `false` |
 | **experimental_auto_3do_lod** | Generate GPU LODs for eligible 3DOs without authored LODs. Select the level using projected object radius. | boolean | `false` |
 | **gpu_3do_auto_lod_lod1_radius_px** | Enter LOD1 when the whole Thing's authored model bounding-sphere **radius** projects below this many internal-screen pixels. One LOD level is shared across all hierarchy meshes, regardless of limb sizes. Higher thresholds simplify closer to the camera. Used in automatic mode with hysteresis; must exceed LOD2, maximum 4096. | float | `90.0` |
 | **gpu_3do_auto_lod_lod2_radius_px** | Enter LOD2 when the whole Thing's authored model bounding-sphere **radius** projects below this many internal-screen pixels. Every hierarchy mesh shares this selection. Both thresholds require `1 <= LOD2 < LOD1 <= 4096` and have hysteresis. | float | `28.0` |
 | **gpu_3do_auto_lod_debug_mode** | Debug selection for all main-camera 3DO meshes regardless of projected radius: `0` = automatic, `1` = original GeoSet 0, `2` = generated LOD1, `3` = generated LOD2. Any mesh that cannot simplify without disappearing retains its source geometry. The whole-object floor applies even in forced debug LOD modes. Effective with `experimental_auto_3do_lod=true`. | integer, 0–3 | `0` |
 | **gpu_3do_auto_lod_generation_budget** | Number of new CPU LOD variant generation attempts per frame. `0` = unlimited (use to measure raw generation cost); default `1` amortizes CPU spikes across frames. Higher numbers increase throughput. Cached variants do not consume budget; this does not restrict mesh eligibility or visual quality. | integer, 0 = unlimited | `1` |
 | **gpu_3do_auto_lod_min_object_triangles** | Minimum total triangles across all currently collected GPU hierarchy meshes of one owning SithThing after automatic LOD. Default `12` keeps an ordinary standalone 12-triangle box unchanged; **not a per-mesh minimum**. If the proposed result falls below the floor, the entire Thing retains its source geometry. Exact closed 12-triangle cuboids are also recognized by shape and never decimated, including when one cube is part of a larger Thing. `0` disables the whole-object floor. The count uses visible staged meshes (not unseen/culled model nodes), and the floor is an accept/reject check, not an exact triangle target. Requires restart. | integer 0–1000000 | `12` |
-| **experimental_3do_occlusion_culling** | Use asynchronous main-camera occlusion queries to skip hidden cached models and ordinary sprite quads. | boolean | `false` |
-| **experimental_3do_native_occlusion_culling** | Use completed GPU occlusion results to skip eligible hidden native model submissions. Requires `experimental_3do_occlusion_culling`. | boolean | `false` |
+| **experimental_3do_occlusion_culling** | Use asynchronous main-camera occlusion queries to skip hidden cached models and ordinary sprite quads. Includes early native model submission skips using confirmed GPU query results. | boolean | `false` |
 | **gpu_3do_occlusion_proxy_mode** | Occlusion proxy shape: `0` = 3D box, `1` = nearest-depth screen rectangle, `2` = center-depth screen rectangle. | integer, 0–2 | `0` |
 | **gpu_3do_occlusion_query_budget** | Maximum new Thing/sprite queries per frame; `0` removes the submission budget. | integer, 0–256 | `128` |
 | **gpu_3do_occlusion_debug_view** | Visualize issued proxy tests: `0` = off, `1` = wireframes, `2` = filled translucent proxies. | integer, 0–2 | `0` |
 | **gpu_3do_occlusion_min_triangles** | Minimum triangle count for model occlusion queries; ordinary sprites bypass this threshold. | integer, 0–50000 | `0` |
 | **experimental_planar_thing_discovery** | Log independent 3DO discovery and pose-readiness diagnostics for reflection cameras; does not draw captures. | boolean | `false` |
-| **enable_reflection_capture** | Enable realtime Shared, Cube, Hemi and Planar capture/sampling. Explicit COG `CaptureEnvMap` remains independent. | boolean | `true` |
-| **enable_reflection_probes** | Enable dedicated Cube/Hemi Thing probes and Planar world captures. Disabled modes use camera-centered Shared capture. | boolean | `false` |
-| **reflection_capture_resolution** | Baseline `N` for Cube/Shared faces; Hemi uses `2N×2N` disks and Planar uses `N` pixels on its shorter side. | integer 32–1024 | `128` |
+| **enable_reflection_capture** | Enable realtime Shared, Cube and Planar capture/sampling. Explicit COG `CaptureEnvMap` remains independent. | boolean | `true` |
+| **enable_reflection_probes** | Enable dedicated Cube Thing probes and Planar world captures. Disabled modes use camera-centered Shared capture. | boolean | `false` |
+| **reflection_capture_resolution** | Baseline `N` for Cube/Shared faces; Planar uses `N` pixels on its shorter side. | integer 32–1024 | `128` |
 | **reflection_capture_update_interval** | Minimum seconds between completed realtime reflection refreshes; `0` allows refresh each frame. | float 0–60 | `0.0` |
 | **envmap_capture_face_resolution** | Resolution `N×N` for each one-shot `CaptureEnvMap` view; result is `4N×2N`. | integer 32–1024 | `128` |
-| **reflection_probe_max_owners** | Maximum independently retained Thing-local Hemi/Cube probes. | integer 1–16 | `4` |
-| **reflection_probe_max_distance** | Thing-distance limit for dedicated Hemi/Cube captures; Shared preserves distant LEVELGEO Things. World surfaces and sky have no limit; `0` disables the Thing limit. | float: `0` or 4–4096 | `64.0` |
-| **experimental_screen_space_reflections** | Trace same-frame opaque reflections in GPU-cached world and 3DO geometry. Missing rays fall back to available EnvMaps. | boolean | `false` |
-| **ssr_resolution_scale** | Resolution of the SSR receiver and ray search textures relative to the internal screen. At 1920x1080, `0.125` renders approximately 240x135. This reduces the actual number of ray-traced pixels, not just the sampling resolution. | float 0.125–1.0 | `0.125` |
-| **ssr_ray_steps** | Maximum coarse ray/depth checks per SSR pixel; higher is more complete but slower. | integer 4–96 | `32` |
-| **ssr_ray_thickness** | World-space tolerance for deciding whether a ray intersects an opaque surface. Higher values fill small gaps but may create false hits. | float 0–8 (exclusive zero) | `0.6` |
-| **ssr_max_distance** | Maximum distance (JK units) for the screen-space search; reflections beyond this fall back to the material EnvMap. | float 1–2048 | `64.0` |
-| **enable_gpu_sprite_instancing** | Batch compatible GPU-cached sprites into instanced draw calls. Set `false` for A/B performance testing. | boolean | `true` |
-| **enable_gpu_3do_instancing** | Instance compatible opaque 3DO groups with identical GPU mesh/material state. Translucent and incompatible groups use ordinary draws. | boolean | `false` |
-| **experimental_multithreading** | Use CPU visibility workers for eligible GPU 3DO and reflection workloads. Native JK/COG logic and GL submission remain on the render thread. | boolean | `false` |
+| **reflection_probe_max_owners** | Maximum independently retained Thing-local Cube probes. | integer 1–16 | `4` |
+| **reflection_probe_max_distance** | Thing-distance limit for dedicated Cube captures; Shared preserves distant LEVELGEO Things. World surfaces and sky have no limit; `0` disables the Thing limit. | float: `0` or 4–4096 | `64.0` |
+| **render_multithreading_mode** | CPU visibility workers: 0 = off; 1 = reflection captures only; 2 = reflection captures and eligible main-camera 3DO visibility. Native JK/COG logic and GL submission remain on the render thread. Small workloads and failed dispatches retain serial fallback. Restart to change. | integer 0–2 | `1` |
+| **render_worker_threads** | Background visibility workers (the render thread also participates). Used in modes 1 and 2. | integer 1–5 | `5` |
 | **experimental_half_res_fluid_sprites** | Render compatible Fluid sprites at half resolution before compositing into the transparency pass. | boolean | `false` |
 | **fluid_sprite_layer_budget** | Maximum surviving fluid SPR layers per half-resolution pixel using stencil. `0` means unlimited. Effective only with the half-res option; values 0–255 (e.g. 8, 16, 32). Early stencil shader rejection is driver dependent on GL 3.3. | integer | `0` |
 | **enable_gpu_camera_hud** | Render Camera-type HUD 3DOs through the post-processing-exempt GPU path. Set `false` for native HUD diagnostics. | boolean | `true` |
@@ -89,16 +87,14 @@ These additional options are also accepted by the configuration parser.
 
 | Setting | Effect | Default |
 | --- | --- | --- |
-| `debug_reflection_mode` | Display the camera-centered reflection capture fullscreen: `off`, `cube`, `hemi` or `shared`. Missing capture pixels appear black. | `off` |
+| `debug_reflection_mode` | Display the camera-centered reflection capture fullscreen: `off`, `cube` or `shared`. Missing capture pixels appear black. | `off` |
 | `enable_post` | Master switch for renderer post-processing effects. | `true` |
 | `enable_sun` | Enable additional COG-controlled directional sunlight; independent of `enable_sun_shadows`. | `true` |
 | `experimental_sun_caustics` | Project procedural sun caustics through eligible Fluid world and 3DO surfaces. Requires sunlight and sun shadows. | `false` |
 | `enable_blur` | Enable distance/peripheral spatial blur effects where configured by COG. | `true` |
 
 | `enable_trails` | Enable temporal frame blending/trails where configured by COG. | `true` |
-| `enable_fog` | Enable renderer fog from COG settings. | `true` |
-| `experimental_radial_fog` | Measure fog using camera-to-fragment distance for world, 3DO and compatible transparent geometry. | `false` |
-| `experimental_exponential_fog` | With radial fog, use smooth exponential attenuation rather than a linear fog ramp. | `false` |
+| `enable_fog` | Enable radial exponential fog from COG settings. With start=0, end is the approximately 90% attenuation distance; start increases the soft reach. Orthographic captures use forward distance. | `true` |
 | `retro_mode` | Quantize the final image to the classic CMP palette (without dithering). | `false` |
 | `camera_hud_depth_sort` | Sort translucent Camera-type HUD geometry by depth; disable to preserve authored order for diagnostics. | `true` |
 | `spotlight_shadow_angle_bias_scale` | Increase spotlight shadow receiver bias at grazing angles; `0` uses the base bias. Range `0..2`. | `0.0` |
@@ -107,8 +103,8 @@ These additional options are also accepted by the configuration parser.
 | `world_cache_fluid_debug_mode` | Fluid diagnostics for GPU-cached world materials (`0` is normal rendering). | `0` |
 | `enable_normal_mapped_diffuse` | Use mapped normals for added direct lighting on GPU-cached world and 3DO materials. | `false` |
 | `restore_cmp_lights` | Restore indexed fullbright MAT pixels on compatible GPU-cached rendering paths. | `false` |
-| `enable_sector_crossing_lighting` | Apply local sector light, colormap and tint transitions to GPU 3DOs. | `false` |
-| `experimental_sector_crossing_vertex` | Select sector lighting per vertex rather than per fragment; requires sector crossing lighting. | `false` |
+| `enable_sector_crossing_lighting` | Localize sector RGB tint to GPU world geometry and Things, and apply light/CMP/tint transitions across sector boundaries to GPU 3DOs. False preserves native camera-sector tint and disables crossing; ordinary per-sector CMP color is unchanged. Requires restart. | `true` |
+| `experimental_sector_crossing_vertex` | Select sector lighting per vertex (smoother interpolation) rather than per fragment; requires sector crossing lighting. | `true` |
 | `profile_renderer_verbose` | Enable detailed renderer diagnostics in addition to the regular performance counters. | `false` |
 
 HDR-aware bloom uses exposed linear scene luminance and composites before tone mapping.
@@ -159,3 +155,18 @@ Animated world geometry must invalidate the static shadow cache when its geometr
 Keep `sun_shadow_resolution`, `sun_dynamic_shadow_resolution`, near/far
 cascade distances, shadow depth biases, and the shadow enable switches for
 quality/performance tuning.
+
+### Fast sector visibility and profiling
+
+ `fast_sector_mode` (default `1`) selects primary sector visibility traversal (restart required):
+
+- `0`: original native recursive portal traversal, for compatibility and diagnostic comparisons.
+- `1`: visit each sector once against the original camera frustum; early rejection of already scheduled destinations and conservative polygon outcodes are built in. Ambiguous polygons use native clipping.
+- `2`: same queue and early duplicate rejection, using conservative camera-space portal bounds instead of polygon outcodes, with native clipping for ambiguous/unsupported inputs.
+
+The older `experimental_native_sector_visibility_mode` key remains a migration alias if the new key is absent. Legacy mode 3 maps to mode 1; invalid values select mode 0. Old early-duplicate and outcode switches are ignored: they are intrinsic to the relevant modes. Clip memoization (root-local and temporal), aperture-history audit, connectivity-only traversal and pre-transform world-space bounds experiments are retired from configuration. The unconfirmed `experimental_native_visibility_prepared_frustum` option remains opt-in (default false, mode 2 only).
+
+Both fast modes share the original camera frustum, avoid child frustum construction, and use native first-visit sector/Thing list insertion, light collection and sighted COG dispatch. The native secondary Thing walk is unchanged. Queue order, sector visibility, Thing eligibility, lights and COG behavior can differ from native; these modes trade culling precision for scalability. A perspective root with distance limiting disabled and a valid contiguous world sector table of at most 5000 sectors is required, otherwise the original traversal is used. The 5000 limit respects the native Thing/visible arrays. Native early-duplicate patch verification failure leaves the remaining fast traversal available and logs a warning; core layout verification failure falls back to native traversal. With profiling enabled, `PERF native_visibility simple` reports processed roots, fallbacks, queued sectors, duplicate requests, native clips and bounds tests; mode 1 outcodes retain sampled native replay verification. `PERF native_visibility lists` reports actual native world/Thing-sector list sizes and primary light candidate counts.
+
+Set `experimental_native_visibility_profiling` to `true` (default `false`) for native sector visibility traversal, secondary Thing/light discovery, dynamic-light build and portal clipping diagnostics. The `PERF native_visibility` lines report root CPU timings and counts from five verified JKGM hooks. Secondary Thing recursion is measured, but its inlined outer sector/adjoin scan is not separately timed. Repeated visits are not necessarily redundant; clipped polygons with fewer than three vertices may still be traversed by the original near-plane rule. No traversal decisions are changed. Timings include instrumentation overhead and are independent of `profile_renderer`. Portal clipping is counted, not separately timed, because sampled per-call timing was biased by clock overhead.
+

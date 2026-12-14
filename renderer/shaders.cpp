@@ -10,7 +10,6 @@
 #include <sstream>
 
 namespace jkgm {
-namespace { bool gbuffer_packing_enabled=false; }
 
 jkgm::shaders::translucent_sun_uniforms::translucent_sun_uniforms(
     gl::program_view program)
@@ -166,11 +165,21 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
         }
 
         gl::shader compile_shader_from_file(fs::path const &filename,
-                                            gl::shader_type type)
+                                            gl::shader_type type,
+                                            material_shader_variant variant=material_shader_variant::full,
+                                            bool fused_ssao=false,int grain_style=0)
         {
             diagnostic_context dc(filename.generic_string());
             gl::shader rv(type);
             auto source=load_shader_source(filename);
+            if(fused_ssao && type==gl::shader_type::fragment)
+                source.insert(source.find('\n')+1U,"#define JKGM_COMPOSITE_FUSED_SSAO 1\n");
+            if(type==gl::shader_type::fragment) {
+                if(grain_style&1)
+                    source.insert(source.find('\n')+1U,"#define JKGM_GRAIN_ATLAS 1\n");
+                if(grain_style&2)
+                    source.insert(source.find('\n')+1U,"#define JKGM_GRAIN_GAMMA_APPROX 1\n");
+            }
             // Optional array samplers require a unique forward unit (20).
             // When the GPU exposes fewer than 21 fragment units, remove the
             // sampler at compile-time, not merely via a runtime uniform.
@@ -204,6 +213,81 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
                     auto const newline=source.find('\n');
                     source.insert(newline+1U,"#define JKGM_CLEARCOAT_LAYER 1\n");
                 }
+            }
+            bool const specialize_vertex=
+                variant==material_shader_variant::diffuse_opaque ||
+                variant==material_shader_variant::diffuse_alpha ||
+                variant==material_shader_variant::single_sector_ggx_opaque ||
+                variant==material_shader_variant::single_sector_ggx_alpha ||
+                variant==material_shader_variant::hud_only ||
+                variant==material_shader_variant::emission_only ||
+                variant==material_shader_variant::postfx_vertex_constants ||
+                variant==material_shader_variant::postfx_vertex_constants_hdr_optimized ||
+                variant==material_shader_variant::bloom_scale ||
+                variant==material_shader_variant::bloom_downsample ||
+                variant==material_shader_variant::bloom_bilinear ||
+                variant==material_shader_variant::bloom_bilinear_hierarchy;
+            if(variant!=material_shader_variant::full &&
+               (type==gl::shader_type::fragment ||
+                (specialize_vertex && type==gl::shader_type::vertex))) {
+                auto const newline=source.find('\n');
+                char const *define="";
+                switch(variant) {
+                case material_shader_variant::simple_opaque:
+                    define="#define JKGM_SIMPLE_OPAQUE 1\n"; break;
+                case material_shader_variant::simple_alpha:
+                    define="#define JKGM_SIMPLE_ALPHA 1\n"; break;
+                case material_shader_variant::simple_flare:
+                    define="#define JKGM_SIMPLE_FLARE 1\n"; break;
+                case material_shader_variant::simple_decal:
+                    define="#define JKGM_SIMPLE_DECAL 1\n"; break;
+                case material_shader_variant::simple_fluid:
+                    define="#define JKGM_SIMPLE_FLUID 1\n"; break;
+                case material_shader_variant::diffuse_opaque:
+                    define="#define JKGM_SIMPLE_OPAQUE 1\n#define JKGM_DIFFUSE_ONLY 1\n"; break;
+                case material_shader_variant::diffuse_alpha:
+                    define="#define JKGM_SIMPLE_ALPHA 1\n#define JKGM_DIFFUSE_ONLY 1\n"; break;
+                case material_shader_variant::single_sector_ggx_opaque:
+                    define="#define JKGM_SIMPLE_OPAQUE 1\n#define JKGM_SINGLE_SECTOR_GGX 1\n"; break;
+                case material_shader_variant::single_sector_ggx_alpha:
+                    define="#define JKGM_SIMPLE_ALPHA 1\n#define JKGM_SINGLE_SECTOR_GGX 1\n"; break;
+                case material_shader_variant::composite_shared_sun:
+                    define="#define JKGM_COMPOSITE_SHARED_SUN 1\n"; break;
+                case material_shader_variant::composite_no_spotlight_shared_sun:
+                    define="#define JKGM_COMPOSITE_NO_SPOTLIGHT 1\n#define JKGM_COMPOSITE_SHARED_SUN 1\n"; break;
+                case material_shader_variant::composite_no_sun:
+                    define="#define JKGM_COMPOSITE_NO_SUN 1\n"; break;
+                case material_shader_variant::composite_no_spotlight:
+                    define="#define JKGM_COMPOSITE_NO_SPOTLIGHT 1\n"; break;
+                case material_shader_variant::composite_no_direct_light:
+                    define="#define JKGM_COMPOSITE_NO_SUN 1\n#define JKGM_COMPOSITE_NO_SPOTLIGHT 1\n"; break;
+                case material_shader_variant::world_simple_opaque:
+                    define="#define JKGM_WORLD_SIMPLE 1\n#define JKGM_WORLD_OPAQUE 1\n"; break;
+                case material_shader_variant::world_simple_alpha:
+                    define="#define JKGM_WORLD_SIMPLE 1\n#define JKGM_WORLD_ALPHA 1\n"; break;
+                case material_shader_variant::hud_only:
+                    define="#define JKGM_HUD_ONLY 1\n"; break;
+                case material_shader_variant::emission_only:
+                    define="#define JKGM_SIMPLE_ALPHA 1\n#define JKGM_EMISSION_ONLY 1\n"; break;
+                case material_shader_variant::postfx_vertex_constants:
+                    define="#define JKGM_POSTFX_VERTEX_CONSTANTS 1\n"; break;
+                case material_shader_variant::hdr_optimized:
+                    define="#define JKGM_HDR_OPTIMIZED 1\n"; break;
+                case material_shader_variant::postfx_vertex_constants_hdr_optimized:
+                    define="#define JKGM_POSTFX_VERTEX_CONSTANTS 1\n#define JKGM_HDR_OPTIMIZED 1\n"; break;
+                case material_shader_variant::bloom_bilinear:
+                    define="#define JKGM_BLOOM_BILINEAR 1\n"; break;
+                case material_shader_variant::bloom_hierarchy:
+                    define="#define JKGM_BLOOM_HIERARCHY 1\n"; break;
+                case material_shader_variant::bloom_bilinear_hierarchy:
+                    define="#define JKGM_BLOOM_BILINEAR 1\n#define JKGM_BLOOM_HIERARCHY 1\n"; break;
+                case material_shader_variant::bloom_scale:
+                    define="#define JKGM_BLOOM_FAST_SCALE 1\n"; break;
+                case material_shader_variant::bloom_downsample:
+                    define="#define JKGM_BLOOM_DOWNSAMPLE 1\n"; break;
+                default: break;
+                }
+                source.insert(newline+1U,define);
             }
             gl::shader_source(rv,make_string_span(""),make_span(source));
             gl::compile_shader(rv);
@@ -263,11 +347,13 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
                                      gl::program_view prog,
                                      fs::path const &vx,
                                      fs::path const &fg,
-                                     fs::path const &geom)
+                                     fs::path const &geom,
+                                     material_shader_variant variant,bool fused_ssao,
+                                     int grain_style)
         {
-            auto vx_shader = compile_shader_from_file(vx,gl::shader_type::vertex);
+            auto vx_shader = compile_shader_from_file(vx,gl::shader_type::vertex,variant);
             auto fg_shader = compile_shader_from_file(
-                fg,gl::shader_type::fragment);
+                fg,gl::shader_type::fragment,variant,fused_ssao,grain_style);
 
             gl::attach_shader(prog, vx_shader);
             gl::attach_shader(prog, fg_shader);
@@ -299,25 +385,17 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
 jkgm::opengl_shader::opengl_shader(std::string const &name,
                                    fs::path const &vertex_part,
                                    fs::path const &fragment_part,
-                                   fs::path const &geometry_part)
-    : gbuffer_packing_uniform(gl::uniform_location_id(-1))
+                                   fs::path const &geometry_part,
+                                   material_shader_variant variant,bool fused_ssao,
+                                   int grain_style)
 {
     link_program_from_files(
-        name,the_program,vertex_part,fragment_part,geometry_part);
-    gbuffer_packing_uniform=gl::get_uniform_location(the_program,"gbuffer_packing");
-}
-
-void jkgm::opengl_shader::configure_gbuffer_packing(bool enabled)
-{
-    gbuffer_packing_enabled=enabled;
+        name,the_program,vertex_part,fragment_part,geometry_part,variant,fused_ssao,grain_style);
 }
 
 void jkgm::opengl_shader::use_program()
 {
     gl::use_program(the_program);
-    // Uniform values persist, and the GL cache omits duplicate Wine calls.
-    gl::set_uniform_integer(gbuffer_packing_uniform,
-                            gbuffer_packing_enabled?1:0);
 }
 
 jkgm::shaders::menu_shader::menu_shader(fs::path const &data_root, bool fullscreen)
@@ -334,15 +412,18 @@ void jkgm::shaders::menu_shader::set_menu_sampler(int sampler)
 }
 
 jkgm::shaders::world_cache_preview_shader::world_cache_preview_shader(
-    fs::path const &root)
+    fs::path const &root,material_shader_variant variant)
     : opengl_shader("world_cache_preview",
                     root/"shaders/world_cache.vert",
-                    root/"shaders/world_cache.frag")
+                    root/"shaders/world_cache.frag",fs::path(),variant)
     , view_right(gl::get_uniform_location(the_program,"view_right"))
     , view_forward(gl::get_uniform_location(the_program,"view_forward"))
     , view_up(gl::get_uniform_location(the_program,"view_up"))
     , view_origin(gl::get_uniform_location(the_program,"view_origin"))
     , projection(gl::get_uniform_location(the_program,"projection"))
+    , world_surface_descriptor_mode(gl::get_uniform_location(the_program,"world_surface_descriptor_mode"))
+    , world_surface_descriptor_sampler(gl::get_uniform_location(the_program,"world_surface_descriptors"))
+    , world_sector_descriptor_sampler(gl::get_uniform_location(the_program,"world_sector_descriptors"))
     , albedo_sampler(gl::get_uniform_location(the_program,"albedo_map"))
     , uv_scale(gl::get_uniform_location(the_program,"uv_scale"))
     , uv_scroll(gl::get_uniform_location(the_program,"uv_scroll"))
@@ -406,8 +487,6 @@ jkgm::shaders::world_cache_preview_shader::world_cache_preview_shader(
     , planar_camera_forward(gl::get_uniform_location(the_program,"planar_camera_forward"))
     , planar_camera_up(gl::get_uniform_location(the_program,"planar_camera_up"))
     , planar_tan_half_fov(gl::get_uniform_location(the_program,"planar_tan_half_fov"))
-    , screen_reflection_sampler(gl::get_uniform_location(the_program,"screen_reflection_map"))
-    , screen_reflection_ready(gl::get_uniform_location(the_program,"screen_reflection_ready"))
     , alpha_cutout(gl::get_uniform_location(the_program,"alpha_cutout"))
     , alpha_cutoff(gl::get_uniform_location(the_program,"alpha_cutoff"))
     , transparent_pass(gl::get_uniform_location(the_program,"transparent_pass"))
@@ -451,6 +530,15 @@ jkgm::shaders::world_cache_preview_shader::world_cache_preview_shader(
             the_program,"light_color["+std::to_string(i)+"]"));
     }
 }
+void jkgm::shaders::world_cache_preview_shader::set_surface_descriptors(int mode)
+{
+    gl::set_uniform_integer(world_surface_descriptor_mode,mode);
+    gl::set_uniform_integer(world_surface_descriptor_sampler,
+                            texture_units::forward_world_surface_descriptors);
+    gl::set_uniform_integer(world_sector_descriptor_sampler,
+                            texture_units::forward_world_sector_descriptors);
+}
+
 void jkgm::shaders::world_cache_preview_shader::set_view_matrix(
     point<4,float> r,point<4,float> f,point<4,float> u,point<4,float> t)
 {
@@ -594,13 +682,6 @@ void jkgm::shaders::world_cache_preview_shader::set_planar_reflection(
     gl::set_uniform_vector(planar_camera_forward,forward);
     gl::set_uniform_vector(planar_camera_up,up);
     gl::set_uniform_vector(planar_tan_half_fov,tan_half_fov);
-}
-
-void jkgm::shaders::world_cache_preview_shader::set_screen_reflection(
-    bool ready,int sampler)
-{
-    gl::set_uniform_integer(screen_reflection_sampler,sampler);
-    gl::set_uniform_integer(screen_reflection_ready,ready?1:0);
 }
 
 void jkgm::shaders::world_cache_preview_shader::set_alpha_cutout(
@@ -818,9 +899,9 @@ void jkgm::shaders::game_pass_shader::set_translucent_spotlight(
 }
 
 jkgm::shaders::gpu_3do_preview_shader::gpu_3do_preview_shader(
-    fs::path const &root)
+    fs::path const &root,material_shader_variant variant)
     : opengl_shader("gpu_3do_preview",root/"shaders/gpu_3do_preview.vert",
-                   root/"shaders/gpu_3do_preview.frag")
+                   root/"shaders/gpu_3do_preview.frag",fs::path(),variant)
     , view_right(gl::get_uniform_location(the_program,"view_right"))
     , view_forward(gl::get_uniform_location(the_program,"view_forward"))
     , view_up(gl::get_uniform_location(the_program,"view_up"))
@@ -829,6 +910,13 @@ jkgm::shaders::gpu_3do_preview_shader::gpu_3do_preview_shader(
           the_program,"sprite_instance_count"))
     , sprite_instance_matrix(gl::get_uniform_location(
           the_program,"sprite_instance_matrix[0]"))
+    , buffered_instance_offset(gl::get_uniform_location(
+          the_program,"buffered_instance_offset"))
+    , rigid_normal_transform(gl::get_uniform_location(
+          the_program,"rigid_normal_transform"))
+    , procedural_sprite(gl::get_uniform_location(the_program,"procedural_sprite"))
+    , procedural_sprite_uv(gl::get_uniform_location(the_program,"procedural_sprite_uv"))
+    , procedural_sprite_light(gl::get_uniform_location(the_program,"procedural_sprite_light"))
     , projection(gl::get_uniform_location(the_program,"projection"))
     , packed_vertex_format(gl::get_uniform_location(the_program,"packed_vertex_format"))
     , albedo_sampler(gl::get_uniform_location(the_program,"albedo_map"))
@@ -881,17 +969,16 @@ jkgm::shaders::gpu_3do_preview_shader::gpu_3do_preview_shader(
     , world_lighting_exempt(gl::get_uniform_location(
         the_program,"world_lighting_exempt"))
     , sprite_receiver(gl::get_uniform_location(the_program,"sprite_receiver"))
+    , sprite_depth_bias(gl::get_uniform_location(the_program,"sprite_depth_bias"))
+    , sprite_flare_center(gl::get_uniform_location(the_program,"sprite_flare_center"))
     , decal_light_texture(gl::get_uniform_location(the_program,"decal_light_texture"))
     , decal_occlusion(gl::get_uniform_location(the_program,"decal_occlusion"))
     , decal_receiver_lighting(gl::get_uniform_location(the_program,"decal_receiver_lighting"))
     , displacement_sampler(gl::get_uniform_location(the_program,"displacement_map"))
     , displacement_factor(gl::get_uniform_location(the_program,"displacement_factor"))
     , environment_info(gl::get_uniform_location(the_program,"environment_info"))
-    , hemi_map(gl::get_uniform_location(the_program,"hemi_reflection_map"))
-    , hemi_right(gl::get_uniform_location(the_program,"hemi_right_axis"))
-    , hemi_forward(gl::get_uniform_location(the_program,"hemi_forward_axis"))
-    , hemi_up(gl::get_uniform_location(the_program,"hemi_up_axis"))
-    , hemi_info(gl::get_uniform_location(the_program,"hemi_capture_info"))
+    , probe_map(gl::get_uniform_location(the_program,"probe_reflection_map"))
+    , probe_info(gl::get_uniform_location(the_program,"probe_capture_info"))
     , matcap_sampler(gl::get_uniform_location(the_program,"matcap_map"))
     , matcap_surface_sampler(gl::get_uniform_location(
           the_program,"matcap_surface_map"))
@@ -1040,9 +1127,18 @@ void jkgm::shaders::gpu_3do_preview_shader::set_view_matrix(
     gl::set_uniform_vector(view_up,u);
     gl::set_uniform_vector(view_origin,t);
 }
-void jkgm::shaders::gpu_3do_preview_shader::set_packed_vertex_format(bool enabled)
+void jkgm::shaders::gpu_3do_preview_shader::set_packed_vertex_format(int format)
 {
-    gl::set_uniform_integer(packed_vertex_format,enabled?1:0);
+    gl::set_uniform_integer(packed_vertex_format,format);
+}
+void jkgm::shaders::gpu_3do_preview_shader::set_procedural_sprite(
+    bool enabled,point<4,float> uv,float extra_light,float light_mode)
+{
+    gl::set_uniform_integer(procedural_sprite,enabled?1:0);
+    if(!enabled)return;
+    gl::set_uniform_vector(procedural_sprite_uv,uv);
+    gl::set_uniform_vector(procedural_sprite_light,
+                           make_point(extra_light,light_mode));
 }
 void jkgm::shaders::gpu_3do_preview_shader::set_sprite_instances(
     std::array<std::array<float,12>,max_sprite_instances> const &models,
@@ -1067,6 +1163,14 @@ void jkgm::shaders::gpu_3do_preview_shader::set_sprite_instances(
     glUniform4fv(sprite_instance_matrix.get(),
                  static_cast<GLsizei>(count*4U),packed.data());
     gl::set_uniform_integer(sprite_instance_count,static_cast<int>(count));
+}
+void jkgm::shaders::gpu_3do_preview_shader::set_buffered_instances(int texel_offset)
+{
+    gl::set_uniform_integer(buffered_instance_offset,texel_offset);
+}
+void jkgm::shaders::gpu_3do_preview_shader::set_rigid_normal_transform(bool enabled)
+{
+    gl::set_uniform_integer(rigid_normal_transform,enabled?1:0);
 }
 void jkgm::shaders::gpu_3do_preview_shader::set_projection(
     point<4,float> p)
@@ -1133,14 +1237,22 @@ void jkgm::shaders::gpu_3do_preview_shader::set_sector_crossing(
     gl::set_uniform_integer(
         sector_crossing_planes,gpu_3do_sector_plane_texture_unit);
     gl::set_uniform_integer(sector_crossing_count,count);
+    bool const portal=count==2 && state->portal_width>0.0f;
     gl::set_uniform_integer(sector_crossing_per_vertex,
-        count>1 && per_vertex ? 1 : 0);
+        portal?2:(count>1 && per_vertex ? 1 : 0));
     if(!count)return;
+    if(portal) {
+        auto const &p=state->portal_plane;
+        gl::set_uniform_vector(sector_crossing_bounds_min[0],
+            make_point(p[0],p[1],p[2],p[3]));
+    }
     for(int i=0;i<count;++i) {
         auto const &s=state->sectors[i];
         gl::set_uniform_vector(sector_crossing_info[i],
             make_point(s.ambient,float(s.plane_start),
-                       float(s.plane_count),s.interior_valid?1.0f:0.0f));
+                       float(s.plane_count),portal?state->portal_width:
+                           (s.interior_valid?1.0f:0.0f)));
+        if(!portal) {
         gl::set_uniform_vector(sector_crossing_bounds_min[i],
             make_point(s.bounds_min[0],s.bounds_min[1],s.bounds_min[2],0.0f));
         gl::set_uniform_vector(sector_crossing_bounds_max[i],
@@ -1149,6 +1261,7 @@ void jkgm::shaders::gpu_3do_preview_shader::set_sector_crossing(
             make_point(s.interior_min[0],s.interior_min[1],s.interior_min[2],0.0f));
         gl::set_uniform_vector(sector_crossing_inner_max[i],
             make_point(s.interior_max[0],s.interior_max[1],s.interior_max[2],0.0f));
+        }
         gl::set_uniform_vector(sector_crossing_cmp[i],
             make_point(s.cmp_tint[0],s.cmp_tint[1],s.cmp_tint[2],1.0f));
         auto const tint=allow_sector_tint
@@ -1247,18 +1360,13 @@ void jkgm::shaders::gpu_3do_preview_shader::set_matcap(
         gl::set_uniform_float(matcap_lighting_influence,lighting_influence);
     }
 }
-void jkgm::shaders::gpu_3do_preview_shader::set_hemi_reflection(
-    bool ready,point<3,float> right,point<3,float> forward,
-    point<3,float> up,float half_fov,float aspect,int capture_mode)
+void jkgm::shaders::gpu_3do_preview_shader::set_probe_reflection(
+    bool ready,int capture_mode)
 {
-    // The array sampler must never alias the 2D albedo sampler at unit 0.
-    // On <24-unit drivers the optional sampler is compiled out entirely.
-    gl::set_uniform_integer(hemi_map,23);
-    gl::set_uniform_vector(hemi_right,right);
-    gl::set_uniform_vector(hemi_forward,forward);
-    gl::set_uniform_vector(hemi_up,up);
-    gl::set_uniform_vector(hemi_info,make_point(
-        half_fov,aspect,ready?1.0f:0.0f,float(capture_mode)));
+    // On <24-unit drivers the optional array sampler is compiled out.
+    gl::set_uniform_integer(probe_map,23);
+    gl::set_uniform_vector(probe_info,make_point(
+        ready?1.0f:0.0f,float(capture_mode)));
 }
 void jkgm::shaders::gpu_3do_preview_shader::set_albedo_transition(
     int source2,float weight)
@@ -1287,6 +1395,17 @@ void jkgm::shaders::gpu_3do_preview_shader::set_world_lighting_exempt(
 void jkgm::shaders::gpu_3do_preview_shader::set_sprite_receiver(bool enabled)
 {
     gl::set_uniform_integer(sprite_receiver,enabled?1:0);
+}
+
+void jkgm::shaders::gpu_3do_preview_shader::set_sprite_depth_bias(float depth)
+{
+    gl::set_uniform_float(sprite_depth_bias,depth);
+}
+
+void jkgm::shaders::gpu_3do_preview_shader::set_sprite_flare(
+    point<4,float> center)
+{
+    gl::set_uniform_vector(sprite_flare_center,center);
 }
 
 void jkgm::shaders::gpu_3do_preview_shader::set_post_exempt(bool enabled)
@@ -1740,11 +1859,13 @@ void jkgm::shaders::spotlight_shadow_depth_shader::set_shadow_alpha(
 }
 
 jkgm::shaders::game_post_opaque_composite_shader::game_post_opaque_composite_shader(
-    fs::path const &data_root,bool half_sun)
+    fs::path const &data_root,bool half_sun,material_shader_variant variant,
+    bool fused_ssao)
     : opengl_shader(half_sun?"game_post_opaque_half_sun":"game_post_opaque_composite",
-                    data_root / "shaders/postprocess.vert",
+                    data_root / (half_sun?"shaders/postprocess.vert":"shaders/post_opaque_composite.vert"),
                     data_root / (half_sun?"shaders/post_sun_visibility_half.frag":
-                                          "shaders/post_opaque_composite.frag"))
+                                          "shaders/post_opaque_composite.frag"),
+                    fs::path(),variant,fused_ssao && !half_sun)
     , color_image(gl::get_uniform_location(the_program, "color_image"))
     , emissive_image(gl::get_uniform_location(the_program, "emissive_image"))
     , occlusion_image(gl::get_uniform_location(the_program, "occlusion_image"))
@@ -1984,10 +2105,11 @@ void jkgm::shaders::game_post_opaque_composite_shader::set_sun_max_distance(
 }
 
 void jkgm::shaders::game_post_opaque_composite_shader::set_sun_half_visibility(
-    bool active,int sampler)
+    bool active,int sampler,bool fast_normal_match)
 {
     gl::set_uniform_integer(sun_half_visibility_image,sampler);
-    gl::set_uniform_integer(sun_half_visibility_active,active?1:0);
+    gl::set_uniform_integer(sun_half_visibility_active,
+        active?(fast_normal_match?2:1):0);
 }
 
 void jkgm::shaders::game_post_opaque_composite_shader::set_sun_dynamic_count(
@@ -2174,6 +2296,63 @@ void jkgm::shaders::post_gauss15_shader::set_blur_direction(direction<2, int> di
     gl::set_uniform_vector(blur_direction, dir);
 }
 
+jkgm::shaders::post_bloom_gauss_shader::post_bloom_gauss_shader(
+    fs::path const &data_root,int taps,bool bilinear,bool hierarchy)
+    : post_gauss_shader("post_bloom_gauss"+std::to_string(taps),
+                        data_root/"shaders/postprocess.vert",
+                        data_root/("shaders/post_gauss"+std::to_string(taps)+".frag"),
+                        fs::path(),bilinear
+                            ?(hierarchy?material_shader_variant::bloom_bilinear_hierarchy
+                                       :material_shader_variant::bloom_bilinear)
+                            :material_shader_variant::bloom_hierarchy)
+    , fbuf_image(gl::get_uniform_location(the_program,"fbuf_image"))
+    , blur_direction(gl::get_uniform_location(the_program,"blur_direction"))
+    , coarse_image(gl::get_uniform_location(the_program,"coarse_image"))
+    , coarse_enabled(gl::get_uniform_location(the_program,"coarse_enabled"))
+    , layer_weight(gl::get_uniform_location(the_program,"layer_weight"))
+    , bloom_offsets(gl::get_uniform_location(the_program,"bloom_offsets"))
+    , kernel_taps(taps)
+{
+}
+
+void jkgm::shaders::post_bloom_gauss_shader::set_fbuf_sampler(int sampler)
+{
+    gl::set_uniform_integer(fbuf_image,sampler);
+    // Pair offsets derived from the original Gaussian weights. The
+    // vertex shader interpolates the two sample positions for each pair.
+    switch(kernel_taps) {
+    case 15:
+        gl::set_uniform_vector(bloom_offsets,make_point(
+            0.648612939448f,2.40106840880f,4.32697696586f,6.26059894220f));
+        break;
+    case 9:
+        gl::set_uniform_vector(bloom_offsets,make_point(
+            1.31291339212f,3.13716660760f,0.0f,0.0f));
+        break;
+    case 7:
+        gl::set_uniform_vector(bloom_offsets,make_point(
+            0.585141462035f,2.14784599676f,0.0f,0.0f));
+        break;
+    default:
+        gl::set_uniform_vector(bloom_offsets,make_point(
+            0.315462f,0.0f,0.0f,0.0f));
+        break;
+    }
+}
+
+void jkgm::shaders::post_bloom_gauss_shader::set_blur_direction(direction<2,int> dir)
+{
+    gl::set_uniform_vector(blur_direction,dir);
+}
+
+void jkgm::shaders::post_bloom_gauss_shader::set_accumulation(
+    int sampler,bool enabled,float weight)
+{
+    gl::set_uniform_integer(coarse_image,sampler);
+    gl::set_uniform_integer(coarse_enabled,enabled?1:0);
+    gl::set_uniform_float(layer_weight,weight);
+}
+
 jkgm::shaders::post_low_pass_shader::post_low_pass_shader(fs::path const &data_root)
     : opengl_shader("post_low_pass",
                     data_root / "shaders/postprocess.vert",
@@ -2215,10 +2394,14 @@ void jkgm::shaders::post_smoke_composite_shader::set_samplers(
     gl::set_uniform_integer(opaque_depth,depth_sampler);
 }
 
-jkgm::shaders::post_scale_shader::post_scale_shader(fs::path const &data_root)
+jkgm::shaders::post_scale_shader::post_scale_shader(
+    fs::path const &data_root,bool bloom_fast,bool bloom_downsample)
     : opengl_shader("post_scale",
                     data_root / "shaders/postprocess.vert",
-                    data_root / "shaders/post_scale.frag")
+                    data_root / "shaders/post_scale.frag",fs::path(),
+                    bloom_downsample?material_shader_variant::bloom_downsample
+                        :(bloom_fast?material_shader_variant::bloom_scale
+                                    :material_shader_variant::full))
     , fbuf_image(gl::get_uniform_location(the_program, "fbuf_image"))
     , fused_bloom_first_pass(gl::get_uniform_location(
         the_program,"fused_bloom_first_pass"))
@@ -2395,12 +2578,20 @@ void jkgm::shaders::post_auto_exposure_shader::set_params(point<4,float> params)
     gl::set_uniform_vector(exposure_params,params);
 }
 
-jkgm::shaders::post_to_srgb_shader::post_to_srgb_shader(fs::path const &data_root)
+jkgm::shaders::post_to_srgb_shader::post_to_srgb_shader(
+    fs::path const &data_root,bool vertex_constants,int grain_style,bool hdr_optimized)
     : opengl_shader("post_to_srgb",
                     data_root / "shaders/postprocess.vert",
-                    data_root / "shaders/post_to_srgb.frag")
+                    data_root / "shaders/post_to_srgb.frag",fs::path(),
+                    hdr_optimized
+                        ?(vertex_constants?material_shader_variant::postfx_vertex_constants_hdr_optimized
+                                          :material_shader_variant::hdr_optimized)
+                        :(vertex_constants?material_shader_variant::postfx_vertex_constants
+                                          :material_shader_variant::full),
+                    false,grain_style)
     , fbuf_image(gl::get_uniform_location(the_program, "fbuf_image"))
     , grain_params(gl::get_uniform_location(the_program, "grain_params"))
+    , grain_noise_image(gl::get_uniform_location(the_program, "grain_noise_image"))
     , vignette_params(gl::get_uniform_location(the_program, "vignette_params"))
     , rgb_split_pixels(gl::get_uniform_location(the_program, "rgb_split_pixels"))
     , brightness(gl::get_uniform_location(the_program, "brightness"))
@@ -2462,6 +2653,11 @@ void jkgm::shaders::post_to_srgb_shader::set_bloom_weights(span<float const> wei
 void jkgm::shaders::post_to_srgb_shader::set_film_grain(point<4, float> params)
 {
     gl::set_uniform_vector(grain_params, params);
+}
+
+void jkgm::shaders::post_to_srgb_shader::set_grain_noise_sampler(int sampler)
+{
+    gl::set_uniform_integer(grain_noise_image,sampler);
 }
 
 void jkgm::shaders::post_to_srgb_shader::set_vignette(point<4, float> params)

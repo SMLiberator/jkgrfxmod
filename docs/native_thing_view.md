@@ -1,0 +1,7 @@
+# Native Thing-in-view search experiment
+
+Set `"experimental_cog_thing_in_view_fast": true` (default false). This optimizes the shared native search used by FirstThingInView and native targeting, not the O(1) NextThingInView result iterator.
+
+At the root call at 0x4EBAA8, retain a search-local cache of the three normalized observer axes. The original 0x449B00 function computes the first result for each axis; the three verified callsites reuse exact float outputs thereafter. Their returned lengths are discarded by the native code. Candidate direction normalization, FOV comparisons, type/flag checks, material/adjoin logic, DFS order, maximum 128 sectors and native result capacity are unchanged. Once the result array is full, unwind at the Thing/adjoin loop tails instead of continuing portal traversal. Skipped sector visitation stamps are a potential behavioral difference; the next native query advances the shared render tick normally. No result caching between searches.
+
+Enable `experimental_simulation_profiling` for PERF native_thing_view with fast on or off. The timings are for the recursive search root, not the COG wrapper or FOV setup. Compare searches with identical observer, type mask and scene; examine result order/count and native targeting. Cached/native axis counters are reported only for the optimized path. Tests exercise root-local axis caching, but cannot establish native runtime parity. All machine-code changes require verified executable signatures and restore on detach.

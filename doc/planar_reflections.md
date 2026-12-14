@@ -20,7 +20,7 @@ Normal maps can perturb the sampled reflection, with the material's roughness af
 - Captures have independent camera visibility and include sky and eligible animated 3DOs.
 - The capture omits unnecessary secondary postprocessing, shadow-map rendering and nested reflection capture.
 - Multiple independently updating mirror planes are not part of the current capture path.
-- Planar captures do not use the dedicated Hemi/Cube Thing-distance limit.
+- Planar captures do not use the dedicated Cube Thing-distance limit.
 
 Example material definition:
 

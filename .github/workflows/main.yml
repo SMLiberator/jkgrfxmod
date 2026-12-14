@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, development]
   workflow_dispatch:
 
 jobs:
@@ -16,6 +16,7 @@ jobs:
     - name: Enable Developer Command Prompt
       uses: ilammy/msvc-dev-cmd@v1
     - name: Build
+      id: runtime_build
       run: MSBuild.exe -t:Build -p:Configuration=Release -p:Platform=x86 -p:PlatformToolset=v143 jkgfxmod.sln
 
     - name: OpenGL texture unit registry and sampler collision guards
@@ -37,6 +38,12 @@ jobs:
         native_mesh_revision_policy_test.exe
         cl.exe /nologo /EHsc /std:c++17 /I. tests\\sprite_orientation.cpp /Fe:sprite_orientation_test.exe
         sprite_orientation_test.exe
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\\sprite_gpu_depth_offset.cpp /Fe:sprite_gpu_depth_offset_test.exe || exit /b 1
+        sprite_gpu_depth_offset_test.exe || exit /b 1
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\sprite_procedural_quad.cpp /Fe:sprite_procedural_quad_test.exe || exit /b 1
+        sprite_procedural_quad_test.exe || exit /b 1
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\gpu_3do_index_packing.cpp /Fe:gpu_3do_index_packing_test.exe || exit /b 1
+        gpu_3do_index_packing_test.exe || exit /b 1
 
     - name: CameraToMat live material API regressions
       shell: cmd
@@ -56,6 +63,22 @@ jobs:
         cl.exe /nologo /EHsc /std:c++17 /I. tests\jk_palette_effects.cpp /Fe:jk_palette_effects_test.exe
         jk_palette_effects_test.exe
 
+    - name: Native Thing-in-view root-local axis cache
+      shell: cmd
+      run: |
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\thing_view_axes.cpp /Fe:thing_view_axes_test.exe || exit /b 1
+        thing_view_axes_test.exe || exit /b 1
+
+    - name: Geometric COG sector containment regression tests
+      shell: cmd
+      run: |
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\cog_sector_geometry.cpp /Fe:cog_sector_geometry_test.exe || exit /b 1
+        cog_sector_geometry_test.exe || exit /b 1
+    - name: COG vector symbol initializer and instance override regression tests
+      shell: cmd
+      run: |
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\cog_symbol_extensions.cpp /Fe:cog_symbol_extensions_test.exe || exit /b 1
+        cog_symbol_extensions_test.exe || exit /b 1
     - name: COG interpolation arithmetic and native handler wiring
       shell: cmd
       run: |
@@ -174,6 +197,11 @@ jobs:
       run: |
         cl.exe /nologo /EHsc /std:c++17 /I. tests\material_layer_metadata.cpp /Fe:material_layer_metadata_test.exe || exit /b 1
         material_layer_metadata_test.exe || exit /b 1
+    - name: Fast native sector visibility queue and portal tests
+      shell: cmd
+      run: |
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\native_visibility_simple.cpp /Fe:native_visibility_simple_test.exe || exit /b 1
+        native_visibility_simple_test.exe || exit /b 1
     - name: GPU 3DO parallel visibility A/B
       shell: cmd
       run: |
@@ -194,8 +222,8 @@ jobs:
     - name: GPU 3DO CloneModel-safe instancing audit
       shell: cmd
       run: |
-        cl.exe /nologo /EHsc /std:c++17 /I. tests\gpu_3do_instancing_audit.cpp /Fe:gpu_3do_instancing_audit_test.exe || exit /b 1
-        gpu_3do_instancing_audit_test.exe || exit /b 1
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\gpu_3do_instancing.cpp /Fe:gpu_3do_instancing_test.exe || exit /b 1
+        gpu_3do_instancing_test.exe || exit /b 1
 
     - name: GPU 3DO light budget clipping
       shell: cmd
@@ -244,6 +272,8 @@ jobs:
       run: |
         cl.exe /nologo /EHsc /std:c++17 /I. tests\world_cache.cpp /Fe:world_cache_test.exe
         world_cache_test.exe
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\world_cache_descriptors.cpp /Fe:world_cache_descriptors_test.exe || exit /b 1
+        world_cache_descriptors_test.exe || exit /b 1
     - name: Directional sunlight and empty-world shadow regression tests
       shell: cmd
       run: |
@@ -297,11 +327,11 @@ jobs:
       run: |
         cl.exe /nologo /EHsc /std:c++17 /I. tests\\global_env_capture.cpp /Fe:global_env_capture_test.exe || exit /b 1
         global_env_capture_test.exe || exit /b 1
-    - name: Experimental camera-facing hemi reflection probe
+    - name: Cubemap reflection camera and radial culling
       shell: cmd
       run: |
-        cl.exe /nologo /EHsc /std:c++17 /I. tests\hemi_reflection_camera.cpp /Fe:hemi_reflection_camera_test.exe || exit /b 1
-        hemi_reflection_camera_test.exe || exit /b 1
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\cube_reflection_camera.cpp /Fe:cube_reflection_camera_test.exe || exit /b 1
+        cube_reflection_camera_test.exe || exit /b 1
         cl.exe /nologo /EHsc /std:c++17 /I. tests\reflection_attachment_family.cpp /Fe:reflection_attachment_family_test.exe || exit /b 1
         reflection_attachment_family_test.exe || exit /b 1
     - name: Planar reflection camera and material metadata regression
@@ -350,6 +380,10 @@ jobs:
       run: |
         cl.exe /nologo /EHsc /std:c++17 /I. tests\mots_native_collision_query.cpp /Fe:mots_native_collision_query_test.exe || exit /b 1
         mots_native_collision_query_test.exe || exit /b 1
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\native_collision_fast.cpp /Fe:native_collision_fast_test.exe || exit /b 1
+        native_collision_fast_test.exe || exit /b 1
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\native_cog_vm_fast.cpp /Fe:native_cog_vm_fast_test.exe || exit /b 1
+        native_cog_vm_fast_test.exe || exit /b 1
         cl.exe /nologo /EHsc /std:c++17 /I. tests\native_sprite_cel.cpp /Fe:native_sprite_cel_test.exe || exit /b 1
         native_sprite_cel_test.exe || exit /b 1
         cl.exe /nologo /EHsc /std:c++17 /I. tests\sprite_instance_info.cpp /Fe:sprite_instance_info_test.exe || exit /b 1
@@ -361,7 +395,11 @@ jobs:
       run: |
         python tests/test_bootstrap_patcher.py
         python tests/test_sprite_type_patcher.py
+    # Preserve downloadable runtime builds even when a later test fails.
+    # Never package failed builds or upload an incomplete/unverified package.
     - name: Package standalone test binaries
+      id: package_runtime
+      if: ${{ !cancelled() && steps.runtime_build.outcome == 'success' }}
       shell: pwsh
       run: |
         New-Item -ItemType Directory -Path test-build -Force | Out-Null
@@ -382,6 +420,8 @@ jobs:
         New-Item -ItemType Directory -Path 'test-build/jkgm/shaders' -Force | Out-Null
         Copy-Item -Path 'assets/shaders/*' -Destination 'test-build/jkgm/shaders/' -Recurse -Force
     - name: Verify standalone GLSL packaging
+      id: verify_runtime_package
+      if: ${{ !cancelled() && steps.package_runtime.outcome == 'success' }}
       shell: pwsh
       run: |
         $sourceShaders = @(Get-ChildItem -Path 'assets/shaders' -File)
@@ -404,6 +444,7 @@ jobs:
         }
         Write-Host "Verified $($sourceShaders.Count) packaged shaders against repository sources."
     - name: Upload standalone test build
+      if: ${{ !cancelled() && steps.verify_runtime_package.outcome == 'success' }}
       uses: actions/upload-artifact@v4
       with:
         name: jkgrfxmod-standalone

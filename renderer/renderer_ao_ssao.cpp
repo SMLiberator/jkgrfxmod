@@ -136,8 +136,7 @@ void jkgm::renderer_ao_ssao::update_ssao_texture(opengl_state *ogs,
         gl::draw_elements(gl::element_type::triangles,
                           ogs->postmdl.num_indices,gl::index_type::uint32);
 
-        // The existing opaque composite still consumes the identical
-        // full-resolution single-channel AO texture.
+        // The ordinary opaque composite and decals consume full-res AO.
         gl::bind_framebuffer(gl::framebuffer_bind_target::any,
                              ssao_occlusionbuffer.fbo);
         gl::set_viewport(ssao_occlusionbuffer.viewport);

@@ -6,7 +6,7 @@
 #include "gpu_3do_frustum.hpp"
 #include "planar_reflection_camera.hpp"
 #include "planar_reflection_things.hpp"
-#include "dual_paraboloid_projection.hpp"
+#include "reflection_probe_range.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -113,7 +113,7 @@ inline bool planar_reflection_mesh_outside_frustum(
         view_mesh[9],view_mesh[10],view_mesh[11],
         mesh_radius*scale+0.02f);
 }
-// The union of either two paraboloid disks or six cube faces covers the
+// The union of six cube faces covers the
 // sphere; only radial range may reject a Thing before posing. Honor native
 // model radius and nonrigid scaling; unknown radii always fail open.
 template<class Read>
@@ -132,7 +132,7 @@ bool planar_reflection_thing_outside_probe_range(
     float const scale=planar_reflection_radius_scale(basis);
     if(scale<=0.0f || !std::isfinite(radius) || radius<=0.0f)
         return false;
-    return dual_paraboloid_sphere_outside_distance(
+    return reflection_probe_sphere_outside_range(
         thing.position,radius*scale,focus,far_distance);
 }
 } // namespace jkgm

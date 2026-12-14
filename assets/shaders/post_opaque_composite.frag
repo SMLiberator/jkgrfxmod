@@ -7,7 +7,7 @@ uniform sampler2D occlusion_image;
 uniform int retain_hom_pixels; // skip unwritten pixels, leaving prior scene buffer
 uniform sampler2D depth_image;
 uniform sampler2D pigment_image; // optional RGB11F unlit pigment
-uniform vec4 fog_params; // x=start, y=end, z=opacity, w=0 planar linear,1 radial linear,2 radial exponential
+uniform vec4 fog_params; // start, end, opacity, exp2 density
 uniform vec3 fog_color;
 
 uniform sampler2D normal_image; // scene normals for MAT spotlights
@@ -15,10 +15,15 @@ uniform vec4 camera_origin;
 uniform vec4 camera_right;       // XYZ world axis, W tan(horizontal_fov/2)
 uniform vec4 camera_forward;
 uniform vec4 camera_up;          // XYZ world axis, W tan(vertical_fov/2)
+in vec2 fog_ray_xy;
 
 // Four independent COG MAT spotlights. Textures occupy units 6-9.
 // Avoid dynamic sampler-array indexing, which GLSL 330 cannot guarantee.
+#ifdef JKGM_COMPOSITE_NO_SPOTLIGHT
+const int spotlight_count=0;
+#else
 uniform int spotlight_count;
+#endif
 uniform sampler2D spotlight_image_0;
 uniform sampler2D spotlight_image_1;
 uniform sampler2D spotlight_image_2;
@@ -39,7 +44,11 @@ uniform sampler2DShadow spotlight_shadow_image;
 uniform vec2 spotlight_shadow_near_range; // near, far in JK world units
 uniform float spotlight_shadow_angle_bias_scale; // 0=legacy, 1=+0.035 JKU at grazing
 
+#ifdef JKGM_COMPOSITE_NO_SUN
+const int sun_lighting_active=0;
+#else
 uniform int sun_lighting_active; // independent of depth-map readiness
+#endif
 uniform int sun_shadow_active;
 uniform sampler2DShadow sun_shadow_image;
 uniform vec3 sun_shadow_direction; // world-space direction toward the sun
@@ -89,6 +98,40 @@ vec3 sun_shadow_coordinates(vec3 position,vec3 origin,vec3 right,
                 dot(p,up)/limits.y,
                 dot(p,forward)/limits.z);
 }
+// All three consumers use identical near/far projection coordinates.
+// Private per-fragment values; initialize before any sunlight consumer.
+// Lazy evaluation preserves near-only and half-visibility fast paths.
+#ifdef JKGM_COMPOSITE_SHARED_SUN
+vec3 sun_projection_near,sun_projection_far;
+bool sun_projection_near_ready=false,sun_projection_far_ready=false;
+#endif
+vec3 opaque_sun_near_coordinates(vec3 position)
+{
+#ifdef JKGM_COMPOSITE_SHARED_SUN
+    if(sun_projection_near_ready)return sun_projection_near;
+#endif
+    vec3 uv=sun_shadow_coordinates(position,sun_shadow_origin,
+        sun_shadow_right,sun_shadow_up,sun_shadow_forward,sun_shadow_limits);
+#ifdef JKGM_COMPOSITE_SHARED_SUN
+    sun_projection_near=uv;
+    sun_projection_near_ready=true;
+#endif
+    return uv;
+}
+vec3 opaque_sun_far_coordinates(vec3 position)
+{
+#ifdef JKGM_COMPOSITE_SHARED_SUN
+    if(sun_projection_far_ready)return sun_projection_far;
+#endif
+    vec3 uv=sun_shadow_coordinates(position,sun_shadow_far_origin,
+        sun_shadow_far_right,sun_shadow_far_up,sun_shadow_far_forward,
+        sun_shadow_far_limits);
+#ifdef JKGM_COMPOSITE_SHARED_SUN
+    sun_projection_far=uv;
+    sun_projection_far_ready=true;
+#endif
+    return uv;
+}
 bool sun_shadow_inside(vec3 coord)
 {
     return all(greaterThanEqual(coord,vec3(0.0))) &&
@@ -125,8 +168,7 @@ float sun_shadow_visibility(vec3 world_position,float incidence)
     if(sun_shadow_active==0)return 1.0;
     float camera_depth=dot(world_position-camera_origin.xyz,
                            camera_forward.xyz);
-    vec3 near_uv=sun_shadow_coordinates(world_position,sun_shadow_origin,
-        sun_shadow_right,sun_shadow_up,sun_shadow_forward,sun_shadow_limits);
+    vec3 near_uv=opaque_sun_near_coordinates(world_position);
     // Far cascade overlaps near coverage; never discard a receiver merely
     // because its near projection fell outside the map.
     bool use_near=camera_depth<sun_shadow_split && sun_shadow_inside(near_uv);
@@ -138,9 +180,7 @@ float sun_shadow_visibility(vec3 world_position,float incidence)
         return sun_shadow_filter(sun_shadow_image,near_uv,
                                  sun_shadow_limits.z,incidence,
                                  sun_shadow_pcf_radius.x);
-    vec3 far_uv=sun_shadow_coordinates(world_position,sun_shadow_far_origin,
-        sun_shadow_far_right,sun_shadow_far_up,
-        sun_shadow_far_forward,sun_shadow_far_limits);
+    vec3 far_uv=opaque_sun_far_coordinates(world_position);
     if(!sun_shadow_inside(far_uv))
         return use_near
             ? sun_shadow_filter(sun_shadow_image,near_uv,sun_shadow_limits.z,
@@ -176,11 +216,8 @@ float sun_sky_aperture(vec3 position)
 {
     if(sun_sky_aperture_active==0)return 1.0;
     float depth=dot(position-camera_origin.xyz,camera_forward.xyz);
-    vec3 near_uv=sun_shadow_coordinates(position,sun_shadow_origin,
-        sun_shadow_right,sun_shadow_up,sun_shadow_forward,sun_shadow_limits);
-    vec3 far_uv=sun_shadow_coordinates(position,sun_shadow_far_origin,
-        sun_shadow_far_right,sun_shadow_far_up,
-        sun_shadow_far_forward,sun_shadow_far_limits);
+    vec3 near_uv=opaque_sun_near_coordinates(position);
+    vec3 far_uv=opaque_sun_far_coordinates(position);
     bool n=depth<sun_shadow_split && sun_shadow_inside(near_uv);
     bool f=sun_shadow_inside(far_uv);
     if(n && !f)return sun_sky_aperture_sample(near_uv,0);
@@ -292,11 +329,8 @@ vec4 sample_sun_fluid_cascade(vec3 world_position,int layer,vec3 coord)
 vec4 sample_sun_fluid_light(vec3 world_position,float camera_depth)
 {
     if(sun_caustics_active==0)return vec4(0.0,1.0,1.0,1.0);
-    vec3 near_coord=sun_shadow_coordinates(world_position,sun_shadow_origin,
-        sun_shadow_right,sun_shadow_up,sun_shadow_forward,sun_shadow_limits);
-    vec3 far_coord=sun_shadow_coordinates(world_position,sun_shadow_far_origin,
-        sun_shadow_far_right,sun_shadow_far_up,sun_shadow_far_forward,
-        sun_shadow_far_limits);
+    vec3 near_coord=opaque_sun_near_coordinates(world_position);
+    vec3 far_coord=opaque_sun_far_coordinates(world_position);
     bool use_near=camera_depth<sun_shadow_split && sun_shadow_inside(near_coord);
     bool use_far=sun_shadow_inside(far_coord);
     if(!use_near)return use_far
@@ -320,14 +354,14 @@ vec4 sample_sun_fluid_light(vec3 world_position,float camera_depth)
 
 // Only the costly shadow-map lookups are low-resolution. In particular,
 // the actual SKY opening gate is always evaluated per full-resolution pixel.
-uniform int sun_half_visibility_active;
+uniform int sun_half_visibility_active; // 0=off, 1=normalized, 2=squared cosine test
 uniform sampler2D sun_half_visibility_image;
 vec3 sun_half_decode_oct(vec2 encoded)
 {
     vec2 f=encoded*2.0-1.0;
     vec3 n=vec3(f,1.0-abs(f.x)-abs(f.y));
     if(n.z<0.0)n.xy=(vec2(1.0)-abs(n.yx))*sign(n.xy);
-    return normalize(n);
+    return n;
 }
 float sun_half_reconstruct_shadow(ivec2 pixel,float depth,vec3 view_normal)
 {
@@ -342,14 +376,22 @@ float sun_half_reconstruct_shadow(ivec2 pixel,float depth,vec3 view_normal)
     for(int y=0;y<2;++y)for(int x=0;x<2;++x) {
         ivec2 p=clamp(base+ivec2(x,y),ivec2(0),half_dims-1);
         vec4 half_sample=texelFetch(sun_half_visibility_image,p,0);
+        float depth_error=abs(half_sample.g-depth);
         if(half_sample.g<=0.0 || half_sample.g>=65500.0 ||
-           abs(half_sample.g-depth)>=depth_tolerance ||
-           dot(N,sun_half_decode_oct(half_sample.ba))<0.96)continue;
+           depth_error>=depth_tolerance)continue;
+        vec3 candidate=sun_half_decode_oct(half_sample.ba);
+        if(sun_half_visibility_active==2) {
+            // cos(theta)>=0.96 with N unit length. Keep the sign test:
+            // squaring alone would also accept back-facing receivers.
+            float alignment=dot(N,candidate);
+            if(alignment<=0.0 ||
+               alignment*alignment<0.9216*dot(candidate,candidate))continue;
+        } else if(dot(N,normalize(candidate))<0.96)continue;
         float bilinear=(x==0?1.0-fraction.x:fraction.x)*
                        (y==0?1.0-fraction.y:fraction.y);
         // Favor same-depth geometry while filtering soft shadow transitions.
         float weight=bilinear*(1.0-smoothstep(
-            0.0,depth_tolerance,abs(half_sample.g-depth)));
+            0.0,depth_tolerance,depth_error));
         sum+=half_sample.r*weight;
         weights+=weight;
     }
@@ -488,11 +530,75 @@ bool has_opaque_coverage(ivec2 p)
     return gbuffer_unpack_normal(texelFetch(normal_image,p,0)).a>0.5;
 }
 
+#ifdef JKGM_COMPOSITE_FUSED_SSAO
+// Same bilateral reconstruction as post_ssao_half_upsample.frag, but
+// reuse the compositor's receiver depth/normal and avoid the R16F roundtrip.
+vec3 ssao_decode_oct(vec2 e)
+{
+    vec2 f=e*2.0-1.0;
+    vec3 n=vec3(f,1.0-abs(f.x)-abs(f.y));
+    if(n.z<0.0)n.xy=(vec2(1.0)-abs(n.yx))*sign(n.xy);
+    return normalize(n);
+}
+float reconstruct_half_ssao(sampler2D source_image, ivec2 full_dims,
+                            ivec2 p, float d, vec4 encoded_normal)
+{
+    if(d<=0.0 || d>=256.0) {
+        return 0.0;
+    }
+    ivec2 dims=textureSize(source_image,0);
+    vec2 low_position=(vec2(p)+0.5)*vec2(dims)/vec2(full_dims)-0.5;
+    ivec2 begin=ivec2(floor(low_position));
+    vec2 f=fract(low_position);
+    // Four zero AO taps reconstruct to zero regardless of edge weights.
+    // Load each once and avoid G-buffer normal access and all bilateral
+    // arithmetic on unoccluded regions.
+    ivec2 hi=dims-1;
+    vec4 taps[4];
+    taps[0]=texelFetch(source_image,clamp(begin,ivec2(0),hi),0);
+    taps[1]=texelFetch(source_image,clamp(begin+ivec2(1,0),ivec2(0),hi),0);
+    taps[2]=texelFetch(source_image,clamp(begin+ivec2(0,1),ivec2(0),hi),0);
+    taps[3]=texelFetch(source_image,clamp(begin+ivec2(1,1),ivec2(0),hi),0);
+    if(all(equal(vec4(taps[0].r,taps[1].r,taps[2].r,taps[3].r),vec4(0.0)))) {
+        return 0.0;
+    }
+    vec3 raw_normal=gbuffer_unpack_normal(encoded_normal).rgb;
+    if(dot(raw_normal,raw_normal)<0.0001) {
+        return 0.0;
+    }
+    vec3 N=raw_normal;
+    float total=0.0,weights=0.0;
+    float tolerance=max(0.2,d*0.0125);
+    for(int y=0;y<2;++y)for(int x=0;x<2;++x) {
+        vec4 s=taps[y*2+x];
+        if(s.g<=0.0 || s.g>=256.0)continue;
+        float difference=abs(d-s.g);
+        if(difference>=tolerance)continue;
+        float ndot=dot(N,ssao_decode_oct(s.ba));
+        if(ndot<=0.75)continue;
+        float geometric=(1.0-smoothstep(0.0,tolerance,difference))*
+                        smoothstep(0.75,1.0,ndot);
+        float bilinear=(x==0?1.0-f.x:f.x)*(y==0?1.0-f.y:f.y);
+        float w=geometric*bilinear;
+        total+=s.r*w;
+        weights+=w;
+    }
+    // No matched low-res surface: avoid unrelated AO rather than staining
+    // silhouettes. Thin geometry may lose AO, but never inherits a wall's.
+    return weights>0.00001?total/weights:0.0;
+}
+#endif
+
 void main()
 {
     ivec2 tc=ivec2(gl_FragCoord.xy);
     float depth=texelFetch(depth_image,tc,0).r;
+#ifdef JKGM_COMPOSITE_FUSED_SSAO
+    vec4 encoded_normal=texelFetch(normal_image,tc,0);
+    bool covered=floor(encoded_normal.a*3.0+0.5)>0.5;
+#else
     bool covered=has_opaque_coverage(tc);
+#endif
     // Preserve the previous scene only if NO opaque fragment was drawn.
     // In particular, a skybox beyond 65504/32 world units can overflow
     // half-float scene depth while its color and coverage are still valid.
@@ -503,31 +609,20 @@ void main()
 
     vec4 albedo = texelFetch(color_image, tc, 0);
     vec4 emissive = texelFetch(emissive_image, tc, 0);
+#ifdef JKGM_COMPOSITE_FUSED_SSAO
+    float occlusion=1.0-reconstruct_half_ssao(occlusion_image,
+        textureSize(depth_image,0),tc,depth,encoded_normal);
+#else
     float occlusion = 1.0 - texelFetch(occlusion_image, tc, 0).r;
+#endif
 
 
     // The G-buffer holds un-fogged pigment. AO applies only to that
     // pigment, never to the intervening fog. Depth=65504 is empty sky.
     float fog = 0.0;
-    if(depth > 0.0 && depth < 65500.0) {
-        float span = max(fog_params.y - fog_params.x, 0.0001);
-        // Camera ray length gives exact radial depth without reconstructing
-        // a world position for every opaque pixel (even when sun is off).
-        float fog_depth=depth;
-        if(fog_params.w>0.5) {
-            vec2 ndc=gl_FragCoord.xy/vec2(textureSize(depth_image,0))*2.0-1.0;
-            fog_depth*=length(vec3(ndc.x*camera_right.w,
-                                   ndc.y*camera_up.w,1.0));
-        }
-        float fog_fraction=clamp((fog_depth-fog_params.x)/span,0.0,1.0);
-        if(fog_params.w>1.5) {
-            // No hard clear-radius: density accumulates from the camera.
-            // SetFog end sets ~90% fog distance (at start=0); start
-            // increases the soft reach instead of creating a hard edge.
-            float reach=max(fog_params.y+0.5*max(fog_params.x,0.0),1.0);
-            fog_fraction=1.0-exp(-2.302585093*max(fog_depth,0.0)/reach);
-        }
-        fog=fog_fraction*fog_params.z;
+    if(fog_params.z!=0.0 && depth>0.0 && depth<65500.0) {
+        float fog_depth=depth*length(vec3(fog_ray_xy,1.0));
+        fog=(1.0-exp2(-fog_depth*fog_params.w))*fog_params.z;
     }
     vec3 surface_rgb=albedo.rgb*occlusion;
     // Blend the new light against the material's UNLIT pigment, not its
@@ -536,18 +631,26 @@ void main()
     // Depth.GBA stores base pigment when spotlights are enabled; depth.R
     // remains unchanged for SSAO and reconstruction.
     vec3 light_rgb,add_rgb;
+#ifdef JKGM_COMPOSITE_NO_SPOTLIGHT
+    light_rgb=vec3(0.0);
+    add_rgb=vec3(0.0);
+#else
     project_spotlights(depth,tc,light_rgb,add_rgb);
+#endif
     vec3 pigment=(spotlight_count>0 || sun_lighting_active!=0)
-        ? max(gbuffer_packing!=0
-            ?texelFetch(pigment_image,tc,0).rgb
-            :texelFetch(depth_image,tc,0).gba,vec3(0.0))
+        ? max(texelFetch(pigment_image,tc,0).rgb,vec3(0.0))
         : vec3(0.0);
     // Depth is JK's linear forward distance * 32. Far pixels skip the normal
     // fetch, world reconstruction and every shadow lookup.
+#ifndef JKGM_COMPOSITE_NO_SUN
     float sun_fade=(sun_lighting_active!=0 && depth>0.0 && depth<65500.0)
         ? sun_range_fade(depth/32.0) : 0.0;
     if(sun_fade>0.0) {
+#ifdef JKGM_COMPOSITE_FUSED_SSAO
+        vec4 normal_pixel=gbuffer_unpack_normal(encoded_normal);
+#else
         vec4 normal_pixel=gbuffer_unpack_normal(texelFetch(normal_image,tc,0));
+#endif
         vec3 vn=normal_pixel.rgb;
         if(dot(vn,vn)>0.0001) {
             vec3 normal=normalize(camera_right.xyz*(vn.x/camera_right.w)+
@@ -609,6 +712,7 @@ void main()
             }
         }
     }
+#endif // JKGM_COMPOSITE_NO_SUN
     vec3 diffuse_light=pigment*light_rgb;
     vec3 screened=surface_rgb+diffuse_light*
                   (vec3(1.0)-clamp(surface_rgb,0.0,1.0));

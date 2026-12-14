@@ -60,6 +60,39 @@ The world and GPU-cached 3DO **pixel** paths use the editable formulas in
 load time. Per-pixel dynamic light calculations do not replace authored
 baked Gouraud colors; native non-cached geometry remains unaffected.
 
+## Experimental world-surface descriptors
+
+`experimental_world_surface_descriptors` selects one of three layouts:
+
+- `0` (default): original 32-byte static world vertex plus five per-vertex
+  live attributes (Gouraud RGB, pixel-light state, sector tint, CMP tint,
+  SlideSurface offset).
+- `1`: 24-byte static XYZ + full FP32 UV + local surface-index vertex, with a
+  48-byte (three RGBA32F texels) surface descriptor storing the immutable
+  normal plus live sector tint, CMP tint and per-surface UV offset.
+- `2`: same 24-byte static vertex, but 32-byte (two RGBA32F texels) surface
+  descriptor storing normal, UV offset and **native owning-sector index**;
+  each native SithSector additionally has one 32-byte (two RGBA32F texels)
+  shared descriptor with live sector tint and CMP tint. The source ownership
+  index is resolved from the checked native SithWorld sector array and
+  refreshed for visible faces, so COG light/color changes are not frozen.
+
+Only genuine per-vertex Gouraud RGB and pixel-light state remain per-vertex
+in modes 1 and 2. Both descriptor modes update successful, staged main and
+reflected camera faces before rendering using exact GPU upload mirrors;
+hidden faces are refreshed when next staged. Planar/hemisphere captures use
+the same world buffers, while depth/shadow/occlusion keep unchanged FP32
+positions and UVs. Unsupported mode 2 falls back to 1; unsupported mode 1
+falls back to 0. Older JSON booleans are accepted as mode aliases.
+
+For a four-corner surface, nominal GPU vertex+attribute storage excluding
+indices is 352 bytes in mode 0, 240 bytes in mode 1, and 224 bytes plus
+32 bytes *per sector* in mode 2 (amortized across all faces of that sector).
+Actual FPS and GPU-memory gains need A/B measurements on Wine/OpenGL; this
+change does not yet eliminate the CPU-side native light-staging arrays.
+Use `profile_renderer` to compare live GPU upload sizes, descriptor counts,
+and effective mode.
+
 ## Live attribute upload change tracking
 
 The immutable world positions, base UVs and normals stay in static GPU

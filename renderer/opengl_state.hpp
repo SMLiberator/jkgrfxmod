@@ -60,7 +60,8 @@ namespace jkgm {
         gl::texture tex;
         box<2, int> viewport;
 
-        explicit post_buffer(size<2, int> dims);
+        bool packed_rgb=false;
+        explicit post_buffer(size<2, int> dims,bool packed=false);
     };
 
     class hdr_stack_em {
@@ -70,14 +71,14 @@ namespace jkgm {
         int taps;
         float weight;
 
-        hdr_stack_em(size<2, int> dims, int taps, float weight);
+        hdr_stack_em(size<2, int> dims, int taps, float weight,bool packed=false);
     };
 
     class hdr_stack {
     public:
         std::vector<hdr_stack_em> elements;
 
-        explicit hdr_stack(size<2, int> dims);
+        explicit hdr_stack(size<2, int> dims,bool packed=false);
     };
 
     struct alignas(32) triangle_buffer_vertex {
@@ -144,7 +145,20 @@ namespace jkgm {
 
         shaders::game_opaque_pass_shader game_opaque_pass_program;
         std::unique_ptr<shaders::gpu_3do_preview_shader> gpu_3do_preview_program;
+        std::unique_ptr<shaders::gpu_3do_preview_shader> gpu_3do_simple_opaque_program;
+        std::unique_ptr<shaders::gpu_3do_preview_shader> gpu_3do_simple_alpha_program;
+        std::unique_ptr<shaders::gpu_3do_preview_shader> gpu_3do_simple_flare_program;
+        std::unique_ptr<shaders::gpu_3do_preview_shader> gpu_3do_simple_decal_program;
+        std::unique_ptr<shaders::gpu_3do_preview_shader> gpu_3do_simple_fluid_program;
+        std::unique_ptr<shaders::gpu_3do_preview_shader> gpu_3do_diffuse_opaque_program;
+        std::unique_ptr<shaders::gpu_3do_preview_shader> gpu_3do_diffuse_alpha_program;
+        std::unique_ptr<shaders::gpu_3do_preview_shader> gpu_3do_single_sector_ggx_opaque_program;
+        std::unique_ptr<shaders::gpu_3do_preview_shader> gpu_3do_single_sector_ggx_alpha_program;
+        std::unique_ptr<shaders::gpu_3do_preview_shader> gpu_3do_hud_only_program;
+        std::unique_ptr<shaders::gpu_3do_preview_shader> gpu_3do_emission_only_program;
         std::unique_ptr<shaders::world_cache_preview_shader> world_cache_preview_program;
+        std::unique_ptr<shaders::world_cache_preview_shader> world_cache_simple_opaque_program;
+        std::unique_ptr<shaders::world_cache_preview_shader> world_cache_simple_alpha_program;
         shaders::game_post_ssao_shader game_post_ssao_program;
         std::unique_ptr<shaders::game_post_ssao_shader>
             game_post_ssao_half_program;
@@ -153,6 +167,9 @@ namespace jkgm {
         std::unique_ptr<shaders::post_ssao_half_upsample_shader>
             post_ssao_half_upsample_program;
         shaders::game_post_opaque_composite_shader game_post_opaque_composite_program;
+        std::unique_ptr<shaders::game_post_opaque_composite_shader>
+            game_post_opaque_no_sun_program,game_post_opaque_no_spotlight_program,
+            game_post_opaque_no_direct_light_program;
         std::unique_ptr<shaders::game_post_opaque_composite_shader>
             game_post_opaque_half_sun_program;
         std::unique_ptr<shaders::spotlight_shadow_depth_shader> spotlight_shadow_depth_program;
@@ -165,8 +182,13 @@ namespace jkgm {
         shaders::post_gauss15_shader post_gauss15;
         shaders::post_low_pass_shader post_low_pass;
         shaders::post_scale_shader post_scale;
+        std::unique_ptr<shaders::post_scale_shader> post_bloom_fast_scale;
+        std::unique_ptr<shaders::post_scale_shader> post_bloom_downsample;
+        std::array<std::unique_ptr<shaders::post_bloom_gauss_shader>,4> post_bloom_gauss;
+        bool bloom_hierarchical_accumulation=false;
         std::unique_ptr<shaders::post_smoke_composite_shader> post_smoke_composite;
         shaders::post_to_srgb_shader post_to_srgb;
+        std::unique_ptr<shaders::post_fxaa_shader> post_fxaa;
         shaders::post_auto_exposure_shader post_auto_exposure;
         shaders::post_frame_blend_shader post_frame_blend;
         shaders::post_spatial_blur_shader post_spatial_blur;

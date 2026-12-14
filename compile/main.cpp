@@ -568,11 +568,11 @@ namespace jkgm {
             auto const &v = doc["reflection_mode"];
             if(!v.is_string() ||
                (v != "envmap" && v != "screen" && v != "fixed" &&
-                v != "planar" && v != "hemi" && v != "cube" &&
+                v != "planar" && v != "cube" &&
                 v != "shared")) {
                 LOG_ERROR("Material '", rv->name,
                           "' reflection_mode must be envmap, screen, fixed, "
-                          "planar, hemi, cube or shared");
+                          "planar, cube or shared");
                 throw std::runtime_error("Invalid script");
             }
             rv->reflection_mode = static_cast<std::string>(v);

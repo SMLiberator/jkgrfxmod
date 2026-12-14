@@ -10,6 +10,14 @@
 #include "global_env_capture.hpp"
 #include "camera_to_mat.hpp"
 #include "native_3do_profile.hpp"
+#include "native_simulation_profile.hpp"
+#include "native_visibility_profile.hpp"
+#include "native_thing_view.hpp"
+#include "native_cog_vm_fast_hook.hpp"
+#include "native_collision_fast_hook.hpp"
+#include "native_3do_draw_memo.hpp"
+#include "native_3do_direct_model.hpp"
+#include <optional>
 #include "native_3do_lod_override.hpp"
 #include "native_mesh_revision.hpp"
 #include "native_sprite_profile.hpp"
@@ -184,6 +192,35 @@ namespace {
     thread_local bool active_native_shadow_dynamic=false;
     thread_local uintptr_t active_native_decal_model=0;
     thread_local bool active_native_decal_receiver=false;
+    struct native_mesh_frustum_state {
+        bool valid=false;
+        int32_t project_type=0;
+        jkgm::gpu_3do_native_frustum frustum{};
+    };
+    struct native_static_receiver_state {
+        uint32_t owner=0,signature=0,world=0;
+    };
+    struct native_camera_light_header {
+        uintptr_t camera=0;
+        float ambient=0,attenuation=0;
+        int32_t count=0;
+    };
+    struct native_camera_light_record {
+        enum class status { malformed, inactive, active };
+        status state=status::malformed;
+        uint32_t id=0;
+        int32_t type=0;
+        float strength=0.0f,radius=0.0f;
+        std::array<float,3> position{};
+    };
+    struct native_model_mesh_state {
+        jkgm::native_draw_memo<jkgm::engine_camera> camera;
+        jkgm::native_draw_memo<native_mesh_frustum_state> frustum;
+        jkgm::native_draw_memo<std::optional<int32_t>> geo_mode,light_mode;
+        jkgm::native_draw_memo<uint32_t> decal_geoset;
+        jkgm::native_draw_memo<native_static_receiver_state> static_receiver;
+    };
+    thread_local native_model_mesh_state *active_model_mesh_state=nullptr;
 
     // Defined below by the per-frame native memory-query cache. The
     // attachment-family resolver runs earlier in this translation unit.
@@ -328,12 +365,17 @@ namespace {
         float face_extra_light=0.0f;
         uint64_t id=0;
         std::shared_ptr<jkgm::gpu_3do_geometry const> geometry;
+        uint64_t shadow_id=0;
+        std::shared_ptr<jkgm::gpu_3do_geometry const> shadow_geometry;
     };
     // Each shared .SPR can appear simultaneously at different rdThing.wallCel
     // frames. Retain immutable quad geometry per resource AND per active cel.
     // The outer resource key keeps native free hooks able to purge all cels.
     std::unordered_map<uintptr_t,
         std::unordered_map<int32_t,cached_gpu_sprite_quad>> gpu_sprite_quads;
+    // One 4-vertex occlusion proxy, only used by the legacy depth program.
+    uint64_t gpu_sprite_occlusion_quad_id=0;
+    std::shared_ptr<jkgm::gpu_3do_geometry const> gpu_sprite_occlusion_quad;
     struct moving_mesh_occurrence_key {
         uint64_t thing=0;
         uintptr_t mesh=0;
@@ -601,30 +643,44 @@ namespace {
     // When bypassing rdModel3_DrawMesh, its built-in sphere/frustum cull
     // would otherwise disappear: this previously queued *every* mesh,
     // including thousands well outside the camera view.
-    bool gpu_mesh_outside_native_frustum(native_mesh const &m,void const *matrix,
-                                         jkgm::engine_camera const &camera)
+    native_mesh_frustum_state read_native_mesh_frustum()
     {
-        if(!gpu_span_readable(matrix,12*sizeof(float))) return false;
+        native_mesh_frustum_state result{};
         constexpr uintptr_t camera_global=0x0073A418U;
         if(!gpu_span_readable(reinterpret_cast<void const *>(camera_global),
-                              sizeof(uintptr_t))) return false;
+                              sizeof(uintptr_t))) return {};
         uintptr_t cam_ptr=0;
         std::memcpy(&cam_ptr,reinterpret_cast<void const *>(camera_global),
                     sizeof(cam_ptr));
         if(cam_ptr<0x10000U ||
            !gpu_span_readable(reinterpret_cast<void const *>(cam_ptr),0x4c))
-            return false;
+            return {};
         uintptr_t frustum_ptr=0;
-        int32_t project_type=0;
-        std::memcpy(&project_type,reinterpret_cast<void const *>(cam_ptr),4);
+        
+        std::memcpy(&result.project_type,reinterpret_cast<void const *>(cam_ptr),4);
         std::memcpy(&frustum_ptr,
                     reinterpret_cast<void const *>(cam_ptr+0x48U),sizeof(frustum_ptr));
         if(frustum_ptr<0x10000U ||
            !gpu_span_readable(reinterpret_cast<void const *>(frustum_ptr),
                               sizeof(jkgm::gpu_3do_native_frustum)))
-            return false;
-        jkgm::gpu_3do_native_frustum f{};
-        std::memcpy(&f,reinterpret_cast<void const *>(frustum_ptr),sizeof(f));
+            return {};
+        std::memcpy(&result.frustum,reinterpret_cast<void const *>(frustum_ptr),
+                    sizeof(result.frustum));
+        result.valid=true;
+        return result;
+    }
+
+    bool gpu_mesh_outside_native_frustum(native_mesh const &m,void const *matrix,
+                                         jkgm::engine_camera const &camera)
+    {
+        if(!gpu_span_readable(matrix,12*sizeof(float))) return false;
+        // Bind directly to the draw-local snapshot when available.
+        // The separate fallback storage lives until this mesh test returns.
+        native_mesh_frustum_state fallback;
+        auto const &state=active_model_mesh_state
+            ?active_model_mesh_state->frustum.get_ref(read_native_mesh_frustum)
+            :(fallback=read_native_mesh_frustum());
+        if(!state.valid)return false;
         float world[12];
         std::memcpy(world,matrix,sizeof(world));
         float const dx=world[9]-camera.position[0];
@@ -644,7 +700,7 @@ namespace {
             if(std::isfinite(scale)) max_axis_scale=std::max(max_axis_scale,scale);
         }
         return jkgm::gpu_3do_sphere_outside(
-            f,project_type==1,x,y,z,m.radius*max_axis_scale+0.02f);
+            state.frustum,state.project_type==1,x,y,z,m.radius*max_axis_scale+0.02f);
     }
 
     // Local positions are used for per-vertex illumination, so they travel
@@ -656,21 +712,27 @@ namespace {
                                     float const *placement,
                                     jkgm::gpu_3do_instance &instance)
     {
-        constexpr uintptr_t camera_global=0x0073A418U;
-        if(!gpu_span_readable(reinterpret_cast<void const *>(camera_global),4))
-            return false; // invalid camera, not a light-count fallback
-        uintptr_t camera=0;
-        std::memcpy(&camera,reinterpret_cast<void const *>(camera_global),4);
-        // Native x86 rdCamera: ambient=0x54, count=0x58,
-        // 64 light pointers=0x5c, world positions=0x15c, attenuation=0x45c.
-        if(camera<0x10000U ||
-           !gpu_span_readable(reinterpret_cast<void const *>(camera),0x464U))
-            return false;
-        float ambient=0.0f,attenuation=0.0f;
-        int32_t count=0;
-        std::memcpy(&ambient,reinterpret_cast<void const *>(camera+0x54),4);
-        std::memcpy(&count,reinterpret_cast<void const *>(camera+0x58),4);
-        std::memcpy(&attenuation,reinterpret_cast<void const *>(camera+0x45c),4);
+        auto read_header=[] {
+            native_camera_light_header h{};
+            constexpr uintptr_t camera_global=0x0073A418U;
+            if(!gpu_span_readable(reinterpret_cast<void const *>(camera_global),4))
+                return h;
+            uintptr_t camera=0;
+            std::memcpy(&camera,reinterpret_cast<void const *>(camera_global),4);
+            if(camera<0x10000U ||
+               !gpu_span_readable(reinterpret_cast<void const *>(camera),0x464U))
+                return h;
+            h.camera=camera;
+            std::memcpy(&h.ambient,reinterpret_cast<void const *>(camera+0x54),4);
+            std::memcpy(&h.count,reinterpret_cast<void const *>(camera+0x58),4);
+            std::memcpy(&h.attenuation,reinterpret_cast<void const *>(camera+0x45c),4);
+            return h;
+        };
+        auto const header=read_header();
+        uintptr_t const camera=header.camera;
+        if(!camera)return false;
+        float ambient=header.ambient,attenuation=header.attenuation;
+        int32_t count=header.count;
         // Corrupted light metadata may reduce illumination, never geometry.
         if(!std::isfinite(ambient)) {
             ambient=instance.ambient;
@@ -719,37 +781,48 @@ namespace {
         std::array<jkgm::gpu_3do_light,64> candidates{};
         std::array<jkgm::gpu_3do_light_priority,64> priorities{};
         unsigned eligible=0,skipped=0;
-        for(int i=0;i<count;++i) {
+        // Read native light records once per prepared model draw, not
+        // once per mesh. Preserve the original order, ID, type, malformed
+        // record accounting and mesh-local sphere/inverse-transform tests.
+        auto read_light=[camera](size_t i) {
+            using R=native_camera_light_record;
+            R record{};
             uintptr_t light=0;
             std::memcpy(&light,
                 reinterpret_cast<void const *>(camera+0x5c+4*i),4);
             if(light<0x10000U ||
-               !gpu_span_readable(reinterpret_cast<void const *>(light),0x30)) {
-                ++skipped;continue;
-            }
-            uint32_t id=0,enabled=0;
-            int32_t type=0;
-            float strength=0.0f,radius=0.0f;
-            std::memcpy(&id,reinterpret_cast<void const *>(light),4);
-            std::memcpy(&type,reinterpret_cast<void const *>(light+4),4);
+               !gpu_span_readable(reinterpret_cast<void const *>(light),0x30))
+                return record;
+            uint32_t enabled=0;
+            std::memcpy(&record.id,reinterpret_cast<void const *>(light),4);
+            std::memcpy(&record.type,reinterpret_cast<void const *>(light+4),4);
             std::memcpy(&enabled,reinterpret_cast<void const *>(light+8),4);
-            std::memcpy(&strength,reinterpret_cast<void const *>(light+0x18),4);
-            std::memcpy(&radius,reinterpret_cast<void const *>(light+0x28),4);
-            if(id>=64 || !std::isfinite(strength) ||
-               !std::isfinite(radius)) {
+            std::memcpy(&record.strength,reinterpret_cast<void const *>(light+0x18),4);
+            std::memcpy(&record.radius,reinterpret_cast<void const *>(light+0x28),4);
+            if(record.id>=64 || !std::isfinite(record.strength) ||
+               !std::isfinite(record.radius))return record;
+            if(!enabled || record.strength<=0.0f || record.radius<=0.0f) {
+                record.state=R::status::inactive;
+                return record;
+            }
+            std::memcpy(record.position.data(),
+                reinterpret_cast<void const *>(camera+0x15c+record.id*12),12);
+            for(float v:record.position)if(!std::isfinite(v))return record;
+            record.state=R::status::active;
+            return record;
+        };
+        for(int i=0;i<count;++i) {
+            auto const record=read_light(size_t(i));
+            if(record.state==native_camera_light_record::status::malformed) {
                 ++skipped;continue;
             }
-            if(!enabled || strength<=0.0f || radius<=0.0f)continue;
-            float pos[3];
-            std::memcpy(pos,
-                reinterpret_cast<void const *>(camera+0x15c+id*12),12);
-            if(!std::isfinite(pos[0]) || !std::isfinite(pos[1]) ||
-               !std::isfinite(pos[2])) {
-                ++skipped;continue;
-            }
-            float const dx=pos[0]-placement[9];
-            float const dy=pos[1]-placement[10];
-            float const dz=pos[2]-placement[11];
+            if(record.state==native_camera_light_record::status::inactive)continue;
+            uint32_t const id=record.id;
+            int32_t const type=record.type;
+            float const strength=record.strength,radius=record.radius;
+            float const dx=record.position[0]-placement[9];
+            float const dy=record.position[1]-placement[10];
+            float const dz=record.position[2]-placement[11];
             float const distance_sq=dx*dx+dy*dy+dz*dz;
             float const reach=radius+mesh_reach;
             if(distance_sq>reach*reach)continue;
@@ -779,7 +852,7 @@ namespace {
         }
         auto const choice=jkgm::select_gpu_3do_light_budget(
             priorities,eligible,mesh_reach,attenuation);
-        instance.num_lights=choice.count;
+        instance.resize_lights(choice.count);
         for(unsigned i=0;i<choice.count;++i)
             instance.lights[i]=candidates[choice.indices[i]];
         instance.nonrigid_light_transform=choice.count>0 && nonrigid;
@@ -1395,6 +1468,233 @@ namespace {
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now()-start).count());
     }
+    // Native pose generation remains authoritative; prepare only the draw state.
+    struct direct_model_draw_state {
+        uint32_t rd=0;
+        jkgm::direct_model_modes modes;
+        bool rejected=false;
+    };
+    bool direct_model_read(uintptr_t at,void *dst,size_t bytes) {
+        if(!jkgm::direct_model_span(at,bytes) ||
+           !gpu_span_readable(reinterpret_cast<void const *>(at),bytes))return false;
+        std::memcpy(dst,reinterpret_cast<void const *>(at),bytes);
+        return true;
+    }
+    template<class T> bool direct_model_read_value(uintptr_t at,T &v) {
+        return direct_model_read(at,&v,sizeof(v));
+    }
+    bool prepare_direct_model(direct_model_draw_state &a,void *thing,void *placement) {
+        a.rd=static_cast<uint32_t>(reinterpret_cast<uintptr_t>(thing));
+        uint32_t flags=0,cam=0,model=0,options=0,frustum=0;
+        int32_t cull=0;
+        float radius=0,ambient=0;
+        jkgm::direct_model_modes local{},global{};
+        if(!direct_model_read_value(a.rd+4,model) ||
+           !direct_model_read_value(0x889e44U,flags) ||
+           !direct_model_read_value(0x73a418U,cam) ||
+           !direct_model_read_value(a.rd+0x40,cull) ||
+           !direct_model_read_value(model+0x5c,radius) ||
+           !std::isfinite(radius) || radius<0)return false;
+        // Use the same verified native math helpers as rdModel3_Draw.
+        // Calling these read-only helpers avoids float-rounding differences
+        // at frustum boundaries without invoking any rendering or pose update.
+        if(flags&2U) {
+            constexpr uintptr_t transform=0x4423a0U,clip=0x4758d0U;
+            constexpr uint8_t transform_sig[]={0x8b,0x44,0x24,0x0c,0x8b,0x4c,0x24,0x08};
+            constexpr uint8_t clip_sig[]={0x83,0xec,0x0c,0x8b,0x54,0x24,0x14};
+            uint8_t tb[sizeof(transform_sig)]{},cb[sizeof(clip_sig)]{};
+            if(!direct_model_read(transform,tb,sizeof(tb)) ||
+               !direct_model_read(clip,cb,sizeof(cb)) ||
+               std::memcmp(tb,transform_sig,sizeof(tb)) ||
+               std::memcmp(cb,clip_sig,sizeof(cb)) ||
+               !direct_model_read_value(cam+0x48,frustum) ||
+               !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(frustum)),0x30) ||
+               !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(cam)+8),48) ||
+               !gpu_span_readable(placement,48))return false;
+            using transform_fn=void(__cdecl *)(float *,float const *,void const *);
+            using clip_fn=int(__cdecl *)(void const *,float const *,float);
+            float pos[3]{};
+            reinterpret_cast<transform_fn>(transform)(pos,
+                static_cast<float const *>(placement)+9,
+                reinterpret_cast<void const *>(uintptr_t(cam)+8));
+            for(float v:pos)if(!std::isfinite(v))return false;
+            cull=reinterpret_cast<clip_fn>(clip)(
+                reinterpret_cast<void const *>(uintptr_t(frustum)),pos,radius);
+        }
+        if(cull<0 || cull>2)return false;
+        a.rejected=cull==2;
+        if(a.rejected)return true;
+        if(!direct_model_read_value(a.rd+0x34,local.geo) ||
+           !direct_model_read_value(a.rd+0x38,local.light) ||
+           !direct_model_read_value(a.rd+0x3c,local.tex) ||
+           !direct_model_read_value(0x889de8U,global.geo) ||
+           !direct_model_read_value(0x889de0U,global.light) ||
+           !direct_model_read_value(0x889e3cU,global.tex) ||
+           !direct_model_read_value(0x889e40U,options) ||
+           !direct_model_read_value(cam+0x54,ambient) || !std::isfinite(ambient))
+            return false;
+        a.modes=jkgm::predict_direct_model_modes(local,global,options,ambient);
+        return true;
+    }
+    jkgm::direct_model_topology_cache direct_model_topologies;
+    void capture_static_sprite_decal_mesh(void *mesh,void *placement);
+    // RealNativeModel initializes these globals before the pose builder and
+    // callbacks. GPU queueing still consumes some of them (e.g. static
+    // decal receiver ownership). Only the native per-model light list is
+    // omitted: our GPU lighting reads the camera directly.
+    native_static_receiver_state read_native_static_receiver();
+    void set_direct_model_global(uintptr_t at,uint32_t value) {
+        std::memcpy(reinterpret_cast<void *>(at),&value,4);
+    }
+    bool try_direct_model_draw(void *thing,void *placement,int &result) {
+        bool const profiling=the_config->profile_renderer;
+        if(profiling)++native_totals.direct_attempts;
+        jkgm::native_draw_scope<native_model_mesh_state> direct_scope(
+            active_model_mesh_state,true);
+        direct_model_draw_state state{};
+        if(!prepare_direct_model(state,thing,placement))return false;
+        uint32_t model=0;
+        if(!direct_model_read_value(state.rd+4,model))return false;
+        if(state.rejected) {
+            set_direct_model_global(0x73c320U,state.rd);
+            set_direct_model_global(0x73c210U,model);
+            set_direct_model_global(0x73c1ecU,2U);
+            result=0;
+            if(profiling)++native_totals.direct_rejected;
+            return true;
+        }
+        direct_model_topologies.prepare(mesh_revision::current(),gpu_frame_serial,
+                                         mesh_revision::active());
+        bool hit=false;
+        bool const force_lod0=the_config->experimental_auto_3do_lod;
+        auto const *cached=direct_model_topologies.get(
+            direct_model_read,state.rd,hit,force_lod0);
+        if(!cached)return false;
+        if(profiling) {
+            if(hit)++native_totals.direct_topology_hits;
+            else ++native_totals.direct_topology_misses;
+        }
+        auto const &plan=*cached;
+        uint32_t matrices=0,cuts_ptr=0;
+        std::array<uint32_t,1024> cuts;
+        if(!direct_model_read_value(state.rd+0x20,matrices) ||
+           !direct_model_read_value(state.rd+0x28,cuts_ptr) ||
+           !direct_model_read(cuts_ptr,cuts.data(),size_t(plan.node_count)*4) ||
+           !jkgm::direct_model_span(matrices,uint64_t(plan.node_count)*48) ||
+           !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(matrices)),
+                              size_t(plan.node_count)*48) ||
+           !gpu_span_readable(placement,48))return false;
+        // Native accessor refreshes the full joint array on a stale frame.
+        // Its entry is already used by the independent capture and collision
+        // paths; validate the same executable signature before invoking it.
+        static bool const accessor_verified=[] {
+            auto const *p=reinterpret_cast<void const *>(jkgm::jkgm_node_matrix_address);
+            auto const &sig=jkgm::jkgm_node_matrix_prologue;
+            return gpu_span_readable(p,sig.size()) &&
+                   std::memcmp(p,sig.data(),sig.size())==0;
+        }();
+        if(!accessor_verified)return false;
+        set_direct_model_global(0x73c320U,state.rd);
+        set_direct_model_global(0x73c210U,model);
+        set_direct_model_global(0x73c1ecU,1U);
+        set_direct_model_global(0x73a420U,plan.geoset_address);
+        uint32_t pose_frame=0,frame=0;
+        if(!direct_model_read_value(state.rd+0x1c,pose_frame) ||
+           !direct_model_read_value(0x5703d8U,frame))return false;
+        bool const refreshed_pose=pose_frame!=frame;
+        if(refreshed_pose) {
+            using accessor_fn=int(__cdecl *)(void *,float const *,unsigned,float *);
+            float root[12]{};
+            if(!reinterpret_cast<accessor_fn>(jkgm::jkgm_node_matrix_address)(
+                thing,static_cast<float const *>(placement),0U,root))return false;
+            if(profiling)++native_totals.direct_pose_refreshes;
+            if(!direct_model_read_value(state.rd+0x20,matrices) ||
+               !jkgm::direct_model_span(matrices,uint64_t(plan.node_count)*48) ||
+               !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(matrices)),
+                                  size_t(plan.node_count)*48))return false;
+        }
+        set_direct_model_global(0x73a5d8U,uint32_t(state.modes.geo));
+        set_direct_model_global(0x73c218U,uint32_t(state.modes.light));
+        set_direct_model_global(0x73a9e4U,uint32_t(state.modes.tex));
+        direct_scope.state.geo_mode={true,std::optional<int32_t>(state.modes.geo)};
+        direct_scope.state.light_mode={true,std::optional<int32_t>(state.modes.light)};
+        direct_scope.state.decal_geoset={true,plan.geoset};
+        // Submit with the existing cache/material/lighting logic. Roll back
+        // both pending draws AND their occurrence counters if any mesh needs
+        // native warmup or cannot be represented. Cache warmup is retained.
+        size_t const first=pending_gpu_instances.size();
+        uint64_t meshes=0;
+        uint32_t last_mesh=0;
+        auto const queue_start=profiling?std::chrono::steady_clock::now():
+                                        std::chrono::steady_clock::time_point{};
+        bool const queued=jkgm::visit_direct_model_meshes(plan,cuts.data(),
+            [&](jkgm::direct_model_node const &node) {
+                auto *mesh=reinterpret_cast<void *>(uintptr_t(node.mesh));
+                auto *matrix=reinterpret_cast<void *>(uintptr_t(matrices)+node.node*48U);
+                bool const ok=jkgm::queue_gpu_3do_mesh(mesh,matrix);
+                if(!ok)return false;
+                last_mesh=node.mesh;
+                ++meshes;
+                return true;
+            });
+        if(profiling)native_totals.direct_queue_ns+=elapsed_native_ns(queue_start);
+        if(!queued) {
+            for(size_t i=pending_gpu_instances.size();i>first;--i) {
+                auto const &inst=pending_gpu_instances[i-1];
+                if(!inst.receiver_state().decal_receiver_occurrence)continue;
+                auto it=moving_mesh_occurrences.find(
+                    {inst.receiver_state().decal_receiver_thing,inst.receiver_state().decal_receiver_mesh});
+                if(it!=moving_mesh_occurrences.end() && --it->second==0)
+                    moving_mesh_occurrences.erase(it);
+            }
+            pending_gpu_instances.resize(first);
+            if(profiling)++native_totals.direct_rollbacks;
+            return false;
+        }
+        // Commit static captures only after the whole model succeeded.
+        // Static receiver eligibility belongs to the Thing, not the node.
+        // For other Things (or disabled decals), avoid the second DFS and
+        // preserve only the final native current-mesh global.
+        bool static_capture=false;
+        if(meshes && the_config->enable_decals) {
+            auto const begin=profiling?std::chrono::steady_clock::now():
+                                       std::chrono::steady_clock::time_point{};
+            static_capture=direct_scope.state.static_receiver.get_ref(
+                read_native_static_receiver).owner!=0;
+            if(profiling) {
+                native_totals.mesh_decal_ns+=elapsed_native_ns(begin);
+                if(!static_capture)native_totals.static_decal_capture_skipped+=meshes;
+            }
+        }
+        if(static_capture) {
+            jkgm::visit_direct_model_meshes(plan,cuts.data(),
+                [&](jkgm::direct_model_node const &node) {
+                    auto const begin=profiling?std::chrono::steady_clock::now():
+                                               std::chrono::steady_clock::time_point{};
+                    capture_static_sprite_decal_mesh(
+                        reinterpret_cast<void *>(uintptr_t(node.mesh)),
+                        reinterpret_cast<void *>(uintptr_t(matrices)+node.node*48U));
+                    if(profiling) {
+                        ++native_totals.static_decal_capture_calls;
+                        native_totals.mesh_decal_ns+=elapsed_native_ns(begin);
+                    }
+                    set_direct_model_global(0x73c1e8U,node.mesh);
+                    return true;
+                });
+        } else if(meshes) {
+            set_direct_model_global(0x73c1e8U,last_mesh);
+        }
+        uint32_t drawn=0;
+        if(direct_model_read_value(0x73c32cU,drawn))
+            set_direct_model_global(0x73c32cU,drawn+1U);
+        result=1;
+        if(profiling) {
+            ++native_totals.direct_drawn;
+            if(force_lod0)++native_totals.model_lod0_forced;
+            native_totals.direct_meshes+=meshes;
+        }
+        return true;
+    }
     int __cdecl HookedNativeModel(void *thing, void *placement)
     {
         auto const profiling=the_config && the_config->profile_renderer;
@@ -1454,14 +1754,18 @@ namespace {
                 std::memcpy(out,reinterpret_cast<void const *>(addr),len);
                 return true;
             };
-            own_sector_tint_valid=jkgm::read_jk_thing_sector_tint(
-                read,hud_owner,own_sector_tint);
+            if(the_config->enable_sector_crossing_lighting)
+                own_sector_tint_valid=jkgm::read_jk_thing_sector_tint(
+                    read,hud_owner,own_sector_tint);
             // Unlike rdMesh, the linked
             // SithThing position is WORLD-space and common to every node.
             // World position is shared by ALL animated hierarchy meshes.
             // Capture once for Thing occlusion or automatic LOD.
             if(the_config->experimental_3do_occlusion_culling ||
-               the_config->experimental_auto_3do_lod) {
+               the_config->experimental_auto_3do_lod ||
+               (the_config->enable_reflections &&
+                the_config->enable_reflection_capture &&
+                the_config->enable_reflection_probes)) {
                 own_world_position_valid=read(
                     uintptr_t(hud_owner)+0xb8U,
                     own_world_position.data(),sizeof(own_world_position));
@@ -1501,7 +1805,8 @@ namespace {
         float own_lod_radius=0.0f;
         bool own_lod_radius_valid=false;
         if(the_config && the_config->use_gpu_cache &&
-           the_config->experimental_auto_3do_lod &&
+           (the_config->experimental_auto_3do_lod ||
+            the_config->experimental_3do_occlusion_culling) &&
            !camera_hud && own_world_position_valid &&
            have_thing_flags && hud_owner>=0x10000U &&
            uintptr_t(hud_owner)+0xc4U==rd &&
@@ -1529,7 +1834,10 @@ namespace {
         if(shadow_enabled || (the_config && the_config->enable_decals) ||
            (the_config && the_config->experimental_planar_thing_discovery) ||
            (the_config && the_config->experimental_3do_occlusion_culling) ||
-           (the_config && the_config->experimental_auto_3do_lod)) {
+           (the_config && the_config->experimental_auto_3do_lod) ||
+           (the_config && the_config->enable_reflections &&
+            the_config->enable_reflection_capture &&
+            the_config->enable_reflection_probes)) {
             if(have_thing_flags) {
                 uint32_t owner=0,signature=0;
                 if(read(rd+0x44U,&owner,4) &&
@@ -1622,46 +1930,25 @@ namespace {
         // of hiding the experiment behind feature-level gates.
         bool const native_occlusion_enabled=the_config &&
             the_config->use_gpu_cache &&
-            the_config->experimental_3do_occlusion_culling &&
-            the_config->experimental_3do_native_occlusion_culling;
-        if(the_config && the_config->experimental_3do_native_occlusion_culling &&
-           !native_occlusion_enabled) {
-            static bool reported_native_occlusion_gate=false;
-            if(!reported_native_occlusion_gate) {
-                reported_native_occlusion_gate=true;
-                LOG_INFO("NATIVE 3DO OCCLUSION requires GPU cache and "
-                         "experimental_3do_occlusion_culling");
-            }
-        }
+            the_config->experimental_3do_occlusion_culling;
         auto const occlusion_test_start=profiling && native_occlusion_enabled
             ?std::chrono::steady_clock::now()
             :std::chrono::steady_clock::time_point{};
         if(native_occlusion_enabled && owner_key && have_thing_flags &&
            !camera_hud && !(flags&0x20U) &&
            own_world_position_valid && native_model_ptr>=0x10000U) {
-            uint32_t owner_type=0,owner_model=0;
-            float radius=0.0f;
-            std::array<float,9> owner_basis{};
-            if(read(uintptr_t(hud_owner)+0x0cU,&owner_type,4U) &&
+            uint32_t owner_type=0;
+            if(own_lod_radius_valid &&
+               read(uintptr_t(hud_owner)+0x0cU,&owner_type,4U) &&
                // Exclude player/HUD from this first experiment. The player
                // owns additional first-person and saber-specific callbacks.
-               owner_type>1U && owner_type!=10U &&
-               read(uintptr_t(hud_owner)+0xc8U,&owner_model,4U) &&
-               owner_model==native_model_ptr &&
-               read(uintptr_t(native_model_ptr)+0x5cU,&radius,4U) &&
-               read(uintptr_t(hud_owner)+0x88U,
-                    owner_basis.data(),sizeof(owner_basis))) {
-                // This experiment uses JK's authored Thing-centered sphere,
-                // not the current animated placement of individual meshes.
-                // Placement mismatch must not silently suppress all culling.
-                float const scale=
-                    jkgm::planar_reflection_radius_scale(owner_basis);
+               owner_type>1U && owner_type!=10U) {
+                // Reuse the same authored sphere as automatic LOD.
                 jkgm::gpu_thing_occlusion_bound bound{};
                 bound.center=own_world_position;
-                bound.radius=radius*scale;
+                bound.radius=own_lod_radius;
                 bound.valid=true;
-                if(jkgm::gpu_thing_occlusion_bound_valid(bound) &&
-                   std::isfinite(scale) && scale>0.0f) {
+                if(jkgm::gpu_thing_occlusion_bound_valid(bound)) {
                     jkgm::native_occlusion_candidate candidate{};
                     candidate.owner=owner_key;
                     candidate.model=native_model_ptr;
@@ -1772,30 +2059,45 @@ namespace {
         auto const engine_start=profiling ? std::chrono::steady_clock::now()
                                           : std::chrono::steady_clock::time_point{};
         uint64_t const mesh_before=profiling?native_totals.mesh_ns:0;
-        // Stage 0 of experimental automatic LOD: bypass JK's distance-
-        // selected GeoSet by temporarily overriding only THIS rdThing's
-        // selection. Never change rdModel3::geosetSelect (shared by Things)
-        // or the world's LOD distances. The original field is restored
-        // before returning, including for native fallback / HUD meshes.
-        // Once generated GPU LODs exist, they will be selected downstream
-        // from captured original GeoSet 0 geometry.
-        jkgm::native_3do_lod0_plan lod0{};
-        if(the_config && the_config->use_gpu_cache &&
-           the_config->experimental_auto_3do_lod) {
-            lod0=jkgm::prepare_native_3do_lod0_override(
-                read,native_rd,native_model_ptr);
-            if(lod0.valid) {
-                int32_t const original_geoset=0;
-                std::memcpy(reinterpret_cast<void *>(
-                    lod0.selection_address),&original_geoset,
-                    sizeof(original_geoset));
-                if(profiling)++native_totals.model_lod0_forced;
+        // Only the native fallback/audit needs a temporary GeoSet write.
+        // The direct model topology selects source GeoSet 0 itself.
+        auto begin_native_lod0=[&] {
+            jkgm::native_3do_lod0_plan lod0{};
+            if(the_config && the_config->use_gpu_cache &&
+               the_config->experimental_auto_3do_lod) {
+                lod0=jkgm::prepare_native_3do_lod0_override(
+                    read,native_rd,native_model_ptr);
+                if(lod0.valid) {
+                    int32_t const zero=0;
+                    std::memcpy(reinterpret_cast<void *>(lod0.selection_address),
+                                &zero,sizeof(zero));
+                    if(profiling)++native_totals.model_lod0_forced;
+                }
             }
+            return lod0;
+        };
+        auto end_native_lod0=[](jkgm::native_3do_lod0_plan const &lod0) {
+            if(lod0.valid)
+                std::memcpy(reinterpret_cast<void *>(lod0.selection_address),
+                    &lod0.previous,sizeof(lod0.previous));
+        };
+        auto draw_native=[&] {
+            auto const lod0=begin_native_lod0();
+            int const result=RealNativeModel(thing,placement);
+            end_native_lod0(lod0);
+            return result;
+        };
+        int result=0;
+        {
+            jkgm::native_draw_scope<native_model_mesh_state> scope(
+                active_model_mesh_state,the_config!=nullptr);
+            if(the_config && the_config->use_gpu_cache) {
+                if(!try_direct_model_draw(thing,placement,result)) {
+                    if(profiling)++native_totals.direct_fallbacks;
+                    result=draw_native();
+                }
+            } else result=draw_native();
         }
-        int const result=RealNativeModel(thing,placement);
-        if(lod0.valid)
-            std::memcpy(reinterpret_cast<void *>(lod0.selection_address),
-                &lod0.previous,sizeof(lod0.previous));
         uint64_t const engine_ns=profiling?elapsed_native_ns(engine_start):0;
         active_native_model_thing_flags=previous_flags;
         active_native_model_camera_hud=previous_camera_hud;
@@ -1892,15 +2194,36 @@ namespace {
     }
 
     void capture_static_sprite_decal_mesh(void *mesh,void *placement);
+    uint32_t native_draw_decal_geoset()
+    {
+        return jkgm::native_draw_read(active_model_mesh_state,
+            &native_model_mesh_state::decal_geoset,[] {
+                auto read=[](uintptr_t p,void *dst,size_t bytes) {
+                    if(!gpu_span_readable(reinterpret_cast<void const *>(p),bytes))
+                        return false;
+                    std::memcpy(dst,reinterpret_cast<void const *>(p),bytes);
+                    return true;
+                };
+                return jkgm::read_sprite_decal_draw_geoset(
+                    read,active_native_decal_model);
+            });
+    }
     void __cdecl HookedNativeMesh(void *mesh, void *placement)
     {
         auto const profiling=the_config && the_config->profile_renderer;
         auto const start=profiling ? std::chrono::steady_clock::now()
                                    : std::chrono::steady_clock::time_point{};
         if(the_config && the_config->enable_decals) {
-            capture_static_sprite_decal_mesh(mesh,placement);
-            if(profiling)
-                native_totals.mesh_decal_ns+=elapsed_native_ns(start);
+            bool const known_nonstatic=active_model_mesh_state &&
+                active_model_mesh_state->static_receiver.ready &&
+                !active_model_mesh_state->static_receiver.value.owner;
+            if(!known_nonstatic) {
+                capture_static_sprite_decal_mesh(mesh,placement);
+                if(profiling) {
+                    ++native_totals.static_decal_capture_calls;
+                    native_totals.mesh_decal_ns+=elapsed_native_ns(start);
+                }
+            } else if(profiling)++native_totals.static_decal_capture_skipped;
         }
         auto const queue_begin=profiling ? std::chrono::steady_clock::now()
                                         : std::chrono::steady_clock::time_point{};
@@ -1922,15 +2245,7 @@ namespace {
             item.model=active_native_decal_model;
             item.mesh=reinterpret_cast<uintptr_t>(mesh);
             item.revision=native_decal_mesh_structure_signature(mesh);
-            auto read_geo=[](uintptr_t p,void *dst,size_t bytes) {
-                if(!gpu_span_readable(
-                       reinterpret_cast<void const *>(p),bytes))
-                    return false;
-                std::memcpy(dst,reinterpret_cast<void const *>(p),bytes);
-                return true;
-            };
-            item.geoset=jkgm::read_sprite_decal_draw_geoset(
-                read_geo,item.model);
+            item.geoset=native_draw_decal_geoset();
             item.occurrence=++moving_mesh_occurrences[
                 {item.thing,item.mesh}];
             std::memcpy(item.transform.data(),placement,12U*sizeof(float));
@@ -2104,6 +2419,8 @@ namespace {
                     ?std::chrono::steady_clock::now()
                     :std::chrono::steady_clock::time_point{};
                 RealNativeMesh(mesh,placement);
+                // Native fallback can touch the same engine globals.
+                if(active_model_mesh_state)*active_model_mesh_state={};
                 if(profiling) {
                     native_totals.mesh_native_ns+=
                         elapsed_native_ns(fallback_begin);
@@ -2165,6 +2482,13 @@ namespace {
             return false;
         }
         LOG_INFO("Native 3DO mesh interception attached; profiling=", profiling);
+        LOG_INFO("GPU 3DO instance layout inline_lights=",jkgm::gpu_3do_inline_light_storage?1:0,
+                 " instance_bytes=",sizeof(jkgm::gpu_3do_instance),
+                 " light_record_bytes=",sizeof(jkgm::gpu_3do_light),
+                 " light_storage_bytes=",sizeof(decltype(jkgm::gpu_3do_instance::lights)),
+                 " max_lights=",jkgm::gpu_3do_max_lights,
+                 " sprite_proxy_bytes=",sizeof(jkgm::gpu_3do_sprite_proxy_state),
+                 " decal_receiver_bytes=",sizeof(jkgm::gpu_3do_decal_receiver_state));
         return true;
     }
     void detach_native_3do_hooks()
@@ -2229,6 +2553,110 @@ bool native_mesh_overlaps_shadow_light(native_mesh const &mesh,
         if(overlap)return true;
     }
     return false;
+}
+
+// One assembly path for prepared and legacy queue submissions.
+bool submit_gpu_3do_instance(void const *mesh,native_mesh const &m,
+                             void const *matrix,int32_t current_geo_mode,
+                             bool shadow_only,bool casts_sun_shadows,
+                             uint64_t id,uint64_t source_signature,
+                             std::shared_ptr<jkgm::gpu_3do_geometry const> const &geometry)
+{
+    jkgm::gpu_3do_instance inst;
+    inst.id=id;
+    inst.geometry=geometry;
+    // Copied once per owning Thing in rdModel3_Draw, not per mesh callback.
+    inst.thing_opacity=active_native_thing_opacity.opacity;
+    inst.thing_dither=active_native_thing_opacity.dither;
+    inst.shadow_only=shadow_only;
+    inst.effective_geometry_mode=static_cast<uint32_t>(
+        jkgm::gpu_3do_effective_geo_mode(current_geo_mode,m.geometry_mode));
+    inst.camera_hud=active_native_model_camera_hud;
+    inst.camera_hud_world_depth=jkgm::camera_hud_uses_world_depth(
+        inst.camera_hud,active_native_model_thing_flags);
+    inst.skybox_vertex_lighting=jkgm::thing_uses_skybox_vertex_lights(
+        active_native_model_thing_flags,inst.camera_hud);
+    inst.casts_sun_shadows=casts_sun_shadows;
+    // Receiving sunlight/SSAO is distinct from writing shadow depth.
+    // SithThing flag 0x20 and Camera HUDs remain light-exempt.
+    inst.world_lighting_exempt=!casts_sun_shadows;
+    inst.shadow_owner=active_native_shadow_owner;
+    inst.spotlight_shadow_family=active_native_spotlight_family;
+    inst.dynamic_sun_caster=active_native_shadow_dynamic;
+    // Snapshot ONCE from rdModel3_Draw; every hierarchy node inherits
+    // identical Thing radius/center even if animated node matrices differ.
+    inst.owning_thing_world_position=active_native_model_world_position;
+    inst.owning_thing_world_position_valid=
+        active_native_model_world_position_valid;
+    inst.owning_thing_lod_radius=active_native_model_lod_radius;
+    inst.owning_thing_lod_radius_valid=active_native_model_lod_radius_valid;
+    // Depth-only casters need no native MAT residency, point lights,
+    // colormap or per-Thing lighting cap. Preserve the native render call.
+    std::memcpy(inst.transform.data(),matrix,sizeof(float)*12);
+    for(float v:inst.transform)if(!std::isfinite(v))return false;
+    if(!shadow_only && !inst.camera_hud) {
+        // Skybox ThingFlag 0x20 retains its authored JK lighting, but
+        // never inherits the owning sector's CMP/sector color effects.
+        // Keep the instance's neutral colormap/tint/sector defaults.
+        if(!inst.skybox_vertex_lighting) {
+            inst.colormap_tint=read_gpu_3do_colormap_tint();
+            inst.sector_tint=active_native_model_sector_tint;
+            inst.sector_tint_valid=active_native_model_sector_tint_valid;
+            inst.owning_sector_id=active_native_model_sector_id;
+            inst.owning_sector_valid=active_native_model_sector_id_valid;
+        }
+        // curLightingMode (rdModel3_Draw's effective Thing/global cap):
+        // the verified rdModel3 global block is +0x48 from original JK.
+        // This is sampled per instance because COG can change it each frame.
+        constexpr uintptr_t effective_light_mode_addr=0x0073C218U;
+        auto const light_mode=jkgm::native_draw_read(active_model_mesh_state,
+            &native_model_mesh_state::light_mode,[&]() -> std::optional<int32_t> {
+                if(!gpu_span_readable(reinterpret_cast<void const *>(effective_light_mode_addr),4))
+                    return std::nullopt;
+                int32_t value=0;
+                std::memcpy(&value,reinterpret_cast<void const *>(effective_light_mode_addr),4);
+                return value;
+            });
+        if(!light_mode)return false;
+        int32_t const lighting_cap=*light_mode;
+        if(lighting_cap<0) {
+            if(the_config->profile_renderer) ++gpu_native_stats.lighting_native;
+            gpu_log_fallback(m,"unsupported_thing_lighting_mode");
+            return false;
+        }
+        inst.effective_light_mode=
+            static_cast<float>(std::min(lighting_cap,3));
+        if(!snapshot_gpu_3do_lighting(m,inst.transform.data(),inst)) {
+            if(the_config->profile_renderer) ++gpu_native_stats.lighting_native;
+            gpu_log_fallback(m,"unsupported_dynamic_lighting_or_light_count");
+            return false;
+        }
+    }
+    // Register identity only for a successfully enqueued visible mesh;
+    // native fallback/invalid lighting must not consume node occurrences.
+    if(!shadow_only && active_native_decal_receiver &&
+       active_native_shadow_owner && active_native_decal_model) {
+        jkgm::gpu_3do_decal_receiver_state receiver{};
+        receiver.decal_receiver_thing=active_native_shadow_owner;
+        receiver.decal_receiver_model=active_native_decal_model;
+        receiver.decal_receiver_mesh=reinterpret_cast<uintptr_t>(mesh);
+        receiver.decal_receiver_geoset=native_draw_decal_geoset();
+        receiver.decal_receiver_revision=source_signature;
+        receiver.decal_receiver_occurrence=++moving_mesh_occurrences[
+            {active_native_shadow_owner,reinterpret_cast<uintptr_t>(mesh)}];
+        inst.decal_receiver=std::make_shared<jkgm::gpu_3do_decal_receiver_state const>(receiver);
+    }
+    if(!shadow_only && !inst.camera_hud &&
+       the_config->profile_renderer &&
+       inst.nonrigid_light_transform)
+        ++gpu_native_stats.nonrigid_lit_cached;
+    if(the_config->profile_renderer) {
+        if(inst.num_lights)++gpu_native_stats.lit_instances;
+        gpu_native_stats.selected_light_records+=inst.num_lights;
+    }
+    pending_gpu_instances.emplace_back(std::move(inst));
+    if(the_config->profile_renderer) ++gpu_native_stats.queued;
+    return !shadow_only;
 }
 }
 
@@ -2305,16 +2733,20 @@ bool jkgm::queue_gpu_3do_mesh(void const *mesh,void const *matrix,
     // global GeoMode in this JK23-specific native global before it visits
     // any hierarchy meshes. Our hook otherwise ignores COG GeoMode changes.
     constexpr uintptr_t effective_geo_mode=0x0073A5D8U;
-    if(!gpu_span_readable(reinterpret_cast<void const *>(effective_geo_mode),
-                          sizeof(int32_t))) {
+    auto const geo_mode=jkgm::native_draw_read(active_model_mesh_state,
+        &native_model_mesh_state::geo_mode,[&]() -> std::optional<int32_t> {
+            if(!gpu_span_readable(reinterpret_cast<void const *>(effective_geo_mode),
+                                  sizeof(int32_t)))return std::nullopt;
+            int32_t value=0;
+            std::memcpy(&value,reinterpret_cast<void const *>(effective_geo_mode),4);
+            return value;
+        });
+    if(!geo_mode) {
         if(active_native_model_camera_hud)
             gpu_last_camera_hud_failure="effective_geo_mode_unavailable";
         return false;
     }
-    int32_t current_geo_mode=0;
-    std::memcpy(&current_geo_mode,
-                reinterpret_cast<void const *>(effective_geo_mode),
-                sizeof(current_geo_mode));
+    int32_t const current_geo_mode=*geo_mode;
     if(!jkgm::gpu_3do_supports_geo_mode(
            current_geo_mode,m.geometry_mode)) {
         if(the_config->profile_renderer) {
@@ -2331,7 +2763,11 @@ bool jkgm::queue_gpu_3do_mesh(void const *mesh,void const *matrix,
     if(!jkgm::gpu_3do_geo_mode_draws_filled(
            current_geo_mode,m.geometry_mode))
         return !shadow_only;
-    auto const camera=jkgm::read_active_render_camera();
+    auto const camera=jkgm::native_draw_read(active_model_mesh_state,
+        &native_model_mesh_state::camera,[] {
+            if(the_config->profile_renderer)++native_totals.mesh_camera_reads;
+            return jkgm::read_active_render_camera();
+        });
     if(!camera.valid) {
         if(the_config->profile_renderer) ++gpu_native_stats.lighting_native;
         gpu_log_fallback(m,"camera_unavailable");
@@ -2610,98 +3046,9 @@ bool jkgm::queue_gpu_3do_mesh(void const *mesh,void const *matrix,
         }
         return false;
     }
-    gpu_3do_instance inst;
-    inst.id=it->second.id;
-    inst.geometry=it->second.geometry;
-    // Copied once per owning Thing in rdModel3_Draw, not per mesh callback.
-    inst.thing_opacity=active_native_thing_opacity.opacity;
-    inst.thing_dither=active_native_thing_opacity.dither;
-    inst.shadow_only=shadow_only;
-    inst.effective_geometry_mode=static_cast<uint32_t>(
-        jkgm::gpu_3do_effective_geo_mode(current_geo_mode,m.geometry_mode));
-    inst.camera_hud=active_native_model_camera_hud;
-    inst.camera_hud_world_depth=jkgm::camera_hud_uses_world_depth(
-        inst.camera_hud,active_native_model_thing_flags);
-    inst.skybox_vertex_lighting=jkgm::thing_uses_skybox_vertex_lights(
-        active_native_model_thing_flags,inst.camera_hud);
-    inst.casts_sun_shadows=casts_sun_shadows;
-    // Receiving sunlight/SSAO is distinct from writing shadow depth.
-    // SithThing flag 0x20 and Camera HUDs remain light-exempt.
-    inst.world_lighting_exempt=!casts_sun_shadows;
-    inst.shadow_owner=active_native_shadow_owner;
-    inst.spotlight_shadow_family=active_native_spotlight_family;
-    inst.dynamic_sun_caster=active_native_shadow_dynamic;
-    // Snapshot ONCE from rdModel3_Draw; every hierarchy node inherits
-    // identical Thing radius/center even if animated node matrices differ.
-    inst.owning_thing_world_position=active_native_model_world_position;
-    inst.owning_thing_world_position_valid=
-        active_native_model_world_position_valid;
-    inst.owning_thing_lod_radius=active_native_model_lod_radius;
-    inst.owning_thing_lod_radius_valid=active_native_model_lod_radius_valid;
-    // Depth-only casters need no native MAT residency, point lights,
-    // colormap or per-Thing lighting cap. Preserve the native render call.
-    std::memcpy(inst.transform.data(),matrix,sizeof(float)*12);
-    for(float v:inst.transform)if(!std::isfinite(v))return false;
-    if(!shadow_only && !inst.camera_hud) {
-        // Skybox ThingFlag 0x20 retains its authored JK lighting, but
-        // never inherits the owning sector's CMP/sector color effects.
-        // Keep the instance's neutral colormap/tint/sector defaults.
-        if(!inst.skybox_vertex_lighting) {
-            inst.colormap_tint=read_gpu_3do_colormap_tint();
-            inst.sector_tint=active_native_model_sector_tint;
-            inst.sector_tint_valid=active_native_model_sector_tint_valid;
-            inst.owning_sector_id=active_native_model_sector_id;
-            inst.owning_sector_valid=active_native_model_sector_id_valid;
-        }
-        // curLightingMode (rdModel3_Draw's effective Thing/global cap):
-        // the verified rdModel3 global block is +0x48 from original JK.
-        // This is sampled per instance because COG can change it each frame.
-        constexpr uintptr_t effective_light_mode_addr=0x0073C218U;
-        if(!gpu_span_readable(reinterpret_cast<void const *>(effective_light_mode_addr),4))
-            return false;
-        int32_t lighting_cap=0;
-        std::memcpy(&lighting_cap,
-                    reinterpret_cast<void const *>(effective_light_mode_addr),4);
-        if(lighting_cap<0) {
-            if(the_config->profile_renderer) ++gpu_native_stats.lighting_native;
-            gpu_log_fallback(m,"unsupported_thing_lighting_mode");
-            return false;
-        }
-        inst.effective_light_mode=
-            static_cast<float>(std::min(lighting_cap,3));
-        if(!snapshot_gpu_3do_lighting(m,inst.transform.data(),inst)) {
-            if(the_config->profile_renderer) ++gpu_native_stats.lighting_native;
-            gpu_log_fallback(m,"unsupported_dynamic_lighting_or_light_count");
-            return false;
-        }
-    }
-    // Register identity only for a successfully enqueued visible mesh;
-    // native fallback/invalid lighting must not consume node occurrences.
-    if(!shadow_only && active_native_decal_receiver &&
-       active_native_shadow_owner && active_native_decal_model) {
-        inst.decal_receiver_thing=active_native_shadow_owner;
-        inst.decal_receiver_model=active_native_decal_model;
-        inst.decal_receiver_mesh=reinterpret_cast<uintptr_t>(mesh);
-        auto read_geo=[](uintptr_t p,void *dst,size_t bytes) {
-            if(!gpu_span_readable(
-                   reinterpret_cast<void const *>(p),bytes))
-                return false;
-            std::memcpy(dst,reinterpret_cast<void const *>(p),bytes);
-            return true;
-        };
-        inst.decal_receiver_geoset=jkgm::read_sprite_decal_draw_geoset(
-            read_geo,active_native_decal_model);
-        inst.decal_receiver_revision=it->second.source_signature;
-        inst.decal_receiver_occurrence=++moving_mesh_occurrences[
-            {active_native_shadow_owner,reinterpret_cast<uintptr_t>(mesh)}];
-    }
-    if(!shadow_only && !inst.camera_hud &&
-       the_config->profile_renderer &&
-       inst.nonrigid_light_transform)
-        ++gpu_native_stats.nonrigid_lit_cached;
-    pending_gpu_instances.emplace_back(std::move(inst));
-    if(the_config->profile_renderer) ++gpu_native_stats.queued;
-    return !shadow_only;
+    return submit_gpu_3do_instance(mesh,m,matrix,current_geo_mode,
+        shadow_only,casts_sun_shadows,it->second.id,it->second.source_signature,
+        it->second.geometry);
 }
 // Read-only offscreen 3DO geometry acquisition, completely independent of
 // native rdModel3_Draw traversal and the main camera's portal visibility.
@@ -2712,12 +3059,37 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
     std::vector<planar_reflection_model_thing> const &candidates,
     size_t max_things,
     gpu_3do_native_frustum const *reflected_frustum,
-    gpu_3do_matrix34 const *reflected_view)
+    gpu_3do_matrix34 const *reflected_view,
+    std::vector<gpu_3do_instance> *recycled_nodes)
 {
-    planar_reflection_offscreen_gpu out{};
+    planar_reflection_offscreen_gpu out{recycled_nodes};
+    out.stats.initial_node_capacity=out.nodes.capacity();
     if(!the_config || !the_config->use_gpu_cache ||
        !engine_material_debug::matches_tested_executable() ||
        max_things==0U)return out;
+    bool const profiling=the_config->profile_renderer;
+    using clock=std::chrono::steady_clock;
+    auto const started=profiling?clock::now():clock::time_point{};
+    // This memo never survives an acquisition. The native pose accessor
+    // updates joint matrices only; COG and simulation do not run here.
+    // Flush on tracked source/MAT/upload changes nevertheless.
+    struct validated_mesh {
+        uint64_t id=0;
+        std::shared_ptr<gpu_3do_geometry const> geometry;
+        float radius=0.0f;
+        uint32_t effective_geo=0;
+    };
+    // cur_geo is 3 or 4, and native pointers are 32-bit aligned.
+    std::unordered_map<uint64_t,validated_mesh> validated;
+    struct sector_sample {
+        float ambient=0.0f;
+        std::array<float,3> tint{};
+        bool tint_valid=false;
+    };
+    std::unordered_map<uint32_t,sector_sample> sectors;
+    uint64_t source_epoch=mesh_revision::source_current();
+    uint64_t material_epoch=mesh_revision::material_current();
+    auto upload_epoch=native_mat_upload_generation.load(std::memory_order_relaxed);
     auto const read=[](uintptr_t at,void *dst,size_t bytes)->bool {
         if(!thing_node_valid_address(at,bytes) ||
            !gpu_span_readable(reinterpret_cast<void const *>(at),bytes))
@@ -2738,12 +3110,7 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
     using node_matrix_fn=int(__cdecl *)(void *,float const *,unsigned,float *);
     auto const accessor=reinterpret_cast<node_matrix_fn>(
         jkgm_node_matrix_address);
-    auto const refresh=[&](uintptr_t rdthing,
-                           gpu_3do_matrix34 const &root,
-                           gpu_3do_matrix34 &first)->bool {
-        return accessor(reinterpret_cast<void *>(rdthing),
-                        root.data(),0U,first.data())!=0;
-    };
+    planar_reflection_native_node_scratch pose_scratch;
     static bool const rgb_extension=[] {
         constexpr uintptr_t code=0x009001C0U;
         constexpr uint8_t prefix[]={0xc7,0x43,0x6c,0,0,0,0};
@@ -2753,7 +3120,9 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
                            sizeof(prefix))==0;
     }();
     std::vector<planar_reflection_native_node> native_nodes;
+    std::vector<gpu_3do_instance> reusable_nodes;
     for(size_t i=0;i<candidates.size() && i<max_things;++i) {
+        auto const pose_started=profiling?clock::now():clock::time_point{};
         auto const &thing=candidates[i];
         ++out.stats.considered;
         // Discovery and capture occur independently of the main-camera
@@ -2775,37 +3144,117 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
             continue;
         }
         int const cur_geo=std::min(native_geo,4);
+        auto const refresh=[&](uintptr_t rdthing,
+                               gpu_3do_matrix34 const &root,
+                               gpu_3do_matrix34 &first)->bool {
+            ++out.stats.pose_accessor_calls;
+            return accessor(reinterpret_cast<void *>(rdthing),
+                            root.data(),0U,first.data())!=0;
+        };
         if(!collect_planar_reflection_native_nodes(
                read,thing,refresh,native_nodes,
                the_config->experimental_auto_3do_lod,
-               &gpu_offscreen_model_topology)) {
+               &gpu_offscreen_model_topology,
+               &pose_scratch)) {
             ++out.stats.pose_failures;
             continue;
         }
+        if(profiling)out.stats.pose_ns+=elapsed_native_ns(pose_started);
+        auto const sector_started=profiling?clock::now():clock::time_point{};
         ++out.stats.posed_things;
         out.stats.native_mesh_nodes+=native_nodes.size();
         auto const thing_fade=sample_3do_opacity(
             reinterpret_cast<void const *>(thing.thing));
         // Ambient/extra/tint belong to the Thing's sector, not its mesh
         // nodes. Snapshot once for the complete hierarchy.
-        float sector_ambient=0.0f,sector_extra=0.0f;
-        float thing_ambient=0.0f;
-        if(read(uintptr_t(thing.sector)+0x04U,&sector_ambient,4U) &&
-           read(uintptr_t(thing.sector)+0x08U,&sector_extra,4U) &&
-           std::isfinite(sector_ambient) && std::isfinite(sector_extra))
-            thing_ambient=std::clamp(
+        {
+            auto const source_now=mesh_revision::source_current();
+            auto const material_now=mesh_revision::material_current();
+            auto const upload_now=native_mat_upload_generation.load(std::memory_order_relaxed);
+            if(source_now!=source_epoch || material_now!=material_epoch ||
+               upload_now!=upload_epoch) {
+                validated.clear();
+                sectors.clear();
+                source_epoch=source_now;material_epoch=material_now;
+                upload_epoch=upload_now;
+            }
+        }
+        sector_sample sector{};
+        auto const found_sector=sectors.find(thing.sector);
+        if(found_sector!=sectors.end()) {
+            sector=found_sector->second;
+            ++out.stats.sector_memo_hits;
+        } else {
+            float sector_ambient=0.0f,sector_extra=0.0f;
+            bool const ambient_valid=
+                read(uintptr_t(thing.sector)+0x04U,&sector_ambient,4U) &&
+                read(uintptr_t(thing.sector)+0x08U,&sector_extra,4U) &&
+                std::isfinite(sector_ambient) && std::isfinite(sector_extra);
+            if(ambient_valid)sector.ambient=std::clamp(
                 std::max(sector_ambient,sector_extra),0.0f,2.0f);
-        std::array<float,3> thing_sector_tint{};
-        bool const thing_sector_tint_valid=
-            read(uintptr_t(thing.sector)+0x10U,
-                 thing_sector_tint.data(),sizeof(thing_sector_tint)) &&
-            std::isfinite(thing_sector_tint[0]) &&
-            std::isfinite(thing_sector_tint[1]) &&
-            std::isfinite(thing_sector_tint[2]);
-        std::vector<gpu_3do_instance> complete_thing_nodes;
+            sector.tint_valid=
+                read(uintptr_t(thing.sector)+0x10U,
+                     sector.tint.data(),sizeof(sector.tint)) &&
+                std::isfinite(sector.tint[0]) &&
+                std::isfinite(sector.tint[1]) &&
+                std::isfinite(sector.tint[2]);
+            if(ambient_valid && sector.tint_valid)
+                sectors.emplace(thing.sector,sector);
+        }
+        if(profiling)out.stats.sector_ns+=elapsed_native_ns(sector_started);
+        auto const mesh_started=profiling?clock::now():clock::time_point{};
+        auto &complete_thing_nodes=reusable_nodes;
+        complete_thing_nodes.clear();
         complete_thing_nodes.reserve(native_nodes.size());
+        auto append_instance=[&](planar_reflection_native_node const &source,
+                                  validated_mesh const &prepared) {
+            gpu_3do_instance instance{};
+            instance.thing_opacity=thing_fade.opacity;
+            instance.thing_dither=thing_fade.dither;
+            instance.id=prepared.id;
+            instance.geometry=prepared.geometry;
+            instance.transform=source.world_transform;
+            instance.shadow_owner=source.owner;
+            instance.owning_thing_world_position=thing.position;
+            instance.owning_thing_world_position_valid=true;
+            instance.effective_geometry_mode=prepared.effective_geo;
+            instance.skybox_vertex_lighting=thing_uses_skybox_vertex_lights(
+                flags,false);
+            instance.world_lighting_exempt=instance.skybox_vertex_lighting;
+            instance.casts_sun_shadows=false;
+            instance.ambient=sector.ambient;
+            if(the_config->enable_sector_crossing_lighting && sector.tint_valid) {
+                instance.sector_tint=sector.tint;
+                instance.sector_tint_valid=true;
+            }
+            instance.num_lights=0;
+            complete_thing_nodes.emplace_back(std::move(instance));
+        };
         bool incomplete=false;
         for(auto const &source:native_nodes) {
+            uint64_t const memo_key=(uint64_t(source.mesh)<<1) |
+                                    uint64_t(cur_geo==4);
+            {
+                auto const found=validated.find(memo_key);
+                if(found!=validated.end()) {
+                    auto const &prepared=found->second;
+                    if(reflected_frustum && reflected_view &&
+                       planar_reflection_mesh_outside_frustum(
+                           *reflected_frustum,*reflected_view,
+                           source.world_transform,prepared.radius)) {
+                        ++out.stats.mesh_radius_culled;
+                        continue;
+                    }
+                    ++out.stats.mesh_memo_hits;
+                    // Preserve logical mesh reuse counters. The first
+                    // validation already stamped the native cache entry.
+                    if(profiling)++gpu_native_stats.cache_hits;
+                    ++out.stats.source_hash_skips;
+                    ++out.stats.reused_gpu_meshes;
+                    append_instance(source,prepared);
+                    continue;
+                }
+            }
             if(!gpu_span_readable(reinterpret_cast<void const *>(source.mesh),
                                   rgb_extension?0x70U:sizeof(native_mesh))) {
                 ++out.stats.empty_or_invalid_meshes;
@@ -2960,30 +3409,17 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
                 incomplete=true;
                 continue;
             }
-            gpu_3do_instance instance{};
-            instance.thing_opacity=thing_fade.opacity;
-            instance.thing_dither=thing_fade.dither;
-            instance.id=it->second.id;
-            instance.geometry=it->second.geometry;
-            instance.transform=source.world_transform;
-            instance.shadow_owner=source.owner;
-            instance.owning_thing_world_position=thing.position;
-            instance.owning_thing_world_position_valid=true;
-            instance.effective_geometry_mode=static_cast<uint32_t>(
+            validated_mesh prepared{};
+            prepared.id=it->second.id;
+            prepared.geometry=it->second.geometry;
+            prepared.radius=mesh.radius;
+            prepared.effective_geo=static_cast<uint32_t>(
                 gpu_3do_effective_geo_mode(cur_geo,mesh.geometry_mode));
-            instance.skybox_vertex_lighting=thing_uses_skybox_vertex_lights(
-                flags,false);
-            instance.world_lighting_exempt=instance.skybox_vertex_lighting;
-            instance.casts_sun_shadows=false;
-            // Retain the same offscreen sector-floor approximation; use
-            // the single live sector snapshot for every hierarchy node.
-            instance.ambient=thing_ambient;
-            if(thing_sector_tint_valid) {
-                instance.sector_tint=thing_sector_tint;
-                instance.sector_tint_valid=true;
+            {
+                validated.emplace(memo_key,prepared);
+                ++out.stats.mesh_memo_entries;
             }
-            instance.num_lights=0;
-            complete_thing_nodes.emplace_back(std::move(instance));
+            append_instance(source,prepared);
         }
         if(incomplete) {
             ++out.stats.incomplete_things;
@@ -2992,7 +3428,10 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
             for(auto &node:complete_thing_nodes)
                 out.nodes.emplace_back(std::move(node));
         }
+        if(profiling)out.stats.mesh_ns+=elapsed_native_ns(mesh_started);
     }
+    out.stats.final_node_capacity=out.nodes.capacity();
+    if(profiling)out.stats.acquire_ns=elapsed_native_ns(started);
     return out;
 }
 
@@ -3008,10 +3447,6 @@ jkgm::gpu_3do_native_stats jkgm::consume_gpu_3do_native_stats()
     if(the_config && the_config->profile_renderer) {
         static unsigned frames=0;
         static gpu_3do_native_stats window{};
-        static mesh_revision::mutator_counts mutation_window{};
-        auto const mutations=mesh_revision::take_mutator_counts();
-        for(size_t i=0;i<mutations.size();++i)
-            mutation_window[i]+=mutations[i];
         ++frames;
         window.geometry_native+=sample.geometry_native;
         window.geo_thing_not_full+=sample.geo_thing_not_full;
@@ -3044,21 +3479,8 @@ jkgm::gpu_3do_native_stats jkgm::consume_gpu_3do_native_stats()
                      " light_budget_dropped=",window.light_budget_dropped,
                      " malformed_lights_skipped=",window.light_records_skipped,
                      " nonrigid_lit_GPU=",window.nonrigid_lit_cached);
-            uint64_t mutation_total=0;
-            std::ostringstream mutation_detail;
-            for(size_t i=0;i<mutation_window.size();++i) {
-                auto const count=mutation_window[i];
-                mutation_total+=count;
-                if(count)
-                    mutation_detail<<" "<<mesh_revision::mutator_name(i)
-                                   <<"="<<count;
-            }
-            LOG_INFO("PERF JK.dll model_mutators frames=",frames,
-                     " total=",mutation_total,mutation_detail.str(),
-                     " NOTE=each_call_bumps_global_revision_once");
             frames=0;
             window={};
-            mutation_window.fill(0U);
         }
     }
     return sample;
@@ -3083,10 +3505,13 @@ void jkgm::reset_gpu_3do_instances()
     clear_moving_sprite_decals();
     gpu_mesh_cache.clear(); // level/renderer reset, never memory-pressure eviction
     gpu_offscreen_model_topology.clear(); // levels can recycle model pointers
+    direct_model_topologies.clear();
     clear_thing_opacity(); // levels may recycle Thing pointers/signatures
     gpu_mesh_cache_peak=0;
     gpu_mesh_cache_last_trim_frame=0;
     gpu_sprite_quads.clear();
+    gpu_sprite_occlusion_quad.reset();
+    gpu_sprite_occlusion_quad_id=0;
     gpu_mat_residency.clear();
     ++gpu_frame_serial;
     gpu_native_stats={};
@@ -3646,6 +4071,7 @@ namespace {
         reinterpret_cast<sprite_hw_upload_fn>(sprite_hw_upload_addr);
     struct sprite_flare_proc_source {
         std::array<float,3> position{};
+        std::array<float,3> camera_offset{};
         bool valid=false;
     };
     // Indexed by native rdProcEntry slot; captures the originating Thing
@@ -4794,16 +5220,23 @@ namespace {
         if(is_flare && before<sprite_flare_proc_sources.size()) {
             auto &source=sprite_flare_proc_sources[before];
             source={};
-            void const *owner=nullptr;
-            auto const *rd=static_cast<uint8_t const *>(sprite_draw_active.thing);
-            if(gpu_span_readable(rd,0x48U))
-                std::memcpy(&owner,rd+0x44U,sizeof(owner)); // rdThing.pThing
-            if(owner && gpu_span_readable(
-                   static_cast<uint8_t const *>(owner)+0xb8U,12U)) {
+            // Native rdSprite_Draw transforms orient->translation into
+            // camera space, then adds SPR.offset in camera Right/Look/Up.
+            // Capture the SAME render-time origin (including node attachment
+            // poses), not SithThing.position or a post-clipping quad center.
+            auto const *orient=static_cast<uint8_t const *>(
+                sprite_draw_active.orientation);
+            auto const *resource=static_cast<uint8_t const *>(sprite);
+            if(gpu_span_readable(orient,12U*sizeof(float)) &&
+               gpu_span_readable(resource+0xa0U,3U*sizeof(float))) {
                 std::memcpy(source.position.data(),
-                    static_cast<uint8_t const *>(owner)+0xb8U,12U);
+                            orient+9U*sizeof(float),3U*sizeof(float));
+                std::memcpy(source.camera_offset.data(),
+                            resource+0xa0U,3U*sizeof(float));
                 source.valid=true;
                 for(float coordinate:source.position)
+                    if(!std::isfinite(coordinate))source.valid=false;
+                for(float coordinate:source.camera_offset)
                     if(!std::isfinite(coordinate))source.valid=false;
             }
         }
@@ -4869,7 +5302,8 @@ namespace {
                 for(auto const &span:pending_sprite_flare_spans) {
                     if(span.start+span.count>count) continue;
                     uint32_t const marker=jkgm::sprite_flare_sources().add(
-                        span.source.position,span.source.valid);
+                        span.source.position,span.source.camera_offset,
+                        span.source.valid);
                     for(uint32_t i=span.start;i<span.start+span.count;i++) {
                         auto *specular=reinterpret_cast<uint8_t *>(
                             const_cast<void *>(vertices))+uintptr_t(i)*32U+20U;
@@ -5185,11 +5619,11 @@ namespace {
                 // rdModel3_DrawMesh; use the default only as a fallback.
                 for(auto const &inst:pending_gpu_instances) {
                     if(inst.is_projected_decal ||
-                       inst.decal_receiver_thing!=root.receiver.thing_key ||
-                       inst.decal_receiver_model!=root.receiver.model ||
-                       inst.decal_receiver_geoset==0xffffffffU)
+                       inst.receiver_state().decal_receiver_thing!=root.receiver.thing_key ||
+                       inst.receiver_state().decal_receiver_model!=root.receiver.model ||
+                       inst.receiver_state().decal_receiver_geoset==0xffffffffU)
                         continue;
-                    active_lod=inst.decal_receiver_geoset;
+                    active_lod=inst.receiver_state().decal_receiver_geoset;
                     break;
                 }
                 if(active_lod==0xffffffffU)
@@ -5246,19 +5680,19 @@ namespace {
                     pending_gpu_instances.begin(),pending_gpu_instances.end(),
                     [&](jkgm::gpu_3do_instance const &instance) {
                         return !instance.is_projected_decal &&
-                            instance.decal_receiver_thing==
+                            instance.receiver_state().decal_receiver_thing==
                                 fragment.receiver.thing_key &&
-                            instance.decal_receiver_model==
+                            instance.receiver_state().decal_receiver_model==
                                 fragment.receiver.model &&
-                            instance.decal_receiver_mesh==
+                            instance.receiver_state().decal_receiver_mesh==
                                 fragment.receiver.mesh &&
                             (fragment.native_fallback ||
-                             instance.decal_receiver_revision==
+                             instance.receiver_state().decal_receiver_revision==
                                  fragment.receiver.mesh_revision) &&
                             (node_variant
                                 ?jkgm::decal_geoset_same_pose(
                                      instance.transform,lod_node_pose)
-                                :instance.decal_receiver_occurrence==
+                                :instance.receiver_state().decal_receiver_occurrence==
                                      fragment.occurrence);
                     });
                 if(receiver!=pending_gpu_instances.end()) {
@@ -5311,8 +5745,9 @@ namespace {
                 };
                 uint32_t const receiver_thing=static_cast<uint32_t>(
                     fragment.receiver.thing_key>>32U);
-                inst.sector_tint_valid=jkgm::read_jk_thing_sector_tint(
-                    read,receiver_thing,inst.sector_tint);
+                if(the_config->enable_sector_crossing_lighting)
+                    inst.sector_tint_valid=jkgm::read_jk_thing_sector_tint(
+                        read,receiver_thing,inst.sector_tint);
                 decal.last_visible_frame=gpu_frame_serial;
                 // Keep frame-by-frame diagnostics independent per fragment.
                 // Geometry is shared but this metadata belongs to the decal.
@@ -5359,39 +5794,49 @@ namespace {
         ++sprite_static_revision;
     }
 
-    // rdModel3_DrawMesh supplies the composed WORLD joint transform.
-    // Only stationary collide=3 Things are eligible for long-lived caching.
-    void capture_static_sprite_decal_mesh(void *mesh,void *placement)
+    // Eligibility and world identity are common to the whole native draw.
+    native_static_receiver_state read_native_static_receiver()
     {
-        if(!the_config || !the_config->enable_decals ||
-           !mesh || !placement)
-            return;
         constexpr uintptr_t current_rdmodel_thing=0x0073C320U;
         if(!gpu_span_readable(reinterpret_cast<void const *>(
-                                  current_rdmodel_thing),4))return;
+                                  current_rdmodel_thing),4))return {};
         uint32_t rd=0;
         std::memcpy(&rd,reinterpret_cast<void const *>(current_rdmodel_thing),4);
         if(!gpu_span_readable(reinterpret_cast<void const *>(rd),0x48U))
-            return;
+            return {};
         uint32_t rd_type=0,owner=0;
         std::memcpy(&rd_type,reinterpret_cast<void const *>(rd),4);
         std::memcpy(&owner,reinterpret_cast<void const *>(rd+0x44U),4);
         if(rd_type!=1 || !jkgm::decal_native_address_ok(owner) ||
            !gpu_span_readable(reinterpret_cast<void const *>(owner),0xc8U) ||
-           rd!=owner+0xc4U)return;
+           rd!=owner+0xc4U)return {};
         uint32_t type=0,move_type=0,collision=0,signature=0;
         std::memcpy(&type,reinterpret_cast<void const *>(owner+0x0cU),4);
         std::memcpy(&move_type,reinterpret_cast<void const *>(owner+0x10U),4);
         std::memcpy(&collision,reinterpret_cast<void const *>(owner+0x28U),4);
         std::memcpy(&signature,reinterpret_cast<void const *>(owner+0x74U),4);
-        if(!type || move_type!=0 || collision!=3)return;
+        if(!type || move_type!=0 || collision!=3)return {};
         constexpr uintptr_t world_ptr=
             jkgm::engine_material_debug::current_world_global;
         if(!gpu_span_readable(reinterpret_cast<void const *>(world_ptr),4))
-            return;
+            return {};
         uint32_t world=0;
         std::memcpy(&world,reinterpret_cast<void const *>(world_ptr),4);
-        if(!jkgm::decal_native_address_ok(world))return;
+        if(!jkgm::decal_native_address_ok(world))return {};
+        return {owner,signature,world};
+    }
+
+    // rdModel3_DrawMesh supplies the composed WORLD joint transform.
+    // Only stationary collide=3 Things are eligible for long-lived caching.
+    void capture_static_sprite_decal_mesh(void *mesh,void *placement)
+    {
+        if(!the_config || !the_config->enable_decals ||
+           !mesh || !placement)return;
+        auto const receiver=jkgm::native_draw_read(active_model_mesh_state,
+            &native_model_mesh_state::static_receiver,read_native_static_receiver);
+        if(!receiver.owner)return;
+        uint32_t const owner=receiver.owner,signature=receiver.signature,
+            world=receiver.world;
         if(sprite_static_world!=world)
             reset_static_sprite_decal_meshes(world);
         // Mesh header is read only on a miss. Don't validate the mesh
@@ -5703,8 +6148,8 @@ namespace {
         };
         for(size_t i=0;i<pending_gpu_instances.size();++i) {
             auto const &inst=pending_gpu_instances[i];
-            if(!inst.decal_receiver_thing || !inst.decal_receiver_model ||
-               !inst.decal_receiver_mesh ||
+            if(!inst.receiver_state().decal_receiver_thing || !inst.receiver_state().decal_receiver_model ||
+               !inst.receiver_state().decal_receiver_mesh ||
                !jkgm::sprite_decal_moving_receiver_near(
                     inst,impact,discovery_radius))
                 continue;
@@ -5742,10 +6187,10 @@ namespace {
         // Multiple independently moving nodes may intersect one projector.
         uint64_t const receiver_thing=best_native!=invalid
             ?native_moving_decal_receivers[best_native].thing
-            :pending_gpu_instances[best_gpu].decal_receiver_thing;
+            :pending_gpu_instances[best_gpu].receiver_state().decal_receiver_thing;
         uintptr_t const receiver_model=best_native!=invalid
             ?native_moving_decal_receivers[best_native].model
-            :pending_gpu_instances[best_gpu].decal_receiver_model;
+            :pending_gpu_instances[best_gpu].receiver_state().decal_receiver_model;
         jkgm::sprite_axes aligned{};
         if(!jkgm::sprite_decal_attachment_axes(
                 source_axes,best_normal,aligned))return false;
@@ -5773,7 +6218,7 @@ namespace {
         };
         uint32_t const captured_geo=best_native!=invalid
             ?native_moving_decal_receivers[best_native].geoset
-            :pending_gpu_instances[best_gpu].decal_receiver_geoset;
+            :pending_gpu_instances[best_gpu].receiver_state().decal_receiver_geoset;
         uint32_t const hit_geoset=captured_geo!=0xffffffffU
             ?captured_geo
             :jkgm::read_sprite_decal_active_geoset(
@@ -5804,17 +6249,17 @@ namespace {
         for(auto const &inst:pending_gpu_instances) {
             if(pieces.size()>=max_decal_mesh_fragments)break;
             if(inst.is_projected_decal ||
-               inst.decal_receiver_thing!=receiver_thing ||
-               inst.decal_receiver_model!=receiver_model ||
+               inst.receiver_state().decal_receiver_thing!=receiver_thing ||
+               inst.receiver_state().decal_receiver_model!=receiver_model ||
                !jkgm::sprite_decal_moving_receiver_near(
                    inst,best_position,extent))continue;
             auto receivers=jkgm::sprite_decal_moving_receiver_world(inst);
             if(!receivers.valid_world || receivers.receivers.empty())continue;
-            pieces.push_back({{inst.decal_receiver_thing,
-                               inst.decal_receiver_model,
-                               inst.decal_receiver_mesh,
-                               inst.decal_receiver_revision},
-                              inst.decal_receiver_occurrence,false,
+            pieces.push_back({{inst.receiver_state().decal_receiver_thing,
+                               inst.receiver_state().decal_receiver_model,
+                               inst.receiver_state().decal_receiver_mesh,
+                               inst.receiver_state().decal_receiver_revision},
+                              inst.receiver_state().decal_receiver_occurrence,false,
                               inst.transform});
             piece_worlds.emplace_back(std::move(receivers));
         }
@@ -5914,7 +6359,7 @@ namespace {
             };
             uintptr_t const source_mesh=best_native!=invalid
                 ?native_moving_decal_receivers[best_native].mesh
-                :pending_gpu_instances[best_gpu].decal_receiver_mesh;
+                :pending_gpu_instances[best_gpu].receiver_state().decal_receiver_mesh;
             auto const &source_pose=best_native!=invalid
                 ?native_moving_decal_receivers[best_native].transform
                 :pending_gpu_instances[best_gpu].transform;
@@ -6361,7 +6806,8 @@ namespace {
         inst.effective_light_mode=0.0f;
         // World decals are authored Things, too. Their sector supplies
         // the local tint; Camera-type HUD objects never reach this path.
-        if(jkgm::decal_native_address_ok(owner))
+        if(the_config->enable_sector_crossing_lighting &&
+           jkgm::decal_native_address_ok(owner))
             inst.sector_tint_valid=jkgm::read_jk_thing_sector_tint(
                 read,owner,inst.sector_tint);
         pending_gpu_instances.emplace_back(std::move(inst));
@@ -6415,7 +6861,8 @@ namespace {
             return false;
         };
         if(!the_config || !the_config->use_gpu_cache ||
-           type>jkgm::sprite_fixed)return false;
+           (type>jkgm::sprite_fixed && !jkgm::sprite_is_flare(type)))
+            return false;
         if(!gpu_span_readable(rd,0x48U) ||
            !gpu_span_readable(orientation,12*sizeof(float)))
             return reject(0);
@@ -6534,7 +6981,7 @@ namespace {
            !same(variant->second.resource,resource)) {
             if(resource_item==gpu_sprite_quads.end() &&
                gpu_sprite_quads.size()>=4096U)return reject(7);
-            auto quad=jkgm::make_gpu_sprite_quad(
+            auto quad=jkgm::make_gpu_sprite_procedural_quad(
                 resource.material,resource.texcoords,flags,geometry==3U,
                 cel,lighting,native_face_extra);
             if(!quad)return reject(5);
@@ -6573,6 +7020,9 @@ namespace {
         instance.geometry=variant->second.geometry;
         instance.transform=placement;
         instance.is_sprite_quad=true;
+        instance.is_sprite_flare=jkgm::sprite_is_flare(type);
+        instance.sprite_depth_bias=instance.is_sprite_flare
+            ?offset[1]:0.0f;
         instance.sprite_opacity=info.opacity;
         // The visible billboard does not cast from its camera-facing pose.
         instance.casts_sun_shadows=false;
@@ -6591,8 +7041,9 @@ namespace {
             instance.camera_hud_world_depth=jkgm::camera_hud_uses_world_depth(
                 instance.camera_hud,thingflags);
             if(!instance.camera_hud) {
-                instance.sector_tint_valid=jkgm::read_jk_thing_sector_tint(
-                    read,owner,instance.sector_tint);
+                if(the_config->enable_sector_crossing_lighting)
+                    instance.sector_tint_valid=jkgm::read_jk_thing_sector_tint(
+                        read,owner,instance.sector_tint);
                 // Occlusion eligibility is per SithThing, not per shared
                 // .SPR resource or cel. Use the fully constructed WORLD
                 // billboard pose; native Thing.position omits offsets and
@@ -6603,7 +7054,24 @@ namespace {
                    read(uintptr_t(owner)+0x74U,&signature,4U) &&
                    signature!=0U) {
                     instance.shadow_owner=(uint64_t(owner)<<32)|signature;
-                    instance.sprite_occlusion_resource=sprite;
+                    jkgm::gpu_3do_sprite_proxy_state proxy{};
+                    proxy.sprite_occlusion_resource=sprite;
+                    if(instance.geometry->procedural_sprite &&
+                       the_config->experimental_3do_occlusion_culling) {
+                        if(!gpu_sprite_occlusion_quad) {
+                            jkgm::sprite_decal_texture_coords unit_uv{};
+                            unit_uv.left=0.0f;unit_uv.right=1.0f;
+                            unit_uv.top=0.0f;unit_uv.bottom=1.0f;
+                            gpu_sprite_occlusion_quad=jkgm::make_gpu_sprite_quad(
+                                1U,unit_uv,0U);
+                            if(gpu_sprite_occlusion_quad)
+                                gpu_sprite_occlusion_quad_id=next_gpu_id++;
+                        }
+                        proxy.sprite_occlusion_quad=gpu_sprite_occlusion_quad;
+                        proxy.sprite_occlusion_quad_id=gpu_sprite_occlusion_quad_id;
+                    }
+                    instance.sprite_proxy=std::make_shared<jkgm::gpu_3do_sprite_proxy_state const>(
+                        std::move(proxy));
                 }
             }
         }
@@ -6621,6 +7089,7 @@ namespace {
            the_config->enable_sprite_shadows &&
            the_config->use_gpu_cache &&
            info.opacity>=0.999f && (flags&2U)==0U &&
+           !instance.is_sprite_flare &&
            !instance.world_lighting_exempt &&
            pending_gpu_instances.size()+1U<16384U) {
             uint32_t signature=0,move_type=0,attach_flags=0;
@@ -6642,9 +7111,21 @@ namespace {
                     if(jkgm::make_gpu_sprite_sun_shadow_pose(
                            pose,size,offset,info.width,info.height,
                            current_sprite_roll(rd),direction,sun_pose)) {
+                        // Existing sun-depth shaders still need a 3DO-layout
+                        // quad, so build it lazily for actual casters only.
+                        if(variant->second.geometry->procedural_sprite &&
+                           !variant->second.shadow_geometry) {
+                            variant->second.shadow_geometry=jkgm::make_gpu_sprite_quad(
+                                resource.material,resource.texcoords,flags,
+                                geometry==3U,cel,lighting,native_face_extra);
+                            if(variant->second.shadow_geometry)
+                                variant->second.shadow_id=next_gpu_id++;
+                        }
                         jkgm::gpu_3do_instance shadow{};
-                        shadow.id=variant->second.id; // share immutable quad
-                        shadow.geometry=variant->second.geometry;
+                        shadow.id=variant->second.geometry->procedural_sprite
+                            ?variant->second.shadow_id:variant->second.id;
+                        shadow.geometry=variant->second.geometry->procedural_sprite
+                            ?variant->second.shadow_geometry:variant->second.geometry;
                         shadow.transform=sun_pose;
                         shadow.shadow_only=true;
                         shadow.is_sprite_quad=true;
@@ -6657,7 +7138,8 @@ namespace {
                         // rules; all motion is also part of caster hashing.
                         shadow.dynamic_sun_caster=move_type!=0U ||
                             (attach_flags&jkgm::native_attach_thing)!=0U;
-                        pending_gpu_instances.emplace_back(std::move(shadow));
+                        if(shadow.geometry)
+                            pending_gpu_instances.emplace_back(std::move(shadow));
                         if(the_config->profile_renderer &&
                            (gpu_frame_serial%120U)==0U) {
                             static uint64_t logged_frame=0;
@@ -6743,7 +7225,8 @@ namespace {
             return 1;
         }
         if(known_type && the_config && the_config->use_gpu_cache &&
-           authored_type<=jkgm::sprite_fixed) {
+           (authored_type<=jkgm::sprite_fixed ||
+            jkgm::sprite_is_flare(authored_type))) {
             if(submit_gpu_sprite_quad(thing,orientation,authored_type,info))
                 return 1;
             if(profiling)++native_sprite_totals.gpu_quad_fallbacks;
@@ -7681,17 +8164,17 @@ namespace {
         cog_push_vector(ctx,result.data());
     }
 
-    void __cdecl cog_get_lvec_pyr(void *ctx)
+    void __cdecl cog_lvec_to_pyr(void *ctx)
     {cog_direction_to_pyr(ctx,jkgm::cog_pyr_axis::look);}
-    void __cdecl cog_get_rvec_pyr(void *ctx)
+    void __cdecl cog_rvec_to_pyr(void *ctx)
     {cog_direction_to_pyr(ctx,jkgm::cog_pyr_axis::right);}
-    void __cdecl cog_get_uvec_pyr(void *ctx)
+    void __cdecl cog_uvec_to_pyr(void *ctx)
     {cog_direction_to_pyr(ctx,jkgm::cog_pyr_axis::up);}
-    void __cdecl cog_get_pyr_lvec(void *ctx)
+    void __cdecl cog_pyr_to_lvec(void *ctx)
     {cog_pyr_to_direction(ctx,jkgm::cog_pyr_axis::look);}
-    void __cdecl cog_get_pyr_rvec(void *ctx)
+    void __cdecl cog_pyr_to_rvec(void *ctx)
     {cog_pyr_to_direction(ctx,jkgm::cog_pyr_axis::right);}
-    void __cdecl cog_get_pyr_uvec(void *ctx)
+    void __cdecl cog_pyr_to_uvec(void *ctx)
     {cog_pyr_to_direction(ctx,jkgm::cog_pyr_axis::up);}
 
     // HasReach(originThing,targetThing): physical line-of-reach using the
@@ -7751,8 +8234,14 @@ namespace {
                    std::memcmp(reinterpret_cast<void const *>(address),
                                signature.begin(),signature.size())==0;
         };
-        return matches(native_raycast_search_addr,
-                       {0x83,0xec,0x08,0xa1,0xa0,0xba,0x54,0x00}) &&
+        // The simulation profiler verifies this exact search prologue before
+        // committing its Detours transaction. Once installed, the native
+        // entry has a jump to the timing hook, not the original bytes.
+        // Keep using that entry (not the trampoline) so RayCast is measured.
+        bool const search_verified=jkgm::native_simulation_profile::enabled ||
+            matches(native_raycast_search_addr,
+                    {0x83,0xec,0x08,0xa1,0xa0,0xba,0x54,0x00});
+        return search_verified &&
                matches(native_raycast_pop_addr,
                        {0x56,0x57,0x8b,0x3d,0xa0,0xba,0x54,0x00}) &&
                matches(native_raycast_decrease_addr,
@@ -7777,11 +8266,14 @@ namespace {
 
 
     // JKGM 1998 Sith engine, validated in jkgm(5).exe.
-    // sithIntersect_IsSphereInSector(pos,0,sector) is also used by WARP.
-    using native_sector_contains_fn=int(__cdecl *)(float const*,float,void*);
+    // Verify geometry layout against sithIntersect_IsSphereInSector, but
+    // do not call it: collision permissions and authored boxes are not
+    // geometric containment semantics.
     constexpr uintptr_t native_sector_contains_address=0x005081C0U;
     constexpr uintptr_t native_sector_stride=0x98U;
-    native_sector_contains_fn native_sector_contains=nullptr;
+    constexpr uintptr_t native_sector_surface_stride=0x5cU;
+    bool cog_sector_layout_verified=false;
+    jkgm::cog_sector_box_audit cog_sector_bounds_audit;
     jkgm::cog_sector_queries cog_sector_history;
     jkgm::cog_sector_id_lookup cog_sector_ids;
 
@@ -7789,18 +8281,26 @@ namespace {
         constexpr uint8_t signature[]={
             0x8b,0x4c,0x24,0x0c,0x8b,0x54,0x24,0x04,0x53,0x55
         };
+        constexpr uint8_t sector_surfaces[]={0x8b,0x79,0x24,0x8b,0x41,0x28};
+        constexpr uint8_t vertex_lookup[]={0x8b,0x41,0x1c,0x8b,0xab,0x8c,0,0,0};
+        constexpr uint8_t normals[]={0xd8,0x49,0x3c,0xd9,0xca,0xd8,0x49,0x38,0xd9,0xc9,0xd8,0x49,0x40};
+        constexpr uint8_t stride[]={0x83,0xc1,0x5c};
+        auto matches=[](uintptr_t address,auto const& bytes) {
+            return gpu_span_readable(reinterpret_cast<void const*>(address),sizeof(bytes)) &&
+                std::memcmp(reinterpret_cast<void const*>(address),bytes,sizeof(bytes))==0;
+        };
         return reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))==
                    0x00400000U &&
                jkgm::engine_material_debug::matches_tested_executable() &&
-               gpu_span_readable(reinterpret_cast<void const *>(
-                   native_sector_contains_address),sizeof(signature)) &&
-               std::memcmp(reinterpret_cast<void const *>(
-                   native_sector_contains_address),signature,
-                   sizeof(signature))==0;
+               matches(native_sector_contains_address,signature) &&
+               matches(0x0050823cU,sector_surfaces) &&
+               matches(0x00508266U,vertex_lookup) &&
+               matches(0x00508290U,normals) &&
+               matches(0x005082d8U,stride);
     }
     uintptr_t cog_sector_world() {
         uint32_t world=0;
-        if(!native_sector_contains ||
+        if(!cog_sector_layout_verified ||
            !jkgm::engine_material_debug::read_object(
                jkgm::engine_material_debug::current_world_global,world))
             return 0;
@@ -7809,18 +8309,25 @@ namespace {
     struct cog_sector_array {
         uintptr_t base=0;
         int count=0;
+        uintptr_t vertices=0;
+        uint32_t vertex_count=0;
     };
     bool cog_sector_array_read(uintptr_t world,cog_sector_array &out) {
         if(!world || !gpu_span_readable(reinterpret_cast<void const*>(
-               world),0x54U))return false;
-        uint32_t count=0,base=0;
+               world),0x90U))return false;
+        uint32_t count=0,base=0,vertex_count=0,vertices=0;
         std::memcpy(&count,reinterpret_cast<void const*>(world+0x4cU),4);
         std::memcpy(&base,reinterpret_cast<void const*>(world+0x50U),4);
+        std::memcpy(&vertex_count,reinterpret_cast<void const*>(world+0x88U),4);
+        std::memcpy(&vertices,reinterpret_cast<void const*>(world+0x8cU),4);
         if(count==0 || count>20000U || base<0x10000U ||
+           !vertex_count || vertices<0x10000U ||
+           uint64_t(vertices)+uint64_t(vertex_count)*12U>0x80000000ULL ||
            !gpu_span_readable(reinterpret_cast<void const*>(
                uintptr_t(base)),size_t(count)*native_sector_stride))
             return false;
-        out={uintptr_t(base),int(count)};
+        out={uintptr_t(base),int(count),uintptr_t(vertices),vertex_count};
+        cog_sector_bounds_audit.reset(world,uintptr_t(base),int(count));
         return true;
     }
     int cog_sector_id_at_ptr(cog_sector_array const& sectors,
@@ -7838,18 +8345,52 @@ namespace {
                          cog_sector_array const& sectors) {
         uintptr_t const sector=sectors.base+
             uintptr_t(index)*native_sector_stride;
-        float low[3]{},high[3]{};
-        std::memcpy(low,reinterpret_cast<void const*>(sector+0x70U),12);
-        std::memcpy(high,reinterpret_cast<void const*>(sector+0x7cU),12);
-        for(int k=0;k<3;++k)
-            if(pos[k]<low[k] || pos[k]>high[k])return -1;
-        if(!native_sector_contains(pos.data(),0.0f,
-                                   reinterpret_cast<void*>(sector)))
-            return -1;
+        bool replay_box=false;
+        if(!cog_sector_bounds_audit.disabled) {
+            jkgm::cog_sector_point low{},high{};
+            // Authored outer BOUNDBOX, not the internal COLLIDEBOX.
+            // Entire sector array was validated by cog_sector_array_read.
+            std::memcpy(low.data(),reinterpret_cast<void const*>(sector+0x70U),12);
+            std::memcpy(high.data(),reinterpret_cast<void const*>(sector+0x7cU),12);
+            if(jkgm::cog_sector_box_reject(pos,low,high)) {
+                replay_box=cog_sector_bounds_audit.replay(
+                    the_config && (the_config->profile_renderer || the_config->experimental_simulation_profiling));
+                if(!replay_box)return -1;
+            }
+        }
+        uint32_t count=0,surfaces=0;
+        std::memcpy(&count,reinterpret_cast<void const*>(sector+0x24U),4);
+        std::memcpy(&surfaces,reinterpret_cast<void const*>(sector+0x28U),4);
+        if(!count || count>40000U || !gpu_span_readable(
+               reinterpret_cast<void const*>(uintptr_t(surfaces)),
+               size_t(count)*native_sector_surface_stride))return -1;
+        if(!jkgm::cog_sector_contains_point(pos,int(count),
+            [&sectors,surfaces](int i,jkgm::cog_sector_plane& plane) {
+                uintptr_t const surface=uintptr_t(surfaces)+
+                    uintptr_t(i)*native_sector_surface_stride;
+                uint32_t indices=0,vertex=0;
+                // Native face position-index pointer +0x2c, normal +0x48.
+                std::memcpy(&indices,reinterpret_cast<void const*>(surface+0x2cU),4);
+                if(!gpu_span_readable(reinterpret_cast<void const*>(uintptr_t(indices)),4))return false;
+                std::memcpy(&vertex,reinterpret_cast<void const*>(uintptr_t(indices)),4);
+                if(vertex>=sectors.vertex_count)return false;
+                uintptr_t const point=sectors.vertices+uintptr_t(vertex)*12U;
+                if(!gpu_span_readable(reinterpret_cast<void const*>(point),12))return false;
+                std::memcpy(plane.vertex.data(),reinterpret_cast<void const*>(point),12);
+                std::memcpy(plane.normal.data(),reinterpret_cast<void const*>(surface+0x48U),12);
+                return true;
+            }))return -1;
+        if(replay_box) {
+            cog_sector_bounds_audit.mismatch();
+            LOG_WARNING("COG sector bounds mismatch; disabled for current world: sector_index=",
+                index," pos=",pos[0],",",pos[1],",",pos[2],
+                " rejects=",cog_sector_bounds_audit.rejects,
+                " replay_checks=",cog_sector_bounds_audit.checks);
+        }
         return cog_sector_id_at_ptr(sectors,sector);
     }
-    // IsInSector(position,sectorId): exact native point-in-sector logic,
-    // but test only the requested sector, never the whole sector array.
+    // IsInSector(position,sectorId): strict geometric containment,
+    // test only the requested sector, never the whole sector array.
     // This query is independent of First/NextSectorAtPos's COG cursor.
     void __cdecl cog_is_in_sector(void *ctx) {
         int const id=cog_pop_int(ctx);
@@ -8933,7 +9474,11 @@ namespace {
         bool const previous_tick_state=saber_light_native_update_active;
         saber_light_native_update_active=true;
         detach_native_destroyed_children_pre_update();
-        RealNativeThingUpdate(seconds,milliseconds);
+        {
+            jkgm::native_simulation_profile::scope timer(
+                jkgm::native_simulation_profile::stage::thing_update);
+            RealNativeThingUpdate(seconds,milliseconds);
+        }
         saber_light_native_update_active=previous_tick_state;
         // The alternative native MAT format variant previously crashed at
         // 0x42A546. Its corrected, descriptor-verified loader is experimental
@@ -10849,12 +11394,12 @@ namespace {
         cog_verb_entry{"rotatevector", cog_rotate_vector},
         cog_verb_entry{"getthingoffsetpos", cog_get_thing_offset_pos},
         cog_verb_entry{"getthingposoffset", cog_get_thing_pos_offset},
-        cog_verb_entry{"getlvecpyr", cog_get_lvec_pyr},
-        cog_verb_entry{"getrvecpyr", cog_get_rvec_pyr},
-        cog_verb_entry{"getuvecpyr", cog_get_uvec_pyr},
-        cog_verb_entry{"getpyrlvec", cog_get_pyr_lvec},
-        cog_verb_entry{"getpyrrvec", cog_get_pyr_rvec},
-        cog_verb_entry{"getpyruvec", cog_get_pyr_uvec},
+        cog_verb_entry{"lvectopyr", cog_lvec_to_pyr},
+        cog_verb_entry{"rvectopyr", cog_rvec_to_pyr},
+        cog_verb_entry{"uvectopyr", cog_uvec_to_pyr},
+        cog_verb_entry{"pyrtolvec", cog_pyr_to_lvec},
+        cog_verb_entry{"pyrtorvec", cog_pyr_to_rvec},
+        cog_verb_entry{"pyrtouvec", cog_pyr_to_uvec},
         cog_verb_entry{"hasreach", cog_has_reach},
         cog_verb_entry{"raycast", cog_ray_cast},
         cog_verb_entry{"raycastex", cog_ray_cast_ex},
@@ -11099,12 +11644,13 @@ namespace {
             LOG_WARNING("RayCast disabled: JKGM native collision "
                         "search signatures do not match");
         }
-        native_sector_contains=cog_sector_native_matches()
-            ? reinterpret_cast<native_sector_contains_fn>(
-                native_sector_contains_address) : nullptr;
-        if(!native_sector_contains)
+        cog_sector_layout_verified=cog_sector_native_matches();
+        if(!cog_sector_layout_verified)
             LOG_WARNING("Sector query verbs disabled: incompatible "
-                        "JKGM native containment routine");
+                        "JKGM native geometry layout");
+        else LOG_INFO("Sector query verbs: geometric all-surface containment; authored_box_rejection=1",
+            " NOTE=sampled_reject_audit_when_profiling");
+        cog_sector_bounds_audit={};
         cog_sector_history.clear();
         cog_raycast_history.clear();
         if(getter_replaced && register_verb) {
@@ -11393,6 +11939,23 @@ bool native_compressed_sound_hook_active=false;
     }
 } // anonymous
 
+namespace {
+    // Original CALLFUNC site has EAX=symbol, ESI=context. cdecl preserves
+    // EBX/ESI/EDI/EBP; the original indirect call also clobbers volatile regs.
+    void __cdecl profile_native_verb(void const *symbol,void *context) {
+        jkgm::native_simulation_profile::invoke_verb(symbol,context);
+    }
+    __declspec(naked) void native_verb_profile_bridge() {
+        __asm {
+            push esi
+            push eax
+            call profile_native_verb
+            add esp,8
+            ret
+        }
+    }
+}
+
 bool attach_hooks()
 {
     DetourRestoreAfterWith();
@@ -11513,7 +12076,8 @@ bool attach_hooks()
     }
 
     bool const sector_color_hook_requested=jkgm::native_sector_color_hook::request(
-        the_config && the_config->use_gpu_cache);
+        the_config && the_config->use_gpu_cache &&
+        the_config->enable_sector_crossing_lighting);
     bool const sprite_hooks_requested=request_native_sprite_hooks();
     bool const thing_rgb_hooks_requested=request_native_thing_light_rgb_hooks();
     bool const save_template_hook_requested=request_native_save_template_hook();
@@ -11783,15 +12347,41 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID /*lpRese
 
         renderer_hooks_active = true;
         native_node_attachment_hooks_active=attach_native_node_attachment_hooks();
+        jkgm::collision_fast::install(the_config->experimental_collision_broadphase,
+                                      the_config->experimental_collision_plane_fast,
+                                      the_config->experimental_collision_mesh_fast);
+        jkgm::collision_fast::install_sector(the_config->experimental_collision_sector_scan,
+            the_config->enable_mesh_collision,[](){return !raycast_ex_precise_active;});
+        jkgm::native_thing_view::install(native_node_attachment_hooks_active,
+            the_config->experimental_cog_thing_in_view_fast,
+            the_config->experimental_simulation_profiling);
+        jkgm::cog_vm_fast::install(the_config->experimental_cog_vm_fast,
+                                   the_config->experimental_cog_vm_direct_dispatch);
+        if(the_config->experimental_simulation_profiling)
+            jkgm::native_simulation_profile::install(native_node_attachment_hooks_active);
+        if(the_config->experimental_cog_verb_profiling)
+            jkgm::native_simulation_profile::install_verbs(hModule,native_verb_profile_bridge,
+                                                          the_config->profile_renderer_verbose);
         if(the_config->profile_renderer || the_config->use_gpu_cache ||
            the_config->enable_decals ||
            (the_config->enable_spotlights && the_config->enable_spotlight_shadows) ||
            the_config->enable_sun_shadows) {
             native_3do_hooks_active = attach_native_3do_hooks(the_config->profile_renderer);
         }
+        if(the_config->experimental_native_visibility_profiling || the_config->fast_sector_mode)
+            jkgm::native_visibility_profile::install(native_node_attachment_hooks_active,
+                the_config->experimental_native_visibility_profiling,
+                the_config->fast_sector_mode,
+                the_config->experimental_native_visibility_prepared_frustum);
         LOG_DEBUG("Finished attaching renderer to process");
     }
     else if(ul_reason_for_call == DLL_PROCESS_DETACH && renderer_hooks_active) {
+        jkgm::native_visibility_profile::uninstall();
+        jkgm::native_thing_view::uninstall();
+        jkgm::native_simulation_profile::uninstall();
+        jkgm::cog_vm_fast::uninstall();
+        jkgm::collision_fast::uninstall_sector();
+        jkgm::collision_fast::uninstall();
         if(native_node_attachment_hooks_active) {
             detach_native_node_attachment_hooks();
             native_node_attachment_hooks_active=false;

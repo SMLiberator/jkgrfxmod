@@ -3,55 +3,172 @@
 // Workers may read captured 3DO geometry, transforms, camera matrices and
 // portal masks; engine reads, material resolution and GL remain serial.
 #include "gpu_3do_preview.hpp"
+#include "cpu_render_workers.hpp"
 #include "gpu_3do_compat.hpp"
 #include "gpu_3do_frustum.hpp"
 #include "gpu_3do_modelview.hpp"
-#include "dual_paraboloid_projection.hpp"
+#include "reflection_probe_range.hpp"
+#include "reflection_capture_batch_order.hpp"
 #include <array>
 #include <cstdint>
 #include <vector>
 
 namespace jkgm {
 enum class reflection_capture_cull : uint8_t {
-    visible=0U,hemisphere=1U,range=2U,frustum=3U,portal=4U,
+    visible=0U,range=2U,frustum=3U,portal=4U,
     backface=5U
 };
 
-// Use the exact tests and ordering of the serial Hemi/Cube/Planar paths.
-// Radius is ONLY an explicit Hemi/Cube Thing limit; world and Planar use 0.
+// Use the exact tests and ordering of the serial Cube/Planar paths.
+// Radius is ONLY an explicit Cube Thing limit; world and Planar use 0.
 inline reflection_capture_cull reflection_capture_bounds_reason(
     gpu_3do_matrix34 const &modelview,
     gpu_3do_native_frustum const &frustum,
-    bool paraboloid,float radius,
-    std::array<float,3> const &lo,std::array<float,3> const &hi)
+    float radius,
+    std::array<float,3> const &lo,std::array<float,3> const &hi,
+    bool *fully_inside=nullptr,bool *range_inside=nullptr,
+    bool skip_frustum=false,bool skip_range=false)
 {
-    if(paraboloid)
-        return dual_paraboloid_bounds_outside(modelview,lo,hi,radius)
-            ?reflection_capture_cull::hemisphere
-            :reflection_capture_cull::visible;
-    if(radius>0.0f &&
-       reflection_probe_bounds_outside_range(modelview,lo,hi,radius))
+    if(fully_inside)*fully_inside=false;
+    if(range_inside)*range_inside=false;
+    if(radius>0.0f && !skip_range &&
+       reflection_probe_bounds_outside_range(modelview,lo,hi,radius,range_inside))
         return reflection_capture_cull::range;
-    if(gpu_3do_batch_outside_frustum(frustum,modelview,lo,hi))
+    // Frustum and radial containment are independent.
+    if(!skip_frustum &&
+       gpu_3do_batch_outside_frustum(frustum,modelview,lo,hi,fully_inside))
         return reflection_capture_cull::frustum;
     return reflection_capture_cull::visible;
 }
 
+// Native-order runs split at both submission-key and native-translucency
+// changes. The latter is an ordering barrier, not necessarily a draw split.
+struct reflection_capture_prepared_run {
+    gpu_3do_group_submission::capture_key key{};
+    size_t first=0U,count=0U;
+    bool native_translucent=false;
+};
+struct reflection_capture_prepared_batches {
+    std::vector<reflection_capture_prepared_run> runs;
+    std::vector<int> counts;
+    // GL element-buffer byte offsets, never dereferenced. The actual
+    // uploaded index format is selected on the render thread.
+    std::vector<void const *> offsets16,offsets32;
+    bool ready=false;
+    void reset() {
+        ready=false;
+        runs.clear();counts.clear();offsets16.clear();offsets32.clear();
+    }
+    void build(gpu_3do_geometry const &geo,
+               std::vector<uint32_t> const &visible,bool force_solid) {
+        reset();
+        auto const &meta=geo.cached_group_submissions();
+        for(auto index:visible) {
+            auto const &entry=meta[index];
+            auto const &key=entry.capture_keys[force_solid?1U:0U];
+            if(runs.empty() || runs.back().key!=key ||
+               runs.back().native_translucent!=entry.native_translucent)
+                runs.push_back({key,counts.size(),0U,entry.native_translucent});
+            ++runs.back().count;
+            counts.push_back(static_cast<int>(entry.index_count));
+            auto const first=entry.index_offset_bytes/sizeof(uint32_t);
+            offsets16.push_back(reinterpret_cast<void const *>(first*sizeof(uint16_t)));
+            offsets32.push_back(reinterpret_cast<void const *>(first*sizeof(uint32_t)));
+        }
+        ready=true;
+    }
+    // The established sorter changes only opaque spans of >=3 groups.
+    // Check the same condition at run granularity. If an inversion exists
+    // in such a span, fall back to the established per-group sort.
+    template<class IsOpaque>
+    bool source_order_valid(IsOpaque is_opaque,
+                            reflection_capture_batch_order_stats &stats) const {
+        stats={};
+        size_t span=0U;
+        bool inversion=false,valid=true;
+        gpu_3do_group_submission::capture_key previous{};
+        auto finish_span=[&] {
+            stats.opaque_ranges+=span;
+            if(span>=3U) {
+                ++stats.sorted_spans;
+                if(inversion)valid=false;
+            }
+            span=0U;inversion=false;
+        };
+        for(auto const &run:runs) {
+            if(run.native_translucent || !is_opaque(run.key)) {
+                finish_span();
+                stats.source_order_ranges+=run.count;
+                continue;
+            }
+            if(span && run.key<previous)inversion=true;
+            previous=run.key;
+            span+=run.count;
+        }
+        finish_span();
+        return valid;
+    }
+};
+// Instancing must not replace a mesh's exact visible sequence by the
+// union of other instances' ranges. Match the immutable mesh, GeoMode's
+// solid override and winding, then compare every selected group index.
+inline uint64_t reflection_capture_instance_hash(
+    gpu_3do_instance const &inst,std::vector<uint32_t> const &visible,
+    bool reversed) {
+    uint64_t h=inst.id;
+    auto mix=[&](uint64_t v) {h^=v+0x9e3779b97f4a7c15ULL+(h<<6U)+(h>>2U);};
+    mix(uint64_t(reinterpret_cast<uintptr_t>(inst.geometry.get())));
+    mix(inst.effective_geometry_mode==3U);mix(reversed);
+    for(auto index:visible)mix(index);
+    return h;
+}
+inline bool reflection_capture_instance_compatible(
+    gpu_3do_instance const &a,std::vector<uint32_t> const &a_visible,bool a_reversed,
+    gpu_3do_instance const &b,std::vector<uint32_t> const &b_visible,bool b_reversed) {
+    return a.id==b.id && a.geometry==b.geometry && a_reversed==b_reversed &&
+        (a.effective_geometry_mode==3U)==(b.effective_geometry_mode==3U) &&
+        a_visible==b_visible;
+}
+// GL 3.3 has no instanced MultiDrawElements. Keep MultiDraw for small
+// buckets whenever individual instanced ranges would increase draw calls.
+inline bool reflection_capture_instancing_worthwhile(
+    size_t members,size_t ranges,size_t material_batches,size_t limit) {
+    return members>=2U && limit>0U && material_batches>0U &&
+        ((members+limit-1U)/limit)*ranges<members*material_batches;
+}
 struct reflection_capture_parallel_visibility {
     gpu_3do_matrix34 modelview{};
-    std::vector<reflection_capture_cull> groups; // native group indices
+    std::vector<reflection_capture_cull> groups; // native group indices (noncompact path)
+    std::vector<uint32_t> visible_groups; // source order, same indices as cached submissions
+    size_t range_rejected=0U,backface_rejected=0U;
+    bool compact_ready=false;
+    reflection_capture_prepared_batches batches;
     reflection_capture_cull mesh=reflection_capture_cull::visible;
-    bool ready=false;
+    bool ready=false,mesh_inside=false,mesh_range_inside=false;
+    size_t group_frustum_tests_avoided=0U,group_range_tests_avoided=0U;
 };
 
 inline void prepare_reflection_capture_parallel_visibility(
     gpu_3do_instance const &inst,
     gpu_3do_matrix34 const &view,
     gpu_3do_native_frustum const &frustum,
-    bool paraboloid,float thing_radius,
-    reflection_capture_parallel_visibility &out)
+    float thing_radius,
+    reflection_capture_parallel_visibility &out,
+    bool accept_whole_mesh=false,bool test_backfaces=true,
+    bool compact=false,bool prepare_batches=false)
 {
     out.ready=false;
+    out.compact_ready=false;
+    out.batches.reset();
+    out.visible_groups.clear();
+    // Do not resize from zero on the existing classification path: retain
+    // its live size as well as capacity to avoid adding initialization cost.
+    if(compact)out.groups.clear();
+    out.range_rejected=out.backface_rejected=0U;
+    out.mesh_inside=false;
+    out.mesh_range_inside=false;
+    out.group_frustum_tests_avoided=0U;
+    out.group_range_tests_avoided=0U;
     out.mesh=reflection_capture_cull::visible;
     if(!inst.geometry || !gpu_3do_matrix_finite(inst.transform))
         return; // fail open to the original serial collector
@@ -61,7 +178,9 @@ inline void prepare_reflection_capture_parallel_visibility(
     std::array<float,3> lo{},hi{};
     if(geo.cached_group_bounds(lo,hi)) {
         out.mesh=reflection_capture_bounds_reason(
-            out.modelview,frustum,paraboloid,thing_radius,lo,hi);
+            out.modelview,frustum,thing_radius,lo,hi,
+            accept_whole_mesh?&out.mesh_inside:nullptr,
+            accept_whole_mesh?&out.mesh_range_inside:nullptr);
         if(out.mesh!=reflection_capture_cull::visible) {
             out.groups.clear();
             out.ready=true;
@@ -69,13 +188,20 @@ inline void prepare_reflection_capture_parallel_visibility(
         }
     }
     std::array<float,3> local_eye{};
-    bool const has_local_eye=gpu_3do_local_eye(out.modelview,local_eye);
-    out.groups.resize(geo.groups.size());
+    bool const has_local_eye=test_backfaces &&
+        gpu_3do_local_eye(out.modelview,local_eye);
+    if(!compact)out.groups.resize(geo.groups.size());
     for(size_t i=0;i<geo.groups.size();++i) {
         auto const &group=geo.groups[i];
+        bool const accepted_frustum=out.mesh_inside && group.count!=0U;
+        bool const accepted_range=out.mesh_range_inside && group.count!=0U;
         auto reason=reflection_capture_bounds_reason(
-            out.modelview,frustum,paraboloid,thing_radius,
-            group.bounds_min,group.bounds_max);
+            out.modelview,frustum,thing_radius,
+            group.bounds_min,group.bounds_max,nullptr,nullptr,
+            accepted_frustum,accepted_range);
+        if(accepted_range)++out.group_range_tests_avoided;
+        if(accepted_frustum && reason!=reflection_capture_cull::range)
+            ++out.group_frustum_tests_avoided;
         if(reason==reflection_capture_cull::visible &&
            has_local_eye && !(group.face_type&0x1U) &&
            group.plane_count>0 &&
@@ -92,8 +218,18 @@ inline void prepare_reflection_capture_parallel_visibility(
             }
             if(!any_visible)reason=reflection_capture_cull::backface;
         }
-        out.groups[i]=reason;
+        if(compact) {
+            if(reason==reflection_capture_cull::visible)
+                out.visible_groups.push_back(uint32_t(i));
+            else if(reason==reflection_capture_cull::range)
+                ++out.range_rejected;
+            else if(reason==reflection_capture_cull::backface)
+                ++out.backface_rejected;
+        } else out.groups[i]=reason;
     }
+    if(compact && prepare_batches)
+        out.batches.build(geo,out.visible_groups,inst.effective_geometry_mode==3U);
+    out.compact_ready=compact;
     out.ready=true;
 }
 } // namespace jkgm

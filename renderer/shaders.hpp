@@ -9,15 +9,27 @@
 #include <vector>
 
 namespace jkgm {
+    enum class material_shader_variant {
+        full, simple_opaque, simple_alpha, simple_flare, simple_decal, simple_fluid,
+        diffuse_opaque, diffuse_alpha, world_simple_opaque, world_simple_alpha,
+        hud_only, emission_only, single_sector_ggx_opaque, single_sector_ggx_alpha,
+        composite_no_sun, composite_no_spotlight, composite_no_direct_light,
+        composite_shared_sun, composite_no_spotlight_shared_sun,
+        postfx_vertex_constants, bloom_bilinear, bloom_hierarchy,
+        bloom_bilinear_hierarchy, bloom_scale, bloom_downsample,
+        hdr_optimized, postfx_vertex_constants_hdr_optimized
+    };
+
     class opengl_shader {
     protected:
         gl::program the_program;
-        gl::uniform_location_id gbuffer_packing_uniform;
 
         opengl_shader(std::string const &name,
                       fs::path const &vertex_part,
                       fs::path const &fragment_part,
-                      fs::path const &geometry_part = fs::path());
+                      fs::path const &geometry_part = fs::path(),
+                      material_shader_variant variant = material_shader_variant::full,
+                      bool fused_ssao=false,int grain_style=0);
 
     public:
         opengl_shader(opengl_shader const &) = delete;
@@ -28,7 +40,6 @@ namespace jkgm {
 
         virtual ~opengl_shader() = default;
 
-        static void configure_gbuffer_packing(bool enabled);
         void use_program();
     };
 
@@ -74,6 +85,8 @@ namespace jkgm {
         class world_cache_preview_shader : public opengl_shader {
             gl::uniform_location_id view_right,view_forward,view_up,view_origin;
             gl::uniform_location_id projection;
+            gl::uniform_location_id world_surface_descriptor_mode,world_surface_descriptor_sampler;
+            gl::uniform_location_id world_sector_descriptor_sampler;
             gl::uniform_location_id albedo_sampler,uv_scale,uv_scroll,material_tint,solid_color;
             gl::uniform_location_id albedo2_sampler,albedo_source,albedo_source2,albedo_transition;
             gl::uniform_location_id emissive_sampler,emissive_factor,emissive_scroll,has_emissive;
@@ -99,7 +112,6 @@ namespace jkgm {
             gl::uniform_location_id planar_camera_origin,planar_camera_right;
             gl::uniform_location_id planar_camera_forward,planar_camera_up;
             gl::uniform_location_id planar_tan_half_fov;
-            gl::uniform_location_id screen_reflection_sampler,screen_reflection_ready;
             gl::uniform_location_id alpha_cutout,alpha_cutoff;
             gl::uniform_location_id transparent_pass,alpha_mode,face_opacity;
             gl::uniform_location_id blend_mode;
@@ -116,7 +128,9 @@ namespace jkgm {
             std::vector<gl::uniform_location_id> light_position_radius,light_intensity,light_color;
         public:
             translucent_sun_uniforms translucent_sun;
-            explicit world_cache_preview_shader(fs::path const &data_root);
+            explicit world_cache_preview_shader(fs::path const &data_root,
+                material_shader_variant variant=material_shader_variant::full);
+            void set_surface_descriptors(int mode);
             void set_view_matrix(point<4,float> right,point<4,float> forward,
                                  point<4,float> up,point<4,float> origin);
             void set_projection(point<4,float> params);
@@ -148,7 +162,6 @@ namespace jkgm {
                                        point<3,float> forward,
                                        point<3,float> up,
                                        point<2,float> tan_half_fov);
-            void set_screen_reflection(bool ready,int sampler);
             void set_alpha_cutout(float cutoff);
             void set_scene_depth(int sampler);
             void set_fluid_thickness(float thickness);
@@ -314,6 +327,9 @@ namespace jkgm {
         class gpu_3do_preview_shader : public opengl_shader {
             gl::uniform_location_id view_right,view_forward,view_up,view_origin;
             gl::uniform_location_id sprite_instance_count,sprite_instance_matrix;
+            gl::uniform_location_id buffered_instance_offset,rigid_normal_transform;
+            gl::uniform_location_id procedural_sprite,procedural_sprite_uv,
+                                    procedural_sprite_light;
             gl::uniform_location_id projection;
             gl::uniform_location_id packed_vertex_format;
             gl::uniform_location_id albedo_sampler,emissive_sampler,uv_scale,has_texture,
@@ -350,11 +366,12 @@ namespace jkgm {
             gl::uniform_location_id camera_hud_thing;
             gl::uniform_location_id world_lighting_exempt;
             gl::uniform_location_id sprite_receiver;
+            gl::uniform_location_id sprite_depth_bias,sprite_flare_center;
             gl::uniform_location_id decal_light_texture,decal_occlusion;
             gl::uniform_location_id decal_receiver_lighting;
             gl::uniform_location_id displacement_sampler,displacement_factor;
             gl::uniform_location_id environment_info;
-            gl::uniform_location_id hemi_map,hemi_right,hemi_forward,hemi_up,hemi_info;
+            gl::uniform_location_id probe_map,probe_info;
             gl::uniform_location_id matcap_sampler,matcap_surface_sampler;
             gl::uniform_location_id matcap_params,matcap_enabled,matcap_has_surface,
                 matcap_lighting_influence;
@@ -391,15 +408,20 @@ namespace jkgm {
             std::vector<gl::uniform_location_id> light_position_radius,light_intensity,light_color;
         public:
             static constexpr size_t max_sprite_instances=32;
-            explicit gpu_3do_preview_shader(fs::path const &data_root);
+            explicit gpu_3do_preview_shader(fs::path const &data_root,
+                                           material_shader_variant variant=material_shader_variant::full);
             void set_view_matrix(point<4,float> right,point<4,float> forward,
                                  point<4,float> up,point<4,float> origin);
             // Zero count restores the normal draw path.
             void set_sprite_instances(
                 std::array<std::array<float,12>,max_sprite_instances> const &models,
                 size_t count);
+            void set_buffered_instances(int texel_offset);
+            void set_rigid_normal_transform(bool enabled);
             void set_projection(point<4,float> projection_params);
-            void set_packed_vertex_format(bool enabled);
+            void set_packed_vertex_format(int format);
+            void set_procedural_sprite(bool enabled,point<4,float> uv,
+                                       float extra_light,float light_mode);
             void set_surface(int albedo_source,float width,float height,bool transparent,
                              int blend,int alpha_policy,float cutoff,float face_opacity,
                              point<4,float> tint,point<2,float> scroll,
@@ -434,9 +456,7 @@ namespace jkgm {
                             bool has_surface,float lighting_influence);
             void set_clearcoat(bool enabled,point<4,float> params,
                                bool has_surface,bool has_normal);
-            void set_hemi_reflection(bool ready,
-                point<3,float> right,point<3,float> forward,
-                point<3,float> up,float half_fov,float aspect,int capture_mode);
+            void set_probe_reflection(bool ready,int capture_mode);
             void set_albedo_transition(int source2,float weight);
             void set_scene_depth(int sampler);
             void set_smoke_half_resolution(bool enabled);
@@ -455,6 +475,8 @@ namespace jkgm {
             void set_camera_hud_thing(bool enabled,bool world_depth);
             void set_world_lighting_exempt(bool enabled);
             void set_sprite_receiver(bool enabled);
+            void set_sprite_depth_bias(float depth);
+            void set_sprite_flare(point<4,float> center);
             void set_decal_receiver_lighting(bool enabled,int light,int ao);
             void set_advanced_material(bool clipped,float fluid_thickness);
             void set_parallax(float factor);
@@ -592,7 +614,9 @@ namespace jkgm {
 
         public:
             explicit game_post_opaque_composite_shader(
-                fs::path const &data_root,bool half_sun=false);
+                fs::path const &data_root,bool half_sun=false,
+                material_shader_variant variant=material_shader_variant::full,
+                bool fused_ssao=false);
 
             void set_color_sampler(int sampler);
             void set_emissive_sampler(int sampler);
@@ -623,7 +647,7 @@ namespace jkgm {
                                      point<4,float> near_far_depth_transform);
             void set_sun_caustics(bool enabled,float time_seconds);
             void set_sun_max_distance(float distance);
-            void set_sun_half_visibility(bool active,int sampler);
+            void set_sun_half_visibility(bool active,int sampler,bool fast_normal_match=false);
             void set_sun_dynamic_count(int count);
             void set_sun_dynamic_pcf_radius(float radius);
             void set_sun_dynamic_atlas_rect(int slot,point<4,float> rect);
@@ -731,6 +755,21 @@ namespace jkgm {
             void set_blur_direction(direction<2, int> dir) override;
         };
 
+        // Optional bloom-only program; leave other Gaussian users untouched.
+        class post_bloom_gauss_shader : public post_gauss_shader {
+        private:
+            gl::uniform_location_id fbuf_image,blur_direction;
+            gl::uniform_location_id coarse_image,coarse_enabled,layer_weight;
+            gl::uniform_location_id bloom_offsets;
+            int kernel_taps;
+        public:
+            post_bloom_gauss_shader(fs::path const &data_root,int taps,
+                                    bool bilinear,bool hierarchy);
+            void set_fbuf_sampler(int sampler) override;
+            void set_blur_direction(direction<2,int> dir) override;
+            void set_accumulation(int sampler,bool enabled,float weight);
+        };
+
         class post_low_pass_shader : public opengl_shader {
         private:
             gl::uniform_location_id fbuf_image;
@@ -752,7 +791,8 @@ namespace jkgm {
             gl::uniform_location_id hdr_exposure_compensation;
 
         public:
-            explicit post_scale_shader(fs::path const &data_root);
+            explicit post_scale_shader(fs::path const &data_root,bool bloom_fast=false,
+                                       bool bloom_downsample=false);
 
             void set_fbuf_sampler(int sampler);
             void set_fused_bloom(bool first_pass,int exposure_sampler,
@@ -805,6 +845,22 @@ namespace jkgm {
             void set_peripheral_params(point<4,float> params);
         };
 
+        class post_fxaa_shader : public opengl_shader {
+            gl::uniform_location_id scene_image, grain_params;
+        public:
+            explicit post_fxaa_shader(fs::path const &data_root)
+                : opengl_shader("post_fxaa",data_root / "shaders/postprocess.vert",
+                                data_root / "shaders/post_fxaa.frag")
+                , scene_image(gl::get_uniform_location(the_program,"scene_image"))
+                , grain_params(gl::get_uniform_location(the_program,"grain_params"))
+            {}
+            void set_inputs(int sampler,point<4,float> grain)
+            {
+                gl::set_uniform_integer(scene_image,sampler);
+                gl::set_uniform_vector(grain_params,grain);
+            }
+        };
+
         class post_frame_blend_shader : public opengl_shader {
         private:
             gl::uniform_location_id current_image;
@@ -836,7 +892,7 @@ namespace jkgm {
 
         private:
             gl::uniform_location_id fbuf_image;
-            gl::uniform_location_id grain_params;
+            gl::uniform_location_id grain_params,grain_noise_image;
             gl::uniform_location_id vignette_params;
             gl::uniform_location_id rgb_split_pixels;
             gl::uniform_location_id brightness;
@@ -849,7 +905,9 @@ namespace jkgm {
             std::vector<gl::uniform_location_id> bloom_weight;
 
         public:
-            explicit post_to_srgb_shader(fs::path const &data_root);
+            explicit post_to_srgb_shader(fs::path const &data_root,
+                                         bool vertex_constants=false,
+                                         int grain_style=0,bool hdr_optimized=false);
 
             void set_fbuf_sampler(int sampler);
             void set_hdr(int sampler,bool hdr,bool adaptive,float compensation_ev,
@@ -859,6 +917,7 @@ namespace jkgm {
 
             // params = (amount, size in pixels, frame seed, unused)
             void set_film_grain(point<4, float> params);
+            void set_grain_noise_sampler(int sampler);
 
             // params = (red, green, blue, strength)
             void set_vignette(point<4, float> params);

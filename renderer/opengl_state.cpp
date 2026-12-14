@@ -1,6 +1,7 @@
 #include "opengl_state.hpp"
 #include "base/file_stream.hpp"
 #include "base/log.hpp"
+#include "base/string_search.hpp"
 #include "base/memory_block.hpp"
 #include "common/error_reporter.hpp"
 #include <algorithm>
@@ -231,19 +232,25 @@ jkgm::hud_model::hud_model(size<2, int> scr_res,
     num_indices = indices.size();
 }
 
-jkgm::post_buffer::post_buffer(size<2, int> dims)
+jkgm::post_buffer::post_buffer(size<2, int> dims,bool packed)
     : viewport(make_point(0, 0), dims)
+    , packed_rgb(packed)
 {
     gl::bind_framebuffer(gl::framebuffer_bind_target::any, fbo);
 
     gl::bind_texture(gl::texture_bind_target::texture_2d, tex);
-    gl::tex_image_2d(gl::texture_bind_target::texture_2d,
-                     /*level*/ 0,
-                     gl::texture_internal_format::rgba16f,
-                     dims,
-                     gl::texture_pixel_format::rgba,
-                     gl::texture_pixel_type::float32,
-                     span<char const>(nullptr, 0U));
+    auto const allocate=[&](bool rgb) {
+        gl::tex_image_2d(gl::texture_bind_target::texture_2d,
+                         /*level*/ 0,
+                         rgb?gl::texture_internal_format::r11f_g11f_b10f
+                            :gl::texture_internal_format::rgba16f,
+                         dims,
+                         rgb?gl::texture_pixel_format::rgb
+                            :gl::texture_pixel_format::rgba,
+                         gl::texture_pixel_type::float32,
+                         span<char const>(nullptr,0U));
+    };
+    allocate(packed_rgb);
     gl::set_texture_max_level(gl::texture_bind_target::texture_2d, 0U);
     gl::set_texture_mag_filter(gl::texture_bind_target::texture_2d, gl::mag_filter::linear);
     gl::set_texture_min_filter(gl::texture_bind_target::texture_2d, gl::min_filter::linear);
@@ -260,8 +267,14 @@ jkgm::post_buffer::post_buffer(size<2, int> dims)
     gl::draw_buffers(gl::draw_buffer::color0);
 
     auto fbs = gl::check_framebuffer_status(gl::framebuffer_bind_target::any);
-    if(gl::check_framebuffer_status(gl::framebuffer_bind_target::any) !=
-       gl::framebuffer_status::complete) {
+    if(packed_rgb && fbs!=gl::framebuffer_status::complete) {
+        gl::log_errors();
+        LOG_WARNING("Packed bloom framebuffer unsupported; retrying RGBA16F");
+        packed_rgb=false;
+        allocate(false);
+        fbs=gl::check_framebuffer_status(gl::framebuffer_bind_target::any);
+    }
+    if(fbs!=gl::framebuffer_status::complete) {
         gl::log_errors();
         LOG_ERROR("Failed to create render framebuffer: ", static_cast<int>(fbs));
     }
@@ -269,9 +282,9 @@ jkgm::post_buffer::post_buffer(size<2, int> dims)
     gl::bind_framebuffer(gl::framebuffer_bind_target::any, gl::default_framebuffer);
 }
 
-jkgm::hdr_stack_em::hdr_stack_em(size<2, int> dims, int taps, float weight)
-    : a(dims)
-    , b(dims)
+jkgm::hdr_stack_em::hdr_stack_em(size<2, int> dims,int taps,float weight,bool packed)
+    : a(dims,packed)
+    , b(dims,packed)
     , taps(taps)
     , weight(weight)
 {
@@ -286,13 +299,13 @@ namespace jkgm {
     }
 }
 
-jkgm::hdr_stack::hdr_stack(size<2, int> dims)
+jkgm::hdr_stack::hdr_stack(size<2, int> dims,bool packed)
 {
-    elements.emplace_back(scale_framebuffer_size(dims, 2), /*taps*/ 3, /*weight*/ 0.5f);
-    elements.emplace_back(scale_framebuffer_size(dims, 4), /*taps*/ 7, /*weight*/ 0.34f);
-    elements.emplace_back(scale_framebuffer_size(dims, 8), /*taps*/ 9, /*weight*/ 0.18f);
-    elements.emplace_back(scale_framebuffer_size(dims, 16), /*taps*/ 15, /*weight*/ 0.07f);
-    elements.emplace_back(scale_framebuffer_size(dims, 32), /*taps*/ 15, /*weight*/ 0.022f);
+    elements.emplace_back(scale_framebuffer_size(dims, 2), /*taps*/ 3, /*weight*/ 0.5f,packed);
+    elements.emplace_back(scale_framebuffer_size(dims, 4), /*taps*/ 7, /*weight*/ 0.34f,packed);
+    elements.emplace_back(scale_framebuffer_size(dims, 8), /*taps*/ 9, /*weight*/ 0.18f,packed);
+    elements.emplace_back(scale_framebuffer_size(dims, 16), /*taps*/ 15, /*weight*/ 0.07f,packed);
+    elements.emplace_back(scale_framebuffer_size(dims, 32), /*taps*/ 15, /*weight*/ 0.022f,packed);
 }
 
 jkgm::triangle_buffer_model::triangle_buffer_model()
@@ -397,7 +410,7 @@ jkgm::opengl_state::opengl_state::opengl_state(size<2, int> screen_res,
         data_root)
     , game_post_ssao_program(data_root)
     , game_post_opaque_composite_program(
-        data_root)
+        data_root,false,material_shader_variant::full)
     , game_transparency_pass_program(
         data_root)
     , post_box4(data_root)
@@ -407,7 +420,7 @@ jkgm::opengl_state::opengl_state::opengl_state(size<2, int> screen_res,
     , post_gauss15(data_root)
     , post_low_pass(data_root)
     , post_scale(data_root)
-    , post_to_srgb(data_root)
+    , post_to_srgb(data_root,true,2,false)
     , post_auto_exposure(data_root)
     , post_frame_blend(data_root)
     , post_spatial_blur(data_root)
@@ -422,9 +435,52 @@ jkgm::opengl_state::opengl_state::opengl_state(size<2, int> screen_res,
     , spatial_blur_result(screen_res)
     , frame_blend_history_a(screen_res)
     , frame_blend_history_b(screen_res)
-    , bloom_layers(screen_res)
+    , bloom_layers(screen_res,the_config->experimental_bloom_optimization)
 {
     LOG_DEBUG("Loading OpenGL assets");
+    LOG_INFO("POSTFX vertex_constants=1 grain_style=2 hdr_optimized=0");
+    if(the_config->antialiasing &&
+       iequal(the_config->antialiasing->type,std::string_view("fxaa"))) {
+        post_fxaa=std::make_unique<shaders::post_fxaa_shader>(data_root);
+        LOG_INFO("AA FXAA single-sample, display-luma edge search before grain and HUD");
+    }
+    bool const bloom_bilinear=the_config->experimental_bloom_optimization;
+    bloom_hierarchical_accumulation=
+        the_config->experimental_bloom_optimization;
+    unsigned packed_bloom_buffers=0;
+    for(auto const &layer:bloom_layers.elements) {
+        packed_bloom_buffers+=layer.a.packed_rgb?1U:0U;
+        packed_bloom_buffers+=layer.b.packed_rgb?1U:0U;
+    }
+    LOG_INFO("BLOOM bilinear=",bloom_bilinear?1:0,
+             " hierarchical=",bloom_hierarchical_accumulation?1:0,
+             " packed_requested=",the_config->experimental_bloom_optimization?1:0,
+             " packed_buffers=",packed_bloom_buffers,
+             " total_buffers=",2U*bloom_layers.elements.size(),
+             " filter_revision=2");
+    if(bloom_bilinear) {
+        post_bloom_fast_scale=std::make_unique<shaders::post_scale_shader>(
+            data_root,true);
+        post_bloom_downsample=std::make_unique<shaders::post_scale_shader>(
+            data_root,false,true);
+    }
+    if(bloom_bilinear) {
+        constexpr int taps[]={3,7,9,15};
+        for(size_t i=0;i<post_bloom_gauss.size();++i)
+            post_bloom_gauss[i]=std::make_unique<shaders::post_bloom_gauss_shader>(
+                data_root,taps[i],bloom_bilinear,bloom_hierarchical_accumulation);
+    }
+    {
+        game_post_opaque_no_sun_program=std::make_unique<
+            shaders::game_post_opaque_composite_shader>(data_root,false,
+                material_shader_variant::composite_no_sun);
+        game_post_opaque_no_spotlight_program=std::make_unique<
+            shaders::game_post_opaque_composite_shader>(data_root,false,
+                material_shader_variant::composite_no_spotlight);
+        game_post_opaque_no_direct_light_program=std::make_unique<
+            shaders::game_post_opaque_composite_shader>(data_root,false,
+                material_shader_variant::composite_no_direct_light);
+    }
     if(the_config->enable_sun && the_config->enable_sun_shadows) {
         game_post_opaque_half_sun_program=std::make_unique<
             shaders::game_post_opaque_composite_shader>(data_root,true);
@@ -467,12 +523,63 @@ jkgm::opengl_state::opengl_state::opengl_state(size<2, int> screen_res,
         gpu_3do_preview_program =
             std::make_unique<shaders::gpu_3do_preview_shader>(
                 data_root);
+        if(the_config->use_gpu_cache)
+            gpu_3do_simple_opaque_program=
+                std::make_unique<shaders::gpu_3do_preview_shader>(
+                    data_root,material_shader_variant::simple_opaque);
+        if(the_config->use_gpu_cache) {
+            gpu_3do_diffuse_opaque_program=
+                std::make_unique<shaders::gpu_3do_preview_shader>(
+                    data_root,material_shader_variant::diffuse_opaque);
+            gpu_3do_diffuse_alpha_program=
+                std::make_unique<shaders::gpu_3do_preview_shader>(
+                    data_root,material_shader_variant::diffuse_alpha);
+        }
+        if(the_config->use_gpu_cache) {
+            gpu_3do_single_sector_ggx_opaque_program=
+                std::make_unique<shaders::gpu_3do_preview_shader>(
+                    data_root,material_shader_variant::single_sector_ggx_opaque);
+            gpu_3do_single_sector_ggx_alpha_program=
+                std::make_unique<shaders::gpu_3do_preview_shader>(
+                    data_root,material_shader_variant::single_sector_ggx_alpha);
+        }
+        if(the_config->use_gpu_cache) {
+            gpu_3do_hud_only_program=
+                std::make_unique<shaders::gpu_3do_preview_shader>(
+                    data_root,material_shader_variant::hud_only);
+            gpu_3do_emission_only_program=
+                std::make_unique<shaders::gpu_3do_preview_shader>(
+                    data_root,material_shader_variant::emission_only);
+        }
+        if(the_config->use_gpu_cache) {
+            gpu_3do_simple_alpha_program=
+                std::make_unique<shaders::gpu_3do_preview_shader>(
+                    data_root,material_shader_variant::simple_alpha);
+            gpu_3do_simple_flare_program=
+                std::make_unique<shaders::gpu_3do_preview_shader>(
+                    data_root,material_shader_variant::simple_flare);
+            gpu_3do_simple_fluid_program=
+                std::make_unique<shaders::gpu_3do_preview_shader>(
+                    data_root,material_shader_variant::simple_fluid);
+        }
+        if(the_config->enable_decals)
+            gpu_3do_simple_decal_program=
+                std::make_unique<shaders::gpu_3do_preview_shader>(
+                    data_root,material_shader_variant::simple_decal);
     }
     // Build the GPU world shader whenever unified caching is enabled.
     if(the_config->use_gpu_cache)
         world_cache_preview_program =
             std::make_unique<shaders::world_cache_preview_shader>(
                 data_root);
+    if(the_config->use_gpu_cache) {
+        world_cache_simple_opaque_program=
+            std::make_unique<shaders::world_cache_preview_shader>(
+                data_root,material_shader_variant::world_simple_opaque);
+        world_cache_simple_alpha_program=
+            std::make_unique<shaders::world_cache_preview_shader>(
+                data_root,material_shader_variant::world_simple_alpha);
+    }
 
     gl::bind_texture(gl::texture_bind_target::texture_2d, menu_texture);
     gl::tex_image_2d(gl::texture_bind_target::texture_2d,

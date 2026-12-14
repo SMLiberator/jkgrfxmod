@@ -47,6 +47,34 @@ inline std::shared_ptr<gpu_3do_geometry const> make_gpu_sprite_quad(
     g->indices={0,1,2,0,2,3};
     return g;
 }
+
+// GPU-only sprite shape. Material/UV/light metadata is enough to render a
+// native-sized quad: gl_VertexID generates all positions and attributes.
+inline std::shared_ptr<gpu_3do_geometry const> make_gpu_sprite_procedural_quad(
+    uintptr_t mat,sprite_decal_texture_coords const &uv,uint32_t flags,
+    bool solid_color=false,int32_t cel=-1,
+    uint32_t light_mode=0U,float extra_light=0.0f)
+{
+    if(!mat || !valid_sprite_decal_texture_coords(uv) || (flags&~3U) ||
+       light_mode>3U || !std::isfinite(extra_light))return {};
+    auto g=std::make_shared<gpu_3do_geometry>();
+    g->procedural_sprite=true;
+    g->procedural_sprite_uv={{uv.left,uv.right,uv.top,uv.bottom}};
+    g->procedural_sprite_extra_light=extra_light;
+    // Identical to the old cached quad: light modes 2/3 approximate 1.
+    g->procedural_sprite_light_mode=light_mode==0U?0.0f:1.0f;
+    gpu_3do_group group{};
+    group.material=mat;group.cel=cel;
+    group.face_type=flags|1U;group.count=6U;
+    group.solid_color=solid_color;
+    group.bounds_min={{-1,0,-1}};
+    group.bounds_max={{1,0,1}};
+    g->groups.push_back(group);
+    if(solid_color)g->solid_material_refs.emplace_back(mat,cel);
+    else g->material_refs.emplace_back(mat,cel);
+    return g;
+}
+
 // Build a separate light-facing caster, independent of the view camera.
 // Reuse the same dimensions/roll/SPR offsets and immutable quad as the
 // visible sprite. A fixed SPR also faces the sun in this depth-only pass:
@@ -64,7 +92,8 @@ inline bool make_gpu_sprite_pose(
     float const (&offset)[3],float w,float h,float roll,
     gpu_3do_matrix34 &out)
 {
-    if(type>sprite_fixed || !gpu_3do_matrix_finite(thing) ||
+    if((type>sprite_fixed && !sprite_is_flare(type)) ||
+       !gpu_3do_matrix_finite(thing) ||
        !gpu_3do_matrix_finite(view) || !std::isfinite(w) ||
        !std::isfinite(h) || !std::isfinite(roll) ||
        w<=0 || h<=0 || w>1000 || h>1000 ||
@@ -85,12 +114,16 @@ inline bool make_gpu_sprite_pose(
     if(!compute_sprite_axes(type,object,camera,axes))return false;
     float const angle=std::fmod(roll,360.0f)*0.01745329251994329577f;
     float const cs=std::cos(angle),sn=std::sin(angle);
+    // Vanilla Type 0 translates its quad in camera-space XYZ, including
+    // perspective size/position changes from Y. Only Type 4 reserves Y
+    // for its center-only render-depth comparison.
+    float const geometric_y=sprite_is_flare(type)?0.0f:offset[1];
     for(int i=0;i<3;++i) {
         out[i]=size[2]*w*(cs*axes.right[i]+sn*axes.up[i]);
         out[i+3]=axes.look[i];
         out[i+6]=size[3]*h*(cs*axes.up[i]-sn*axes.right[i]);
         out[i+9]=thing[i+9]+offset[0]*axes.right[i]+
-                 offset[1]*axes.look[i]+offset[2]*axes.up[i];
+                 geometric_y*axes.look[i]+offset[2]*axes.up[i];
     }
     return gpu_3do_matrix_finite(out);
 }

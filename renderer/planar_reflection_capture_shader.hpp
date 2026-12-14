@@ -2,6 +2,7 @@
 // Dedicated minimal shader for a planar reflected scene. This lives outside
 // the main G-buffer and never alters the native JK camera or its draw queue.
 #include "shaders.hpp"
+#include "texture_units.hpp"
 #include "gpu_3do_modelview.hpp"
 #include "gpu_3do_uv.hpp"
 #include "offscreen_capture_projection.hpp"
@@ -17,25 +18,23 @@ class planar_reflection_capture_shader : public opengl_shader {
     gl::uniform_location_id tint_,has_albedo_,alpha_;
     gl::uniform_location_id fog_params_,fog_color_,jk_filter_,jk_tint_,jk_fade_,jk_limit_;
     gl::uniform_location_id model_ambient_,model_mode_,model_cmp_,model_sector_;
+    gl::uniform_location_id capture_instance_count_,capture_instance_data_;
+    bool capture_instances_active_=false;
     gl::uniform_location_id packed_vertex_format_;
+    gl::uniform_location_id world_surface_descriptor_mode_,world_surface_descriptors_;
+    gl::uniform_location_id world_sector_descriptors_;
     gl::uniform_location_id emission_sampler_,emission_factor_,emission_scroll_;
     gl::uniform_location_id emission_enabled_,emission_only_;
     gl::uniform_location_id thing_opacity_,thing_mode_;
     gl::uniform_location_id sky_mode_,sky_horizon_,sky_angles_;
     gl::uniform_location_id sky_origin_,sky_right_,sky_forward_,sky_up_;
     gl::uniform_location_id sky_ceiling_,sky_offset_,sky_face_,sky_viewport_;
-    gl::uniform_location_id paraboloid_hemisphere_,paraboloid_inv_far_;
     bool model_uv_=false; // World/SKY UVs use full MAT size, 3DOs cap at 256.
 public:
-    explicit planar_reflection_capture_shader(fs::path const &root,
-                                                bool paraboloid=false)
-        :opengl_shader(paraboloid?"dual_paraboloid_capture":"planar_capture",
-            root/(paraboloid?"shaders/dual_paraboloid_capture.vert":
-                "shaders/planar_capture.vert"),
-            root/(paraboloid?"shaders/dual_paraboloid_capture.frag":
-                "shaders/planar_capture.frag"),
-            paraboloid?root/"shaders/dual_paraboloid_capture.geom":
-                fs::path()),
+    explicit planar_reflection_capture_shader(fs::path const &root)
+        :opengl_shader("planar_capture",
+            root/"shaders/planar_capture.vert",
+            root/"shaders/planar_capture.frag"),
          vr_(gl::get_uniform_location(the_program,"view_right")),
          vf_(gl::get_uniform_location(the_program,"view_forward")),
          vu_(gl::get_uniform_location(the_program,"view_up")),
@@ -62,7 +61,12 @@ public:
          model_mode_(gl::get_uniform_location(the_program,"model_effective_light_mode")),
          model_cmp_(gl::get_uniform_location(the_program,"model_cmp_tint")),
          model_sector_(gl::get_uniform_location(the_program,"model_sector_tint")),
+         capture_instance_count_(gl::get_uniform_location(the_program,"capture_instance_count")),
+         capture_instance_data_(gl::get_uniform_location(the_program,"capture_instance_data[0]")),
          packed_vertex_format_(gl::get_uniform_location(the_program,"packed_vertex_format")),
+         world_surface_descriptor_mode_(gl::get_uniform_location(the_program,"world_surface_descriptor_mode")),
+         world_surface_descriptors_(gl::get_uniform_location(the_program,"world_surface_descriptors")),
+         world_sector_descriptors_(gl::get_uniform_location(the_program,"world_sector_descriptors")),
          emission_sampler_(gl::get_uniform_location(the_program,"emissive_map")),
          emission_factor_(gl::get_uniform_location(the_program,"emissive_factor")),
          emission_scroll_(gl::get_uniform_location(the_program,"emissive_scroll")),
@@ -80,17 +84,8 @@ public:
          sky_ceiling_(gl::get_uniform_location(the_program,"capture_sky_ceiling_height")),
          sky_offset_(gl::get_uniform_location(the_program,"capture_sky_offset")),
          sky_face_(gl::get_uniform_location(the_program,"capture_sky_face_offset")),
-         sky_viewport_(gl::get_uniform_location(the_program,"capture_sky_viewport")),
-         paraboloid_hemisphere_(gl::get_uniform_location(the_program,
-             "paraboloid_hemisphere")),
-         paraboloid_inv_far_(gl::get_uniform_location(the_program,
-             "paraboloid_inv_far"))
+         sky_viewport_(gl::get_uniform_location(the_program,"capture_sky_viewport"))
     {}
-    void set_paraboloid(unsigned hemisphere,float far_plane) {
-        gl::set_uniform_integer(paraboloid_hemisphere_,int(hemisphere));
-        gl::set_uniform_float(paraboloid_inv_far_,
-            far_plane>0.1f?1.0f/far_plane:0.0f);
-    }
     void set_capture_sky(int mode,world_cache_sky_info const &info,
         std::array<float,3> const &angles,engine_camera const &camera,
         float half_fov,int width,int height,
@@ -137,10 +132,35 @@ public:
     void set_capture_unlit(bool unlit) {
         gl::set_uniform_integer(capture_unlit_,unlit?1:0);
     }
-    void set_modelview(gpu_3do_matrix34 const &m,bool model,bool packed=false) {
+    void set_world_surface_descriptors(int mode) {
+        gl::set_uniform_integer(world_surface_descriptor_mode_,mode);
+        gl::set_uniform_integer(world_surface_descriptors_,
+            texture_units::forward_world_surface_descriptors);
+        gl::set_uniform_integer(world_sector_descriptors_,
+            texture_units::forward_world_sector_descriptors);
+    }
+    static constexpr size_t max_capture_instances=24U;
+    void set_capture_instances(std::array<float,24U*max_capture_instances> const &data,
+                               size_t count) {
+        if(count==0U || count>max_capture_instances) {
+            if(capture_instances_active_) {
+                gl::set_uniform_integer(capture_instance_count_,0);
+                capture_instances_active_=false;
+            }
+            return;
+        }
+        glUniform4fv(capture_instance_data_.get(),GLsizei(count*6U),data.data());
+        gl::set_uniform_integer(capture_instance_count_,int(count));
+        capture_instances_active_=true;
+    }
+    void set_modelview(gpu_3do_matrix34 const &m,bool model,int vertex_format=0) {
+        if(capture_instances_active_) {
+            gl::set_uniform_integer(capture_instance_count_,0);
+            capture_instances_active_=false;
+        }
         model_uv_=model;
         gl::set_uniform_integer(model_,model?1:0);
-        gl::set_uniform_integer(packed_vertex_format_,model && packed?1:0);
+        gl::set_uniform_integer(packed_vertex_format_,model?vertex_format:0);
         gl::set_uniform_vector(vr_,make_point(m[0],m[1],m[2],0.0f));
         gl::set_uniform_vector(vf_,make_point(m[3],m[4],m[5],0.0f));
         gl::set_uniform_vector(vu_,make_point(m[6],m[7],m[8],0.0f));

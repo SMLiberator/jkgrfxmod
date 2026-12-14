@@ -18,7 +18,6 @@ namespace mesh_revision {
         "overwritemodel","reloadmodel","setmodelnodemesh","swapmodelmesh"
     }};
     std::array<handler,mutator_count> originals{};
-    mutator_counts calls{}; // per-verb counts since last profiling sample
     registrar original_registrar=nullptr;
     uint32_t registered_mask=0U;
     uint64_t generation=1U; // still invalidates precise Type-3 collision caches
@@ -38,7 +37,6 @@ namespace mesh_revision {
         constexpr unsigned effect=source_effect_for(I);
         if(effect&source_full)++source_generation;
         if(effect&source_materials)++material_generation;
-        ++calls[I]; // count real invocations, not individual mesh hashes
     }
     constexpr std::array<handler,mutator_count> wrappers{{
         invoke<0>,invoke<1>,invoke<2>,invoke<3>,
@@ -67,7 +65,6 @@ namespace mesh_revision {
         original_registrar=fn;
         registered_mask=0U;
         originals.fill(nullptr);
-        calls.fill(0U);
         complete=false;
     }
     void finish()
@@ -76,7 +73,7 @@ namespace mesh_revision {
         if(complete) {
             LOG_INFO("GPU 3DO revision tracking: ",mutator_count,
                      " JK.dll model COG verbs wrapped; GPU uses lazy "
-                     "material/source epochs; timed integrity audit is opt-in; "
+                      "material/source epochs; "
                      "collision generation remains global");
         } else {
             LOG_WARNING("GPU 3DO revision tracking unavailable: missing JK.dll "
@@ -87,14 +84,4 @@ namespace mesh_revision {
     uint64_t current() {return generation;}
     uint64_t source_current() {return source_generation;}
     uint64_t material_current() {return material_generation;}
-    mutator_counts take_mutator_counts()
-    {
-        auto const sample=calls;
-        calls.fill(0U);
-        return sample;
-    }
-    char const *mutator_name(std::size_t index)
-    {
-        return index<names.size()?names[index]:"unknown";
-    }
 }

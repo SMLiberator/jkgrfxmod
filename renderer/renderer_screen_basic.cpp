@@ -46,21 +46,19 @@ jkgm::render_buffer::render_buffer(size<2, int> dims, render_depthbuffer *rbo)
 
 jkgm::render_gbuffer::render_gbuffer(size<2, int> dims,
                                       render_depthbuffer *rbo,
-                                      bool spotlight_albedo, bool packed_color)
+                                      bool spotlight_albedo)
     : viewport(make_point(0, 0), dims)
 {
     gl::bind_framebuffer(gl::framebuffer_bind_target::any, fbo);
-    has_pigment=packed_color && spotlight_albedo;
+    has_pigment=spotlight_albedo;
 
-    // Opt-in RGB float HDR color; opaque coverage lives in normal.A.
+    // RGB float HDR color; opaque coverage lives in normal.A.
     gl::bind_texture(gl::texture_bind_target::texture_2d, color_tex);
     gl::tex_image_2d(gl::texture_bind_target::texture_2d,
                      /*level*/ 0,
-                     packed_color ? gl::texture_internal_format::r11f_g11f_b10f :
-                                    gl::texture_internal_format::rgba16f,
+                     gl::texture_internal_format::r11f_g11f_b10f,
                      dims,
-                     packed_color ? gl::texture_pixel_format::rgb :
-                                    gl::texture_pixel_format::rgba,
+                     gl::texture_pixel_format::rgb,
                      gl::texture_pixel_type::float32,
                      span<char const>(nullptr, 0U));
     gl::set_texture_max_level(gl ::texture_bind_target::texture_2d, 0U);
@@ -71,11 +69,9 @@ jkgm::render_gbuffer::render_gbuffer(size<2, int> dims,
     gl::bind_texture(gl::texture_bind_target::texture_2d, emissive_tex);
     gl::tex_image_2d(gl::texture_bind_target::texture_2d,
                      /*level*/ 0,
-                     packed_color ? gl::texture_internal_format::r11f_g11f_b10f :
-                                    gl::texture_internal_format::rgba16f,
+                     gl::texture_internal_format::r11f_g11f_b10f,
                      dims,
-                     packed_color ? gl::texture_pixel_format::rgb :
-                                    gl::texture_pixel_format::rgba,
+                     gl::texture_pixel_format::rgb,
                      gl::texture_pixel_type::float32,
                      span<char const>(nullptr, 0U));
     gl::set_texture_max_level(gl ::texture_bind_target::texture_2d, 0U);
@@ -86,9 +82,9 @@ jkgm::render_gbuffer::render_gbuffer(size<2, int> dims,
     gl::bind_texture(gl::texture_bind_target::texture_2d, normal_tex);
     gl::tex_image_2d(gl::texture_bind_target::texture_2d,
                      /*level*/ 0,
-                     // Signed normals are biased into RGB10, receiver class
-                     // 0=empty, 1=surface/sky, 2=cutout sprite occupies A2.
-                     // Zero normal with nonzero class preserves HOM coverage.
+                     // Octahedral normals and receiver illumination occupy RGB10; class
+                     // 0=empty, 1=surface, 2=cutout sprite, 3=unlit occupies A2.
+                     // Class 3 preserves HOM coverage without normal-dependent lighting.
                      gl::texture_internal_format::rgb10_a2,
                      dims,
                      gl::texture_pixel_format::rgba,
@@ -115,13 +111,9 @@ jkgm::render_gbuffer::render_gbuffer(size<2, int> dims,
     gl::bind_texture(gl::texture_bind_target::texture_2d, depth_tex);
     gl::tex_image_2d(gl::texture_bind_target::texture_2d,
                      /*level*/ 0,
-                     (spotlight_albedo && !packed_color) ?
-                         gl::texture_internal_format::rgba16f :
-                         gl::texture_internal_format::r16f,
+                     gl::texture_internal_format::r16f,
                      dims,
-                     (spotlight_albedo && !packed_color) ?
-                         gl::texture_pixel_format::rgba :
-                         gl::texture_pixel_format::red,
+                     gl::texture_pixel_format::red,
                      gl::texture_pixel_type::float32,
                      make_span((char const *)nullptr, 0U));
     gl::set_texture_max_level(gl::texture_bind_target::texture_2d, 0U);
@@ -179,11 +171,10 @@ jkgm::render_gbuffer::render_gbuffer(size<2, int> dims,
 }
 
 jkgm::renderer_screen_basic::renderer_screen_basic(size<2, int> screen_res,
-                                                     bool spotlight_albedo,
-                                                     bool packed_color)
+                                                     bool spotlight_albedo)
     : shared_depthbuffer(screen_res)
     , screen_buffer(screen_res, &shared_depthbuffer)
-    , screen_gbuffer(screen_res, &shared_depthbuffer, spotlight_albedo, packed_color)
+    , screen_gbuffer(screen_res, &shared_depthbuffer, spotlight_albedo)
 {
 }
 

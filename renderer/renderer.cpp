@@ -3,21 +3,23 @@
 #include "frame_profile.hpp"
 #include "presentation_gpu_profile.hpp"
 #include "native_3do_profile.hpp"
+#include "native_simulation_profile.hpp"
+#include "native_visibility_profile.hpp"
 #include "gpu_3do_preview.hpp"
 #include "gpu_3do_index_coalescing.hpp"
-#include "gpu_3do_instancing_audit.hpp"
+#include "gpu_3do_instancing.hpp"
 #include "gpu_3do_parallel_visibility.hpp"
 #include "reflection_capture_parallel_visibility.hpp"
 #include "cpu_render_workers.hpp"
 #include "gpu_3do_packed_vertex.hpp"
+#include "gpu_3do_index_packing.hpp"
 #include "gpu_3do_auto_lod.hpp"
 #include "planar_reflection_things.hpp"
 #include "planar_reflection_workset.hpp"
 #include "planar_reflection_offscreen_gpu.hpp"
-#include "hemi_reflection_camera.hpp"
+#include "cube_reflection_camera.hpp"
 #include "reflection_capture_world_buckets.hpp"
 #include "reflection_capture_batch_order.hpp"
-#include "screen_space_reflections.hpp"
 #include "planar_reflection_culling.hpp"
 #include "planar_reflection_render_math.hpp"
 #include "offscreen_capture_target.hpp"
@@ -124,6 +126,7 @@
 #include <string>
 #include <sstream>
 #include <tuple>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -418,20 +421,38 @@ namespace jkgm {
         unsigned num_indices = 0;
         uint64_t vertex_count = 0;
         bool packed_vertex_format = false;
-        explicit gpu_3do_gl_mesh(bool enable_packing,
-                                 gpu_3do_geometry const &source,
+        int vertex_format = 0; // 0=80B fallback, 1=44B packed
+        bool packed_index_format = false;
+        gl::index_type index_format = gl::index_type::uint32;
+        unsigned index_stride = sizeof(uint32_t);
+        gl::index_type gl_index_type() const { return index_format; }
+        GLenum raw_index_type() const {
+            return packed_index_format?GL_UNSIGNED_SHORT:GL_UNSIGNED_INT;
+        }
+        uintptr_t index_offset(uint64_t first_index) const {
+            return uintptr_t(first_index)*index_stride;
+        }
+        explicit gpu_3do_gl_mesh(gpu_3do_geometry const &source,
                                  gpu_3do_pack_profile *pack_profile=nullptr)
         {
             num_indices=static_cast<unsigned>(source.indices.size());
             vertex_count=uint64_t(source.vertices.size());
+            if(source.procedural_sprite) {
+                // One shared VAO with six indices; no per-SPR vertex upload.
+                std::vector<uint32_t> const quad={0U,1U,2U,0U,2U,3U};
+                num_indices=6U;
+                vertex_count=0U;
+                gl::bind_vertex_array(vao);
+                gl::bind_buffer(gl::buffer_bind_target::element_array,indices);
+                gl::buffer_data(gl::buffer_bind_target::element_array,
+                    make_span(quad).as_const_bytes(),gl::buffer_usage::static_draw);
+                return;
+            }
             std::vector<gpu_3do_packed_vertex> packed_vertices;
-            uint32_t rejection_reasons=0;
-            packed_vertex_format=enable_packing &&
-                gpu_3do_pack_vertices(source.vertices,packed_vertices,
-                    pack_profile?&rejection_reasons:nullptr);
-            if(enable_packing && pack_profile)
-                pack_profile->record(packed_vertex_format,
-                                     source.vertices.size(),rejection_reasons);
+            packed_vertex_format=gpu_3do_pack_vertices(source.vertices,packed_vertices);
+            vertex_format=packed_vertex_format?1:0;
+            if(pack_profile)
+                pack_profile->record(packed_vertex_format,source.vertices.size());
             gl::bind_vertex_array(vao);
             gl::bind_buffer(gl::buffer_bind_target::array,vertices);
             if(packed_vertex_format) {
@@ -450,17 +471,17 @@ namespace jkgm {
                     gl::vertex_element_type::uint_2_10_10_10_rev,
                     true,stride,offsetof(gpu_3do_packed_vertex,normal_mode));
                 gl::enable_vertex_attrib_array(3U);
-                gl::vertex_attrib_pointer(3U,1U,gl::vertex_element_type::float32,
+                gl::vertex_attrib_pointer(3U,1U,gl::vertex_element_type::float16,
                     false,stride,offsetof(gpu_3do_packed_vertex,static_light));
                 gl::enable_vertex_attrib_array(4U);
                 gl::vertex_attrib_pointer(4U,4U,
                     gl::vertex_element_type::uint_2_10_10_10_rev,
                     true,stride,offsetof(gpu_3do_packed_vertex,light_normal));
                 gl::enable_vertex_attrib_array(5U);
-                gl::vertex_attrib_pointer(5U,3U,gl::vertex_element_type::float32,
+                gl::vertex_attrib_pointer(5U,3U,gl::vertex_element_type::float16,
                     false,stride,offsetof(gpu_3do_packed_vertex,fax));
                 gl::enable_vertex_attrib_array(6U);
-                gl::vertex_attrib_pointer(6U,1U,gl::vertex_element_type::float32,
+                gl::vertex_attrib_pointer(6U,1U,gl::vertex_element_type::float16,
                     false,stride,offsetof(gpu_3do_packed_vertex,face_extra));
                 // Location 7 is disabled: mode occupies the two spare
                 // face-normal bits at location 2.
@@ -509,9 +530,20 @@ namespace jkgm {
                                           offsetof(gpu_3do_vertex,cr));
             }
             gl::bind_buffer(gl::buffer_bind_target::element_array,indices);
-            gl::buffer_data(gl::buffer_bind_target::element_array,
-                            make_span(source.indices).as_const_bytes(),
-                            gl::buffer_usage::static_draw);
+            std::vector<uint16_t> packed_indices;
+            packed_index_format=gpu_3do_pack_indices_u16(
+                    source.indices,source.vertices.size(),packed_indices);
+            if(packed_index_format) {
+                index_format=gl::index_type::uint16;
+                index_stride=sizeof(uint16_t);
+                gl::buffer_data(gl::buffer_bind_target::element_array,
+                    make_span(packed_indices).as_const_bytes(),
+                    gl::buffer_usage::static_draw);
+            } else {
+                gl::buffer_data(gl::buffer_bind_target::element_array,
+                    make_span(source.indices).as_const_bytes(),
+                    gl::buffer_usage::static_draw);
+            }
         }
     };
 
@@ -623,6 +655,9 @@ namespace jkgm {
         renderer_mode mode = renderer_mode::menu;
         // Actual GDI/8-bit menu presentation need not switch display mode.
         bool menu_frame_pending = false;
+        std::chrono::steady_clock::time_point last_fps_gate{};
+        HANDLE fps_wait_timer=nullptr;
+        bool fps_wait_timer_attempted=false;
         std::atomic<unsigned> pending_png_screenshots{0};
         unsigned next_png_screenshot_number=0U;
         size<2, int> conf_scr_res;
@@ -670,25 +705,31 @@ namespace jkgm {
         // workload. Owned by this renderer, not a function-static DLL
         // singleton, so threads join BEFORE renderer/context teardown.
         std::unique_ptr<cpu_render_workers> cpu_visibility_workers;
+        // CPU-only output storage; no engine or GL references retained.
+        // Capacity only: scoped leases clear every element before returning.
+        std::vector<gpu_3do_instance> probe_acquisition_nodes,planar_acquisition_nodes;
+        std::vector<planar_reflection_model_thing> probe_discovery_models,planar_discovery_models;
+        std::vector<gpu_3do_instance const *> probe_model_pointers,planar_model_pointers;
+        std::vector<float> probe_model_limits;
+        std::vector<reflection_capture_parallel_visibility> probe_visibility_scratch;
+        std::vector<reflection_capture_cull> probe_world_visibility_scratch;
+        std::vector<reflection_capture_parallel_visibility> planar_visibility_scratch;
+        std::vector<uint8_t> planar_world_visibility_scratch;
         // OpenGL buffer sweep diagnostics, separate from native mesh caching.
         struct gpu_gl_sweep_profile {
             uint64_t sweeps=0,scanned=0,evicted=0;
             uint64_t no_timestamp=0,expired=0,estimated_bytes=0;
             uint64_t cpu_ns=0,peak_ns=0,peak_scanned=0,peak_evicted=0;
-            uint64_t reappeared=0,reappeared_within_64=0;
-            uint64_t reappearance_scan_ns=0;
         } gpu_gl_sweep_window{};
-        // Only hold profiling IDs for 256 frames; a reappearance at the next
-        // sweep indicates the previously deleted GL mesh was recreated.
-        std::unordered_map<uint64_t,uint64_t> gpu_gl_recent_swept_ids;
         // Lazy CPU simplification per immutable source, keyed by original
         // GPU mesh ID. Variant GL IDs are distinct from the authored mesh.
         struct auto_3do_lod_entry {
-            std::shared_ptr<gpu_3do_geometry const> source;
+            // The native mesh cache owns the immutable source. A variant
+            // must not extend its lifetime or expire while it is still cached.
+            std::weak_ptr<gpu_3do_geometry const> source;
             std::array<std::shared_ptr<gpu_3do_geometry const>,2> levels{};
             std::array<uint64_t,2> ids{};
             std::array<bool,2> attempted{{false,false}};
-            uint64_t last_seen=0;
         };
         std::unordered_map<uint64_t,auto_3do_lod_entry> auto_3do_lod_cache;
         // Hysteresis is per owning Thing, shared by ALL hierarchy nodes.
@@ -727,6 +768,8 @@ namespace jkgm {
         std::vector<sector_crossing_plane_range> sector_crossing_ranges;
         GLuint sector_crossing_plane_texture=0;
         GLuint sector_crossing_plane_buffer=0;
+        GLuint model_instance_texture=0,model_instance_buffer=0;
+        GLint model_instance_max_texels=-1;
         // The scene is rendered AFTER the prior scene is presented. Retain
         // the camera used to transform these 3DOs, not the live rdCamera from
         // the next frame when Camera Thing HUDs are composited.
@@ -771,7 +814,7 @@ namespace jkgm {
                 return std::nullopt;
             return gl::texture_view(it->second.target->color_texture());
         }
-        // Each reflective Thing owns its own retained six-face (or hemi)
+        // Each reflective Thing owns its own retained six-face
         // capture. Avoid the former global-owner aliasing/fallback problem.
         struct reflection_probe_entry {
             std::unique_ptr<reflection_probe_capture_target> target;
@@ -793,6 +836,7 @@ namespace jkgm {
         // Authored metadata stays unchanged; only sampling/capture changes.
         // Explicit CaptureEnvMap remains an independent COG operation.
         int effective_capture_reflection_mode(int mode) const {
+            if(mode==5)return 0; // reserved retired reflection mode
             if(mode<4 || mode>7)return mode;
             if(!the_config->enable_reflection_capture)return 0; // EnvMap
             if(!the_config->enable_reflection_probes && mode!=7)
@@ -879,11 +923,12 @@ namespace jkgm {
         std::vector<std::unique_ptr<offscreen_capture_target>> global_env_retired;
         uint64_t global_env_completed_sequence=0U;
         uint64_t global_env_active_sequence=0U;
+        uint64_t global_env_attempt_sequence=0U;
+        unsigned global_env_attempt_count=0U;
+        static constexpr unsigned global_env_max_attempts=3U;
         std::chrono::steady_clock::time_point global_env_fade_start{};
         float global_env_fade_seconds=0.0f;
-        std::unique_ptr<planar_reflection_capture_shader> hemi_capture_program;
-        std::unique_ptr<planar_reflection_capture_shader>
-            paraboloid_capture_program;
+        std::unique_ptr<planar_reflection_capture_shader> cube_capture_program;
 
         struct global_env_binding {
             bool active=false,from_capture=false,transition=false;
@@ -918,17 +963,6 @@ namespace jkgm {
             return out;
         }
         // Transparent world screen-mode ray tracing only, allocated lazily.
-        std::unique_ptr<offscreen_capture_target> ssr_receivers,ssr_image;
-        std::unique_ptr<ssr_world_receiver_shader> ssr_receiver_program;
-        std::unique_ptr<ssr_trace_shader> ssr_trace_program;
-        bool ssr_ready=false;
-        // Opaque cached-world and GPU 3DO SSR compositing, staged separately
-        // from the existing transparent-world SSR receiver capture.
-        std::unique_ptr<offscreen_capture_target> ssr_opaque_receivers,ssr_opaque_image;
-        std::unique_ptr<ssr_opaque_receiver_shader> ssr_opaque_world_program;
-        std::unique_ptr<ssr_opaque_receiver_shader> ssr_opaque_model_program;
-        std::unique_ptr<ssr_opaque_composite_shader> ssr_opaque_composite_program;
-        bool ssr_opaque_ready=false;
         std::unique_ptr<planar_reflection_capture_shader> planar_capture_program;
         // Depth-tested receiver pixels from last frame's main opaque 3DO pass.
         // Query answers are asynchronous; never stall the driver to read them.
@@ -1021,14 +1055,6 @@ namespace jkgm {
             std::chrono::steady_clock::now();
         double animation_seconds = 0.0;
 
-        std::chrono::steady_clock::time_point last_matlink_scan{};
-        uint32_t last_matlink_world = 0;
-        uint32_t last_matlink_materials = 0;
-        uint32_t last_matlink_static_materials = 0;
-        std::string last_matlink_level;
-        bool matlink_first_scan = true;
-        std::map<uint64_t, std::string> reported_mat_links;
-        bool matlink_build_warning_logged = false;
 
         // Stage 3: sampled only when COG material overrides are present.
         runtime_material_snapshot runtime_controls;
@@ -1222,8 +1248,8 @@ namespace jkgm {
         // Timestamp queries are only issued with profile_renderer enabled.
         // Results are delayed by up to eight frames and never force a GPU
         // flush/wait. The CPU present_swap stage still includes SwapBuffers.
-        presentation_gpu_profile present_gpu_queries;
-        std::array<uint64_t,presentation_gpu_profile::num_stages> present_gpu_ns{};
+        postfx_gpu_profile present_gpu_queries;
+        std::array<uint64_t,postfx_gpu_profile::num_stages> present_gpu_ns{};
         uint64_t present_gpu_samples=0, present_gpu_skipped=0;
 
         // Asynchronous GPU timings for the scene, separate from postFX and
@@ -1236,14 +1262,20 @@ namespace jkgm {
         bool scene_gpu_timing=false;
 
         // Two independent, delayed/nonblocking GPU timestamp rings.
-        // Opaque-detail stages: geometry, SSAO, composite+screen reflections.
-        // Capture stages: CameraToMat, planar, shared/hemi/cube/EnvMap.
+        // Opaque-detail stages: geometry, SSAO, composite.
+        // Capture stages: CameraToMat, planar, shared/cube/EnvMap.
         // Captures run before scene_gpu stage 0, so their GPU time was
         // previously invisible in the opaque_gbuffer measurement.
         presentation_gpu_profile opaque_detail_gpu_queries;
         std::array<uint64_t,presentation_gpu_profile::num_stages>
             opaque_detail_gpu_ns{};
         uint64_t opaque_detail_gpu_samples=0,opaque_detail_gpu_skipped=0;
+        // Whole-frame lighting attribution, including shadow work before
+        // the G-buffer and independent fullscreen draws afterwards.
+        using lighting_gpu_profile=basic_presentation_gpu_profile<5>;
+        lighting_gpu_profile lighting_gpu_queries;
+        std::array<uint64_t,lighting_gpu_profile::num_stages> lighting_gpu_ns{};
+        uint64_t lighting_gpu_samples=0,lighting_gpu_skipped=0;
         // GPU-only sub-stages of opaque geometry (does not include SSAO or
         // opaque lighting composition). Results are asynchronous.
         // 0=framebuffer clears, 1=native+world, 2=gun, 3=cached 3DO,
@@ -1261,8 +1293,8 @@ namespace jkgm {
             capture_gpu_ns{};
         uint64_t capture_gpu_samples=0,capture_gpu_skipped=0;
         std::array<uint64_t,3> capture_cpu_ns_window{};
-        // Completed offscreen refreshes: shared, hemi, cube, one-shot EnvMap.
-        std::array<uint64_t,4> reflection_refreshes_window{};
+        // Completed offscreen refreshes: shared, cube, one-shot EnvMap.
+        std::array<uint64_t,3> reflection_refreshes_window{};
 
         // Aggregate a complete Shared refresh without logging each of its
         // thousands of draw calls. CPU durations are wall-clock (may include
@@ -1273,19 +1305,21 @@ namespace jkgm {
             std::array<uint64_t,7> cpu_ns{};
             uint64_t search_ns=0,search_frames=0;
             uint64_t attempts=0,completed=0;
-            uint64_t eligibility_frames=0,eligibility_requested_frames=0;
-            uint64_t eligibility_culled_frames=0;
-            uint64_t eligibility_3do_rejected=0,eligibility_world_rejected=0;
             uint64_t acquired_nodes=0,groups_checked=0,groups_selected=0;
+            uint64_t acquire_pose_ns=0,acquire_sector_ns=0,acquire_mesh_ns=0,acquire_native_ns=0;
+            uint64_t acquire_mesh_hits=0,acquire_mesh_entries=0,acquire_sector_hits=0;
+            uint64_t acquire_pose_accessor_calls=0;
             uint64_t model_batches=0,model_ranges=0;
             uint64_t world_batches=0,world_ranges=0;
-            uint64_t model_single_batches=0,model_small_batches=0;
-            uint64_t model_large_batches=0;
             uint64_t whole_mesh_rejections=0,group_walks_avoided=0;
-            uint64_t reorder_opaque_ranges=0,reorder_barriers=0,reorder_spans=0;
-            // Only every 32nd model MultiDraw is clocked, to keep profiler
-            // overhead small. This is a sample, not an exact total.
-            uint64_t sampled_gl_ns=0,sampled_gl_calls=0;
+            uint64_t visibility_ns=0,visibility_dispatch_us=0;
+            uint64_t visibility_dispatches=0,visibility_failures=0;
+            uint64_t accepted_meshes=0,frustum_tests_avoided=0;
+            uint64_t range_accepted_meshes=0,range_tests_avoided=0;
+            uint64_t compact_meshes=0,compact_groups_skipped=0;
+            uint64_t prepared_meshes=0,prepared_ranges=0,prepared_order_fallbacks=0;
+            uint64_t instance_buckets=0,instance_candidates=0,instance_batched_meshes=0;
+            uint64_t instance_draws=0,instance_ranges=0,instance_baseline_batches=0;
         } shared_capture_profile_window{};
 
         static uint64_t elapsed_profile_us(profile_clock::time_point a,
@@ -1332,13 +1366,14 @@ namespace jkgm {
                      "/", peak_period, " submit_us avg/peak=",
                      profile_window.present_us / frames, "/", peak_present,
                      " execute_us=", avg(profile_stage::execute));
+            if(texture_cache)texture_cache->log_texture_profile();
             LOG_INFO("PERF JK-side gaps_us before_first=", profile_window.before_first_execute_us / frames,
                      " between=", profile_window.between_executes_us / frames,
                      " after_last=", profile_window.after_last_execute_us / frames,
                      " frames_with_execute=", profile_window.frames_with_execute, "/", frames);
-            LOG_INFO("PERF execute_buffers calls_avg=", profile_window.execute_calls / frames,
+            { if(the_config->profile_renderer_verbose) LOG_INFO("PERF execute_buffers calls_avg=", profile_window.execute_calls / frames,
                      " vertices_avg=", profile_window.execute_vertices / frames,
-                     " instruction_bytes_avg=", profile_window.execute_instruction_bytes / frames);
+                     " instruction_bytes_avg=", profile_window.execute_instruction_bytes / frames); }
             if(native_3do_available()) {
                 LOG_INFO("PERF native_3do inclusive_us model=",
                          (profile_window.native_model_ns / 1000) / frames,
@@ -1377,6 +1412,25 @@ namespace jkgm {
                          " fallback_mesh_calls_avg=",
                          profile_window.native_mesh_native_calls/frames,
                          " NOTE=model_includes_mesh; engine_excluding_mesh_is_estimate");
+                { if(the_config->profile_renderer_verbose) LOG_INFO("PERF native_3do draw_memo camera_reads_avg=",
+                         profile_window.native_mesh_camera_reads/frames,
+                         " static_decal_calls_avg=",
+                         profile_window.native_static_decal_capture_calls/frames,
+                         " static_decal_skipped_avg=",
+                         profile_window.native_static_decal_capture_skipped/frames); }
+                if(profile_window.native_direct_attempts)
+                    { if(the_config->profile_renderer_verbose) LOG_INFO("PERF native_3do direct_model_draw attempts=",
+                             profile_window.native_direct_attempts,
+                             " drawn=",profile_window.native_direct_drawn,
+                             " rejected=",profile_window.native_direct_rejected,
+                             " fallbacks=",profile_window.native_direct_fallbacks,
+                             " meshes=",profile_window.native_direct_meshes,
+                             " topology_hits=",profile_window.native_direct_topology_hits,
+                             " topology_misses=",profile_window.native_direct_topology_misses,
+                             " pose_refreshes=",profile_window.native_direct_pose_refreshes,
+                             " rollbacks=",profile_window.native_direct_rollbacks,
+                             " queue_us_avg=",(profile_window.native_direct_queue_ns/1000)/frames,
+                             " NOTE=window_totals_except_queue_us;native_mesh_calls_exclude_direct"); }
             }
             if(native_sprite_available()) {
                 LOG_INFO("PERF native_sprite calls_avg type0/1/2/3/4=",
@@ -1411,7 +1465,7 @@ namespace jkgm {
                      profile_window.sprite_gpu_quad_mat_wait/frames,
                      " NOTE=shared_quads_instancing_opt_in");
             LOG_INFO("PERF sprite_instancing enabled=",
-                     the_config->enable_gpu_sprite_instancing?1:0,
+                     the_config->enable_gpu_instancing?1:0,
                      " eligible_avg=",
                      profile_window.gpu_sprite_instancing_eligible/frames,
                      " batches_avg=",
@@ -1421,17 +1475,44 @@ namespace jkgm {
                      " saved_draw_calls_avg=",
                      (profile_window.gpu_sprite_instanced_quads-
                       profile_window.gpu_sprite_instanced_calls)/frames);
+            auto const configured_workers=the_config->render_multithreading_mode==0
+                ?0U:unsigned(the_config->render_worker_threads);
+            auto const active_workers=cpu_visibility_workers && cpu_visibility_workers->available()
+                ?cpu_visibility_workers->lane_count()-1U:0U;
             LOG_INFO("PERF gpu_3do multithreading enabled=",
-                     the_config->experimental_multithreading?1:0,
-                     " worker_threads=2",
+                     (the_config->render_multithreading_mode==2)?1:0,
+                     " mode=",the_config->render_multithreading_mode,
+                     " worker_threads=",configured_workers,
+                     " active_worker_threads=",active_workers,
                      " dispatches=",profile_window.gpu_parallel_visibility_calls,
                      " instances_avg=",profile_window.gpu_parallel_visibility_instances/frames,
                      " groups_avg=",profile_window.gpu_parallel_visibility_groups/frames,
                      " wall_us_avg=",profile_window.gpu_parallel_visibility_wall_us/frames,
                      " failures=",profile_window.gpu_parallel_visibility_failures,
+                     " compact_visibility=",1,
+                     " compact_meshes_avg=",profile_window.gpu_parallel_compact_meshes/frames,
+                     " compact_skipped_groups_avg=",profile_window.gpu_parallel_compact_skipped/frames,
                      " NOTE=main_camera_CPU_group_cull_prepass;included_in_collect_cpu;serial_below_threshold");
+            { if(the_config->profile_renderer_verbose) LOG_INFO("PERF gpu_3do collection_layout hits_avg=",
+                profile_window.gpu_collection_layout_hits/frames,
+                " misses_avg=",profile_window.gpu_collection_layout_misses/frames,
+                " direct_members_avg=",profile_window.gpu_collection_direct_members/frames,
+                " NOTE=visible_groups_only;frame_local_exact_mesh_state"); }
+            { if(the_config->profile_renderer_verbose) LOG_INFO("PERF gpu_3do specialized_collection meshes_avg=",
+                profile_window.gpu_specialized_collection_meshes/frames,
+                " groups_avg=",profile_window.gpu_specialized_collection_groups/frames,
+                " NOTE=anchored_ranges_backface_rejected_or_inserted"); }
+            { if(the_config->profile_renderer_verbose) LOG_INFO("PERF gpu_3do simd_backfaces groups_avg=",
+                profile_window.gpu_simd_backface_groups/frames,
+                " uncertain_avg=",profile_window.gpu_simd_backface_uncertain/frames,
+                " NOTE=four_single_plane_groups_per_SSE_block;uncertain_uses_original"); }
+            { if(the_config->profile_renderer_verbose) LOG_INFO("PERF gpu_3do instance_buffer bytes_avg=",
+                profile_window.gpu_instance_buffer_bytes/frames,
+                " uploads_avg=",profile_window.gpu_instance_buffer_uploads/frames,
+                " draws_avg=",profile_window.gpu_instance_buffer_draws/frames,
+                " NOTE=affine_rows_and_membership_texels"); }
             LOG_INFO("PERF gpu_3do_instancing enabled=",
-                      the_config->enable_gpu_3do_instancing?1:0,
+                      the_config->enable_gpu_instancing?1:0,
                       " calls_avg=",
                       profile_window.gpu_3do_instanced_calls/frames,
                       " batched_ranges_avg=",
@@ -1441,14 +1522,14 @@ namespace jkgm {
                        profile_window.gpu_3do_instanced_calls)/frames,
                       " NOTE=actual_instanced_opaque_GL_calls;not_total_GL_savings");
             auto const &rejects=profile_window.sprite_gpu_quad_rejects;
-            LOG_INFO("PERF sprite_gpu_reject_avg source=",rejects[0]/frames,
+            { if(the_config->profile_renderer_verbose) LOG_INFO("PERF sprite_gpu_reject_avg source=",rejects[0]/frames,
                      " geomode=",rejects[1]/frames,
                      " lightmode=",rejects[2]/frames,
                      " texmode=",rejects[3]/frames,
                      " face_flags=",rejects[4]/frames,
                      " resource_uv=",rejects[5]/frames,
                      " camera_pose=",rejects[6]/frames,
-                     " capacity=",rejects[7]/frames);
+                     " capacity=",rejects[7]/frames); }
             {
                 auto const &s=gpu_gl_sweep_window;
                 LOG_INFO("PERF gpu_gl_sweep sweeps=",s.sweeps,
@@ -1465,14 +1546,6 @@ namespace jkgm {
                          " peak_examined=",s.peak_scanned,
                          " peak_evicted=",s.peak_evicted,
                          " NOTE=instrumented_CPU_wall_clock;GL_vertex_and_index_payload_only");
-                LOG_INFO("PERF gpu_gl_sweep_reuse reappeared_within_256_frames=",
-                         s.reappeared,
-                         " reappeared_within_64_frames=",s.reappeared_within_64,
-                         " recent_evicted_ids_remaining=",
-                         gpu_gl_recent_swept_ids.size(),
-                         " reappearance_scan_us_total=",
-                         s.reappearance_scan_ns/1000U,
-                         " NOTE=observed_at_subsequent_sweep;lower_bound_of_reuploads");
                 gpu_gl_sweep_window={};
             }
             LOG_INFO("PERF sorting_us opaque=", avg(profile_stage::sort_opaque),
@@ -1480,23 +1553,23 @@ namespace jkgm {
                      " peaks=", peak_sort_opaque, "/", peak_sort_trans,
                      " upload_us=", avg(profile_stage::upload),
                      " nativeMAT_us=", avg(profile_stage::mat_resolve));
-            LOG_INFO("PERF transparent_sort_fallback groups=",
+            { if(the_config->profile_renderer_verbose) LOG_INFO("PERF transparent_sort_fallback groups=",
                      profile_window.sort_fallback_groups,
                      " triangles=",profile_window.sort_fallback_triangles,
                      " frames=",profile_window.sort_fallback_frames,
                      "/",frames,
-                     " NOTE=approximate_eye_depth_only_on_budget_exhaustion");
+                     " NOTE=approximate_eye_depth_only_on_budget_exhaustion"); }
             LOG_INFO("PERF passes_us opaque=", avg(profile_stage::opaque_pass),
                      " transparent=", avg(profile_stage::transparent_pass),
                      " post_swap=", avg(profile_stage::present_swap),
                      " HUDupload=", avg(profile_stage::hud_upload),
                      " HUDdraw=", avg(profile_stage::hud_draw));
-            LOG_INFO("PERF HUD_dirty_regions bytes_uploaded_avg=",hud_bytes_uploaded_window/frames,
+            { if(the_config->profile_renderer_verbose) LOG_INFO("PERF HUD_dirty_regions bytes_uploaded_avg=",hud_bytes_uploaded_window/frames,
                      " gl_upload_calls_avg=",hud_upload_calls_window/frames,
                      " converted_pixels_avg=",hud_converted_pixels_window/frames,
                      " changed_pixels_avg=",hud_changed_pixels_window/frames,
                      " full_uploads=",hud_full_uploads_window,
-                     " skipped_frames=",hud_skipped_frames_window);
+                     " skipped_frames=",hud_skipped_frames_window); }
             hud_bytes_uploaded_window=hud_upload_calls_window=0;
             hud_converted_pixels_window=hud_changed_pixels_window=0;
             hud_full_uploads_window=hud_skipped_frames_window=0;
@@ -1506,15 +1579,27 @@ namespace jkgm {
                      " compositor=",avg(profile_stage::present_composite),
                      " swapbuffers=",avg(profile_stage::present_swapbuffers),
                      " beginframe=",avg(profile_stage::present_beginframe),
+                     " fps_wait=",avg(profile_stage::present_fps_wait),
                      " NOTE=substages_of_post_swap");
             uint64_t const gpu_samples=present_gpu_samples;
             LOG_INFO("PERF present_gpu_us resolve=",
-                     gpu_samples?(present_gpu_ns[0]/1000U)/gpu_samples:0U,
-                     " blur=",gpu_samples?(present_gpu_ns[1]/1000U)/gpu_samples:0U,
-                     " compositor=",gpu_samples?(present_gpu_ns[2]/1000U)/gpu_samples:0U,
+                     gpu_samples?(present_gpu_ns[postfx_resolve]/1000U)/gpu_samples:0U,
+                     " blur=",gpu_samples?(present_gpu_ns[postfx_blur]/1000U)/gpu_samples:0U,
+                     " compositor=",gpu_samples?(present_gpu_ns[postfx_aggregate]/1000U)/gpu_samples:0U,
                      " samples=",gpu_samples," ring_busy_skips=",present_gpu_skipped,
                      " supported=",present_gpu_queries.is_supported(),
                      " NOTE=delayed_nonblocking_GPU_timestamps_zero_if_no_samples");
+            auto const postfx_us=[&](postfx_gpu_stage stage) {
+                return gpu_samples?(present_gpu_ns[stage]/1000U)/gpu_samples:0U;
+            };
+            LOG_INFO("PERF postfx_gpu_us exposure=",postfx_us(postfx_exposure),
+                     " bloom=",postfx_us(postfx_bloom),
+                     " final=",postfx_us(postfx_final),
+                     " aa=",postfx_us(postfx_antialiasing),
+                     " trails=",postfx_us(postfx_trails),
+                     " overlays=",postfx_us(postfx_overlays),
+                     " samples=",gpu_samples," ring_busy_skips=",present_gpu_skipped,
+                     " NOTE=GPU_timestamp_intervals;overlays_include_HUD_retro_debug");
             present_gpu_ns.fill(0U);
             present_gpu_samples=present_gpu_skipped=0U;
             uint64_t const scene_samples=scene_gpu_samples;
@@ -1538,13 +1623,30 @@ namespace jkgm {
             LOG_INFO("PERF opaque_detail_gpu_us geometry=",
                      opaque_gpu_us(0U),
                      " ssao=",opaque_gpu_us(1U),
-                     " composite_and_screen_reflections=",opaque_gpu_us(2U),
+                     " composite=",opaque_gpu_us(2U),
                      " samples=",opaque_detail_gpu_samples,
                      " ring_busy_skips=",opaque_detail_gpu_skipped,
                      " supported=",opaque_detail_gpu_queries.is_supported(),
                      " NOTE=nonblocking_GPU;geometry_is_only_one_part_of_opaque_gbuffer");
             opaque_detail_gpu_ns.fill(0U);
             opaque_detail_gpu_samples=opaque_detail_gpu_skipped=0U;
+            auto lighting_us=[&](size_t stage)->uint64_t {
+                return lighting_gpu_samples
+                    ?(lighting_gpu_ns[stage]/1000U)/lighting_gpu_samples:0U;
+            };
+            LOG_INFO("PERF lighting_gpu_us spotlight_shadow=",lighting_us(0U),
+                     " sun_shadow=",lighting_us(1U),
+                     " caustics_capture=",lighting_us(2U),
+                     " half_sun_visibility=",lighting_us(3U),
+                     " opaque_composite=",lighting_us(4U),
+                     " world_ssr=",lighting_us(5U),
+                     " opaque_ssr=",lighting_us(6U),
+                     " samples=",lighting_gpu_samples,
+                     " ring_busy_skips=",lighting_gpu_skipped,
+                     " supported=",lighting_gpu_queries.is_supported(),
+                     " NOTE=async_GPU;inactive_stages_near_zero;sun_shadow_includes_atlas_and_aperture;composite_excludes_half_sun");
+            lighting_gpu_ns.fill(0U);
+            lighting_gpu_samples=lighting_gpu_skipped=0U;
             auto opaque_sub_us=[&](size_t stage)->uint64_t {
                 return opaque_geometry_gpu_samples
                     ?(opaque_geometry_gpu_ns[stage]/1000U)/
@@ -1572,7 +1674,7 @@ namespace jkgm {
                      " samples=",capture_gpu_samples,
                      " ring_busy_skips=",capture_gpu_skipped,
                      " supported=",capture_gpu_queries.is_supported(),
-                     " NOTE=nonblocking_GPU;probe_includes_shared_cube_hemi_cube_EnvMap");
+                     " NOTE=nonblocking_GPU;probe_includes_shared_cube_EnvMap");
             capture_gpu_ns.fill(0U);
             capture_gpu_samples=capture_gpu_skipped=0U;
             LOG_INFO("PERF capture_cpu_us_avg photo=",
@@ -1584,9 +1686,8 @@ namespace jkgm {
             capture_cpu_ns_window.fill(0U);
             LOG_INFO("PERF reflection_refreshes_completed shared=",
                      reflection_refreshes_window[0],
-                     " hemi=",reflection_refreshes_window[1],
-                     " cube=",reflection_refreshes_window[2],
-                     " envmap=",reflection_refreshes_window[3],
+                     " cube=",reflection_refreshes_window[1],
+                     " envmap=",reflection_refreshes_window[2],
                      " NOTE=counts_per_profile_window_not_per_frame");
             reflection_refreshes_window.fill(0U);
             {
@@ -1594,14 +1695,6 @@ namespace jkgm {
                 auto per_capture=[&](size_t stage)->uint64_t {
                     return s.attempts?(s.cpu_ns[stage]/1000U)/s.attempts:0U;
                 };
-                LOG_INFO("PERF shared_capture_eligibility checked_frames=",
-                         s.eligibility_frames,
-                         " requested_frames=",s.eligibility_requested_frames,
-                         " matched_3do_but_culled_frames=",
-                         s.eligibility_culled_frames,
-                         " rejected_3do_groups=",s.eligibility_3do_rejected,
-                         " rejected_world_faces=",s.eligibility_world_rejected,
-                         " NOTE=main_camera_conservative_frustum_only;no_GPU_readback");
                 LOG_INFO("PERF shared_capture_gpu_us mode=cube",
                          " capture_per_sample=",
                          shared_capture_gpu_samples_window
@@ -1625,33 +1718,61 @@ namespace jkgm {
                          " total_per_refresh=",per_capture(6),
                          " attempts=",s.attempts," completed=",s.completed,
                          " NOTE=CPU_wall_clock_including_possible_driver_stalls");
-                LOG_INFO("PERF shared_capture_batches per_refresh_models=",
+                auto acquisition_us=[&](uint64_t ns) {
+                    return s.attempts?ns/1000U/s.attempts:0U;
+                };
+                auto const accounted=s.acquire_pose_ns+s.acquire_sector_ns+s.acquire_mesh_ns;
+                LOG_INFO("PERF shared_capture_acquisition",
+                         " scan_filter_sort_us=",acquisition_us(
+                             s.cpu_ns[1]>s.acquire_native_ns?s.cpu_ns[1]-s.acquire_native_ns:0U),
+                         " pose_us=",acquisition_us(s.acquire_pose_ns),
+                         " sector_and_opacity_us=",acquisition_us(s.acquire_sector_ns),
+                         " mesh_and_instances_us=",acquisition_us(s.acquire_mesh_ns),
+                         " native_other_us=",acquisition_us(
+                             s.acquire_native_ns>accounted?s.acquire_native_ns-accounted:0U),
+                         " mesh_memo_hits=",s.attempts?s.acquire_mesh_hits/s.attempts:0U,
+                         " mesh_memo_entries=",s.attempts?s.acquire_mesh_entries/s.attempts:0U,
+                         " sector_memo_hits=",s.attempts?s.acquire_sector_hits/s.attempts:0U,
+                         " NOTE=per_refresh;pose_success_only;timed_CPU_wall");
+                LOG_INFO("PERF shared_capture_visibility enabled=",
+                         (the_config->render_multithreading_mode>=1)?1:0,
+                         " active_workers=",cpu_visibility_workers &&
+                             cpu_visibility_workers->available()
+                             ?cpu_visibility_workers->lane_count()-1U:0U,
+                         " compact_meshes_per_refresh=",s.attempts?s.compact_meshes/s.attempts:0U,
+                         " compact_groups_skipped_per_refresh=",s.attempts?s.compact_groups_skipped/s.attempts:0U,
+                         " prepared_meshes_per_refresh=",s.attempts?s.prepared_meshes/s.attempts:0U,
+                         " prepared_ranges_per_refresh=",s.attempts?s.prepared_ranges/s.attempts:0U,
+                         " prepared_order_fallbacks_per_refresh=",s.attempts?s.prepared_order_fallbacks/s.attempts:0U,
+                         " accepted_meshes_per_refresh=",s.attempts?s.accepted_meshes/s.attempts:0U,
+                         " group_frustum_tests_avoided_per_refresh=",s.attempts?s.frustum_tests_avoided/s.attempts:0U,
+                         " range_accepted_meshes_per_refresh=",s.attempts?s.range_accepted_meshes/s.attempts:0U,
+                         " group_range_tests_avoided_per_refresh=",s.attempts?s.range_tests_avoided/s.attempts:0U,
+                         " prepass_us_per_refresh=",s.attempts?s.visibility_ns/1000U/s.attempts:0U,
+                         " dispatch_us_per_refresh=",s.attempts?s.visibility_dispatch_us/s.attempts:0U,
+                         " dispatches=",s.visibility_dispatches,
+                         " failures=",s.visibility_failures,
+                         " NOTE=prepass_in_total_refresh;dispatch_in_prepass;not_in_models_per_refresh");
+                if(the_config->profile_renderer_verbose) LOG_INFO("PERF shared_capture_instancing buckets_per_refresh=",
+                    s.attempts?s.instance_buckets/s.attempts:0U,
+                    " candidates_per_refresh=",s.attempts?s.instance_candidates/s.attempts:0U,
+                    " batched_meshes_per_refresh=",s.attempts?s.instance_batched_meshes/s.attempts:0U,
+                    " draws_per_refresh=",s.attempts?s.instance_draws/s.attempts:0U,
+                    " logical_ranges_per_refresh=",s.attempts?s.instance_ranges/s.attempts:0U,
+                    " original_batches_per_refresh=",s.attempts?s.instance_baseline_batches/s.attempts:0U);
+                { if(the_config->profile_renderer_verbose) LOG_INFO("PERF shared_capture_batches per_refresh_models=",
                          s.attempts?s.model_batches/s.attempts:0U,
                          " model_ranges=",s.attempts?s.model_ranges/s.attempts:0U,
-                         " single=",s.model_single_batches,
-                         " two_or_three=",s.model_small_batches,
-                         " four_plus=",s.model_large_batches,
                          " world_calls=",s.world_batches,
                          " world_ranges=",s.world_ranges,
                          " nodes_acquired=",s.acquired_nodes,
                          " groups_examined=",s.groups_checked,
                          " groups_passed_culling=",s.groups_selected,
-                         " NOTE=batch_buckets_are_window_totals");
-                LOG_INFO("PERF shared_capture_whole_mesh_cull rejected=",
+                         " NOTE=batch_buckets_are_window_totals;groups_examined_is_actual_collector_visits"); }
+                { if(the_config->profile_renderer_verbose) LOG_INFO("PERF shared_capture_whole_mesh_cull rejected=",
                          s.whole_mesh_rejections,
                          " group_walks_avoided=",s.group_walks_avoided,
-                         " NOTE=window_totals;conservative_mesh_bounds");
-                LOG_INFO("PERF shared_capture_opaque_order sortable_ranges=",
-                         s.reorder_opaque_ranges,
-                         " source_order_barriers=",s.reorder_barriers,
-                         " sorted_spans=",s.reorder_spans,
-                         " NOTE=window_totals;shared_only;cutout_order_preserved");
-                LOG_INFO("PERF shared_capture_gl_sample call_us=",
-                         s.sampled_gl_calls
-                            ?(s.sampled_gl_ns/1000U)/s.sampled_gl_calls:0U,
-                         " samples=",s.sampled_gl_calls,
-                         " every_n_model_calls=32",
-                         " NOTE=sampled_glMultiDrawElements_CPU_entry_only");
+                         " NOTE=window_totals;conservative_mesh_bounds"); }
                 shared_capture_profile_window={};
             }
             if(the_config->use_gpu_cache ||
@@ -1663,34 +1784,39 @@ namespace jkgm {
                          " lighting_or_camera=",profile_window.gpu_lighting_native/frames,
                          " empty_mesh_nodes=",profile_window.gpu_empty_mesh_native/frames,
                          " NOTE=empty_nodes_do_not_generate_GPU_draws");
-                LOG_INFO("PERF native_memory_checks avg_cache_hits=",
+                { if(the_config->profile_renderer_verbose) LOG_INFO("PERF native_memory_checks avg_cache_hits=",
                          profile_window.gpu_native_span_cache_hits/frames,
                          " avg_VirtualQuery=",
                          profile_window.gpu_native_span_queries/frames,
-                         " NOTE=positive_regions_only_per_frame");
+                         " NOTE=positive_regions_only_per_frame"); }
                 {
                     // Cumulative since start; subtract consecutive lines for a
                     // rate. Every guarded native read goes through this cache.
                     auto const &shared=
                         engine_camera_detail::shared_readable_cache();
-                    LOG_INFO("PERF shared_readable_cache hits_total=",shared.hits,
+                    { if(the_config->profile_renderer_verbose) LOG_INFO("PERF shared_readable_cache hits_total=",shared.hits,
                              " VirtualQuery_total=",shared.queries,
-                             " NOTE=cumulative_render_thread");
+                             " NOTE=cumulative_render_thread"); }
                 }
                 auto const &current_fog=get_fog_settings();
                 auto const fog_params=current_fog.info.value();
                 // The lightweight logger only formats integral values and
                 // strings. Convert the animated floating-point fog settings
                 // explicitly instead of passing unsupported float types.
-                LOG_INFO("PERF gpu_3do fog start=",std::to_string(fog_params[0]),
+                { if(the_config->profile_renderer_verbose) LOG_INFO("PERF gpu_3do fog start=",std::to_string(fog_params[0]),
                          " end=",std::to_string(fog_params[1]),
                          " opacity=",std::to_string(
-                             the_config->enable_fog?fog_params[2]:0.0f));
+                             the_config->enable_fog?fog_params[2]:0.0f)); }
                 LOG_INFO("PERF gpu_3do candidates_avg=",profile_window.gpu_candidates/frames,
                          " sphere_culled_avg=",profile_window.gpu_culled/frames,
                          " instances_avg=",profile_window.gpu_queued/frames,
                          " snapshots_total=",profile_window.gpu_snapshots,
                          " ready_checks_avg=",profile_window.gpu_ready_checks/frames);
+                LOG_INFO("PERF gpu_3do light_storage inline=",gpu_3do_inline_light_storage?1:0,
+                         " instance_bytes=",sizeof(gpu_3do_instance),
+                         " lit_instances_avg=",profile_window.gpu_lit_instances/frames,
+                         " selected_light_records_avg=",profile_window.gpu_selected_light_records/frames,
+                         " NOTE=successful_native_mesh_submissions;counts_include_rolled_back_attempts");
                 LOG_INFO("PERF gpu_3do readiness_us_avg=",
                          (profile_window.gpu_ready_ns/1000)/frames,
                          " mat_cel_refs_avg=",
@@ -1713,21 +1839,21 @@ namespace jkgm {
                          " evictions_total=",profile_window.gpu_cache_evictions,
                          " deferred_trims_total=",
                          profile_window.gpu_cache_trim_deferred);
-                LOG_INFO("PERF gpu_3do hash_causes_total new=",
+                { if(the_config->profile_renderer_verbose) LOG_INFO("PERF gpu_3do hash_causes_total new=",
                          profile_window.gpu_cache_hash_new,
                          " header=",profile_window.gpu_cache_hash_header,
                          " revision=",profile_window.gpu_cache_hash_revision,
                          " fallback=",profile_window.gpu_cache_hash_fallback,
-                         " NOTE=includes_offscreen_planar_hashes");
-                LOG_INFO("PERF gpu_3do lazy_mutations material_checks=",
+                         " NOTE=includes_offscreen_planar_hashes"); }
+                { if(the_config->profile_renderer_verbose) LOG_INFO("PERF gpu_3do lazy_mutations material_checks=",
                          profile_window.gpu_mutation_scans,
                          " meshes_checked=",profile_window.gpu_mutation_scanned,
                          " changed_materials=",
                          profile_window.gpu_mutation_invalidated,
                          " CPU_us_avg=",
                          (profile_window.gpu_mutation_ns/1000)/frames,
-                         " NOTE=no_cache_wide_scan_full_edits_hash_on_next_use");
-                if(the_config->experimental_packed_3do_vertices) {
+                         " NOTE=no_cache_wide_scan_full_edits_hash_on_next_use"); }
+                if(the_config->profile_renderer_verbose) {
                     auto const &packing=packed_3do_upload_profile;
                     uint64_t const attempted=packing.accepted_uploads+
                                              packing.rejected_uploads;
@@ -1739,32 +1865,12 @@ namespace jkgm {
                                  ?(100U*packing.accepted_uploads)/attempted:0U,
                              " packed_vertices=",packing.packed_vertices,
                              " rejected_vertices=",packing.legacy_vertices,
-                             " upload_vertex_kib_saved=",
-                             (packing.packed_vertices*
-                                (sizeof(gpu_3do_vertex)-
-                                 sizeof(gpu_3do_packed_vertex)))/1024U,
                              " NOTE=counts_uploads_since_renderer_creation_including_reuploads");
-                    auto const &why=packing.reasons;
-                    LOG_INFO("PERF gpu_3do packing_rejections empty=",
-                             why[gpu_3do_pack_empty],
-                             " mode_nonfinite=",why[gpu_3do_pack_mode_nonfinite],
-                             " mode_out_of_range=",why[gpu_3do_pack_mode_out_of_range],
-                             " mode_fractional=",why[gpu_3do_pack_mode_fractional],
-                             " face_normal_nonfinite=",
-                             why[gpu_3do_pack_face_normal_nonfinite],
-                             " face_normal_range=",
-                             why[gpu_3do_pack_face_normal_out_of_range],
-                             " smooth_normal_nonfinite=",
-                             why[gpu_3do_pack_light_normal_nonfinite],
-                             " smooth_normal_range=",
-                             why[gpu_3do_pack_light_normal_out_of_range],
-                             " rgb_nonfinite=",why[gpu_3do_pack_rgb_nonfinite],
-                             " rgb_out_of_range=",why[gpu_3do_pack_rgb_out_of_range],
-                             " NOTE=reason_buckets_overlap_one_mesh_can_have_multiple_reasons");
                     uint64_t live_packed=0,live_legacy=0;
                     uint64_t live_packed_vertices=0,live_legacy_vertices=0;
                     for(auto const &entry:gpu_3do_gl_cache) {
                         auto const &mesh=*entry.second;
+                        if(mesh.vertex_count==0U)continue; // procedural sprite VAO
                         if(mesh.packed_vertex_format) {
                             ++live_packed;
                             live_packed_vertices+=mesh.vertex_count;
@@ -1773,18 +1879,32 @@ namespace jkgm {
                             live_legacy_vertices+=mesh.vertex_count;
                         }
                     }
-                    LOG_INFO("PERF gpu_3do packing_live_cache packed=",
-                             live_packed," legacy=",live_legacy,
-                             " vertex_kib=",
-                             (live_packed_vertices*
-                                  sizeof(gpu_3do_packed_vertex)+
-                              live_legacy_vertices*
-                                  sizeof(gpu_3do_vertex))/1024U,
-                             " vertex_kib_saved=",
-                             (live_packed_vertices*
-                                 (sizeof(gpu_3do_vertex)-
-                                  sizeof(gpu_3do_packed_vertex)))/1024U,
-                             " NOTE=current_GPU_mesh_cache_only_excludes_index_buffers");
+                    uint64_t index_u16=0,index_u32=0;
+                    uint64_t index_bytes=0,index_bytes_saved=0;
+                    for(auto const &entry:gpu_3do_gl_cache) {
+                        auto const &mesh=*entry.second;
+                        if(mesh.packed_index_format)++index_u16;
+                        else ++index_u32;
+                        index_bytes+=uint64_t(mesh.num_indices)*mesh.index_stride;
+                        index_bytes_saved+=uint64_t(mesh.num_indices)*
+                            (sizeof(uint32_t)-mesh.index_stride);
+                    }
+                    LOG_INFO("PERF gpu_3do index_packing live_u16=",
+                        index_u16," live_u32=",index_u32,
+                        " kib=",index_bytes/1024U,
+                        " saved_kib=",index_bytes_saved/1024U);
+                    auto const vertex_bytes=
+                        live_packed_vertices*sizeof(gpu_3do_packed_vertex)+
+                        live_legacy_vertices*sizeof(gpu_3do_vertex);
+                    auto const vertex_bytes_saved=live_packed_vertices*
+                        (sizeof(gpu_3do_vertex)-sizeof(gpu_3do_packed_vertex));
+                    LOG_INFO("PERF gpu_3do packing_live_cache packed_meshes=",
+                             live_packed," fallback_meshes=",live_legacy,
+                             " packed_vertices=",live_packed_vertices,
+                             " fallback_vertices=",live_legacy_vertices,
+                             " vertex_bytes=",vertex_bytes,
+                             " vertex_kib=",vertex_bytes/1024U,
+                             " vertex_kib_saved=",vertex_bytes_saved/1024U);
                 }
                 LOG_INFO("PERF gpu_3do CPU_us_avg=",profile_window.gpu_preview_cpu_us/frames,
                          " draws_avg=",profile_window.gpu_draw_calls/frames,
@@ -1803,68 +1923,12 @@ namespace jkgm {
                          profile_window.gpu_preview_calls[0]/frames,"/",
                          profile_window.gpu_preview_calls[1]/frames,
                          " NOTE=opaque_collect_prepares_ordinary_alpha_setup_and_restoration_not_in_substages");
-                LOG_INFO("PERF gpu_3do filter_state updates_avg=",
+                { if(the_config->profile_renderer_verbose) LOG_INFO("PERF gpu_3do filter_state updates_avg=",
                          profile_window.gpu_filter_state_sets/frames,
                          " skipped_updates_avg=",profile_window.gpu_filter_state_skips/frames,
                          " avoided_glTexParameter_calls_avg=",
                          (profile_window.gpu_filter_state_skips*3U)/frames,
-                         " NOTE=albedo_emission_and_transition_textures_only");
-                if(profile_window.gpu_instancing_audit_samples>0U) {
-                    auto const sample_count=
-                        profile_window.gpu_instancing_audit_samples;
-                    LOG_INFO("PERF gpu_3do instancing_feasibility samples=",
-                        sample_count,
-                        " opaque_ranges_per_sample=",
-                        profile_window.gpu_instancing_source_draws/sample_count,
-                        " exact_mesh_repeat_ranges_per_sample=",
-                        profile_window.gpu_instancing_geometry_duplicates/sample_count,
-                        " exact_mesh_repeat_groups_per_sample=",
-                        profile_window.gpu_instancing_geometry_groups/sample_count,
-                        " conservative_eligible_ranges_per_sample=",
-                        profile_window.gpu_instancing_conservative_draws/sample_count,
-                        " compatible_repeat_ranges_per_sample=",
-                        profile_window.gpu_instancing_compatible_duplicates/sample_count,
-                        " compatible_repeat_groups_per_sample=",
-                        profile_window.gpu_instancing_compatible_groups/sample_count,
-                        " NOTE=sampled_profile_only_no_instancing;identity=cache_snapshot_id+geometry+group+MAT;not_filename;range_savings_upper_bound_not_GL_calls");
-                    // Values in the histogram are raw totals over the
-                    // sample_count audits, avoiding truncated rare reasons.
-                    auto rejection_text=[&](std::array<uint64_t,32> const &counts) {
-                        std::string out;
-                        for(size_t i=0;i<gpu_3do_instancing_rejection_count;++i) {
-                            if(counts[i]==0U)continue;
-                            out+=" ";
-                            out+=gpu_3do_instancing_rejection_names[i];
-                            out+="=";
-                            out+=std::to_string(counts[i]);
-                        }
-                        return out.empty()?std::string{" none"}:out;
-                    };
-                    LOG_INFO("PERF gpu_3do instancing_rejections_all",
-                        " samples=",sample_count,
-                        " ranges_per_sample=",
-                        profile_window.gpu_instancing_source_draws/sample_count,
-                        " rejected_per_sample=",
-                        profile_window.gpu_instancing_rejected_ranges/sample_count,
-                        " reason_totals:",
-                        rejection_text(profile_window.gpu_instancing_rejects_all),
-                        " NOTE=overlapping_reasons;sampled_opaque_ranges_not_GL_calls");
-                    LOG_INFO("PERF gpu_3do instancing_rejections_repeated",
-                        " samples=",sample_count,
-                        " repeat_member_ranges_per_sample=",
-                        profile_window.gpu_instancing_repeated_member_ranges/sample_count,
-                        " eligible_repeat_members_per_sample=",
-                        profile_window.gpu_instancing_repeated_eligible_ranges/sample_count,
-                        " rejected_repeat_members_per_sample=",
-                        profile_window.gpu_instancing_repeated_rejected_ranges/sample_count,
-                        " eligible_repeat_extras_per_sample=",
-                        profile_window.gpu_instancing_eligible_repeat_extras/sample_count,
-                        " state_split_extras_per_sample=",
-                        profile_window.gpu_instancing_state_split_extras/sample_count,
-                        " reason_totals:",
-                        rejection_text(profile_window.gpu_instancing_rejects_repeated),
-                        " NOTE=overlapping_reasons;members_include_first;extras_exclude_first;not_GL_calls");
-                }
+                         " NOTE=albedo_emission_and_transition_textures_only"); }
                 LOG_INFO("PERF gpu_3do batch GL_calls_avg=",
                          profile_window.gpu_draw_calls/frames,
                          " source_ranges_avg=",
@@ -1902,6 +1966,10 @@ namespace jkgm {
                          " backface_culled_avg=",
                          profile_window.gpu_groups_backface_culled/frames,
                          " NOTE=actual_group_walks_shared_ordinary_alpha_counted_once");
+                { if(the_config->profile_renderer_verbose) LOG_INFO("PERF gpu_3do frustum_acceptance meshes_avg=",
+                         profile_window.gpu_mesh_frustum_accepted/frames,
+                         " group_tests_avoided_avg=",
+                         profile_window.gpu_group_frustum_tests_avoided/frames); }
             }
             LOG_INFO("PERF geometry tris avg/max=", profile_window.tris / frames,
                      "/", peak_triangles,
@@ -1983,8 +2051,6 @@ namespace jkgm {
             , ddraw1_palette(this)
             , dll_instance(dll_instance)
         {
-            opengl_shader::configure_gbuffer_packing(
-                the_config->enable_gbuffer_packing);
             indexed_bitmap_colors.resize(256, color_rgba8::zero());
 
             menu_prev_ticks = std::chrono::high_resolution_clock::now();
@@ -1993,6 +2059,7 @@ namespace jkgm {
 
         ~renderer_impl() override
         {
+            if(fps_wait_timer)CloseHandle(fps_wait_timer);
             cpu_visibility_workers.reset(); // join while the DLL is still live
             // Photos belong to this renderer/GL context; never carry pending
             // Thing identities into a replacement renderer instance.
@@ -2009,6 +2076,8 @@ namespace jkgm {
             // disappears. If the context is already gone, its objects go
             // away with it; do not issue GL calls on an invalid context.
             if(hGLRC && wglGetCurrentContext()==hGLRC) {
+                if(model_instance_texture)glDeleteTextures(1,&model_instance_texture);
+                if(model_instance_buffer)glDeleteBuffers(1,&model_instance_buffer);
                 if(smoke_half_stencil) {
                     glDeleteRenderbuffers(1,&smoke_half_stencil);
                     smoke_half_stencil=0;
@@ -2030,17 +2099,7 @@ namespace jkgm {
                 global_env_previous.reset();
                 global_env_retired.clear();
                 global_env_converter.reset();
-                hemi_capture_program.reset();
-                paraboloid_capture_program.reset();
-                    ssr_receiver_program.reset();
-                ssr_trace_program.reset();
-                ssr_receivers.reset();
-                ssr_image.reset();
-                ssr_opaque_world_program.reset();
-                ssr_opaque_model_program.reset();
-                ssr_opaque_composite_program.reset();
-                ssr_opaque_receivers.reset();
-                ssr_opaque_image.reset();
+                cube_capture_program.reset();
                 planar_receiver_program.reset();
                 planar_receiver_queries.reset();
                 thing_occlusion_program.reset();
@@ -2058,6 +2117,7 @@ namespace jkgm {
                 present_gpu_queries.release();
                 scene_gpu_queries.release();
                 opaque_detail_gpu_queries.release();
+                lighting_gpu_queries.release();
                 opaque_geometry_gpu_queries.release();
                 capture_gpu_queries.release();
                 shared_capture_gpu_queries.release();
@@ -2068,6 +2128,7 @@ namespace jkgm {
         void set_renderer_mode(renderer_mode mode) override
         {
             if(this->mode != mode) {
+                last_fps_gate={};
                 // The previous scene's Camera HUD may still be waiting for
                 // present_game() when JK switches into its pause or end menu.
                 // Invalidate it before clearing GPU/MAT resources: otherwise
@@ -2100,9 +2161,9 @@ namespace jkgm {
                 global_env_retired.clear();
                 global_env_completed_sequence=0U;
                 global_env_active_sequence=0U;
+                global_env_attempt_sequence=0U;
+                global_env_attempt_count=0U;
                 get_global_env_capture_controls().clear();
-                ssr_ready=false;
-                ssr_opaque_ready=false;
                 if(planar_receiver_queries)planar_receiver_queries->invalidate();
                 if(thing_occlusion_queries)thing_occlusion_queries->invalidate();
                 get_native_occlusion_bridge().clear();
@@ -2121,7 +2182,6 @@ namespace jkgm {
                     reset_gpu_3do_instances();
                     gpu_3do_gl_cache.clear();
                     gpu_3do_last_drawn.clear();
-                    gpu_gl_recent_swept_ids.clear();
                     gpu_gl_sweep_window={};
                     auto_3do_lod_cache.clear();
                     auto_3do_lod_history.clear();
@@ -2336,6 +2396,8 @@ namespace jkgm {
                             ")")));
             }
 
+            LOG_INFO("PRESENT vsync_requested=",present_interval,
+                     " fps_limit=",the_config->fps_limit);
             if(!gladLoadGL()) {
                 report_fatal_message("JkGfxMod could not initialize OpenGL.\n\nDetails: Failed to "
                                      "load extensions (gladLoadGL)");
@@ -2613,96 +2675,6 @@ namespace jkgm {
                 from,to,weight);
         }
 
-        // Diagnostic only: correlate JK material cels to live D3D texture
-        // instances already mapped to replacement packs. Logs changed links,
-        // and never writes to engine memory or creates an engine hook.
-        void log_mat_links()
-        {
-            if(!the_config->log_path.has_value()) {
-                return;
-            }
-            auto const now = std::chrono::steady_clock::now();
-            if(now - last_matlink_scan < std::chrono::seconds(3)) {
-                return;
-            }
-            last_matlink_scan = now;
-
-            auto const snapshot = engine_material_debug::scan();
-            if(the_config->profile_renderer && snapshot.supported_build)
-                LOG_INFO("PERF native_MAT_table_scan region_cache_hits=",
-                         snapshot.region_cache_hits,
-                         " VirtualQuery_calls=",snapshot.region_queries,
-                         " materials_valid=",snapshot.visited_materials,
-                         " NOTE=scan_local_positive_regions_only");
-            if(!snapshot.supported_build) {
-                if(!matlink_build_warning_logged) {
-                    LOG_WARNING("JK MAT link diagnostic disabled: unknown engine build");
-                    matlink_build_warning_logged = true;
-                }
-                return;
-            }
-            bool const new_world = matlink_first_scan ||
-                snapshot.current_world != last_matlink_world ||
-                snapshot.current_materials != last_matlink_materials ||
-                snapshot.static_materials != last_matlink_static_materials ||
-                snapshot.level_name != last_matlink_level;
-            if(new_world) {
-                matlink_first_scan = false;
-                reported_mat_links.clear();
-                last_matlink_world = snapshot.current_world;
-                last_matlink_materials = snapshot.current_materials;
-                last_matlink_static_materials = snapshot.static_materials;
-                last_matlink_level = snapshot.level_name;
-                LOG_DEBUG("JK MAT diagnostic: level=", snapshot.level_name,
-                          " world=", snapshot.current_world,
-                          " materials=", snapshot.current_count,
-                          " static materials=", snapshot.static_count,
-                          " validated=", snapshot.visited_materials,
-                          " rejected=", snapshot.rejected_materials);
-            }
-
-            size_t matched = 0;
-            std::map<uint32_t, std::set<std::string>> packs_per_mat;
-            for(auto const &link : snapshot.textures) {
-                if(link.handle == 0 || link.handle > vidmem_texture_surfaces.size()) {
-                    continue; // Not a live renderer texture handle.
-                }
-                auto const &surface = vidmem_texture_surfaces[link.handle - 1];
-                if(!surface || !surface->replacement_material) {
-                    continue;
-                }
-                auto const *replacement = surface->replacement_material;
-                std::string const pack = replacement->pack_root.generic_string();
-                packs_per_mat[link.mat_id].insert(pack);
-                ++matched;
-
-                uint64_t const key = (uint64_t(link.mat_id) << 16) |
-                    (uint64_t(link.cel) << 8) |
-                    (uint64_t(link.mip) << 1) | uint64_t(link.alpha);
-                std::string const identity = std::to_string(link.handle) + ":" +
-                                             pack + ":" + replacement->source_name;
-                auto const it = reported_mat_links.find(key);
-                if(it == reported_mat_links.end() || it->second != identity) {
-                    reported_mat_links[key] = identity;
-                    LOG_DEBUG("JK MAT link: id=", link.mat_id,
-                              " name=", link.name, " cel=", link.cel,
-                              " mip=", link.mip, " alpha=", link.alpha,
-                              " D3D=", link.handle, " pack=", pack,
-                              " material=", replacement->source_name);
-                }
-            }
-            for(auto const &entry : packs_per_mat) {
-                if(entry.second.size() > 1) {
-                    // The image-ID source for this MAT would be ambiguous.
-                    LOG_WARNING("JK MAT ", entry.first,
-                                " has replacement cels in multiple packs");
-                }
-            }
-            if(new_world) {
-                LOG_DEBUG("JK MAT diagnostic: native cache links=", snapshot.textures.size(),
-                          " live replacement links=", matched);
-            }
-        }
 
         // Keep each image referenced by the deferred Camera HUD alive
         // through the following presentation. GL texture_view stores only
@@ -2928,7 +2900,6 @@ namespace jkgm {
                 gl::invalidate_cached_state();
                 return;
             }
-            bool const hemi=it->second.target->layers()==2;
             if(!reflection_debug_view_program)
                 reflection_debug_view_program=
                     std::make_unique<reflection_debug_view_shader>(
@@ -2946,7 +2917,6 @@ namespace jkgm {
             gl::set_depth_mask(false);
             shader.use_program();
             shader.set_sampler(0);
-            shader.set_projection(hemi);
             shader.set_camera(reflection_debug_display_camera,
                 get<x>(conf_scr_res),get<y>(conf_scr_res));
             gl::set_active_texture_unit(0);
@@ -2959,6 +2929,60 @@ namespace jkgm {
             gl::invalidate_cached_state();
         }
 
+        // Pace consecutive gameplay frames using actual wall time. No
+        // simulation-delta writes, busy spinning or accumulated catch-up debt.
+        // In the unsynchronized path gate immediately before presentation;
+        // with VSync gate after SwapBuffers so its wait counts toward the cap.
+        void pace_game_frame(bool measure)
+        {
+            if(the_config->fps_limit<=0.0 || mode!=renderer_mode::ingame) {
+                last_fps_gate={};
+                return;
+            }
+            using clock=std::chrono::steady_clock;
+            auto now=clock::now();
+            if(last_fps_gate!=clock::time_point{}) {
+                auto const period=std::chrono::ceil<clock::duration>(
+                    std::chrono::duration<double>(1.0/the_config->fps_limit));
+                auto const deadline=last_fps_gate+period;
+                if(now<deadline) {
+                    profile_scope wait_cpu(measure,profile_frame.timings[
+                        profile_idx(profile_stage::present_fps_wait)]);
+                    if(!fps_wait_timer_attempted) {
+                        fps_wait_timer_attempted=true;
+                        // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Windows 10
+                        // 1803+; older Windows/Wine may reject the flag).
+                        // Do not change process/system timer resolution.
+                        fps_wait_timer=CreateWaitableTimerExW(
+                            nullptr,nullptr,0x00000002U,
+                            TIMER_MODIFY_STATE|SYNCHRONIZE);
+                        LOG_INFO("PRESENT fps_wait_backend=",
+                            fps_wait_timer?"high_resolution_timer":"sleep_until");
+                    }
+                    while((now=clock::now())<deadline) {
+                        if(fps_wait_timer) {
+                            using ticks100ns=std::chrono::duration<LONGLONG,
+                                std::ratio<1,10000000>>;
+                            LARGE_INTEGER due{};
+                            due.QuadPart=-std::chrono::ceil<ticks100ns>(
+                                deadline-now).count();
+                            if(SetWaitableTimer(fps_wait_timer,&due,0,
+                                                nullptr,nullptr,FALSE) &&
+                               WaitForSingleObject(fps_wait_timer,INFINITE)==WAIT_OBJECT_0)
+                                continue;
+                            CloseHandle(fps_wait_timer);
+                            fps_wait_timer=nullptr;
+                            LOG_WARNING("PRESENT fps timer failed; using sleep_until");
+                        }
+                        std::this_thread::sleep_until(deadline);
+                    }
+                }
+            }
+            // Rebase on actual elapsed time after an overrun (including OS
+            // oversleep). Never try to repay missed frames with a burst.
+            last_fps_gate=now;
+        }
+
         void end_frame()
         {
             bool const presenting_menu = menu_frame_pending ||
@@ -2966,7 +2990,7 @@ namespace jkgm {
             menu_frame_pending = false;
             bool const measure=the_config->profile_renderer &&
                                !presenting_menu;
-            presentation_gpu_profile::completed_sample completed{};
+            postfx_gpu_profile::completed_sample completed{};
             bool const gpu_timing=measure && present_gpu_queries.begin(completed);
             if(completed.ready) {
                 for(size_t i=0;i<present_gpu_ns.size();++i)
@@ -2974,22 +2998,20 @@ namespace jkgm {
                 ++present_gpu_samples;
             }
             if(completed.skipped)++present_gpu_skipped;
-            if(mode == renderer_mode::ingame && !the_config->profile_renderer) {
-                log_mat_links(); // Don't add diagnostic scans to profiling overhead.
-            }
             // Resolve the scene, e.g. the final MSAA color blit.
             {
                 profile_scope cpu(measure,profile_frame.timings[
                     profile_idx(profile_stage::present_resolve)]);
-                if(gpu_timing)present_gpu_queries.timestamp(0U,true);
+                if(gpu_timing)present_gpu_queries.timestamp(postfx_resolve,true);
                 frame_screen->end_frame();
-                if(gpu_timing)present_gpu_queries.timestamp(0U,false);
+                if(gpu_timing)present_gpu_queries.timestamp(postfx_resolve,false);
             }
             // Optional depth/peripheral blur occurs before bloom, color processing
             // and frame blending. Keep the source texture untouched for no-blur mode.
             gl::texture_view scene = frame_screen->get_resolved_final_texture();
 
             if(presenting_menu) {
+                last_fps_gate={};
                 deferred_gpu_3do_instances.clear();
                 clear_deferred_gpu_hud_materials();
                 deferred_gpu_3do_camera={};
@@ -3026,13 +3048,13 @@ namespace jkgm {
             {
                 profile_scope cpu(measure,profile_frame.timings[
                     profile_idx(profile_stage::present_blur)]);
-                if(gpu_timing)present_gpu_queries.timestamp(1U,true);
+                if(gpu_timing)present_gpu_queries.timestamp(postfx_blur,true);
                 if(mode == renderer_mode::ingame) {
                     scene = apply_spatial_blur(
                         ogs.get(), conf_scr_res, scene,
                         frame_screen->get_resolved_depth_texture());
                 }
-                if(gpu_timing)present_gpu_queries.timestamp(1U,false);
+                if(gpu_timing)present_gpu_queries.timestamp(postfx_blur,false);
             }
             // Retro Mode consumes the exact in-memory RGB888 entries from JK's
             // identity CMP (+0x30, NOT the file's +0x40 palette offset).
@@ -3151,8 +3173,10 @@ namespace jkgm {
             {
                 profile_scope cpu(measure,profile_frame.timings[
                     profile_idx(profile_stage::present_composite)]);
-                if(gpu_timing)present_gpu_queries.timestamp(2U,true);
-                frame_compositor->end_frame(ogs.get(),conf_scr_res,scene);
+                if(gpu_timing)present_gpu_queries.timestamp(postfx_aggregate,true);
+                frame_compositor->end_frame(ogs.get(),conf_scr_res,scene,
+                    gpu_timing?&present_gpu_queries:nullptr);
+                if(gpu_timing)present_gpu_queries.timestamp(postfx_overlays,true);
                 draw_post_exempt();
                 // Keep DirectDraw HUD out of HDR, bloom, grading, blur and
                 // trails. It overlays Camera Thing HUDs, but Retro is the
@@ -3176,15 +3200,22 @@ namespace jkgm {
                 // Debug view replaces the final gameplay image, including HUD.
                 // Screenshot hotkeys therefore capture the projected probe.
                 draw_reflection_debug_view();
-                if(gpu_timing)present_gpu_queries.timestamp(2U,false);
+                if(gpu_timing) {
+                    present_gpu_queries.timestamp(postfx_overlays,false);
+                    present_gpu_queries.timestamp(postfx_aggregate,false);
+                }
             }
             if(gpu_timing)present_gpu_queries.end();
+            if(the_config->fps_limit>0.0 && !the_config->enable_vsync)
+                pace_game_frame(measure);
             {
                 profile_scope cpu(measure,profile_frame.timings[
                     profile_idx(profile_stage::present_swapbuffers)]);
                 capture_pending_screenshot_png();
                 SwapBuffers(hDC);
             }
+            if(the_config->fps_limit>0.0 && the_config->enable_vsync)
+                pace_game_frame(measure);
             {
                 profile_scope cpu(measure,profile_frame.timings[
                     profile_idx(profile_stage::present_beginframe)]);
@@ -4706,10 +4737,13 @@ namespace jkgm {
             if((gpu_3do_present_serial&63U)==0U) {
                 for(auto it=auto_3do_lod_cache.begin();
                     it!=auto_3do_lod_cache.end();) {
-                    if(gpu_3do_present_serial>=it->second.last_seen &&
-                       gpu_3do_present_serial-it->second.last_seen>96U)
+                    if(it->second.source.expired()) {
+                        for(uint64_t old_id:it->second.ids)if(old_id) {
+                            gpu_3do_gl_cache.erase(old_id);
+                            gpu_3do_last_drawn.erase(old_id);
+                        }
                         it=auto_3do_lod_cache.erase(it);
-                    else ++it;
+                    } else ++it;
                 }
                 for(auto it=auto_3do_lod_history.begin();
                     it!=auto_3do_lod_history.end();) {
@@ -4728,12 +4762,25 @@ namespace jkgm {
             };
             // The minimum is per owning SithThing, not per hierarchy rdMesh.
             // Count original main-view mesh nodes before replacing any IDs.
-            std::unordered_map<uint64_t,uint64_t> original_by_owner;
+            struct thing_lod_preparation {
+                uint64_t original=0,proposed=0;
+                bool decision_ready=false;
+                unsigned level=0;
+                float radius_px=-1.0f;
+            };
+            std::unordered_map<uint64_t,thing_lod_preparation> triangle_budgets;
+            uint64_t previous_owner=0;
+            thing_lod_preparation *previous_budget=nullptr;
             for(auto const &inst:frame_gpu_3do_instances)
-                if(eligible(inst) && inst.shadow_owner)
-                    original_by_owner[inst.shadow_owner]+=
-                        inst.geometry->indices.size()/3U;
-            auto proposed_by_owner=original_by_owner;
+                if(eligible(inst) && inst.shadow_owner) {
+                    if(previous_owner!=inst.shadow_owner) {
+                        previous_owner=inst.shadow_owner;
+                        previous_budget=&triangle_budgets[previous_owner];
+                    }
+                    auto const tris=inst.geometry->indices.size()/3U;
+                    previous_budget->original+=tris;
+                    previous_budget->proposed+=tris;
+                }
             struct planned_lod {
                 gpu_3do_instance *instance=nullptr;
                 std::shared_ptr<gpu_3do_geometry const> geometry;
@@ -4744,19 +4791,21 @@ namespace jkgm {
             pending.reserve(frame_gpu_3do_instances.size());
             std::set<uint64_t> floor_rejected_owners;
             uint64_t floor_rejected_nodes=0U;
-            struct thing_lod_decision {
-                unsigned level=0U;
-                float radius_px=-1.0f;
-            };
-            // Compute the projected native Thing radius only once per
-            // owner each frame. All sibling hierarchy meshes (including
-            // tiny feet/hands) share that selection and hysteresis.
-            static thread_local std::unordered_map<uint64_t,thing_lod_decision>
-                thing_levels;
-            thing_levels.clear();
-            thing_levels.reserve(frame_gpu_3do_instances.size());
+            // Share the triangle budget, bounds-derived LOD decision and
+            // hysteresis in one Thing record. Adjacent siblings reuse its
+            // pointer; non-adjacent draws still resolve by exact owner.
+            size_t thing_decisions=0;
+            previous_owner=0;
+            previous_budget=nullptr;
             for(auto &inst:frame_gpu_3do_instances) {
                 if(!eligible(inst))continue;
+                if(previous_owner!=inst.shadow_owner) {
+                    previous_owner=inst.shadow_owner;
+                    auto const found=triangle_budgets.find(previous_owner);
+                    previous_budget=found==triangle_budgets.end()
+                        ?nullptr:&found->second;
+                }
+                auto *budget=previous_budget;
                 float pixel_radius=-1.0f;
                 unsigned level=0U;
                 int const debug_mode=the_config->gpu_3do_auto_lod_debug_mode;
@@ -4768,13 +4817,13 @@ namespace jkgm {
                         the_config->gpu_3do_auto_lod_lod1_radius_px,
                         the_config->gpu_3do_auto_lod_lod2_radius_px,
                         debug_mode);
-                } else if(inst.shadow_owner &&
+                } else if(budget &&
                           inst.owning_thing_world_position_valid &&
                           inst.owning_thing_lod_radius_valid) {
-                    auto const inserted=thing_levels.try_emplace(
-                        inst.shadow_owner,thing_lod_decision{});
-                    auto &decision=inserted.first->second;
-                    if(inserted.second) {
+                    auto &decision=*budget;
+                    if(!decision.decision_ready) {
+                        decision.decision_ready=true;
+                        ++thing_decisions;
                         decision.radius_px=gpu_3do_auto_lod_projected_radius_px(
                             inst.owning_thing_world_position,
                             cam.position,cam.forward,
@@ -4799,9 +4848,8 @@ namespace jkgm {
                 if(level==0U) {++selected[0];continue;}
                 // Skip generating any variants for objects already at the
                 // minimum. This also protects a standalone 12-triangle box.
-                auto const owner_total=original_by_owner.find(inst.shadow_owner);
-                if(owner_total!=original_by_owner.end() &&
-                   owner_total->second<=static_cast<uint64_t>(
+                if(budget &&
+                   budget->original<=static_cast<uint64_t>(
                        the_config->gpu_3do_auto_lod_min_object_triangles)) {
                     ++selected[0];
                     floor_rejected_owners.insert(inst.shadow_owner);
@@ -4812,7 +4860,7 @@ namespace jkgm {
                 // LOD decision; variants are still cached per rdMesh.
                 uint64_t const source_id=inst.id;
                 auto &entry=auto_3do_lod_cache[source_id];
-                if(entry.source!=inst.geometry) {
+                if(entry.source.lock()!=inst.geometry) {
                     // Live SetModelMesh may replace geometry under the same
                     // native mesh ID. Never reuse a stale variant GL buffer.
                     for(uint64_t old_id:entry.ids)if(old_id) {
@@ -4822,7 +4870,6 @@ namespace jkgm {
                     entry={};
                     entry.source=inst.geometry;
                 }
-                entry.last_seen=gpu_3do_present_serial;
                 unsigned const index=level-1U;
                 if(!entry.attempted[index] &&
                    gpu_3do_auto_lod_budget_allows(
@@ -4833,7 +4880,7 @@ namespace jkgm {
                         ?std::chrono::steady_clock::now()
                         :std::chrono::steady_clock::time_point{};
                     entry.levels[index]=generate_gpu_3do_auto_lod(
-                        *entry.source,level);
+                        *inst.geometry,level);
                     uint64_t cpu_ns=0U;
                     if(the_config->profile_renderer) {
                         cpu_ns=static_cast<uint64_t>(
@@ -4846,8 +4893,8 @@ namespace jkgm {
                         LOG_INFO("AUTO 3DO LOD unreduced source=",source_id,
                                  " level=",level,
                                  " triangles=",
-                                 entry.source->indices.size()/3U,
-                                 " groups=",entry.source->groups.size(),
+                                 inst.geometry->indices.size()/3U,
+                                 " groups=",inst.geometry->groups.size(),
                                  " cpu_generation_us=",cpu_ns/1000U,
                                  " reason=no_nonempty_reduction");
                     }
@@ -4855,7 +4902,7 @@ namespace jkgm {
                         // Include resource identity AND the generated level:
                         // GL buffers may not alias base-mesh GPU cache IDs.
                         uint64_t const pointer=static_cast<uint64_t>(
-                            reinterpret_cast<uintptr_t>(entry.source.get()));
+                            reinterpret_cast<uintptr_t>(inst.geometry.get()));
                         entry.ids[index]=source_id ^
                             (pointer*0x9e3779b97f4a7c15ULL) ^
                             (uint64_t(level)*0xbf58476d1ce4e5b9ULL);
@@ -4863,10 +4910,10 @@ namespace jkgm {
                             LOG_INFO("AUTO 3DO LOD generated source=",source_id,
                                      " level=",level,
                                      " triangles_native=",
-                                     entry.source->indices.size()/3U,
+                                     inst.geometry->indices.size()/3U,
                                      " triangles_generated=",
                                      entry.levels[index]->indices.size()/3U,
-                                     " groups_source=",entry.source->groups.size(),
+                                     " groups_source=",inst.geometry->groups.size(),
                                      " groups_reduced=",entry.levels[index]->groups.size(),
                                      " screen_radius_px=",pixel_radius,
                                      " cpu_generation_us=",cpu_ns/1000U);
@@ -4876,10 +4923,9 @@ namespace jkgm {
                 if(!entry.levels[index]) {
                     ++selected[0];continue;
                 }
-                if(inst.shadow_owner) {
-                    auto &proposed=proposed_by_owner[inst.shadow_owner];
-                    proposed-=inst.geometry->indices.size()/3U;
-                    proposed+=entry.levels[index]->indices.size()/3U;
+                if(budget) {
+                    budget->proposed-=inst.geometry->indices.size()/3U;
+                    budget->proposed+=entry.levels[index]->indices.size()/3U;
                 }
                 pending.push_back({&inst,entry.levels[index],entry.ids[index],
                                    inst.shadow_owner,level});
@@ -4889,12 +4935,10 @@ namespace jkgm {
             for(auto const &plan:pending) {
                 bool accept=true;
                 if(plan.owner!=0U) {
-                    auto const original=original_by_owner.find(plan.owner);
-                    auto const proposed=proposed_by_owner.find(plan.owner);
-                    if(original!=original_by_owner.end() &&
-                       proposed!=proposed_by_owner.end())
+                    auto const budget=triangle_budgets.find(plan.owner);
+                    if(budget!=triangle_budgets.end())
                         accept=gpu_3do_auto_lod_object_allows(
-                            original->second,proposed->second,
+                            budget->second.original,budget->second.proposed,
                             static_cast<unsigned>(
                                 the_config->gpu_3do_auto_lod_min_object_triangles));
                 }
@@ -4916,11 +4960,11 @@ namespace jkgm {
                          " lod1_radius_px=",the_config->gpu_3do_auto_lod_lod1_radius_px,
                          " lod2_radius_px=",the_config->gpu_3do_auto_lod_lod2_radius_px,
                          " cpu_variants=",auto_3do_lod_cache.size(),
-                         " thing_decisions=",thing_levels.size(),
+                         " thing_decisions=",thing_decisions,
                          " generation_budget=",the_config->gpu_3do_auto_lod_generation_budget,
                          " min_object_triangles=",
                          the_config->gpu_3do_auto_lod_min_object_triangles,
-                         " owning_things=",original_by_owner.size(),
+                         " owning_things=",triangle_budgets.size(),
                          " floor_rejected_things=",floor_rejected_owners.size(),
                          " floor_rejected_nodes=",floor_rejected_nodes,
                          " generated_this_frame=",generated,
@@ -4964,8 +5008,87 @@ namespace jkgm {
             auto const &native_frustum=frame_camera.frustum;
             bool const have_perspective_frustum=frame_camera.perspective;
             auto &prog=*ogs->gpu_3do_preview_program;
+            auto *simple_program=!post_exempt
+                ? (decals_only
+                    ? (transparent?ogs->gpu_3do_simple_decal_program.get():nullptr)
+                    : (transparent?ogs->gpu_3do_simple_alpha_program.get()
+                                  :ogs->gpu_3do_simple_opaque_program.get()))
+                :nullptr;
+            auto *simple_flare_program=transparent && !post_exempt && !decals_only
+                ?ogs->gpu_3do_simple_flare_program.get():nullptr;
+            auto *simple_fluid_program=transparent && !post_exempt && !decals_only
+                ?ogs->gpu_3do_simple_fluid_program.get():nullptr;
+            auto *diffuse_program=!post_exempt && !decals_only
+                ? (transparent?ogs->gpu_3do_diffuse_alpha_program.get()
+                              :ogs->gpu_3do_diffuse_opaque_program.get())
+                :nullptr;
+            bool flare_program_initialized=false,fluid_program_initialized=false;
+            bool diffuse_program_initialized=false;
+            auto *ggx_program=!post_exempt && !decals_only
+                ? (transparent?ogs->gpu_3do_single_sector_ggx_alpha_program.get()
+                              :ogs->gpu_3do_single_sector_ggx_opaque_program.get())
+                :nullptr;
+            bool ggx_program_initialized=false;
+            auto *hud_program=post_exempt && !decals_only
+                ?ogs->gpu_3do_hud_only_program.get():nullptr;
+            auto *emission_program=transparent && !post_exempt && !decals_only
+                ?ogs->gpu_3do_emission_only_program.get():nullptr;
+            bool hud_program_initialized=false,emission_program_initialized=false;
+            bool const crossing_buffer_ready=
+                the_config->enable_sector_crossing_lighting &&
+                !post_exempt && !decals_only &&
+                sector_crossing_plane_texture!=0U;
+            auto const &sun=get_sun_settings();
+            auto const sun_direction=normalized_sun_direction(sun.direction.value());
+            auto const sun_color=sun.color.value();
+            auto const sun_project=[&](std::array<float,3> const &axis) {
+                return sun_direction[0]*axis[0]+sun_direction[1]*axis[1]+
+                       sun_direction[2]*axis[2];
+            };
+            // Match cached-world direct specular: disabling the COG sun
+            // disables its GGX highlights too, independently of EnvMaps.
+            float const sun_power=(the_config->enable_reflections &&
+                                   the_config->enable_sun &&
+                                   sun_level_has_sky)
+                ? std::max(0.0f,sun.intensity.value()[0]) : 0.0f;
+            bool const sun_active=sun_power>0.0f;
+            float const aspect=get<x>(internal_scr_res_f)/get<y>(internal_scr_res_f);
+            float const tan_half_fov=std::tan(cam.fov*0.008726646259971648f);
+            // Native D3D has already applied this to per-vertex colors.
+            // Apply only to the GPU-bypassed 3DO vertex shader.
+            auto const effect=read_native_jk_hardware_color_effects();
+            // Native rdSetColorEffects has already removed the validated
+            // sector request from the shared hardware effect. Everything
+            // else (filters, fade, RGB adds, other tints) remains global.
+            // Only apply local tint when the native bridge confirms that
+            // this exact request was active. When COG frees it, mode==1.
+            int const sector_palette_mode=native_sector_palette_mode().load(
+                std::memory_order_relaxed);
+            bool const can_replace_sector_tint=
+                the_config->enable_sector_crossing_lighting && sector_palette_mode==2;
+            if(the_config->profile_renderer &&
+               !transparent && !post_exempt && !decals_only &&
+               gpu_3do_present_serial%120U==0U) {
+                size_t valid=0,eligible=0;
+                for(auto const &inst:instances) {
+                    if(inst.shadow_only || inst.camera_hud ||
+                       inst.is_projected_decal)continue;
+                    ++eligible;
+                    if(inst.sector_tint_valid)++valid;
+                }
+                LOG_INFO("THING SECTOR TINT bridge_mode=",
+                         sector_palette_mode,
+                         " replace=",can_replace_sector_tint?1:0,
+                         " eligible=",eligible," local_valid=",valid,
+                         " remaining_effect_active=",effect.active?1:0);
+                LOG_INFO("THING SECTOR TINT remaining_effect_rgb=",
+                         effect.tint[0],",",effect.tint[1],
+                         ",",effect.tint[2]);
+            }
+            auto initialize_preview_program=[&](shaders::gpu_3do_preview_shader &prog) {
             prog.use_program();
             prog.set_smoke_half_resolution(false);
+            prog.set_rigid_normal_transform(false);
             prog.set_light_brightness_limit(
                 authored_light_limit(the_config->enable_baked_overbright));
             // Persistent GL program: reset instancing before every draw pass,
@@ -4974,15 +5097,12 @@ namespace jkgm {
                 std::array<std::array<float,12>,
                     shaders::gpu_3do_preview_shader::max_sprite_instances> none{};
                 prog.set_sprite_instances(none,0);
+                prog.set_buffered_instances(-1);
             }
-            // With the JSON option OFF, set both sampler type and zero
-            // candidates once per pass, not once for every cached model.
-            if(!the_config->enable_sector_crossing_lighting)
+            // No plane buffer (including a single-sector world): reset
+            // the persistent shader once per pass, not per instance.
+            if(!crossing_buffer_ready)
                 prog.set_sector_crossing(nullptr,false,false,false);
-            bool const crossing_buffer_ready=
-                the_config->enable_sector_crossing_lighting &&
-                !post_exempt && !decals_only &&
-                sector_crossing_plane_texture!=0U;
             if(crossing_buffer_ready) {
                 gl::set_active_texture_unit_raw(gpu_3do_sector_plane_texture_unit);
                 gl::bind_texture_raw(GL_TEXTURE_BUFFER,sector_crossing_plane_texture);
@@ -5007,9 +5127,7 @@ namespace jkgm {
                 gl::set_active_texture_unit(
                     texture_units::forward_decal_light);
                 gl::bind_texture(gl::texture_bind_target::texture_2d,
-                                 the_config->enable_gbuffer_packing
-                                     ?frame_screen->get_resolved_normal_texture()
-                                     :frame_screen->get_resolved_emissive_texture());
+                                 frame_screen->get_resolved_normal_texture());
                 gl::set_active_texture_unit(11);
                 gl::bind_texture(gl::texture_bind_target::texture_2d,
                                  frame_ao->get_ssao_texture());
@@ -5039,58 +5157,12 @@ namespace jkgm {
             prog.set_environment(false,false,0.0f,0);
             prog.set_albedo_transition(2,0.0f);
             prog.set_camera_axes(cam.right,cam.forward,cam.up);
-            auto const &sun=get_sun_settings();
-            auto const sun_direction=normalized_sun_direction(sun.direction.value());
-            auto const sun_color=sun.color.value();
-            auto const sun_project=[&](std::array<float,3> const &axis) {
-                return sun_direction[0]*axis[0]+sun_direction[1]*axis[1]+
-                       sun_direction[2]*axis[2];
-            };
-            // Match cached-world direct specular: disabling the COG sun
-            // disables its GGX highlights too, independently of EnvMaps.
-            float const sun_power=(the_config->enable_reflections &&
-                                   the_config->enable_sun &&
-                                   sun_level_has_sky)
-                ? std::max(0.0f,sun.intensity.value()[0]) : 0.0f;
-            bool const sun_active=sun_power>0.0f;
             prog.set_sun(make_point(sun_project(cam.right),
                                     sun_project(cam.up),
                                     sun_project(cam.forward),1.0f),
                          make_point(sun_color[0],sun_color[1],sun_color[2],
                                     sun_power));
-            float const aspect=get<x>(internal_scr_res_f)/get<y>(internal_scr_res_f);
-            float const tan_half_fov=std::tan(cam.fov*0.008726646259971648f);
             prog.set_projection(make_point(tan_half_fov,aspect,1.0f/far_plane,0.0f));
-            // Native D3D has already applied this to per-vertex colors.
-            // Apply only to the GPU-bypassed 3DO vertex shader.
-            auto const effect=read_native_jk_hardware_color_effects();
-            // Native rdSetColorEffects has already removed the validated
-            // sector request from the shared hardware effect. Everything
-            // else (filters, fade, RGB adds, other tints) remains global.
-            // Only apply local tint when the native bridge confirms that
-            // this exact request was active. When COG frees it, mode==1.
-            int const sector_palette_mode=native_sector_palette_mode().load(
-                std::memory_order_relaxed);
-            bool const can_replace_sector_tint=sector_palette_mode==2;
-            if(the_config->profile_renderer &&
-               !transparent && !post_exempt && !decals_only &&
-               gpu_3do_present_serial%120U==0U) {
-                size_t valid=0,eligible=0;
-                for(auto const &inst:instances) {
-                    if(inst.shadow_only || inst.camera_hud ||
-                       inst.is_projected_decal)continue;
-                    ++eligible;
-                    if(inst.sector_tint_valid)++valid;
-                }
-                LOG_INFO("THING SECTOR TINT bridge_mode=",
-                         sector_palette_mode,
-                         " replace=",can_replace_sector_tint?1:0,
-                         " eligible=",eligible," local_valid=",valid,
-                         " remaining_effect_active=",effect.active?1:0);
-                LOG_INFO("THING SECTOR TINT remaining_effect_rgb=",
-                         effect.tint[0],",",effect.tint[1],
-                         ",",effect.tint[2]);
-            }
             prog.set_jk_color_effects(
                 make_point(float(effect.filter[0]),float(effect.filter[1]),
                            float(effect.filter[2]),effect.active?1.0f:0.0f),
@@ -5103,11 +5175,14 @@ namespace jkgm {
                 auto const info=fog.info.value(),color=fog.color.value();
                 prog.set_fog(make_point(info[0],info[1],
                                         the_config->enable_fog?info[2]:0.0f,
-                               (the_config->experimental_radial_fog &&
-                                the_config->enable_fog)
-                                   ?(the_config->experimental_exponential_fog?2.0f:1.0f)
-                                   :0.0f),
+                               fog_density(info)),
                              make_point(color[0],color[1],color[2],0.0f));
+            }
+            };
+            initialize_preview_program(prog);
+            if(simple_program) {
+                initialize_preview_program(*simple_program);
+                prog.use_program();
             }
             // Prepared once per accepted Thing, including both ordinary
             // opaque and alpha passes. The GPU mesh is created lazily on the
@@ -5196,8 +5271,66 @@ namespace jkgm {
             size_t last_sprite_bucket_order=0;
             size_t next_draw_order=0;
             bool const collect_sprite_batches=
-                the_config->enable_gpu_sprite_instancing &&
+                the_config->enable_gpu_instancing &&
                 !transparent && !post_exempt && !decals_only;
+            bool const collect_model_batches=
+                the_config->enable_gpu_instancing && prepare_both &&
+                !transparent && !post_exempt && !decals_only;
+            bool const share_model_layout=collect_model_batches;
+            bool const specialize_model_layout=share_model_layout;
+            struct indexed_model_member {
+                size_t instance_index;
+                submission_context *context;
+            };
+            static thread_local gpu_3do_indexed_instancing_collector<
+                indexed_model_member> model_collector;
+            if(collect_model_batches)model_collector.reset();
+            auto instancing_material_rejections=[&](
+                gpu_3do_instance const &inst,gpu_3do_texture const &material) {
+                bool const default_spec_eligible=
+                    !inst.camera_hud && !inst.is_projected_decal &&
+                    !inst.is_sprite_quad && !inst.world_lighting_exempt &&
+                    !material.solid_fullbright &&
+                    !material.emissive_only &&
+                    material.albedo_source!=0 &&
+                    material.blend!=material_blend_mode::additive &&
+                    material.blend!=material_blend_mode::multiply;
+                bool const specular_view_dependent=
+                    the_config->enable_reflections &&
+                    gpu_specular_parameters(material,
+                        default_spec_eligible).first>0.0f &&
+                    (sun_active || material.has_environment ||
+                     material.has_environment2 ||
+                     effective_capture_reflection_mode(
+                        material.reflection_mode)>=5);
+                // Classify material blockers before applying the shared-material policy.
+                using Reject=gpu_3do_instancing_rejection;
+                uint32_t material_rejections=0U;
+                auto reason=[&](bool active,Reject cause) {
+                    if(active)material_rejections|=
+                        gpu_3do_instancing_rejection_bit(cause);
+                };
+                reason(specular_view_dependent,Reject::specular);
+                reason(material.has_normal || material.has_normal2,
+                       Reject::normal_map);
+                reason(material.has_surface,Reject::surface_map);
+                reason(material.has_environment || material.has_environment2,
+                       Reject::environment_map);
+                reason(material.has_matcap,Reject::matcap);
+                // Clearcoat is absent from the shader when reflections
+                // are disabled; its authored strength alone is not a
+                // reason to reject an opaque instanced draw.
+                reason(the_config->enable_reflections &&
+                           get<0>(material.clearcoat_params)>0.0f &&
+                           clearcoat_available(),
+                       Reject::clearcoat);
+                reason(material.displacement_factor!=0.0f,
+                       Reject::displacement);
+                return gpu_3do_instancing_material_policy(
+                    material_rejections,
+                    true,
+                    effective_capture_reflection_mode(material.reflection_mode));
+            };
             // Candidate pointers must be stable until the last draw. At
             // most one context is appended per source instance, and the
             // ordinary vector is NOT cleared before the alpha reuse pass.
@@ -5217,7 +5350,7 @@ namespace jkgm {
                 prepared_visibility;
             static thread_local std::vector<size_t> prepared_indices;
             bool prepared_parallel=false;
-            if(prepare_both && the_config->experimental_multithreading) {
+            if(prepare_both && (the_config->render_multithreading_mode==2)) {
                 prepared_indices.clear();
                 size_t group_work=0U;
                 for(size_t i=0;i<instances.size();++i) {
@@ -5234,23 +5367,48 @@ namespace jkgm {
                 if(prepared_indices.size()>=48U && group_work>=256U) {
                     if(!cpu_visibility_workers)
                         cpu_visibility_workers=
-                            std::make_unique<cpu_render_workers>();
+                            std::make_unique<cpu_render_workers>(
+                                unsigned(the_config->render_worker_threads));
                     auto &workers=*cpu_visibility_workers;
                     if(workers.available()) {
                         prepared_visibility.resize(instances.size());
                         for(auto &entry:prepared_visibility)entry.ready=false;
                         auto const work_begin=gpu_profiling
                             ?profile_clock::now():profile_clock::time_point{};
-                        prepared_parallel=workers.execute([&](unsigned lane) {
-                            for(size_t k=lane;k<prepared_indices.size();
-                                k+=cpu_render_workers::lanes) {
-                                size_t const index=prepared_indices[k];
+                        // A direct reference to a thread_local name inside
+                        // the job resolves to the EXECUTING thread's storage.
+                        // Capture pointers to the submitting thread's vectors
+                        // before dispatch, and retain the synchronous barrier.
+                        auto const active_lanes=workers.lane_count();
+                        std::array<size_t,cpu_render_workers::max_lanes> completed{};
+                        prepared_parallel=workers.execute(
+                            [&,indices=&prepared_indices,visibility=&prepared_visibility,
+                             active_lanes,
+                             accept_mesh=true,compact=false,compact_visibility=true]
+                            (unsigned lane) {
+                            size_t count=0U;
+                            for(size_t k=lane;k<indices->size();k+=active_lanes) {
+                                size_t const index=(*indices)[k];
                                 prepare_gpu_3do_parallel_visibility(
                                     instances[index],native_view,native_frustum,
                                     have_perspective_frustum,
-                                    prepared_visibility[index]);
+                                    (*visibility)[index],accept_mesh,compact,compact_visibility);
+                                ++count;
                             }
+                            completed[lane]=count;
                         });
+                        // A successful barrier alone does not prove that
+                        // the job visited all assigned indices. Fail open
+                        // instead of silently accepting an incomplete job.
+                        if(prepared_parallel) {
+                            size_t total=0U;
+                            for(auto count:completed)total+=count;
+                            if(total!=prepared_indices.size()) {
+                                prepared_parallel=false;
+                                LOG_WARNING("GPU parallel visibility incomplete: processed=",
+                                    total," expected=",prepared_indices.size());
+                            }
+                        }
                         if(gpu_profiling) {
                             ++profile_frame.gpu_parallel_visibility_calls;
                             profile_frame.gpu_parallel_visibility_instances+=
@@ -5264,6 +5422,13 @@ namespace jkgm {
                     }
                 }
             }
+            // The model query depends on owner and exact Thing center, not
+            // on the node transform. Cache within this collection only:
+            // results may be polled or camera state changed between passes.
+            struct owner_visibility {std::array<float,3> center;bool hidden;};
+            std::unordered_map<uint64_t,owner_visibility> owner_visibility_cache;
+            uint64_t previous_visibility_owner=0;
+            owner_visibility const *previous_visibility=nullptr;
             if(!reuse_alpha) for(auto const &inst:instances) {
                 if(!inst.geometry || inst.shadow_only ||
                    (!inst.is_sprite_quad && !inst.is_projected_decal &&
@@ -5274,7 +5439,9 @@ namespace jkgm {
                 // traversal, reflected cameras, sun/shadow atlases or
                 // projected decals. Unusable/stale query records fail open.
                 bool const sprite_occlusion_eligible=
-                    inst.is_sprite_quad && inst.sprite_occlusion_resource &&
+                    inst.is_sprite_quad && !inst.is_sprite_flare &&
+                    inst.sprite_depth_bias==0.0f &&
+                    inst.sprite_proxy_state().sprite_occlusion_resource &&
                     !inst.world_lighting_exempt;
                 bool const occlusion_eligible=ordinary_pass &&
                     !decals_only && the_config->experimental_3do_occlusion_culling &&
@@ -5285,30 +5452,49 @@ namespace jkgm {
                     !inst.camera_hud && !inst.skybox_vertex_lighting &&
                     !inst.transient_procedural && !inst.saber_trail_active;
                 if(occlusion_eligible) {
-                    auto const visibility_start=the_config->profile_renderer
-                        ?std::chrono::steady_clock::now()
-                        :std::chrono::steady_clock::time_point{};
-                    bool const occluded=sprite_occlusion_eligible
-                        ?thing_occlusion_queries->hidden(
-                            inst.shadow_owner,
-                            gpu_sprite_occlusion_bound(inst.transform),
-                            cam,gpu_3do_present_serial,
-                            uint32_t(inst.sprite_occlusion_resource),
-                            &inst.transform)
-                        :thing_occlusion_queries->hidden(
-                            inst.shadow_owner,inst.owning_thing_world_position,
-                            cam,gpu_3do_present_serial);
-                    if(the_config->profile_renderer) {
-                        thing_occlusion_visibility_ns_window+=uint64_t(
-                            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                std::chrono::steady_clock::now()-
-                                visibility_start).count());
-                        ++thing_occlusion_visibility_calls_window;
-                        if(occluded) {
-                            ++thing_occlusion_visibility_skips_window;
-                            if(sprite_occlusion_eligible)
-                                ++sprite_occlusion_visibility_skips_window;
+                    bool occluded=false;
+                    owner_visibility const *known=nullptr;
+                    if(!sprite_occlusion_eligible) {
+                        if(previous_visibility_owner!=inst.shadow_owner) {
+                            previous_visibility_owner=inst.shadow_owner;
+                            auto const found=owner_visibility_cache.find(inst.shadow_owner);
+                            previous_visibility=found==owner_visibility_cache.end()
+                                ?nullptr:&found->second;
                         }
+                        known=previous_visibility;
+                    }
+                    if(known && known->center==inst.owning_thing_world_position) {
+                        occluded=known->hidden;
+                    } else {
+                        auto const visibility_start=gpu_profiling
+                            ?std::chrono::steady_clock::now()
+                            :std::chrono::steady_clock::time_point{};
+                        occluded=sprite_occlusion_eligible
+                            ?thing_occlusion_queries->hidden(
+                                inst.shadow_owner,
+                                gpu_sprite_occlusion_bound(inst.transform),
+                                cam,gpu_3do_present_serial,
+                                uint32_t(inst.sprite_proxy_state().sprite_occlusion_resource),
+                                &inst.transform)
+                            :thing_occlusion_queries->hidden(
+                                inst.shadow_owner,inst.owning_thing_world_position,
+                                cam,gpu_3do_present_serial);
+                        if(!sprite_occlusion_eligible)
+                            previous_visibility=&owner_visibility_cache.insert_or_assign(
+                                inst.shadow_owner,owner_visibility{
+                                    inst.owning_thing_world_position,occluded}).first->second;
+                        if(gpu_profiling) {
+                            thing_occlusion_visibility_ns_window+=uint64_t(
+                                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now()-
+                                    visibility_start).count());
+                            ++thing_occlusion_visibility_calls_window;
+                        }
+                    }
+                    if(gpu_profiling && occluded) {
+                        ++thing_occlusion_visibility_skips_window;
+                        if(sprite_occlusion_eligible)
+                            ++sprite_occlusion_visibility_skips_window;
                     }
                     if(occluded)continue;
                 }
@@ -5322,11 +5508,13 @@ namespace jkgm {
                 auto const modelview=parallel ?parallel->modelview:
                     gpu_3do_native_modelview(native_view,inst.transform);
                 std::array<float,3> mesh_min{},mesh_max{};
+                bool mesh_inside=parallel && parallel->mesh_inside;
                 if((parallel && parallel->mesh_outside) ||
                    (!parallel && have_perspective_frustum &&
                     inst.geometry->cached_group_bounds(mesh_min,mesh_max) &&
                     gpu_3do_batch_outside_frustum(
-                        native_frustum,modelview,mesh_min,mesh_max))) {
+                        native_frustum,modelview,mesh_min,mesh_max,
+                        &mesh_inside))) {
                     // The entire immutable mesh is offscreen. Preserve the
                     // existing group profiling totals without walking every
                     // material range. No GPU uploads or uniforms are needed.
@@ -5337,6 +5525,11 @@ namespace jkgm {
                             inst.geometry->groups.size();
                     }
                     continue;
+                }
+                if(gpu_profiling && mesh_inside) {
+                    ++profile_frame.gpu_mesh_frustum_accepted;
+                    if(parallel)profile_frame.gpu_group_frustum_tests_avoided+=
+                        parallel->group_frustum_tests_avoided;
                 }
                 auto &context=contexts.emplace_back();
                 context.modelview=modelview;
@@ -5352,6 +5545,8 @@ namespace jkgm {
                 }
                 bool const can_cpu_cull=context.has_local_eye;
                 auto const &local_eye=context.local_eye;
+                auto const plane_test=prepare_gpu_3do_face_plane_test(
+                    *inst.geometry,local_eye,false);
                 // Opaque grouping is identical across instances of this
                 // immutable geometry. Use the cached index permutation
                 // instead of sorting pending ranges for every Thing.
@@ -5360,11 +5555,192 @@ namespace jkgm {
                 auto const &submission=inst.geometry->cached_group_submissions();
                 auto const *opaque_order=transparent ? nullptr
                     : &inst.geometry->cached_opaque_group_order();
+                size_t model_class=0U;
+                // The shared state is captured once, before visiting groups.
+                // The strict candidate predicate is still checked for each
+                // visible range before it may enter a slot.
+                std::array<uint32_t,11> model_state{};
+                bool const indexed_state_valid=collect_model_batches &&
+                    inst.id!=0U && !inst.is_sprite_quad &&
+                    !inst.camera_hud && !inst.is_projected_decal &&
+                    gpu_3do_instancing_capture_state(
+                        inst,context.reversed_winding,model_state);
+                bool model_class_ready=false;
+                // All omitted state is instance-invariant for this strict
+                // candidate subset. The class includes exact geometry,
+                // geometry mode, lighting state and winding. No sprite,
+                // HUD, animated trail, fading or lit-instance shortcuts.
+                using collection_range=typename gpu_3do_indexed_instancing_collector<
+                    indexed_model_member>::collection_range;
+                collection_range *layout_ranges=nullptr;
+                if(share_model_layout && indexed_state_valid &&
+                   !inst.is_sprite_flare &&
+                   gpu_3do_instancing_instance_candidate(inst)) {
+                    model_class=model_collector.classify(
+                        inst.id,reinterpret_cast<uintptr_t>(inst.geometry.get()),
+                        model_state,groups.size());
+                    model_class_ready=true;
+                    layout_ranges=model_collector.collection_layout(model_class).data();
+                }
                 size_t const instance_order_base=next_draw_order;
                 if(opaque_order) next_draw_order+=groups.size();
-                for(size_t group_visit=0;group_visit<groups.size();++group_visit) {
-                    size_t const group_index=opaque_order
-                        ?(*opaque_order)[group_visit]:group_visit;
+                // Fully contained ordinary meshes can collect already
+                // anchored groups without touching draw metadata, checking
+                // the frustum or entering material/alpha dispatch. The
+                // partition is shared by exact mesh/state class and rebuilt
+                // only when a new slot is established.
+                std::vector<size_t> const *remaining=nullptr;
+                static thread_local std::vector<size_t> fast_failed;
+                static thread_local std::vector<size_t> fast_fallback;
+                if(specialize_model_layout && mesh_inside &&
+                   layout_ranges && opaque_order) {
+                    // With a prepared visibility result, reuse its group
+                    // decisions instead of running a second backface pass.
+                    constexpr bool use_simd=false;
+                    auto const &fast=model_collector.fast_layout(
+                        model_class,*inst.geometry,*opaque_order,use_simd);
+                    if(!fast.anchored.empty()) {
+                        fast_failed.clear();
+                        size_t rejected=0U,frustum_rejected=0U,inserted=0U;
+                        auto const &planes=inst.geometry->face_planes;
+                        auto insert_range=[&](auto const &range) {
+                            if(model_collector.append(range.slot,
+                                {instance_index,&context}))++inserted;
+                            else fast_failed.push_back(range.group_index);
+                        };
+                        auto scalar_range=[&](auto const &range) {
+                            if(can_cpu_cull && range.plane_count!=0U) {
+                                auto const &group=groups[range.group_index];
+                                if(!gpu_3do_group_has_facing_plane(
+                                    *inst.geometry,group,local_eye,plane_test)) {
+                                    ++rejected;return;
+                                }
+                            }
+                            insert_range(range);
+                        };
+                        // All ranges already have anchors. Slots belong to
+                        // distinct source groups, so collecting in blocks
+                        // cannot change per-slot instance or alpha ordering.
+                        if(parallel) {
+                            // The workers index decisions by original group
+                            // number, independent of the collector's layout.
+                            // Keep the serial slot append and fallback order.
+                            for(auto const &range:fast.anchored) {
+                                auto const reason=parallel->groups[range.group_index];
+                                if(reason==gpu_3do_cull_reason::frustum) {
+                                    ++frustum_rejected;continue;
+                                }
+                                if(reason==gpu_3do_cull_reason::backface) {
+                                    ++rejected;continue;
+                                }
+                                insert_range(range);
+                            }
+                        } else if(use_simd && !fast.plane_blocks.empty()) {
+                            size_t uncertain_count=0U;
+                            for(auto const &block:fast.plane_blocks) {
+                                auto const result=block.classify(local_eye,plane_test.margin);
+                                unsigned facing=result.facing;
+                                if(result.uncertain) {
+                                    for(unsigned i=0;i<4;++i) {
+                                        unsigned const bit=1U<<i;
+                                        if(!(result.uncertain&bit))continue;
+                                        ++uncertain_count;
+                                        auto const &range=fast.anchored[block.indices[i]];
+                                        auto const &plane=planes[range.plane_start];
+                                        if(gpu_3do_face_facing_camera(
+                                            local_eye,plane.anchor,plane.normal))
+                                            facing|=bit;
+                                    }
+                                }
+                                for(unsigned i=0;i<4;++i) {
+                                    if(facing&(1U<<i))
+                                        insert_range(fast.anchored[block.indices[i]]);
+                                    else ++rejected;
+                                }
+                            }
+                            for(size_t i:fast.scalar_indices)
+                                scalar_range(fast.anchored[i]);
+                            if(gpu_profiling) {
+                                profile_frame.gpu_simd_backface_groups+=4U*fast.plane_blocks.size();
+                                profile_frame.gpu_simd_backface_uncertain+=uncertain_count;
+                            }
+                        } else {
+                            // Retain the previous tight scalar loop for the
+                            // control configuration and unsupported CPUs.
+                            for(auto const &range:fast.anchored) {
+                                if(can_cpu_cull && range.plane_count!=0U) {
+                                    bool facing=false;
+                                    for(uint32_t k=0;k<range.plane_count;++k) {
+                                        uint32_t const index=range.plane_start+k;
+                                        if(plane_test.planes) {
+                                            auto const &cp=plane_test.planes[index];
+                                            float const side=local_eye[0]*cp.nx+
+                                                local_eye[1]*cp.ny+
+                                                local_eye[2]*cp.nz-cp.d;
+                                            if(side>plane_test.margin) { facing=true;break; }
+                                            if(side< -plane_test.margin)continue;
+                                        }
+                                        auto const &plane=planes[index];
+                                        if(gpu_3do_face_facing_camera(
+                                            local_eye,plane.anchor,plane.normal)) {
+                                            facing=true;break;
+                                        }
+                                    }
+                                    if(!facing) { ++rejected;continue; }
+                                }
+                                insert_range(range);
+                            }
+                        }
+                        if(gpu_profiling) {
+                            auto const processed=rejected+frustum_rejected+inserted;
+                            profile_frame.gpu_groups_considered+=processed;
+                            // The prepared mesh already accounted for its
+                            // avoided per-group frustum tests above.
+                            if(!parallel)
+                                profile_frame.gpu_group_frustum_tests_avoided+=processed;
+                            profile_frame.gpu_groups_frustum_culled+=frustum_rejected;
+                            profile_frame.gpu_groups_backface_culled+=rejected;
+                            profile_frame.gpu_collection_layout_hits+=inserted;
+                            profile_frame.gpu_collection_direct_members+=inserted;
+                            ++profile_frame.gpu_specialized_collection_meshes;
+                            profile_frame.gpu_specialized_collection_groups+=processed;
+                        }
+                        remaining=&fast.remaining;
+                        // Defensive duplicate/out-of-order guard: preserve
+                        // original opaque visit order for exceptional draws.
+                        if(!fast_failed.empty()) {
+                            fast_fallback.clear();
+                            for(size_t index:*opaque_order) {
+                                if(groups[index].count==0U ||
+                                   layout_ranges[index].slot==0U ||
+                                   layout_ranges[index].material==0U ||
+                                   std::find(fast_failed.begin(),fast_failed.end(),
+                                       index)!=fast_failed.end())
+                                    fast_fallback.push_back(index);
+                            }
+                            remaining=&fast_fallback;
+                        }
+                    }
+                }
+                // This list is already in the same opaque visit order.
+                // Alpha tie keys remain based on ORIGINAL group indices.
+                // Never override the specialized collector's remaining list.
+                if(!remaining && opaque_order && parallel && parallel->compact_ready) {
+                    remaining=&parallel->visible_opaque_groups;
+                    if(gpu_profiling) {
+                        auto const f=parallel->compact_frustum_rejected;
+                        auto const b=parallel->compact_backface_rejected;
+                        profile_frame.gpu_groups_considered+=f+b;
+                        profile_frame.gpu_groups_frustum_culled+=f;
+                        profile_frame.gpu_groups_backface_culled+=b;
+                        ++profile_frame.gpu_parallel_compact_meshes;
+                        profile_frame.gpu_parallel_compact_skipped+=f+b;
+                    }
+                }
+                size_t const visit_count=remaining?remaining->size():groups.size();
+                for(size_t group_visit=0;group_visit<visit_count;++group_visit) {
+                    size_t const group_index=remaining?(*remaining)[group_visit]:
+                        (opaque_order?(*opaque_order)[group_visit]:group_visit);
                     auto const &group=groups[group_index];
                     auto const &meta=submission[group_index];
                     if(the_config->profile_renderer)
@@ -5386,7 +5762,10 @@ namespace jkgm {
                     // whole cached draw ranges to avoid GL state work for
                     // entirely offscreen geometry. This is conservative:
                     // partially visible groups still reach OpenGL.
-                    if(!parallel && have_perspective_frustum &&
+                    bool const accepted_group=mesh_inside && group.count!=0U;
+                    if(!parallel && accepted_group && gpu_profiling)
+                        ++profile_frame.gpu_group_frustum_tests_avoided;
+                    if(!parallel && have_perspective_frustum && !accepted_group &&
                        gpu_3do_batch_outside_frustum(
                            native_frustum,context.modelview,
                            group.bounds_min,group.bounds_max)) {
@@ -5402,90 +5781,110 @@ namespace jkgm {
                        group.plane_count>0 &&
                        group.plane_start+group.plane_count<=
                            inst.geometry->face_planes.size()) {
-                        bool any_visible=false;
-                        for(uint32_t p=group.plane_start;
-                            p<group.plane_start+group.plane_count;p++) {
-                            auto const &plane=inst.geometry->face_planes[p];
-                            if(gpu_3do_face_facing_camera(
-                                   local_eye,plane.anchor,plane.normal)) {
-                                any_visible=true;
-                                break;
-                            }
-                        }
-                        if(!any_visible) {
+                        if(!gpu_3do_group_has_facing_plane(
+                            *inst.geometry,group,local_eye,plane_test)) {
                             if(the_config->profile_renderer)
                                 ++profile_frame.gpu_groups_backface_culled;
                             continue;
                         }
                     }
-                    // Cache MAT resolution per material/cel for the complete
-                    // frame. Multiple cars using the same MAT no longer
-                    // trigger thousands of redundant VirtualQuery lookups.
-                    bool const solid=inst.effective_geometry_mode==3 ||
-                        group.solid_color;
-                    // Reserve two high bits of the per-frame material key
-                    // for solid-mode and Camera HUD identity-CMP palette.
-                    // The same MAT may be drawn textured and solid in one frame.
-                    uint64_t const mat_key=
-                        meta.main_material_key |
-                        (solid?(uint64_t(1)<<63):0U) |
-                        (solid && inst.camera_hud?(uint64_t(1)<<62):0U);
-                    auto &mat_cache=post_exempt
-                        ? deferred_gpu_hud_material_cache
-                        : gpu_frame_material_cache;
-                    auto found=mat_cache.find(mat_key);
-                    if(found==mat_cache.end()) {
-                        // The late Camera HUD pass must not dereference a
-                        // native rdMaterial from the next engine tick.
-                        // Missing entries were not visible in the originating
-                        // scene pass, so skip instead of making a late lookup.
-                        if(post_exempt) continue;
-                        auto item=solid
-                            ?resolve_gpu_3do_solid_material(group,inst.camera_hud)
-                            :resolve_gpu_3do_material(group);
-                        found=mat_cache.emplace(mat_key,std::move(item)).first;
-                        if(the_config->profile_renderer)
-                            ++profile_frame.gpu_material_resolves;
+                    auto *layout=layout_ranges?&layout_ranges[group_index]:nullptr;
+                    bool const layout_hit=layout && layout->material!=0U;
+                    if(layout_hit) {
+                        if(gpu_profiling)++profile_frame.gpu_collection_layout_hits;
+                        // A cached slot already has its first draw anchor.
+                        // Solid/masked candidates cannot belong to the
+                        // alpha list: append directly after visibility.
+                        if(layout->slot!=0U && model_collector.append(
+                               layout->slot,{instance_index,&context})) {
+                            if(gpu_profiling)++profile_frame.gpu_collection_direct_members;
+                            continue;
+                        }
+                    } else if(layout && gpu_profiling)
+                        ++profile_frame.gpu_collection_layout_misses;
+                    gpu_3do_texture const *resolved_texture=nullptr;
+                    gpu_3do_alpha_mode policy=gpu_3do_alpha_mode::solid;
+                    if(layout_hit) {
+                        resolved_texture=reinterpret_cast<gpu_3do_texture const *>(
+                            layout->material);
+                        policy=layout->policy;
+                    } else {
+                        // Cache MAT resolution per material/cel for the complete
+                        // frame. Multiple cars using the same MAT no longer
+                        // trigger thousands of redundant VirtualQuery lookups.
+                        bool const solid=inst.effective_geometry_mode==3 ||
+                            group.solid_color;
+                        // Reserve two high bits of the per-frame material key
+                        // for solid-mode and Camera HUD identity-CMP palette.
+                        // The same MAT may be drawn textured and solid in one frame.
+                        uint64_t const mat_key=
+                            meta.main_material_key |
+                            (solid?(uint64_t(1)<<63):0U) |
+                            (solid && inst.camera_hud?(uint64_t(1)<<62):0U);
+                        auto &mat_cache=post_exempt
+                            ? deferred_gpu_hud_material_cache
+                            : gpu_frame_material_cache;
+                        auto found=mat_cache.find(mat_key);
+                        if(found==mat_cache.end()) {
+                            // The late Camera HUD pass must not dereference a
+                            // native rdMaterial from the next engine tick.
+                            // Missing entries were not visible in the originating
+                            // scene pass, so skip instead of making a late lookup.
+                            if(post_exempt) continue;
+                            auto item=solid
+                                ?resolve_gpu_3do_solid_material(group,inst.camera_hud)
+                                :resolve_gpu_3do_material(group);
+                            found=mat_cache.emplace(mat_key,std::move(item)).first;
+                            if(the_config->profile_renderer)
+                                ++profile_frame.gpu_material_resolves;
+                        }
+                        resolved_texture=&found->second;
+                        auto const &tex=*resolved_texture;
+                        // Native MAT/D3D handles can be destroyed on the frame
+                        // entering a 2D menu. Never show the GPU debug-magenta
+                        // placeholder in a Camera HUD late pass: omit that
+                        // unresolved draw until the material is resident again.
+                        if(post_exempt && tex.albedo_source==0)
+                            continue;
+                        // Camera Things are an instance-level HUD layer. The
+                        // same 3DO and MAT on an ordinary Thing remain in-scene.
+                        if(!post_exempt && inst.camera_hud)
+                            frame_has_exempt_gpu=true;
+                        if(inst.camera_hud!=post_exempt) continue;
+                        // Projected SPRs are always alpha-composited over
+                        // the existing opaque architecture and depth-tested.
+                        // The MAT may be fully opaque; its native SPR instance
+                        // opacity (including SetSpriteInfo) is independent.
+                        bool const fading_3do=!inst.is_sprite_quad &&
+                            !inst.is_projected_decal &&
+                            inst.thing_opacity<0.999f;
+                        auto const material_policy=
+                            (inst.is_projected_decal || inst.is_sprite_flare)
+                            ? gpu_3do_alpha_mode::blend_only
+                            : choose_gpu_3do_alpha_mode(
+                                (group.face_type&0x2U)!=0 ||
+                                    (inst.is_sprite_quad && inst.sprite_opacity<0.999f) ||
+                                    (fading_3do && !inst.thing_dither),
+                                tex.alpha,tex.masked,
+                                tex.special||tex.emissive_only,
+                                tex.opacity,tex.dithered ||
+                                    (fading_3do && inst.thing_dither));
+                        // A live saber SideMat can contain fully opaque core
+                        // texels. The ordinary "mixed" route writes those to
+                        // the opaque depth buffer, which then rejects the final
+                        // joining triangle even if it is submitted last.
+                        // Composite the COMPLETE active trail in the alpha pass
+                        // with depth tests against world/other opaque surfaces,
+                        // but no saber-to-saber depth writes. The 3D fan can now
+                        // reliably cover both blades and the tip bridge.
+                        policy=gpu_3do_trail_alpha_mode(
+                            material_policy,inst.saber_trail_active);
+                        if(layout) {
+                            layout->material=reinterpret_cast<uintptr_t>(resolved_texture);
+                            layout->policy=policy;
+                        }
                     }
-                    auto const &tex=found->second;
-                    // Native MAT/D3D handles can be destroyed on the frame
-                    // entering a 2D menu. Never show the GPU debug-magenta
-                    // placeholder in a Camera HUD late pass: omit that
-                    // unresolved draw until the material is resident again.
-                    if(post_exempt && tex.albedo_source==0)
-                        continue;
-                    // Camera Things are an instance-level HUD layer. The
-                    // same 3DO and MAT on an ordinary Thing remain in-scene.
-                    if(!post_exempt && inst.camera_hud)
-                        frame_has_exempt_gpu=true;
-                    if(inst.camera_hud!=post_exempt) continue;
-                    // Projected SPRs are always alpha-composited over
-                    // the existing opaque architecture and depth-tested.
-                    // The MAT may be fully opaque; its native SPR instance
-                    // opacity (including SetSpriteInfo) is independent.
-                    bool const fading_3do=!inst.is_sprite_quad &&
-                        !inst.is_projected_decal &&
-                        inst.thing_opacity<0.999f;
-                    auto const material_policy=inst.is_projected_decal
-                        ? gpu_3do_alpha_mode::blend_only
-                        : choose_gpu_3do_alpha_mode(
-                            (group.face_type&0x2U)!=0 ||
-                                (inst.is_sprite_quad && inst.sprite_opacity<0.999f) ||
-                                (fading_3do && !inst.thing_dither),
-                            tex.alpha,tex.masked,
-                            tex.special||tex.emissive_only,
-                            tex.opacity,tex.dithered ||
-                                (fading_3do && inst.thing_dither));
-                    // A live saber SideMat can contain fully opaque core
-                    // texels. The ordinary "mixed" route writes those to
-                    // the opaque depth buffer, which then rejects the final
-                    // joining triangle even if it is submitted last.
-                    // Composite the COMPLETE active trail in the alpha pass
-                    // with depth tests against world/other opaque surfaces,
-                    // but no saber-to-saber depth writes. The 3D fan can now
-                    // reliably cover both blades and the tip bridge.
-                    auto const policy=gpu_3do_trail_alpha_mode(
-                        material_policy,inst.saber_trail_active);
+                    auto const &tex=*resolved_texture;
                     // Mixed-alpha faces belong to BOTH ordinary draw lists.
                     // Classify once without changing per-pass face ordering.
                     bool const opaque_eligible=prepare_both &&
@@ -5507,6 +5906,7 @@ namespace jkgm {
                         depth=(wx-cam.position[0])*cam.forward[0]+
                               (wy-cam.position[1])*cam.forward[1]+
                               (wz-cam.position[2])*cam.forward[2];
+                        depth+=inst.sprite_depth_bias;
                     }
                     size_t const source_order=opaque_order
                         ?instance_order_base+group_index:next_draw_order++;
@@ -5520,6 +5920,8 @@ namespace jkgm {
                     // sprite quads are collected in dedicated buckets.
                     bool const batchable_sprite=collect_sprite_batches &&
                         inst.is_sprite_quad && !inst.camera_hud &&
+                        !inst.is_sprite_flare &&
+                        inst.sprite_depth_bias==0.0f &&
                         !inst.is_projected_decal && !inst.shadow_only &&
                         !inst.transient_procedural &&
                         inst.num_lights==0U && !inst.crossing_lighting &&
@@ -5563,6 +5965,35 @@ namespace jkgm {
                         candidate.sprite_batch_group=index+1U;
                         sprite_buckets[index].draws.push_back(
                             std::move(candidate));
+                    } else if(!layout_hit && indexed_state_valid &&
+                        gpu_3do_instancing_conservative_candidate(
+                            inst,group,policy,false)) {
+                        // A compatible class shares the exact snapshot,
+                        // geometry and draw-wide lighting state. Resolve
+                        // material eligibility only for a new range variant.
+                        if(!model_class_ready) {
+                            model_class=model_collector.classify(
+                                inst.id,reinterpret_cast<uintptr_t>(
+                                    inst.geometry.get()),model_state,groups.size());
+                            model_class_ready=true;
+                        }
+                        size_t const slot=model_collector.find_range(
+                            model_class,group_index,
+                            reinterpret_cast<uintptr_t>(&tex),policy,[&] {
+                                return instancing_material_rejections(inst,tex)==0U;
+                            });
+                        if(model_collector.append(slot,
+                            {instance_index,&context})) {
+                            if(layout)model_collector.mark_collection_slot(
+                                model_class,group_index,slot);
+                            // The first visible member is the source-order
+                            // anchor; subsequent members need only their
+                            // instance/context/order, not full draw records.
+                            if(model_collector.range(slot).members.size()==1U) {
+                                candidate.model_batch_group=slot;
+                                draws.push_back(std::move(candidate));
+                            }
+                        } else draws.push_back(std::move(candidate));
                     } else draws.push_back(std::move(candidate));
                 }
             }
@@ -5580,6 +6011,15 @@ namespace jkgm {
                     elapsed_profile_us(collect_begin,profile_clock::now());
             auto const sort_begin=gpu_profiling
                 ?profile_clock::now():profile_clock::time_point{};
+            // Single-member slots are ordinary draws and may coalesce
+            // exactly as before. Multi-member slots remain compact through
+            // submission; no per-member pending_draw expansion.
+            if(collect_model_batches)
+                for(auto &anchor:draws)
+                    if(anchor.model_batch_group!=0U &&
+                       model_collector.range(anchor.model_batch_group).
+                           members.size()==1U)
+                        anchor.model_batch_group=0U;
             if(!transparent) {
                 // Every Thing's opaque ranges are already in the exact
                 // previous material/cel/face-state order. No per-frame
@@ -5610,120 +6050,6 @@ namespace jkgm {
                         std::make_move_iterator(draws.begin()),
                         std::make_move_iterator(draws.end()));
                     draws.swap(merged_draws);
-                }
-            }
-            // A sampled feasibility audit and actual opt-in opaque batching
-            // share the same CloneModel-safe identity and rejection rules.
-            bool const sample_instancing=gpu_profiling && prepare_both &&
-                gpu_3do_present_serial%30U==0U;
-            bool const submit_instancing=
-                the_config->enable_gpu_3do_instancing && prepare_both &&
-                !transparent && !post_exempt && !decals_only;
-            if(sample_instancing || submit_instancing) {
-                static thread_local
-                    std::vector<gpu_3do_instancing_audit_record> records;
-                records.clear();
-                records.reserve(draws.size());
-                for(auto const &draw:draws) {
-                    auto const &inst=*draw.instance;
-                    auto const &material=*draw.texture;
-                    bool const default_spec_eligible=
-                        !inst.camera_hud && !inst.is_projected_decal &&
-                        !inst.is_sprite_quad && !inst.world_lighting_exempt &&
-                        !material.solid_fullbright &&
-                        !material.emissive_only &&
-                        material.albedo_source!=0 &&
-                        material.blend!=material_blend_mode::additive &&
-                        material.blend!=material_blend_mode::multiply;
-                    bool const specular_view_dependent=
-                        the_config->enable_reflections &&
-                        gpu_specular_parameters(material,
-                            default_spec_eligible).first>0.0f &&
-                        (sun_active || material.has_environment ||
-                         material.has_environment2 ||
-                         effective_capture_reflection_mode(
-                            material.reflection_mode)>=5);
-                    // Classify each material blocker independently without
-                    // changing the original conservative eligibility test.
-                    using Reject=gpu_3do_instancing_rejection;
-                    uint32_t material_rejections=0U;
-                    auto reason=[&](bool active,Reject cause) {
-                        if(active)material_rejections|=
-                            gpu_3do_instancing_rejection_bit(cause);
-                    };
-                    reason(specular_view_dependent,Reject::specular);
-                    reason(material.has_normal || material.has_normal2,
-                           Reject::normal_map);
-                    reason(material.has_surface,Reject::surface_map);
-                    reason(material.has_environment || material.has_environment2,
-                           Reject::environment_map);
-                    reason(material.has_matcap,Reject::matcap);
-                    reason(get<0>(material.clearcoat_params)>0.0f,
-                           Reject::clearcoat);
-                    reason(material.displacement_factor!=0.0f,
-                           Reject::displacement);
-                    bool const view_dependent=material_rejections!=0U;
-                    gpu_3do_instancing_audit_record record{};
-                    record.mesh_id=inst.id;
-                    record.geometry=reinterpret_cast<uintptr_t>(
-                        inst.geometry.get());
-                    record.group=reinterpret_cast<uintptr_t>(draw.group);
-                    record.material=reinterpret_cast<uintptr_t>(draw.texture);
-                    record.instance=reinterpret_cast<uintptr_t>(draw.instance);
-                    bool const valid_state=gpu_3do_instancing_capture_state(
-                        inst,draw.context->reversed_winding,record.state);
-                    record.rejection_mask=gpu_3do_instancing_rejection_mask(
-                        inst,*draw.group,draw.policy,material_rejections,valid_state);
-                    record.state_eligible=
-                        gpu_3do_instancing_conservative_candidate(
-                            inst,*draw.group,draw.policy,view_dependent) &&
-                        valid_state;
-                    records.push_back(record);
-                }
-                if(sample_instancing) {
-                auto const audit=audit_gpu_3do_instancing(records);
-                ++profile_frame.gpu_instancing_audit_samples;
-                profile_frame.gpu_instancing_source_draws+=audit.source_draws;
-                profile_frame.gpu_instancing_geometry_duplicates+=
-                    audit.geometry_repeated_draws;
-                profile_frame.gpu_instancing_geometry_groups+=
-                    audit.geometry_repeated_groups;
-                profile_frame.gpu_instancing_conservative_draws+=
-                    audit.conservative_draws;
-                profile_frame.gpu_instancing_compatible_duplicates+=
-                    audit.compatible_repeated_draws;
-                profile_frame.gpu_instancing_compatible_groups+=
-                    audit.compatible_groups;
-                profile_frame.gpu_instancing_repeated_member_ranges+=
-                    audit.repeated_member_ranges;
-                profile_frame.gpu_instancing_repeated_eligible_ranges+=
-                    audit.repeated_eligible_member_ranges;
-                profile_frame.gpu_instancing_rejected_ranges+=
-                    audit.rejected_ranges;
-                profile_frame.gpu_instancing_repeated_rejected_ranges+=
-                    audit.repeated_rejected_ranges;
-                profile_frame.gpu_instancing_eligible_repeat_extras+=
-                    audit.eligible_repeat_extras;
-                profile_frame.gpu_instancing_state_split_extras+=
-                    audit.state_split_extras;
-                for(size_t i=0;i<gpu_3do_instancing_rejection_count;++i) {
-                    profile_frame.gpu_instancing_rejects_all[i]+=
-                        audit.rejects_all[i];
-                    profile_frame.gpu_instancing_rejects_repeated[i]+=
-                        audit.rejects_repeated[i];
-                }
-                }
-                if(submit_instancing) {
-                    auto const order=schedule_gpu_3do_instancing(records);
-                    static thread_local std::vector<pending_draw> reordered;
-                    reordered.clear();
-                    reordered.reserve(draws.size());
-                    for(auto const &item:order) {
-                        auto next=draws[item.source_index];
-                        next.model_batch_group=item.batch_id;
-                        reordered.push_back(next);
-                    }
-                    draws.swap(reordered);
                 }
             }
             if(transparent && !(post_exempt &&
@@ -5765,6 +6091,71 @@ namespace jkgm {
                                     draws.begin()+tail+1);
                 }
             }
+            // One streaming texture buffer for this opaque pass. Transform
+            // rows use stable context indices, membership lists pack four IDs
+            // per texel. Capacity failure preserves 32-instance batches.
+            bool buffered_model_batches=false;
+            if(collect_model_batches) {
+                if(model_instance_max_texels<0) {
+                    GLint combined=0,vertex=0;
+                    glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS,&combined);
+                    glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS,&vertex);
+                    model_instance_max_texels=0;
+                    if(combined>texture_units::forward_model_instance_data &&
+                       vertex>=3)
+                        glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE,
+                                      &model_instance_max_texels);
+                }
+                size_t membership_texels=0U;
+                for(auto const &anchor:draws) {
+                    if(anchor.model_batch_group==0U)continue;
+                    auto const n=model_collector.range(
+                        anchor.model_batch_group).members.size();
+                    membership_texels+=(n+3U)/4U;
+                }
+                if(membership_texels!=0U &&
+                   gpu_3do_instance_buffer_can_fit(contexts.size(),
+                       membership_texels,size_t(std::max(model_instance_max_texels,0)))) {
+                    static thread_local std::vector<std::array<float,4>> texels;
+                    texels.clear();
+                    texels.reserve(contexts.size()*3U+membership_texels);
+                    for(auto const &context:contexts) {
+                        auto const rows=gpu_3do_instance_transform_texels(context.modelview);
+                        texels.insert(texels.end(),rows.begin(),rows.end());
+                    }
+                    for(auto const &anchor:draws) {
+                        if(anchor.model_batch_group==0U)continue;
+                        auto &slot=model_collector.range(anchor.model_batch_group);
+                        slot.buffer_offset=texels.size();
+                        for(size_t i=0;i<slot.members.size();i+=4U) {
+                            std::array<float,4> ids{};
+                            for(size_t j=0;j<4U && i+j<slot.members.size();++j)
+                                ids[j]=float(slot.members[i+j].context-contexts.data());
+                            texels.push_back(ids);
+                        }
+                    }
+                    if(!model_instance_buffer)glGenBuffers(1,&model_instance_buffer);
+                    if(!model_instance_texture)glGenTextures(1,&model_instance_texture);
+                    if(model_instance_buffer && model_instance_texture) {
+                        for(unsigned i=0;i<8U && glGetError()!=GL_NO_ERROR;++i) {}
+                        glBindBuffer(GL_TEXTURE_BUFFER,model_instance_buffer);
+                        glBufferData(GL_TEXTURE_BUFFER,
+                            static_cast<GLsizeiptr>(texels.size()*sizeof(texels[0])),
+                            texels.data(),GL_STREAM_DRAW);
+                        gl::set_active_texture_unit_raw(texture_units::forward_model_instance_data);
+                        gl::bind_texture_raw(GL_TEXTURE_BUFFER,model_instance_texture);
+                        glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,model_instance_buffer);
+                        glBindBuffer(GL_TEXTURE_BUFFER,0U);
+                        gl::set_active_texture_unit_raw(0);
+                        buffered_model_batches=glGetError()==GL_NO_ERROR;
+                        if(gpu_profiling && buffered_model_batches) {
+                            profile_frame.gpu_instance_buffer_bytes+=
+                                texels.size()*sizeof(texels[0]);
+                            ++profile_frame.gpu_instance_buffer_uploads;
+                        }
+                    }
+                }
+            }
             if(gpu_profiling)
                 profile_frame.gpu_preview_sort_us[pass_index]+=
                     elapsed_profile_us(sort_begin,profile_clock::now());
@@ -5794,6 +6185,7 @@ namespace jkgm {
                 for(size_t read=0;read<draws.size();++read) {
                     auto &candidate=draws[read];
                     bool const fluid_sprite=candidate.instance->is_sprite_quad &&
+                        !candidate.instance->is_sprite_flare &&
                         !candidate.instance->camera_hud &&
                         !candidate.instance->is_projected_decal &&
                         candidate.texture->blend==material_blend_mode::fluid;
@@ -5811,6 +6203,12 @@ namespace jkgm {
             bool prev_albedo_transition=false;
             bool prev_advanced_material=false;
             bool prev_parallax=false;
+            auto *active_preview_program=&prog;
+            uint64_t simple_draw_calls=0,full_draw_calls=0,shader_switches=0;
+            uint64_t simple_flare_draws=0,simple_fluid_draws=0,diffuse_draws=0;
+            uint64_t single_sector_ggx_draws=0;
+            uint64_t hud_draws=0,emission_draws=0;
+            uint64_t alpha_instance_calls=0,alpha_instance_ranges=0;
             // Filtering is texture-object state, not texture-unit state.
             // Repeated 3DO draw groups often use the exact same GL texture;
             // three glTexParameter calls for every bind become extremely
@@ -5847,20 +6245,161 @@ namespace jkgm {
             auto const submit_begin=gpu_profiling
                 ?profile_clock::now():profile_clock::time_point{};
             auto submit_draws=[&] {
+            size_t compact_offset=0U;
             for(size_t draw_start=0;draw_start<draws.size();) {
-                auto const &draw=draws[draw_start];
+                // An indexed anchor represents one complete range bucket.
+                // Materialize only the leading draw of the current shader
+                // chunk, taking matrices directly from compact membership.
+                auto draw=draws[draw_start];
+                auto const *compact_members=collect_model_batches &&
+                    draw.model_batch_group!=0U
+                    ? &model_collector.range(draw.model_batch_group).members
+                    : nullptr;
+                if(compact_members) {
+                    auto const &member=(*compact_members)[compact_offset];
+                    draw.instance=&instances[member.instance_index];
+                    draw.context=member.context;
+                }
                 auto const &material=*draw.texture;
                 // Never bias post-exempt camera HUD geometry.
                 material_depth_offset.set(post_exempt?0.0f:material.depth_bias);
                 auto const &inst=*draw.instance;
                 auto const &group=*draw.group;
+                // Material complexity is independent of the sprite's draw
+                // behavior. Select a map-free variant with the matching
+                // flare, receiver-decal or Fluid depth policy. Keep all
+                // draw ordering and batch membership unchanged.
+                bool const fluid=material.blend==material_blend_mode::fluid;
+                auto *candidate_program=inst.is_sprite_flare
+                    ?simple_flare_program:(fluid?simple_fluid_program:simple_program);
+                bool const simple_eligible=
+                    (!inst.is_sprite_quad || transparent) &&
+                    (inst.is_sprite_flare || inst.sprite_depth_bias==0.0f) &&
+                    !inst.camera_hud &&
+                    inst.is_projected_decal==decals_only &&
+                    (!inst.transient_procedural || inst.is_sprite_quad ||
+                        inst.is_projected_decal) &&
+                    (transparent || material.blend==material_blend_mode::normal) &&
+                    !(fluid && (inst.is_sprite_flare || inst.is_projected_decal)) &&
+                    material.reflection_mode==0 &&
+                    !material.has_environment && !material.has_environment2 &&
+                    !material.has_normal && !material.has_normal2 &&
+                    !material.has_surface && !material.has_matcap &&
+                    get<0>(material.clearcoat_params)<=0.0f &&
+                    material.displacement_factor==0.0f;
+                // Only unconfigured *ordinary* materials inherit this
+                // direct-light dielectric response. Keep VFX, sprites,
+                // Camera HUD, skybox flags, fully-bright CMP and decals out.
+                bool const default_eligible=
+                    !inst.camera_hud && !inst.is_projected_decal &&
+                    !inst.is_sprite_quad && !inst.world_lighting_exempt &&
+                    !material.solid_fullbright &&
+                    !material.emissive_only &&
+                    material.albedo_source!=0 &&
+                    material.blend!=material_blend_mode::additive &&
+                    material.blend!=material_blend_mode::multiply;
+                auto const specular=gpu_specular_parameters(
+                    material,default_eligible);
+                bool const point_specular_active=
+                    !inst.camera_hud && !inst.skybox_vertex_lighting &&
+                    the_config->enable_reflections &&
+                    the_config->enable_dynamic_light_specular &&
+                    !inst.is_projected_decal && inst.num_lights>0U;
+                bool const pixel_lighting=the_config->gpu_pixel_lighting &&
+                    !inst.skybox_vertex_lighting &&
+                    !inst.camera_hud && !inst.is_projected_decal &&
+                    inst.num_lights>0U;
+                // All members of an existing instance bucket share the
+                // material and draw-wide lighting state. Never split or
+                // reorder those buckets just to select a shader.
+                // Keep the full vertex-light loop, including affine lights;
+                // only remove pixel lighting and multi-sector interpolation
+                // when they are not used by this draw.
+                bool const vertex_lit_single_sector=simple_eligible && !fluid &&
+                    !inst.is_sprite_flare && !inst.crossing_lighting &&
+                    !pixel_lighting;
+                bool const direct_specular=specular.first>0.0f &&
+                    (sun_active || point_specular_active);
+                if(vertex_lit_single_sector) {
+                    if(diffuse_program && !direct_specular)
+                        candidate_program=diffuse_program;
+                    else if(ggx_program)
+                        candidate_program=ggx_program;
+                }
+                bool const unlit_emission=emission_program && simple_eligible &&
+                    !inst.is_sprite_flare && !inst.is_projected_decal &&
+                    material.emissive_only && material.opacity==0.0f &&
+                    get<3>(material.tint)==0.0f &&
+                    (material.blend==material_blend_mode::normal ||
+                     material.blend==material_blend_mode::additive) &&
+                    !(specular.first>0.0f && (sun_active || point_specular_active));
+                bool const unlit_hud=hud_program && inst.camera_hud &&
+                    !inst.is_sprite_flare && !inst.is_projected_decal;
+                bool const simple=candidate_program && simple_eligible;
+                auto *selected_program=unlit_hud?hud_program:
+                    unlit_emission?emission_program:
+                    simple?candidate_program:ogs->gpu_3do_preview_program.get();
+                if(active_preview_program!=selected_program) {
+                    // Initialize auxiliary programs only on first use in
+                    // this pass, not every frame in scenes without VFX.
+                    if(simple && selected_program==simple_flare_program &&
+                       !flare_program_initialized) {
+                        initialize_preview_program(*selected_program);
+                        flare_program_initialized=true;
+                    }
+                    if(simple && selected_program==simple_fluid_program &&
+                       !fluid_program_initialized) {
+                        initialize_preview_program(*selected_program);
+                        fluid_program_initialized=true;
+                    }
+                    if(simple && selected_program==diffuse_program &&
+                       !diffuse_program_initialized) {
+                        initialize_preview_program(*selected_program);
+                        diffuse_program_initialized=true;
+                    }
+                    if(simple && selected_program==ggx_program &&
+                       !ggx_program_initialized) {
+                        initialize_preview_program(*selected_program);
+                        ggx_program_initialized=true;
+                    }
+                    if(unlit_hud && !hud_program_initialized) {
+                        initialize_preview_program(*selected_program);
+                        hud_program_initialized=true;
+                    }
+                    if(unlit_emission && !emission_program_initialized) {
+                        initialize_preview_program(*selected_program);
+                        emission_program_initialized=true;
+                    }
+                    selected_program->use_program();
+                    active_preview_program=selected_program;
+                    active_instance=nullptr;
+                    // Each program retains its own material uniforms.
+                    // Force the next draw to write/reset all conditional state.
+                    prev_specular_active=prev_albedo_transition=
+                        prev_advanced_material=prev_parallax=true;
+                    if(gpu_profiling)++shader_switches;
+                }
+                auto &prog=*selected_program;
+                if(gpu_profiling) {
+                    if(unlit_hud)++hud_draws;
+                    else if(unlit_emission)++emission_draws;
+                    else if(simple) {
+                        ++simple_draw_calls;
+                        if(selected_program==simple_flare_program)++simple_flare_draws;
+                        if(selected_program==simple_fluid_program)++simple_fluid_draws;
+                        if(selected_program==diffuse_program)++diffuse_draws;
+                        if(selected_program==ggx_program)++single_sector_ggx_draws;
+                    } else ++full_draw_calls;
+                }
                 size_t draw_end=draw_start+1;
                 // Opaque sprite compatibility was decided at collection.
                 // Keep the old depth-ordered alpha batching unchanged.
                 bool const sprite_batch_eligible=
-                    transparent && the_config->enable_gpu_sprite_instancing &&
+                    transparent && the_config->enable_gpu_instancing &&
                     !post_exempt && !decals_only &&
                     inst.is_sprite_quad && !inst.camera_hud &&
+                    !inst.is_sprite_flare &&
+                    inst.sprite_depth_bias==0.0f &&
                     !inst.is_projected_decal && !inst.shadow_only &&
                     !inst.transient_procedural &&
                     inst.num_lights==0U && !inst.crossing_lighting &&
@@ -5874,16 +6413,45 @@ namespace jkgm {
                     gpu_specular_parameters(material,false).first<=0.0f;
                 size_t sprite_batch_count=0;
                 size_t model_batch_count=0;
-                if(draw.model_batch_group!=0U && !transparent) {
-                    size_t end=draw_start+1;
-                    while(end<draws.size() &&
-                          end-draw_start<
-                              shaders::gpu_3do_preview_shader::max_sprite_instances &&
-                          draws[end].model_batch_group==draw.model_batch_group)
-                        ++end;
-                    if(end>draw_start+1) {
-                        draw_end=end;
-                        model_batch_count=end-draw_start;
+                if(compact_members) {
+                    model_batch_count=buffered_model_batches
+                        ?compact_members->size()-compact_offset
+                        :std::min(compact_members->size()-compact_offset,
+                            size_t(shaders::gpu_3do_preview_shader::max_sprite_instances));
+                }
+                // Adjacent exact-state alpha instances only. Do not reorder
+                // even one transparent range, and do not batch view-dependent
+                // materials, fades, per-Thing lights, or special effects.
+                if(transparent && !post_exempt && !decals_only &&
+                   the_config->enable_gpu_instancing &&
+                   !inst.is_sprite_quad && simple_eligible &&
+                   material.blend==material_blend_mode::normal &&
+                   !(specular.first>0.0f && (sun_active || point_specular_active)) &&
+                   gpu_3do_instancing_instance_candidate(inst) &&
+                   !group.saber_trail_join && !group.saber_trail_tip_bridge) {
+                    std::array<uint32_t,11> state{};
+                    if(gpu_3do_instancing_capture_state(inst,
+                           draw.context->reversed_winding,state)) {
+                        size_t end=draw_start+1;
+                        while(end<draws.size() &&
+                              end-draw_start<shaders::gpu_3do_preview_shader::max_sprite_instances) {
+                            auto const &next=draws[end];
+                            auto const &other=*next.instance;
+                            std::array<uint32_t,11> other_state{};
+                            if(other.id!=inst.id || other.geometry.get()!=inst.geometry.get() ||
+                               next.group!=draw.group || next.texture!=draw.texture ||
+                               next.policy!=draw.policy || next.instance==draw.instance ||
+                               !gpu_3do_instancing_instance_candidate(other) ||
+                               other.sprite_depth_bias!=0.0f ||
+                               !gpu_3do_instancing_capture_state(other,
+                                   next.context->reversed_winding,other_state) ||
+                               other_state!=state)break;
+                            ++end;
+                        }
+                        if(end>draw_start+1) {
+                            draw_end=end;
+                            model_batch_count=end-draw_start;
+                        }
                     }
                 }
                 if(draw.sprite_batch_group!=0U) {
@@ -5906,6 +6474,8 @@ namespace jkgm {
                         auto const &next=draws[end];
                         auto const &other=*next.instance;
                         if(!other.is_sprite_quad || other.camera_hud ||
+                           other.is_sprite_flare ||
+                           other.sprite_depth_bias!=0.0f ||
                            other.num_lights!=0U || other.crossing_lighting ||
                            other.id!=inst.id || next.group!=draw.group ||
                            next.policy!=draw.policy ||
@@ -5932,10 +6502,11 @@ namespace jkgm {
                 // so the painter order, alpha blending and depth tests are
                 // unchanged. Never reorder alpha ranges by material as in
                 // the opaque path.
-                while(sprite_batch_count==0 && model_batch_count==0 &&
+                while(!compact_members && sprite_batch_count==0 && model_batch_count==0 &&
                       draw_end<draws.size()) {
                     auto const &other=draws[draw_end];
-                    if(other.instance!=draw.instance ||
+                    if((collect_model_batches && other.model_batch_group!=0U) ||
+                       other.instance!=draw.instance ||
                        other.group->material!=group.material ||
                        other.group->cel!=group.cel ||
                        other.group->face_type!=group.face_type ||
@@ -5954,20 +6525,23 @@ namespace jkgm {
                 // context memory survives the intervening decal pass.
                 auto &context=*draw.context;
                 if(!context.mesh) {
-                    auto it=gpu_3do_gl_cache.find(inst.id);
+                    // One GL mesh for all procedural sprite descriptors.
+                    // Preserve distinct instance IDs for MAT/occlusion state.
+                    uint64_t const mesh_key=inst.geometry->procedural_sprite
+                        ?UINT64_MAX:inst.id;
+                    auto it=gpu_3do_gl_cache.find(mesh_key);
                     if(it==gpu_3do_gl_cache.end()) {
                         auto ptr=std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->experimental_packed_3do_vertices,
                             *inst.geometry,
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr);
                         if(the_config->profile_renderer)
                             ++profile_frame.gpu_uploads;
                         it=gpu_3do_gl_cache.emplace(
-                            inst.id,std::move(ptr)).first;
+                            mesh_key,std::move(ptr)).first;
                     }
                     context.mesh=it->second.get();
-                    gpu_3do_last_drawn[inst.id]=gpu_3do_present_serial;
+                    gpu_3do_last_drawn[mesh_key]=gpu_3do_present_serial;
                 }
                 auto &gpu_mesh=*context.mesh;
                 if(active_instance!=draw.instance) {
@@ -5984,16 +6558,20 @@ namespace jkgm {
                                          make_point(m[6],m[7],m[8],0.0f),
                                          make_point(m[9],m[10],m[11],1.0f));
                     gl::bind_vertex_array(gpu_mesh.vao);
-                    prog.set_packed_vertex_format(gpu_mesh.packed_vertex_format);
+                    prog.set_packed_vertex_format(gpu_mesh.vertex_format);
+                    auto const &quad=*inst.geometry;
+                    prog.set_procedural_sprite(quad.procedural_sprite,
+                        make_point(quad.procedural_sprite_uv[0],
+                                   quad.procedural_sprite_uv[1],
+                                   quad.procedural_sprite_uv[2],
+                                   quad.procedural_sprite_uv[3]),
+                        quad.procedural_sprite_extra_light,
+                        quad.procedural_sprite_light_mode);
                     // ThingFlag 0x20 intentionally uses the existing JK-style
                     // vertex dynamic-light loop; ordinary GPU 3DOs keep their
                     // per-fragment point lights. This is an instance choice,
                     // not a property of the shared mesh or material.
-                    prog.set_lighting(inst,
-                        the_config->gpu_pixel_lighting &&
-                        !inst.skybox_vertex_lighting &&
-                        !inst.camera_hud && !inst.is_projected_decal &&
-                        inst.num_lights>0U,
+                    prog.set_lighting(inst,pixel_lighting,
                         frame_saber_light_colors.colors,
                         frame_saber_light_colors.valid);
                     // An authored skybox receives no per-pixel Thing-light
@@ -6010,6 +6588,38 @@ namespace jkgm {
                     // Native D3D triangles do not carry per-Thing flags here.
                     prog.set_world_lighting_exempt(inst.world_lighting_exempt);
                     prog.set_sprite_receiver(inst.is_sprite_quad);
+                    prog.set_sprite_depth_bias(inst.sprite_depth_bias);
+                    // Cached flares keep their visual center but apply
+                    // authored Y to the center-only depth comparison.
+                    if(inst.is_sprite_flare && transparent && !post_exempt) {
+                        sprite_flare_center center{};
+                        std::array<float,3> const origin{{
+                            inst.transform[9],inst.transform[10],
+                            inst.transform[11]}};
+                        bool const valid=project_gpu_sprite_flare_center(
+                            origin,native_view,tan_half_fov,aspect,
+                            // GPU preview vertices project into the full
+                            // framebuffer viewport, unlike native D3D XY.
+                            {{float(get<x>(conf_scr_res)),
+                              float(get<y>(conf_scr_res))}},
+                            inst.sprite_depth_bias,center);
+                        if(gpu_profiling) {
+                            static unsigned flare_center_samples=0;
+                            if(flare_center_samples++<16U)
+                                LOG_INFO("SPR flare stage=gpu_center valid=",valid?1:0,
+                                    " pixel=",center.pixel[0],",",center.pixel[1],
+                                    " depth=",center.view_depth,
+                                    " bias=",inst.sprite_depth_bias,
+                                    " opacity=",inst.sprite_opacity,
+                                    " procedural=",quad.procedural_sprite?1:0);
+                        }
+                        prog.set_sprite_flare(valid
+                            ?make_point(center.pixel[0],center.pixel[1],
+                                        center.view_depth,1.0f)
+                            :make_point(-1.0f,-1.0f,0.0f,1.0f));
+                    } else {
+                        prog.set_sprite_flare(make_point(0.0f,0.0f,0.0f,0.0f));
+                    }
                     // 0x20 skyboxes keep JK vertex lighting, not the sector's
                     // CMP colors, tint, or opt-in crossing-based lighting.
                     bool const allow_sector_effects=!inst.skybox_vertex_lighting;
@@ -6017,9 +6627,9 @@ namespace jkgm {
                         ? inst.colormap_tint
                         : std::array<float,3>{{1.0f,1.0f,1.0f}});
                     // Zero sector count preserves the existing fast path.
-                    if(the_config->enable_sector_crossing_lighting)
+                    if(crossing_buffer_ready)
                         prog.set_sector_crossing(inst.crossing_lighting.get(),
-                            crossing_buffer_ready && allow_sector_effects &&
+                            allow_sector_effects &&
                             !inst.camera_hud && !inst.is_projected_decal &&
                             !inst.is_sprite_quad,
                             can_replace_sector_tint,
@@ -6129,32 +6739,13 @@ namespace jkgm {
                 // opt-in dynamic Thing point-light GGX can use them.
                 // Decals have no native point lights; ordinary per-vertex JK
                 // diffuse lighting is entirely unaffected by this switch.
-                bool const point_specular_active=
-                    !inst.camera_hud && !inst.skybox_vertex_lighting &&
-                    the_config->enable_reflections &&
-                    the_config->enable_dynamic_light_specular &&
-                    !inst.is_projected_decal && inst.num_lights>0U;
-                // Only unconfigured *ordinary* materials inherit this
-                // direct-light dielectric response. Keep VFX, sprites,
-                // Camera HUD, skybox flags, fully-bright CMP and decals out.
-                bool const default_eligible=
-                    !inst.camera_hud && !inst.is_projected_decal &&
-                    !inst.is_sprite_quad && !inst.world_lighting_exempt &&
-                    !material.solid_fullbright &&
-                    !material.emissive_only &&
-                    material.albedo_source!=0 &&
-                    material.blend!=material_blend_mode::additive &&
-                    material.blend!=material_blend_mode::multiply;
-                auto const specular=gpu_specular_parameters(
-                    material,default_eligible);
                 int const reflection_mode=effective_capture_reflection_mode(
                     material.reflection_mode);
                 auto const probe_it=reflection_mode==7
                     ?reflection_probes.find(shared_reflection_owner_key)
                     :reflection_probes.find(inst.shadow_owner);
-                bool const hemi_active=
-                    (reflection_mode==5 || reflection_mode==6 ||
-                     reflection_mode==7) &&
+                bool const probe_active=
+                    (reflection_mode==6 || reflection_mode==7) &&
                     probe_it!=reflection_probes.end() &&
                     probe_it->second.ready &&
                     probe_it->second.mode==reflection_mode &&
@@ -6162,29 +6753,14 @@ namespace jkgm {
                     probe_it->second.target && probe_it->second.target->ready() &&
                     !post_exempt && !decals_only && !inst.camera_hud &&
                     !inst.is_sprite_quad && !inst.is_projected_decal;
-                auto const *active_probe=hemi_active?&probe_it->second:nullptr;
+                auto const *active_probe=probe_active?&probe_it->second:nullptr;
                 if(active_probe) {
                     gl::set_active_texture_unit(23);
                     gl::bind_texture_raw(GL_TEXTURE_2D_ARRAY,
                                   active_probe->target->color_texture());
                     gl::set_active_texture_unit(0);
                 }
-                auto const &capture_camera=active_probe
-                    ?active_probe->camera:frame_camera.camera;
-                // Shared (mode 7) is always a cubemap; only dedicated
-                // Hemi (mode 5) uses the dual-paraboloid projection.
-                int const capture_projection=hemi_active?reflection_mode:0;
-                prog.set_hemi_reflection(hemi_active,
-                    make_point(capture_camera.right[0],
-                               capture_camera.right[1],
-                               capture_camera.right[2]),
-                    make_point(capture_camera.forward[0],
-                               capture_camera.forward[1],
-                               capture_camera.forward[2]),
-                    make_point(capture_camera.up[0],
-                               capture_camera.up[1],
-                               capture_camera.up[2]),
-                    1.0f,1.0f,capture_projection);
+                prog.set_probe_reflection(probe_active,probe_active?reflection_mode:0);
                 bool const coat_active=clearcoat_available() &&
                     the_config->enable_reflections &&
                     get<0>(material.clearcoat_params)>0.0f &&
@@ -6195,7 +6771,7 @@ namespace jkgm {
                 bool const spec_active=!inst.camera_hud &&
                     specular.first>0.0f &&
                     (material.has_environment ||
-                     material.has_environment2 || hemi_active ||
+                     material.has_environment2 || probe_active ||
                      sun_active || point_specular_active);
                 bool const diffuse_mapping=
                     the_config->enable_normal_mapped_diffuse &&
@@ -6324,34 +6900,63 @@ namespace jkgm {
                 prog.set_emissive(material.has_emission,
                                   material.emission_factor,
                                   material.emissive_scroll);
+                // A flare's edges must never use per-fragment world Z.
+                // Its shader accepts/rejects the entire quad at its center.
+                if(inst.is_sprite_flare) {
+                    // Reassert the completed opaque depth sampler at the
+                    // flare submission boundary.
+                    gl::set_active_texture_unit(8);
+                    gl::bind_texture(gl::texture_bind_target::texture_2d,
+                                     frame_screen->get_resolved_depth_texture());
+                    gl::set_active_texture_unit(0);
+                    gl::disable(gl::capability::depth_test);
+                }
                 // Groups here already share Thing transform, MAT, alpha
                 // policy and face state. Only join adjacent EBO spans:
                 // a single glDrawElements can replace a multi-draw when
                 // the exact index sequence would remain unchanged.
                 size_t emitted_subranges=1U;
-                if(sprite_batch_count>1 || model_batch_count>1) {
+                if(buffered_model_batches && compact_members) {
+                    prog.set_buffered_instances(static_cast<int>(
+                        model_collector.range(draw.model_batch_group).buffer_offset));
+                    glDrawElementsInstanced(GL_TRIANGLES,
+                        static_cast<GLsizei>(group.count),
+                        gpu_mesh.raw_index_type(),
+                        reinterpret_cast<void const *>(
+                            gpu_mesh.index_offset(group.offset)),
+                        static_cast<GLsizei>(model_batch_count));
+                    prog.set_buffered_instances(-1);
+                    active_instance=nullptr;
+                    if(gpu_profiling)++profile_frame.gpu_instance_buffer_draws;
+                } else if(sprite_batch_count>1 || model_batch_count>1) {
                     // Existing SPR array supports the same rigid 3DO matrices.
                     std::array<std::array<float,12>,
                         shaders::gpu_3do_preview_shader::max_sprite_instances>
                             sprite_models{};
-                    for(size_t n=draw_start;n<draw_end;++n)
-                        sprite_models[n-draw_start]=draws[n].context->modelview;
+                    if(compact_members) {
+                        for(size_t n=0;n<model_batch_count;++n)
+                            sprite_models[n]=(*compact_members)[compact_offset+n].context->modelview;
+                    } else {
+                        for(size_t n=draw_start;n<draw_end;++n)
+                            sprite_models[n-draw_start]=draws[n].context->modelview;
+                    }
                     size_t const count=
                         std::max(sprite_batch_count,model_batch_count);
                     prog.set_sprite_instances(sprite_models,count);
                     glDrawElementsInstanced(GL_TRIANGLES,
-                        static_cast<GLsizei>(group.count),GL_UNSIGNED_INT,
+                        static_cast<GLsizei>(group.count),
+                        gpu_mesh.raw_index_type(),
                         reinterpret_cast<void const *>(
-                            uintptr_t(group.offset)*sizeof(uint32_t)),
+                            gpu_mesh.index_offset(group.offset)),
                         static_cast<GLsizei>(count));
                     prog.set_sprite_instances(sprite_models,0);
                     // Restore the normal per-Thing uniform path.
                     active_instance=nullptr;
                 } else if(draw_end==draw_start+1) {
                     gl::draw_elements(gl::element_type::triangles,group.count,
-                                      gl::index_type::uint32,
+                                      gpu_mesh.gl_index_type(),
                                       static_cast<ptrdiff_t>(
-                                          group.offset*sizeof(uint32_t)));
+                                          gpu_mesh.index_offset(group.offset)));
                 } else {
                     // MultiDraw groups share one VAO and state. Preserve
                     // authored index order (including alpha depth order) as
@@ -6367,9 +6972,9 @@ namespace jkgm {
                     if(index_runs.size()==1U) {
                         auto const &run=index_runs.front();
                         gl::draw_elements(gl::element_type::triangles,run.count,
-                            gl::index_type::uint32,
+                            gpu_mesh.gl_index_type(),
                             static_cast<ptrdiff_t>(
-                                uint64_t(run.first_index)*sizeof(uint32_t)));
+                                gpu_mesh.index_offset(run.first_index)));
                     } else {
                         multidraw_counts.clear();
                         multidraw_offsets.clear();
@@ -6380,11 +6985,22 @@ namespace jkgm {
                                 static_cast<GLsizei>(run.count));
                             multidraw_offsets.push_back(
                                 reinterpret_cast<void const *>(
-                                    uintptr_t(run.first_index)*sizeof(uint32_t)));
+                                    gpu_mesh.index_offset(run.first_index)));
                         }
                         glMultiDrawElements(GL_TRIANGLES,multidraw_counts.data(),
-                                            GL_UNSIGNED_INT,multidraw_offsets.data(),
+                                            gpu_mesh.raw_index_type(),multidraw_offsets.data(),
                                             static_cast<GLsizei>(multidraw_counts.size()));
+                    }
+                }
+                if(inst.is_sprite_flare) {
+                    gl::enable(gl::capability::depth_test);
+                    if(gpu_profiling) {
+                        static unsigned flare_draw_samples=0;
+                        if(flare_draw_samples++<16U)
+                            LOG_INFO("SPR flare stage=gpu_draw indices=",group.count,
+                                " opacity=",face_opacity,
+                                " material=",group.material,
+                                " format=",gpu_mesh.vertex_format);
                     }
                 }
                 // Creation of a procedural trail doesn't prove the extra
@@ -6415,28 +7031,34 @@ namespace jkgm {
                 }
                 if(the_config->profile_renderer) {
                     ++profile_frame.gpu_draw_calls;
-                    profile_frame.gpu_draw_ranges+=draw_end-draw_start;
+                    size_t const source_count=compact_members
+                        ?model_batch_count:draw_end-draw_start;
+                    profile_frame.gpu_draw_ranges+=source_count;
                     profile_frame.gpu_index_subdraws+=emitted_subranges;
-                    if(sprite_batch_count==0U && draw_end>draw_start+1U) {
+                    if(sprite_batch_count==0U && source_count>1U) {
                         profile_frame.gpu_index_coalesced_ranges+=
-                            draw_end-draw_start-emitted_subranges;
+                            source_count-emitted_subranges;
                         if(emitted_subranges==1U)
                             ++profile_frame.gpu_index_coalesced_singles;
                     }
                     if(transparent) {
                         ++profile_frame.gpu_transparent_draw_calls;
-                        profile_frame.gpu_transparent_draw_ranges+=draw_end-draw_start;
+                        profile_frame.gpu_transparent_draw_ranges+=source_count;
                     } else {
                         ++profile_frame.gpu_opaque_draw_calls;
-                        profile_frame.gpu_opaque_draw_ranges+=draw_end-draw_start;
+                        profile_frame.gpu_opaque_draw_ranges+=source_count;
                     }
                     if(draw.sprite_batch_group!=0U || sprite_batch_eligible)
                         profile_frame.gpu_sprite_instancing_eligible+=
                             sprite_batch_count>1 ? sprite_batch_count : 1U;
                     if(model_batch_count>1) {
-                        ++profile_frame.gpu_3do_instanced_calls;
-                        profile_frame.gpu_3do_instanced_ranges+=
-                            model_batch_count;
+                        if(transparent) {
+                            ++alpha_instance_calls;
+                            alpha_instance_ranges+=model_batch_count;
+                        } else {
+                            ++profile_frame.gpu_3do_instanced_calls;
+                            profile_frame.gpu_3do_instanced_ranges+=model_batch_count;
+                        }
                     }
                     if(sprite_batch_count>1) {
                         ++profile_frame.gpu_sprite_instanced_calls;
@@ -6444,9 +7066,13 @@ namespace jkgm {
                             sprite_batch_count;
                     } else if(emitted_subranges>1U)
                         ++profile_frame.gpu_multidraw_calls;
-                    for(size_t n=draw_start;n<draw_end;n++) {
+                    if(compact_members) {
+                        uint64_t const triangles=uint64_t(group.count/3U)*source_count;
+                        profile_frame.gpu_draw_triangles+=triangles;
+                    } else for(size_t n=draw_start;n<draw_end;n++) {
                         auto const &item=draws[n];
-                        profile_frame.gpu_draw_triangles+=item.group->count/3;
+                        uint64_t const triangles=item.group->count/3U;
+                        profile_frame.gpu_draw_triangles+=triangles;
                         if(post_exempt || decals_only)continue;
                         if(transparent) {
                             if(item.instance->is_sprite_quad) {
@@ -6461,10 +7087,36 @@ namespace jkgm {
                         }
                     }
                 }
+                if(compact_members) {
+                    compact_offset+=model_batch_count;
+                    if(compact_offset<compact_members->size())continue;
+                    compact_offset=0U;
+                }
                 draw_start=draw_end;
             }
             };
             submit_draws();
+            if((simple_program || diffuse_program || ggx_program) && gpu_profiling &&
+               gpu_3do_present_serial%120U==0U)
+                LOG_INFO(decals_only?"PERF simple_decal_shader sample simple_draws=":
+                         transparent?"PERF simple_alpha_shader sample simple_draws=":
+                                     "PERF simple_opaque_shader sample simple_draws=",
+                         simple_draw_calls," full_draws=",full_draw_calls,
+                         " switches=",shader_switches,
+                         " flare_draws=",simple_flare_draws,
+                         " fluid_draws=",simple_fluid_draws,
+                         " diffuse_draws=",diffuse_draws,
+                         " single_sector_ggx_draws=",single_sector_ggx_draws);
+            if(gpu_profiling && gpu_3do_present_serial%120U==0U &&
+               (hud_program || emission_program ||
+                the_config->enable_gpu_instancing))
+                LOG_INFO("PERF geometry_specializations alpha=",transparent?1:0,
+                         " hud_pass=",post_exempt?1:0,
+                         " decals=",decals_only?1:0,
+                         " hud_draws=",hud_draws,
+                         " emission_draws=",emission_draws,
+                         " alpha_instance_calls=",alpha_instance_calls,
+                         " alpha_instance_ranges=",alpha_instance_ranges);
             if(split_smoke && !smoke_draws.empty()) {
                 // No depth attachment in the half-res smoke target. Suspend
                 // polygon offset before switching FBOs and post composition.
@@ -6473,7 +7125,18 @@ namespace jkgm {
                 // R16F depth in its full-resolution 2x2 pixel footprint.
                 // Stencil counts only fragments surviving shader discard.
                 draws.swap(smoke_draws);
+                // Both the full and map-free Fluid program must use the
+                // half-size camera/depth coordinates. Initialize the latter
+                // BEFORE setting smoke state, even if this is its first use.
+                if(simple_fluid_program && !fluid_program_initialized) {
+                    initialize_preview_program(*simple_fluid_program);
+                    fluid_program_initialized=true;
+                }
+                prog.use_program();
+                active_preview_program=&prog;
                 active_instance=nullptr;
+                prev_specular_active=prev_albedo_transition=
+                    prev_advanced_material=prev_parallax=true;
                 auto const dims=make_size(
                     std::max(1,(get<x>(conf_scr_res)+1)/2),
                     std::max(1,(get<y>(conf_scr_res)+1)/2));
@@ -6502,14 +7165,31 @@ namespace jkgm {
                 float const h=std::tan(cam.fov*0.008726646259971648f);
                 float const v=h*float(get<y>(conf_scr_res))/
                                 float(get<x>(conf_scr_res));
-                prog.set_translucent_spotlight_camera(
-                    axis(cam.position,0.0f),axis(cam.right,h),
-                    axis(cam.forward,0.0f),axis(cam.up,v),
-                    make_point(float(get<x>(dims)),float(get<y>(dims))));
-                prog.set_smoke_half_resolution(true);
+                auto set_half_smoke_camera=[&](shaders::gpu_3do_preview_shader &shader) {
+                    shader.use_program();
+                    shader.set_translucent_spotlight_camera(
+                        axis(cam.position,0.0f),axis(cam.right,h),
+                        axis(cam.forward,0.0f),axis(cam.up,v),
+                        make_point(float(get<x>(dims)),float(get<y>(dims))));
+                    shader.set_smoke_half_resolution(true);
+                };
+                if(simple_fluid_program)set_half_smoke_camera(*simple_fluid_program);
+                set_half_smoke_camera(prog);
+                auto const previous_simple=simple_fluid_draws;
+                auto const previous_full=full_draw_calls;
                 submit_draws();
                 material_depth_offset.reset();
+                if(simple_fluid_program) {
+                    simple_fluid_program->use_program();
+                    simple_fluid_program->set_smoke_half_resolution(false);
+                }
+                prog.use_program();
                 prog.set_smoke_half_resolution(false);
+                if(simple_fluid_program && gpu_profiling &&
+                   gpu_3do_present_serial%120U==0U)
+                    LOG_INFO("PERF simple_fluid_half_res_shader sample simple_draws=",
+                             simple_fluid_draws-previous_simple,
+                             " full_draws=",full_draw_calls-previous_full);
                 glDisable(GL_STENCIL_TEST);
                 draws.swap(smoke_draws);
                 // Full-res framebuffer and viewport for all remaining passes.
@@ -6605,10 +7285,7 @@ namespace jkgm {
                     make_point(current_info[0],
                                current_info[1],
                                the_config->enable_fog ? current_info[2] : 0.0f,
-                               (the_config->experimental_radial_fog &&
-                                the_config->enable_fog)
-                                   ?(the_config->experimental_exponential_fog?2.0f:1.0f)
-                                   :0.0f),
+                               fog_density(current_info)),
                     color_rgb(current_color[0], current_color[1], current_color[2]));
             }
 
@@ -6805,8 +7482,6 @@ namespace jkgm {
             int const proxy_mode=the_config->gpu_3do_occlusion_proxy_mode;
             queries.set_proxy_mode(unsigned(proxy_mode));
             auto const world=world_cache_target->loaded_world;
-            bool const native_enabled=
-                the_config->experimental_3do_native_occlusion_culling;
             if(thing_occlusion_history_world!=world) {
                 thing_occlusion_cost_history.clear();
                 thing_occlusion_history_world=world;
@@ -6833,7 +7508,7 @@ namespace jkgm {
                 :std::chrono::steady_clock::time_point{};
             // Profile the negatives actually published to native CPU culling.
             size_t confirmed_hidden_count=0;
-            if(native_enabled) {
+            {
                 auto confirmed=queries.confirmed_hidden(
                     camera.camera,gpu_3do_present_serial);
                 confirmed_hidden_count=confirmed.size();
@@ -6854,6 +7529,18 @@ namespace jkgm {
             // of native draw submission. HUD, 0x20 skyboxes, projected
             // decals and transient particle/geometry never enter this path.
             std::unordered_map<uint64_t,candidate> grouped;
+            uint64_t previous_owner=0;
+            candidate *previous_candidate=nullptr;
+            auto candidate_for=[&](uint64_t owner) -> candidate & {
+                // Native model nodes are submitted consecutively. Hash
+                // only at owner boundaries, retaining exact owner keys for
+                // non-adjacent submissions and independent sprite paths.
+                if(!previous_candidate || previous_owner!=owner) {
+                    previous_owner=owner;
+                    previous_candidate=&grouped[owner];
+                }
+                return *previous_candidate;
+            };
             for(auto const &inst:frame_gpu_3do_instances) {
                 if(!inst.geometry || !inst.shadow_owner ||
                    inst.shadow_only || inst.camera_hud ||
@@ -6861,34 +7548,38 @@ namespace jkgm {
                    inst.transient_procedural || inst.saber_trail_active)
                     continue;
                 if(inst.is_sprite_quad) {
-                    if(!inst.sprite_occlusion_resource ||
+                    // Flare visibility is resolved at the emitter; depth
+                    // bias invalidates ordinary geometry-proxy assumptions.
+                    if(inst.is_sprite_flare ||
+                       inst.sprite_depth_bias!=0.0f ||
+                       !inst.sprite_proxy_state().sprite_occlusion_resource ||
                        inst.world_lighting_exempt)continue;
                     // Geometry is a camera-facing quad, not a rdModel3:
                     // its actual world-space axes/offset/scale bound ALL
                     // pixels, including thick fluid-blend smoke sprites.
                     auto const bound=gpu_sprite_occlusion_bound(inst.transform);
                     if(!gpu_thing_occlusion_bound_valid(bound))continue;
-                    auto &c=grouped[inst.shadow_owner];
+                    auto &c=candidate_for(inst.shadow_owner);
                     c.owner=inst.shadow_owner;
                     c.sprite=true;
-                    c.sprite_resource=inst.sprite_occlusion_resource;
+                    c.sprite_resource=inst.sprite_proxy_state().sprite_occlusion_resource;
                     c.sprite_bound=bound;
                     c.sprite_pose=inst.transform;
-                    c.sprite_id=inst.id;
-                    c.sprite_geometry=inst.geometry;
+                    c.sprite_id=inst.sprite_proxy_state().sprite_occlusion_quad_id
+                        ?inst.sprite_proxy_state().sprite_occlusion_quad_id:inst.id;
+                    c.sprite_geometry=inst.sprite_proxy_state().sprite_occlusion_quad
+                        ?inst.sprite_proxy_state().sprite_occlusion_quad:inst.geometry;
                     c.position=bound.center;
-                    for(auto const &g:inst.geometry->groups)
-                        c.triangles+=g.count/3U;
+                    c.triangles+=inst.geometry->cached_group_triangle_count();
                     continue;
                 }
                 if(!inst.owning_thing_world_position_valid)continue;
-                auto &c=grouped[inst.shadow_owner];
+                auto &c=candidate_for(inst.shadow_owner);
                 c.owner=inst.shadow_owner;
                 c.position=inst.owning_thing_world_position;
-                for(auto const &g:inst.geometry->groups)
-                    c.triangles+=g.count/3U;
+                c.triangles+=inst.geometry->cached_group_triangle_count();
             }
-            if(native_enabled) {
+            {
                 auto &history=thing_occlusion_cost_history;
                 for(auto const &native:
                     get_native_occlusion_bridge().take_candidates()) {
@@ -7091,14 +7782,13 @@ namespace jkgm {
                         }
                         mesh=gpu_3do_gl_cache.emplace(item.sprite_id,
                             std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->experimental_packed_3do_vertices,
-                                *item.sprite_geometry,
+                            *item.sprite_geometry,
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr)).first;
                     }
                     sprite_mesh=mesh->second.get();
                 }
-                if(native_enabled && !item.sprite)
+                if(!item.sprite)
                     thing_occlusion_cost_history[item.owner]={
                         item.triangles,model,gpu_3do_present_serial};
                 if(!queries.begin(item.owner,bound,camera.camera,
@@ -7111,7 +7801,8 @@ namespace jkgm {
                 if(item.sprite) {
                     program.set_sprite_pose(item.sprite_pose);
                     gl::bind_vertex_array(sprite_mesh->vao);
-                    glDrawElements(GL_TRIANGLES,6,GL_UNSIGNED_INT,nullptr);
+                    glDrawElements(GL_TRIANGLES,6,
+                        sprite_mesh->raw_index_type(),nullptr);
                     gpu_3do_last_drawn[item.sprite_id]=gpu_3do_present_serial;
                 } else {
                     gl::bind_vertex_array_raw(thing_occlusion_proxy_vao);
@@ -7264,7 +7955,7 @@ namespace jkgm {
             if(the_config->profile_renderer &&
                gpu_3do_present_serial%120U==0U)
                 LOG_INFO("3DO OCCLUSION candidates=",expensive.size(),
-                    " native=",native_enabled?1:0,
+                    " native=1",
                     " native_history=",thing_occlusion_cost_history.size(),
                     " sprite_owners=",sprite_owners,
                     " sprite_queried=",sprite_issued,
@@ -7356,7 +8047,8 @@ namespace jkgm {
                     if(sprite==gpu_3do_gl_cache.end())continue;
                     program.set_sprite_pose(item.sprite_pose);
                     gl::bind_vertex_array(sprite->second->vao);
-                    glDrawElements(GL_TRIANGLES,6,GL_UNSIGNED_INT,nullptr);
+                    glDrawElements(GL_TRIANGLES,6,
+                        sprite->second->raw_index_type(),nullptr);
                     gpu_3do_last_drawn[item.sprite_id]=gpu_3do_present_serial;
                 } else {
                     gl::bind_vertex_array_raw(thing_occlusion_proxy_vao);
@@ -8217,7 +8909,7 @@ namespace jkgm {
                 if(it==gpu_3do_gl_cache.end()) {
                     it=gpu_3do_gl_cache.emplace(instance.id,
                         std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->experimental_packed_3do_vertices,*instance.geometry,
+                            *instance.geometry,
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr)).first;
                     if(the_config->profile_renderer)
@@ -8255,9 +8947,9 @@ namespace jkgm {
                         (caster.cutout?1.0f:caster.texture.opacity),
                     caster.texture.masked);
                 gl::draw_elements(gl::element_type::triangles,group.count,
-                                  gl::index_type::uint32,
+                                  it->second->gl_index_type(),
                                   static_cast<ptrdiff_t>(
-                                      group.offset*sizeof(uint32_t)));
+                                      it->second->index_offset(group.offset)));
             }
             // World draw state above stays double-sided for historical
             // sector winding; 3DOs explicitly honor their backfaces.
@@ -8504,8 +9196,7 @@ namespace jkgm {
                     if(it==gpu_3do_gl_cache.end())
                         it=gpu_3do_gl_cache.emplace(inst->id,
                             std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->experimental_packed_3do_vertices,
-                                *inst->geometry,
+                            *inst->geometry,
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr)).first;
                     bool part_drawn=false;
@@ -8567,8 +9258,8 @@ namespace jkgm {
                                 (cutout?1.0f:tex.opacity),tex.masked);
                         gl::bind_vertex_array(it->second->vao);
                         gl::draw_elements(gl::element_type::triangles,g.count,
-                            gl::index_type::uint32,static_cast<ptrdiff_t>(
-                                g.offset*sizeof(uint32_t)));
+                            it->second->gl_index_type(),static_cast<ptrdiff_t>(
+                                it->second->index_offset(g.offset)));
                         if(!part_drawn) {
                             gpu_3do_last_drawn[inst->id]=gpu_3do_present_serial;
                             part_drawn=true;
@@ -9929,8 +10620,7 @@ namespace jkgm {
                             if(mesh==gpu_3do_gl_cache.end())
                                 mesh=gpu_3do_gl_cache.emplace(inst.id,
                                     std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->experimental_packed_3do_vertices,
-                                        *inst.geometry,
+                            *inst.geometry,
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr)).first;
                             if(shadow_no_cull(d))
@@ -9966,9 +10656,10 @@ namespace jkgm {
                             }
                             prog.set_instanced_models(transforms,amount);
                             glDrawElementsInstanced(GL_TRIANGLES,
-                                static_cast<GLsizei>(g.count),GL_UNSIGNED_INT,
+                                static_cast<GLsizei>(g.count),
+                                mesh->second->raw_index_type(),
                                 reinterpret_cast<void const *>(
-                                    uintptr_t(g.offset)*sizeof(uint32_t)),
+                                    mesh->second->index_offset(g.offset)),
                                 static_cast<GLsizei>(amount));
                             gpu_3do_last_drawn[inst.id]=gpu_3do_present_serial;
                             ++gl_calls;
@@ -10008,7 +10699,7 @@ namespace jkgm {
                     if(it==gpu_3do_gl_cache.end())
                         it=gpu_3do_gl_cache.emplace(instance.id,
                             std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->experimental_packed_3do_vertices,*instance.geometry,
+                            *instance.geometry,
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr)).first;
                     auto const &m=instance.transform;
@@ -10041,9 +10732,9 @@ namespace jkgm {
                         draw.texture.masked);
                     if(last==first+1) {
                         gl::draw_elements(gl::element_type::triangles,
-                            group.count,gl::index_type::uint32,
+                            group.count,it->second->gl_index_type(),
                             static_cast<ptrdiff_t>(
-                                group.offset*sizeof(uint32_t)));
+                                it->second->index_offset(group.offset)));
                     } else {
                         batch_counts.clear();
                         batch_offsets.clear();
@@ -10051,10 +10742,10 @@ namespace jkgm {
                             auto const &g=*scheduled[k]->group;
                             batch_counts.push_back(static_cast<GLsizei>(g.count));
                             batch_offsets.push_back(reinterpret_cast<void const *>(
-                                uintptr_t(g.offset)*sizeof(uint32_t)));
+                                it->second->index_offset(g.offset)));
                         }
                         glMultiDrawElements(GL_TRIANGLES,batch_counts.data(),
-                            GL_UNSIGNED_INT,batch_offsets.data(),
+                            it->second->raw_index_type(),batch_offsets.data(),
                             static_cast<GLsizei>(batch_counts.size()));
                         ++multi_calls;
                     }
@@ -10667,7 +11358,7 @@ namespace jkgm {
                     if(it==gpu_3do_gl_cache.end())
                         it=gpu_3do_gl_cache.emplace(inst.id,
                             std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->experimental_packed_3do_vertices,*inst.geometry,
+                            *inst.geometry,
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr)).first;
                     auto const &m=inst.transform;
@@ -10679,9 +11370,9 @@ namespace jkgm {
                     set_water_color(draw.texture);
                     gl::bind_vertex_array(it->second->vao);
                     gl::draw_elements(gl::element_type::triangles,
-                        group.count,gl::index_type::uint32,
-                        static_cast<ptrdiff_t>(group.offset*
-                                              sizeof(uint32_t)));
+                        group.count,it->second->gl_index_type(),
+                        static_cast<ptrdiff_t>(
+                            it->second->index_offset(group.offset)));
                     gpu_3do_last_drawn[inst.id]=gpu_3do_present_serial;
                 }
                 map.signatures[cascade]=signatures[cascade];
@@ -10711,19 +11402,50 @@ namespace jkgm {
             gl::set_active_texture_unit_raw(old_active-GL_TEXTURE0);
         }
 
-        void draw_game_opaque_composite()
+        void draw_game_opaque_composite(bool lighting_timing)
         {
             gl::disable(gl::capability::depth_test);
 
-            ogs->game_post_opaque_composite_program.use_program();
-            ogs->game_post_opaque_composite_program.set_color_sampler(0);
-            ogs->game_post_opaque_composite_program.set_emissive_sampler(1);
-            ogs->game_post_opaque_composite_program.set_occlusion_sampler(2);
-            ogs->game_post_opaque_composite_program.set_depth_sampler(3);
-            ogs->game_post_opaque_composite_program.set_pigment_sampler(4);
+            // Direct sunlight must survive a failed/unavailable shadow map.
+            auto const sun=get_sun_settings();
+            float const sun_power=sun.intensity.value()[0];
+            bool const sun_lit=the_config->enable_sun &&
+                sun_level_has_sky &&
+                std::isfinite(sun_power) && sun_power>0.0f;
+            auto const cam=read_active_render_camera();
+            bool const radial_fog_active=the_config->enable_fog && cam.valid;
+            // Use the very same spotlight snapshot for variant selection and
+            // submission. An empty snapshot proves no projector can contribute;
+            // a nonempty one keeps the general spotlight path even if every
+            // cookie is later culled or unavailable.
+            auto spots=(cam.valid && the_config->enable_spotlights)
+                ? collect_spotlights_for_frame()
+                : std::vector<spotlight_instance>{};
+            auto *selected=&ogs->game_post_opaque_composite_program;
+            char const *composite_variant="full";
+            {
+                bool const no_sun=!sun_lit || !cam.valid;
+                bool const no_spotlight=spots.empty();
+                if(no_sun && no_spotlight && ogs->game_post_opaque_no_direct_light_program) {
+                    selected=ogs->game_post_opaque_no_direct_light_program.get();
+                    composite_variant="no_direct_light";
+                } else if(no_sun && ogs->game_post_opaque_no_sun_program) {
+                    selected=ogs->game_post_opaque_no_sun_program.get();
+                    composite_variant="no_sun";
+                } else if(no_spotlight && ogs->game_post_opaque_no_spotlight_program) {
+                    selected=ogs->game_post_opaque_no_spotlight_program.get();
+                    composite_variant="no_spotlight";
+                }
+            }
+            auto &prog=*selected;
+            prog.use_program();
+            prog.set_color_sampler(0);
+            prog.set_emissive_sampler(1);
+            prog.set_occlusion_sampler(2);
+            prog.set_depth_sampler(3);
+            prog.set_pigment_sampler(4);
             // Required even when no sun/spotlight camera is configured.
-            ogs->game_post_opaque_composite_program.set_coverage_normal_sampler(5);
-            auto &prog=ogs->game_post_opaque_composite_program;
+            prog.set_coverage_normal_sampler(5);
             prog.set_spotlight_count(0);
             prog.set_sun_caustics(false,0.0f);
             prog.set_sun_dynamic_count(0);
@@ -10746,15 +11468,7 @@ namespace jkgm {
                 make_point(0.0f,0.0f,0.0f),make_point(1.0f,0.0f,0.0f),
                 make_point(0.0f,1.0f,0.0f),make_point(0.0f,0.0f,1.0f),
                 make_point(1.0f,1.0f,1.0f));
-            // Direct sunlight must survive a failed/unavailable shadow map.
-            auto const sun=get_sun_settings();
-            float const sun_power=sun.intensity.value()[0];
-            bool const sun_lit=the_config->enable_sun &&
-                sun_level_has_sky &&
-                std::isfinite(sun_power) && sun_power>0.0f;
-            auto const cam=read_active_render_camera();
-            bool const radial_fog_active=the_config->experimental_radial_fog &&
-                                         the_config->enable_fog && cam.valid;
+
             if((the_config->enable_sun || the_config->enable_sun_shadows) &&
                the_config->profile_renderer_verbose && gpu_3do_present_serial%120U==0U)
                 LOG_INFO("SUN composite diffuse=",sun_lit && cam.valid?1:0,
@@ -10768,6 +11482,12 @@ namespace jkgm {
                 glIsEnabled(GL_BLEND)==GL_FALSE;
             auto *half_sun_shader=half_sun_active
                 ?ogs->game_post_opaque_half_sun_program.get():nullptr;
+            // A missing camera retains forward distance, not a stale FOV.
+            if(!cam.valid)
+                prog.set_projector_camera(make_point(0.0f,0.0f,0.0f,0.0f),
+                    make_point(1.0f,0.0f,0.0f,0.0f),
+                    make_point(0.0f,1.0f,0.0f,0.0f),
+                    make_point(0.0f,0.0f,1.0f,0.0f));
             // Fog needs camera FOV even when spotlights and sunlight are off.
             if(radial_fog_active && !the_config->enable_spotlights && !sun_lit) {
                 float const h=std::tan(cam.fov*(3.14159265358979323846f/360.0f));
@@ -10793,9 +11513,6 @@ namespace jkgm {
                     point_axis(cam.forward,0.0f),
                     point_axis(cam.up,v));
                 int active=0;
-                auto spots=(the_config->enable_spotlights)
-                    ? collect_spotlights_for_frame()
-                    : std::vector<spotlight_instance>{};
                 if(the_config->enable_spotlights)maintain_spotlight_images(spots);
                 if(the_config->enable_spotlights) {
                     spotlight_projection_camera projection{};
@@ -10951,9 +11668,9 @@ namespace jkgm {
             {
                 auto const &fog=get_fog_settings();
                 auto const info=fog.info.value(), rgb=fog.color.value();
-                ogs->game_post_opaque_composite_program.set_fog(
+                prog.set_fog(
                     make_point(info[0],info[1],
-                               the_config->enable_fog?info[2]:0.0f,radial_fog_active?(the_config->experimental_exponential_fog?2.0f:1.0f):0.0f),
+                               the_config->enable_fog?info[2]:0.0f,fog_density(info)),
                     color_rgb(rgb[0],rgb[1],rgb[2]));
             }
 
@@ -10961,6 +11678,7 @@ namespace jkgm {
             // Restore the opaque composition FBO without clearing it; the
             // existing full-resolution compositor applies the sky gate,
             // incidence, fog and spotlight exactly as before.
+            if(lighting_timing)lighting_gpu_queries.timestamp(3U,true);
             if(half_sun_shader) {
                 auto &buffer=*ogs->sun_half_visibility;
                 gl::bind_framebuffer(gl::framebuffer_bind_target::any,buffer.fbo);
@@ -10981,7 +11699,24 @@ namespace jkgm {
                 gl::set_active_texture_unit(11);
                 gl::bind_texture(gl::texture_bind_target::texture_2d,buffer.tex);
             }
-            prog.set_sun_half_visibility(half_sun_active,11);
+            if(lighting_timing)lighting_gpu_queries.timestamp(3U,false);
+            if(the_config->profile_renderer && gpu_3do_present_serial%120U==0U)
+                LOG_INFO("PERF lighting_path sun=",sun_lit && cam.valid?1:0,
+                         " shadows=",sun_shadow_ready?1:0,
+                         " half_sun=",half_sun_active?1:0,
+                         " dynamic_tiles=",sun_dynamic_views.size(),
+                         " sky_aperture=",sun_lit && sun_shadow_ready &&
+                             sun_sky_aperture_ready()?1:0,
+                         " caustics=",sun_lit && sun_shadow_ready &&
+                             the_config->experimental_sun_caustics &&
+                             sun_caustic_target && sun_caustic_target->complete &&
+                             sun_caustic_target->valid[0] &&
+                             sun_caustic_target->valid[1]?1:0,
+                         " radial_fog=",radial_fog_active?1:0,
+                         " composite_variant=",composite_variant,
+                         " spotlight_candidates=",spots.size(),
+                         " shared_sun_projections=0 half_sun_fast_normal_match=0");
+            prog.set_sun_half_visibility(half_sun_active,11,false);
             // HOM coverage reads normal.A on EVERY frame, including rooms
             // without sunlight or active spotlights. Always bind this
             // G-buffer attachment, not only when light shaders need RGB.
@@ -10998,7 +11733,8 @@ namespace jkgm {
                              frame_screen->get_resolved_depth_texture());
 
             gl::set_active_texture_unit(2);
-            gl::bind_texture(gl::texture_bind_target::texture_2d, frame_ao->get_ssao_texture());
+            gl::bind_texture(gl::texture_bind_target::texture_2d,
+                             frame_ao->get_ssao_texture());
 
             gl::set_active_texture_unit(1);
             gl::bind_texture(gl::texture_bind_target::texture_2d,
@@ -11009,8 +11745,10 @@ namespace jkgm {
                              frame_screen->get_resolved_color_texture());
 
             gl::bind_vertex_array(ogs->postmdl.vao);
+            if(lighting_timing)lighting_gpu_queries.timestamp(4U,true);
             gl::draw_elements(
                 gl::element_type::triangles, ogs->postmdl.num_indices, gl::index_type::uint32);
+            if(lighting_timing)lighting_gpu_queries.timestamp(4U,false);
         }
 
         // Sector-first stage of live GPU-ready SithWorld faces. Native JK
@@ -11037,7 +11775,8 @@ namespace jkgm {
                 return true;
             };
             if(!world_cache_target)
-                world_cache_target=std::make_unique<world_cache_gpu>();
+                world_cache_target=std::make_unique<world_cache_gpu>(
+                    the_config->experimental_world_surface_descriptors);
             if(!world_cache_target->update_world(safe_read,address)) {
                 if(gpu_3do_present_serial%120U==0U)
                     LOG_WARNING("WORLD CACHE phase0 native world snapshot unavailable");
@@ -11200,7 +11939,8 @@ namespace jkgm {
             }
         }
 
-        void draw_game_gbuffer_pass(triangle_buffer_models *trimdl, bool posterize_lighting)
+        void draw_game_gbuffer_pass(triangle_buffer_models *trimdl, bool posterize_lighting,
+                                    bool lighting_timing)
         {
             presentation_gpu_profile::completed_sample detail_completed{};
             bool const detail_timing=the_config->profile_renderer &&
@@ -11220,8 +11960,6 @@ namespace jkgm {
                 ++opaque_geometry_gpu_samples;
             }
             if(geometry_completed.skipped)++opaque_geometry_gpu_skipped;
-            ssr_ready=false; // old frame's result is never sampled by G-buffer
-            ssr_opaque_ready=false;
             if(detail_timing)opaque_detail_gpu_queries.timestamp(0U,true);
             if(geometry_timing)opaque_geometry_gpu_queries.timestamp(0U,true);
             frame_screen->begin_opaque_pass();
@@ -11251,11 +11989,8 @@ namespace jkgm {
             if(detail_timing)opaque_detail_gpu_queries.timestamp(2U,true);
             frame_screen->begin_compose_opaque_pass(
                 the_config->retain_hom_pixels && mode==renderer_mode::ingame);
-            draw_game_opaque_composite();
+            draw_game_opaque_composite(lighting_timing);
             frame_screen->end_compose_opaque_pass();
-            // Same-frame opaque color/depth is now safe to sample.
-            render_world_screen_reflections();
-            render_opaque_screen_reflections();
             if(detail_timing) {
                 opaque_detail_gpu_queries.timestamp(2U,false);
                 opaque_detail_gpu_queries.end();
@@ -11265,6 +12000,19 @@ namespace jkgm {
         // One MAT binder shared by opaque and transparent world geometry.
         // Matches the GPU 3DO sampler units and factors. Geometry-specific
         // vertex transforms/lighting and sky apertures remain independent.
+        // No advanced map/layer or capture path is allowed to disappear
+        // merely because it happens to be disabled this frame.
+        bool world_cache_simple_material(gpu_3do_texture const &material) const
+        {
+            return material.reflection_mode==0 &&
+                !material.has_environment && !material.has_environment2 &&
+                !material.has_normal && !material.has_normal2 &&
+                !material.has_surface && !material.has_matcap &&
+                get<0>(material.clearcoat_params)<=0.0f &&
+                material.displacement_factor==0.0f &&
+                material.blend!=material_blend_mode::fluid;
+        }
+
         void bind_world_cache_material(
             shaders::world_cache_preview_shader &shader,
             gpu_3do_texture const &material,uint32_t geometry_mode)
@@ -11324,7 +12072,6 @@ namespace jkgm {
                 (material.has_environment || material.has_environment2 ||
                  (effective_capture_reflection_mode(material.reflection_mode)==4 &&
                   planar_capture_ready) ||
-                 (material.reflection_mode==1 && ssr_ready) ||
                  (effective_capture_reflection_mode(material.reflection_mode)==7 &&
                   shared_reflection_ready_this_frame()) ||
                  direct_sun || direct_points);
@@ -11674,15 +12421,18 @@ namespace jkgm {
                          " cel=",candidate.cel);
             };
             bool const suppress_sector_tint=
+                !the_config->enable_sector_crossing_lighting ||
                 native_sector_palette_mode().load(
                     std::memory_order_relaxed)==1;
             // Share sector/CMP resolutions across the primary and reflected
             // cameras for this frame, not across COG simulation frames.
             world_cache_sector_frame_cache sector_frame_cache;
+            cache.staged_sector_indices.clear();
             std::vector<world_cache_draw_candidate> reflection_staged;
             auto stage_candidate=[&](world_cache_draw_candidate const &candidate,
                                       bool main_view)->bool {
                 world_cache_light_sample info{};
+                uint32_t native_sector_owner=0U;
                 char const *failure=nullptr;
                 if(!sample_world_cache_surface_light(
                        safe_read,cache.world.surfaces_addr,cache.mesh,
@@ -11692,7 +12442,7 @@ namespace jkgm {
                        pixel_lighting,global_extra,&cache.frame_sector_tint,
                        &cache.frame_sector_cmp_tint,identity_cmp,&failure,
                        the_config->enable_baked_overbright,
-                       &sector_frame_cache)) {
+                       &sector_frame_cache,&native_sector_owner)) {
                     ++light_fallback;
                     ++light_read_rejected;
                     log_stage_rejection(candidate,"lighting",failure,info);
@@ -11708,13 +12458,37 @@ namespace jkgm {
                     log_stage_rejection(candidate,"uv_animation",failure,info);
                     return false;
                 }
-                // FreeColorEffect must suppress only surfaces actually
-                // submitted. Do not clear every world vertex each frame.
+                // FreeColorEffect or vanilla camera tint: suppress local tint
+                // only on submitted surfaces. Leave CMP colors untouched.
                 if(suppress_sector_tint) {
                     size_t const first=cache.mesh.indices[candidate.first_index];
                     size_t const count=size_t(candidate.count)/3U+2U;
                     std::fill_n(cache.frame_sector_tint.begin()+first,count,
                         std::array<float,3>{{0.0f,0.0f,0.0f}});
+                }
+                if(cache.descriptor_mode==2) {
+                    uint32_t staged_sector=0U;
+                    if(!stage_world_cache_sector_surface_descriptor(
+                           cache.mesh,cache.cached_surface_lookup,candidate,
+                           native_sector_owner,cache.sector_table,cache.sector_count,
+                           cache.frame_sector_tint,cache.frame_sector_cmp_tint,
+                           cache.frame_uv_offset,cache.frame_surface_sector_descriptors,
+                           cache.frame_sector_descriptors,&staged_sector)) {
+                        ++light_fallback;
+                        log_stage_rejection(candidate,"sector_descriptor",
+                                            "surface_sector_stage_invalid",info);
+                        return false;
+                    }
+                    cache.staged_sector_indices.push_back(staged_sector);
+                } else if(cache.descriptor_mode==1 &&
+                          !stage_world_cache_surface_descriptor(
+                              cache.mesh,cache.cached_surface_lookup,candidate,
+                              cache.frame_sector_tint,cache.frame_sector_cmp_tint,
+                              cache.frame_uv_offset,cache.frame_surface_descriptors)) {
+                    ++light_fallback;
+                    log_stage_rejection(candidate,"surface_descriptor",
+                                        "surface_descriptor_stage_invalid",info);
+                    return false;
                 }
                 if(info.mode==3U)++gouraud_faces;
                 if(info.authored_mode==4U)++mode4_faces;
@@ -11974,16 +12748,18 @@ namespace jkgm {
                 gpu_3do_present_serial%120U==0U;
             auto const stream_upload_started=stream_profile
                 ?profile_clock::now():profile_clock::time_point{};
-            std::array<size_t,5> uploaded_bytes{};
+            std::array<size_t,7> uploaded_bytes{};
+            size_t uploaded_surface_descriptors=0,uploaded_sector_descriptors=0;
             size_t uploaded_vertices=0,upload_calls=0,unchanged_buffers=0;
             size_t full_buffers=0,partial_buffers=0;
             auto upload_live=[&](auto const &buffer,auto const &values,
-                                 auto &uploaded,size_t slot) {
+                                 auto &uploaded,size_t slot,
+                                 world_cache_stream_plan const &plan)->size_t {
                 auto const dirty=plan_world_cache_live_upload(
-                    values,uploaded,stream);
+                    values,uploaded,plan);
                 if(dirty.empty()) {
                     ++unchanged_buffers;
-                    return;
+                    return 0U;
                 }
                 gl::bind_buffer(gl::buffer_bind_target::array,buffer);
                 if(dirty.full) {
@@ -12007,23 +12783,48 @@ namespace jkgm {
                 uploaded_vertices+=dirty.uploaded_vertices;
                 uploaded_bytes[slot]=dirty.uploaded_vertices*
                     sizeof(values[0]);
+                return dirty.uploaded_vertices;
             };
             if(!stream_candidates.empty()) {
                 upload_live(cache.lighting,cache.frame_light_rgb,
-                            cache.uploaded_light_rgb,0U);
+                            cache.uploaded_light_rgb,0U,stream);
                 upload_live(cache.light_state,cache.frame_light_state,
-                            cache.uploaded_light_state,1U);
-                upload_live(cache.sector_tint,cache.frame_sector_tint,
-                            cache.uploaded_sector_tint,2U);
-                upload_live(cache.sector_cmp_tint,cache.frame_sector_cmp_tint,
-                            cache.uploaded_sector_cmp_tint,3U);
-                upload_live(cache.uv_animation,cache.frame_uv_offset,
-                            cache.uploaded_uv_offset,4U);
+                            cache.uploaded_light_state,1U,stream);
+                if(cache.descriptor_mode!=0) {
+                    auto const desc_stream=plan_world_cache_descriptor_stream(
+                        cache.mesh,cache.cached_surface_lookup,stream_candidates);
+                    if(cache.descriptor_mode==2) {
+                        uploaded_surface_descriptors=upload_live(
+                            *cache.surface_descriptor_buffer,
+                            cache.frame_surface_sector_descriptors,
+                            cache.uploaded_surface_sector_descriptors,5U,desc_stream);
+                        auto const sector_stream=plan_world_cache_sector_descriptor_stream(
+                            cache.frame_sector_descriptors.size(),
+                            cache.staged_sector_indices);
+                        uploaded_sector_descriptors=upload_live(
+                            *cache.sector_descriptor_buffer,
+                            cache.frame_sector_descriptors,
+                            cache.uploaded_sector_descriptors,6U,sector_stream);
+                    } else {
+                        uploaded_surface_descriptors=upload_live(
+                            *cache.surface_descriptor_buffer,
+                            cache.frame_surface_descriptors,
+                            cache.uploaded_surface_descriptors,5U,desc_stream);
+                    }
+                } else {
+                    upload_live(cache.sector_tint,cache.frame_sector_tint,
+                                cache.uploaded_sector_tint,2U,stream);
+                    upload_live(cache.sector_cmp_tint,cache.frame_sector_cmp_tint,
+                                cache.uploaded_sector_cmp_tint,3U,stream);
+                    upload_live(cache.uv_animation,cache.frame_uv_offset,
+                                cache.uploaded_uv_offset,4U,stream);
+                }
             }
             if(stream_profile) {
                 size_t const transferred_bytes=
                     uploaded_bytes[0]+uploaded_bytes[1]+uploaded_bytes[2]+
-                    uploaded_bytes[3]+uploaded_bytes[4];
+                    uploaded_bytes[3]+uploaded_bytes[4]+uploaded_bytes[5]+
+                    uploaded_bytes[6];
                 size_t const old_vertices=stream_candidates.empty()?0U:
                     (stream.partial?stream.touched_vertices:live_vertices);
                 size_t const old_bytes=old_vertices*
@@ -12032,10 +12833,15 @@ namespace jkgm {
                 LOG_INFO("WORLD CACHE vertex streaming mode=",
                     stream_candidates.empty()?"none":
                     upload_calls==0U?"unchanged":
-                    full_buffers==5U?"full":
-                    partial_buffers==5U?"partial":"mixed",
+                    full_buffers==(cache.descriptor_mode==2?4U:
+                                    cache.descriptor_mode==1?3U:5U)?"full":
+                    partial_buffers==(cache.descriptor_mode==2?4U:
+                                       cache.descriptor_mode==1?3U:5U)?"partial":"mixed",
                     " visible_vertices=",stream.touched_vertices,
                     " uploaded_vertices=",uploaded_vertices,
+                    " uploaded_surface_descriptors=",uploaded_surface_descriptors,
+                    " uploaded_sector_descriptors=",uploaded_sector_descriptors,
+                    " descriptor_mode=",cache.descriptor_mode,
                     " total_vertices=",live_vertices,
                     " merged_ranges=",stream.ranges.size(),
                     " gl_calls=",upload_calls,
@@ -12052,7 +12858,9 @@ namespace jkgm {
                     " bytes_light_state=",uploaded_bytes[1],
                     " bytes_sector_tint=",uploaded_bytes[2],
                     " bytes_cmp_tint=",uploaded_bytes[3],
-                    " bytes_uv=",uploaded_bytes[4]);
+                    " bytes_uv=",uploaded_bytes[4],
+                    " bytes_surface_descriptors=",uploaded_bytes[5],
+                    " bytes_sector_descriptors=",uploaded_bytes[6]);
             }
             std::sort(ordered.begin(),ordered.end(),
                 [](world_cache_draw_candidate const *a,
@@ -12071,10 +12879,28 @@ namespace jkgm {
                     return a->surface_index<b->surface_index;
                 });
             auto &shader=*ogs->world_cache_preview_program;
+            auto *simple_world=ogs->world_cache_simple_opaque_program.get();
+            auto *active_world=&shader;
+            size_t simple_world_draws=0,world_shader_switches=0;
+            // If the native request-pool layout has not yet been
+            // validated, do NOT copy the unseparated camera-sector tint
+            // onto already locally tinted world faces. Preserve the
+            // previously working world-cache behavior until bridge ready.
+            jk_palette_effect remaining_effect{};
+            if(!the_config->enable_sector_crossing_lighting ||
+               native_sector_palette_mode().load(std::memory_order_relaxed)!=0)
+                remaining_effect=read_native_jk_hardware_color_effects();
+            bool const point_specular=the_config->enable_reflections &&
+                the_config->enable_dynamic_light_specular && camera_ready;
+            static std::vector<world_cache_point_light> const no_lights;
+            auto const &active_lights=(pixel_lighting || point_specular)
+                ?point_lights:no_lights;
+            auto initialize_world=[&](shaders::world_cache_preview_shader &shader) {
             shader.use_program();
+            shader.set_surface_descriptors(cache.descriptor_mode);
+            cache.bind_surface_descriptors();
             bind_world_planar_reflection(shader);
             bind_world_shared_reflection(shader);
-            shader.set_screen_reflection(false,9);
             shader.set_light_brightness_limit(
                 authored_light_limit(the_config->enable_baked_overbright));
             shader.set_normal_mapped_diffuse(
@@ -12099,14 +12925,6 @@ namespace jkgm {
                                   make_point(0.0f,1.0f,0.0f,1.0f),
                                   make_point(0.0f,0.0f),make_point(0.0f,0.0f),
                                   false,false,0.0f,0);
-            // If the native request-pool layout has not yet been
-            // validated, do NOT copy the unseparated camera-sector tint
-            // onto already locally tinted world faces. Preserve the
-            // previously working world-cache behavior until bridge ready.
-            jk_palette_effect remaining_effect{};
-            if(native_sector_palette_mode().load(
-                   std::memory_order_relaxed)!=0)
-                remaining_effect=read_native_jk_hardware_color_effects();
             shader.set_jk_color_effects(
                 make_point(float(remaining_effect.filter[0]),
                            float(remaining_effect.filter[1]),
@@ -12119,16 +12937,17 @@ namespace jkgm {
                            remaining_effect.add[1]/255.0f,
                            remaining_effect.add[2]/255.0f,
                            remaining_effect.fade));
-            bool const point_specular=the_config->enable_reflections &&
-                the_config->enable_dynamic_light_specular && camera_ready;
-            static std::vector<world_cache_point_light> const no_lights;
-            auto const &active_lights=(pixel_lighting || point_specular)
-                ?point_lights:no_lights;
             shader.set_specular_lighting(pixel_lighting,point_specular);
             set_translucent_sun(shader,the_config->enable_reflections);
             shader.set_lights(active_lights,light_attenuation,
                 frame_saber_light_colors.colors,
                 frame_saber_light_colors.valid);
+            };
+            initialize_world(shader);
+            if(simple_world) {
+                initialize_world(*simple_world);
+                shader.use_program();
+            }
             gl::enable(gl::capability::depth_test);
             gl::set_depth_function(gl::comparison_function::less);
             gl::set_depth_mask(true);
@@ -12280,9 +13099,17 @@ namespace jkgm {
                 }
                 if(world_cache_draws_in_pass(policy,world_cache_pass::opaque)) {
                     material_depth_offset.set(material.depth_bias);
-                    bind_world_cache_material(shader,material,
+                    auto *selected=simple_world && world_cache_simple_material(material)
+                        ?simple_world:&shader;
+                    if(selected!=active_world) {
+                        selected->use_program();
+                        active_world=selected;
+                        ++world_shader_switches;
+                    }
+                    if(selected==simple_world)++simple_world_draws;
+                    bind_world_cache_material(*selected,material,
                                               first->geometry_mode);
-                    shader.set_alpha_policy(false,world_cache_alpha_mode(policy),
+                    selected->set_alpha_policy(false,world_cache_alpha_mode(policy),
                                             material.alpha_cutoff,1.0f);
                     counts.clear();
                     offsets.clear();
@@ -12313,6 +13140,10 @@ namespace jkgm {
                 else skipped_alpha+=end-i;
                 i=end;
             }
+            if(active_world!=&shader)shader.use_program();
+            if(simple_world && mat_probe)
+                LOG_INFO("PERF world_simple_opaque groups=",simple_world_draws,
+                         " total_groups=",groups," switches=",world_shader_switches);
             gl::bind_vertex_array(gl::vertex_array_view(0U));
             gl::disable(gl::capability::cull_face);
             glDisable(GL_POLYGON_OFFSET_FILL);
@@ -12430,8 +13261,6 @@ namespace jkgm {
         // premultiplied scene transparency target as GPU 3DOs.
         // This uses the *opaque pass's* vertex lighting and UV upload:
         // never sample mutable JK native pointers after stage_world_cache().
-#include "screen_space_reflections_renderer.inc"
-#include "screen_space_reflections_opaque.inc"
         void draw_world_cache_transparency()
         {
             if(!the_config->use_gpu_cache ||
@@ -12486,22 +13315,9 @@ namespace jkgm {
                     return da>db;
                 });
             auto &shader=*ogs->world_cache_preview_program;
-            shader.use_program();
-            bind_world_planar_reflection(shader);
-            bind_world_shared_reflection(shader);
-            shader.set_screen_reflection(ssr_ready,9);
-            if(ssr_ready && ssr_image && ssr_image->ready()) {
-                gl::set_active_texture_unit(9);
-                gl::bind_texture(gl::texture_bind_target::texture_2d,
-                    gl::texture_view(ssr_image->color_texture()));
-                gl::set_active_texture_unit(0);
-            }
-            shader.set_light_brightness_limit(
-                authored_light_limit(the_config->enable_baked_overbright));
-            shader.set_normal_mapped_diffuse(
-                the_config->enable_normal_mapped_diffuse);
-            shader.set_reflection_camera(cam.position,cam.right,
-                                         cam.forward,cam.up);
+            auto *simple_world=ogs->world_cache_simple_alpha_program.get();
+            auto *active_world=&shader;
+            size_t simple_world_draws=0,world_shader_switches=0;
             // Alpha-only worlds must initialize these independently of
             // any opaque GPU world draws earlier in the frame.
             // Share the exact native camera snapshot with the opaque pass;
@@ -12518,6 +13334,26 @@ namespace jkgm {
             static std::vector<world_cache_point_light> const no_lights;
             auto const &active_lights=(pixel_lighting || point_specular)
                 ?point_lights:no_lights;
+            // If the native request-pool layout has not yet been
+            // validated, do NOT copy the unseparated camera-sector tint
+            // onto already locally tinted world faces. Preserve the
+            // previously working world-cache behavior until bridge ready.
+            jk_palette_effect remaining_effect{};
+            if(!the_config->enable_sector_crossing_lighting ||
+               native_sector_palette_mode().load(std::memory_order_relaxed)!=0)
+                remaining_effect=read_native_jk_hardware_color_effects();
+            auto initialize_world_alpha=[&](shaders::world_cache_preview_shader &shader) {
+            shader.use_program();
+            shader.set_surface_descriptors(cache.descriptor_mode);
+            cache.bind_surface_descriptors();
+            bind_world_planar_reflection(shader);
+            bind_world_shared_reflection(shader);
+            shader.set_light_brightness_limit(
+                authored_light_limit(the_config->enable_baked_overbright));
+            shader.set_normal_mapped_diffuse(
+                the_config->enable_normal_mapped_diffuse);
+            shader.set_reflection_camera(cam.position,cam.right,
+                                         cam.forward,cam.up);
             shader.set_specular_lighting(pixel_lighting,point_specular);
             shader.set_lights(active_lights,light_attenuation,
                 frame_saber_light_colors.colors,
@@ -12527,10 +13363,7 @@ namespace jkgm {
             auto const info=fog.info.value(),color=fog.color.value();
             shader.set_fog(make_point(info[0],info[1],
                                the_config->enable_fog?info[2]:0.0f,
-                               (the_config->experimental_radial_fog &&
-                                the_config->enable_fog)
-                                   ?(the_config->experimental_exponential_fog?2.0f:1.0f)
-                                   :0.0f),
+                               fog_density(info)),
                            make_point(color[0],color[1],color[2]));
             // Diagnostic modes affect only GPU world Fluid in the forward
             // pass. Default 0 retains the normal rendering path.
@@ -12539,7 +13372,41 @@ namespace jkgm {
             // framebuffer receiving translucent world fragments. The 3DO
             // shader already uses texture unit 8 for this same image.
             shader.set_scene_depth(8);
-            if(has_fluid || ssr_ready) {
+            // This variant owns its own uniforms; do not rely on an opaque
+            // draw to have initialized the camera or native color effects.
+            if(&shader==simple_world) {
+            auto const &frame=frame_world_cache_camera;
+            auto const &m=frame.native_view;
+            shader.set_view_matrix(
+                make_point(m[0],m[1],m[2],0.0f),
+                make_point(m[3],m[4],m[5],0.0f),
+                make_point(m[6],m[7],m[8],0.0f),
+                make_point(m[9],m[10],m[11],1.0f));
+            shader.set_projection(make_point(
+                std::tan(cam.fov*0.008726646259971648f),
+                get<x>(internal_scr_res_f)/get<y>(internal_scr_res_f),
+                1.0f/frame.far_plane,0.0f));
+            shader.set_jk_color_effects(
+                make_point(float(remaining_effect.filter[0]),
+                           float(remaining_effect.filter[1]),
+                           float(remaining_effect.filter[2]),
+                           remaining_effect.active?1.0f:0.0f),
+                make_point(remaining_effect.tint[0],
+                           remaining_effect.tint[1],
+                           remaining_effect.tint[2],0.0f),
+                make_point(remaining_effect.add[0]/255.0f,
+                           remaining_effect.add[1]/255.0f,
+                           remaining_effect.add[2]/255.0f,
+                           remaining_effect.fade));
+            }
+            };
+            // Preserve full shader's established camera/color state.
+            initialize_world_alpha(shader);
+            if(simple_world) {
+                initialize_world_alpha(*simple_world);
+                shader.use_program();
+            }
+            if(has_fluid) {
                 gl::set_active_texture_unit(8);
                 gl::bind_texture(gl::texture_bind_target::texture_2d,
                                  frame_screen->get_resolved_depth_texture());
@@ -12568,12 +13435,20 @@ namespace jkgm {
                 auto const &material=draw.material->texture;
                 material_depth_offset.set(material.depth_bias);
                 auto const policy=draw.policy;
-                shader.set_alpha_policy(true,world_cache_alpha_mode(policy),
+                auto *selected=simple_world && world_cache_simple_material(material)
+                    ?simple_world:&shader;
+                if(selected!=active_world) {
+                    selected->use_program();
+                    active_world=selected;
+                    ++world_shader_switches;
+                }
+                if(selected==simple_world)++simple_world_draws;
+                selected->set_alpha_policy(true,world_cache_alpha_mode(policy),
                         material.alpha_cutoff,
                         (face->face_type&0x2U)?90.0f/255.0f:1.0f,
                         static_cast<int>(material.blend),
                         material.emissive_only);
-                shader.set_fluid_thickness(material.blend==material_blend_mode::fluid
+                selected->set_fluid_thickness(material.blend==material_blend_mode::fluid
                     ?material.fluid_thickness:0.0f);
                 switch(material.blend) {
                 case material_blend_mode::additive:
@@ -12592,7 +13467,7 @@ namespace jkgm {
                         gl::blend_function::one_minus_source_alpha);
                     break;
                 }
-                bind_world_cache_material(shader,material,face->geometry_mode);
+                bind_world_cache_material(*selected,material,face->geometry_mode);
                 gl::draw_elements(gl::element_type::triangles,
                     face->count,gl::index_type::uint32,
                     static_cast<ptrdiff_t>(
@@ -12622,7 +13497,11 @@ namespace jkgm {
                 }
             }
             gl::bind_vertex_array(gl::vertex_array_view(0U));
+            if(active_world!=&shader)shader.use_program();
             shader.set_alpha_policy(false,0,0.5f,1.0f);
+            if(simple_world && material_probe)
+                LOG_INFO("PERF world_simple_alpha ranges=",simple_world_draws,
+                         " total_ranges=",draws.size()," switches=",world_shader_switches);
             gl::disable(gl::capability::cull_face);
             gl::set_blend_function(gl::blend_function::one,
                                    gl::blend_function::one_minus_source_alpha);
@@ -12702,10 +13581,7 @@ namespace jkgm {
                     make_point(current_info[0],
                                current_info[1],
                                the_config->enable_fog ? current_info[2] : 0.0f,
-                               (the_config->experimental_radial_fog &&
-                                the_config->enable_fog)
-                                   ?(the_config->experimental_exponential_fog?2.0f:1.0f)
-                                   :0.0f),
+                               fog_density(current_info)),
                     color_rgb(current_color[0], current_color[1], current_color[2]));
             }
             gl::set_active_texture_unit(0);
@@ -12755,6 +13631,7 @@ namespace jkgm {
                              " shader_flare_mode=1");
                 gl::disable(gl::capability::depth_test);
                 gl::set_depth_mask(false);
+                restore_native_fluid_depth();
                 ogs->game_transparency_pass_program.set_flare_mode(true);
                 draw_batch(&ogs->game_transparency_pass_program,
                            world_flare_batch,&trimdl->flare_trimdl,
@@ -12913,16 +13790,17 @@ namespace jkgm {
                 native_normals = reinterpret_cast<uint32_t const *>(normal_slots_address);
             }
 
-            // A flare's specular marker indexes its originating SithThing
-            // position. Cache the native view once per ExecuteBuffer, only
+            // A flare's specular marker indexes its actual render-time
+            // Thing origin and authored camera-space SPR offset.
+            // Cache the native view once per ExecuteBuffer, only
             // when flare geometry actually reaches the converter.
             bool flare_camera_checked=false,flare_camera_valid=false;
             gpu_3do_matrix34 flare_view{};
             engine_camera flare_camera{};
             auto project_flare_source=[&](uint32_t marker,
                                           sprite_flare_center &out) {
-                std::array<float,3> world{};
-                if(!sprite_flare_sources().lookup(marker,world))return false;
+                sprite_flare_source_location source{};
+                if(!sprite_flare_sources().lookup(marker,source))return false;
                 if(!flare_camera_checked) {
                     flare_camera_checked=true;
                     flare_camera=read_active_render_camera();
@@ -12934,11 +13812,12 @@ namespace jkgm {
                 // the configured framebuffer. Project with the NATIVE
                 // screen's aspect, then offset into its actual GL viewport.
                 if(!project_sprite_flare_thing_center(
-                       world,flare_view,
+                       source.position,flare_view,
                        std::tan(flare_camera.fov*0.008726646259971648f),
                        get<x>(internal_scr_res_f)/get<y>(internal_scr_res_f),
                        {{get<x>(internal_scr_res_f),
-                         get<y>(internal_scr_res_f)}},out))
+                         get<y>(internal_scr_res_f)}},out,
+                       source.camera_offset))
                     return false;
                 out.pixel[0]+=float(get<x>(actual_display_area.start));
                 out.pixel[1]+=float(get<y>(actual_display_area.start));
@@ -13187,6 +14066,7 @@ namespace jkgm {
 
         void stage_sector_crossing()
         {
+            static thread_local sector_crossing_frame_lighting frame_lighting;
             if(!the_config->enable_sector_crossing_lighting ||
                !the_config->use_gpu_cache ||
                mode!=renderer_mode::ingame ||
@@ -13200,7 +14080,8 @@ namespace jkgm {
                 glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS,&fragment_units);
             if(fragment_units<=gpu_3do_sector_plane_texture_unit) {
                 // Level changes still invalidate the cached sector data.
-                if(sector_crossing_plane_texture)reset_sector_crossing();
+                if(sector_crossing_world.world || sector_crossing_plane_texture)
+                    reset_sector_crossing();
                 return;
             }
             uint32_t world=0;
@@ -13226,12 +14107,26 @@ namespace jkgm {
                     reset_sector_crossing();return;
                 }
             }
-            if(sector_crossing_world.world!=world ||
-               sector_crossing_world_signature!=signature ||
-               !sector_crossing_plane_texture) {
+            if(!sector_crossing_cache_matches(
+                   sector_crossing_world,sector_crossing_world_signature,
+                   world,signature,sector_crossing_plane_texture!=0U)) {
                 reset_sector_crossing();
+                frame_lighting={};
                 sector_crossing_snapshot snapshot{};
                 if(!sector_crossing_capture(read,world,snapshot))return;
+                // A single valid region cannot supply a second shading
+                // candidate. Cache this successful negative result even
+                // though no GL plane buffer is created.
+                if(sector_crossing_snapshot_needs_no_planes(snapshot)) {
+                    if(the_config->profile_renderer)
+                        LOG_INFO("SECTOR CROSSING snapshot world=",world,
+                            " sectors=",snapshot.sectors.size(),
+                            " valid=",snapshot.valid_count,
+                            " uploaded_planes=0 fast_path=single_valid_sector");
+                    sector_crossing_world=std::move(snapshot);
+                    sector_crossing_world_signature=signature;
+                    return;
+                }
                 std::vector<GLfloat> planes;
                 std::vector<sector_crossing_plane_range> ranges(
                     snapshot.sectors.size());
@@ -13299,13 +14194,19 @@ namespace jkgm {
             bool const profile=the_config->profile_renderer;
             auto const crossing_start=profile
                 ?profile_clock::now():profile_clock::time_point{};
+            bool const portal_mode=the_config->experimental_sector_crossing_mode==2;
+            if(portal_mode)frame_lighting.build(sector_crossing_world,read,true,
+                identity_cmp,the_config->enable_baked_overbright,
+                profile?&profile_crossing:nullptr);
             uint32_t crossing=0;
             for(auto &instance:frame_gpu_3do_instances) {
                 instance.crossing_lighting=sector_crossing_stage_instance(
                     sector_crossing_world,sector_crossing_ranges,
                     instance,read,true,identity_cmp,
                     the_config->enable_baked_overbright,
-                    profile?&profile_crossing:nullptr);
+                    profile?&profile_crossing:nullptr,
+                    portal_mode,the_config->experimental_sector_crossing_blend_width,
+                    portal_mode?&frame_lighting:nullptr);
                 if(instance.crossing_lighting)++crossing;
             }
             if(profile) {
@@ -13334,7 +14235,40 @@ namespace jkgm {
                     " stage_cpu_us_per_frame=",
                     profile_crossing_us/
                         std::max<uint32_t>(1U,profile_crossing_frames),
-                    " NOTE=CPU_only; profile overhead includes owner checks");
+                    " NOTE=CPU_only; includes portal audit and owner checks");
+                LOG_INFO("SECTOR CROSSING portal-audit window_frames=",
+                    profile_crossing_frames,
+                    " mode=",the_config->experimental_sector_crossing_mode,
+                    " half_width_jku=",the_config->experimental_sector_crossing_blend_width,
+                    " eligible=",profile_crossing.portal_eligible,
+                    " eligible_owner_culled=",
+                    profile_crossing.portal_eligible_owner_culled,
+                    " no_near_portal=",profile_crossing.portal_not_near,
+                    " ambiguous=",profile_crossing.portal_ambiguous,
+                    " unavailable=",profile_crossing.portal_unavailable,
+                    " multiple=",profile_crossing.portal_multiple,
+                    " candidates=",profile_crossing.portal_candidates,
+                    " reciprocal=",profile_crossing.portal_reciprocal,
+                    " aperture=",profile_crossing.portal_aperture,
+                    " volume=",profile_crossing.portal_volume,
+                    " sphere_eligible=",profile_crossing.portal_sphere_eligible,
+                    " affine_retries=",profile_crossing.portal_affine_retries,
+                    " affine_eligible=",profile_crossing.portal_affine_eligible,
+                    " portal_staged=",profile_crossing.portal_staged,
+                    " identical_skipped=",profile_crossing.identical_skipped,
+                    " vertex_fallback=",profile_crossing.portal_fallback);
+                LOG_INFO("SECTOR CROSSING lighting-graph window_frames=",
+                    profile_crossing_frames,
+                    " graph_rebuilds=",profile_crossing.graph_rebuilds,
+                    " regions_sum=",profile_crossing.lighting_regions,
+                    " external_edges_sum=",profile_crossing.lighting_boundaries,
+                    " internal_edges_sum=",profile_crossing.lighting_internal_edges,
+                    " thing_queries=",profile_crossing.thing_boundary_queries,
+                    " thing_hits=",profile_crossing.thing_boundary_hits,
+                    " uniform_skips=",profile_crossing.graph_uniform_skipped,
+                    " owner_mismatch=",profile_crossing.graph_owner_mismatch,
+                    " fallback_truncated=",profile_crossing.fallback_truncated,
+                    " fallback_no_candidates=",profile_crossing.fallback_no_candidates);
                 profile_crossing={};
                 profile_crossing_us=0U;
                 profile_crossing_frames=0U;
@@ -13670,13 +14604,15 @@ namespace jkgm {
                         return engine_material_debug::read_bytes(at,dst,bytes);
                     };
                     planar_reflection_thing_scan scan{};
+                    reflection_capture_buffer_scope<planar_reflection_model_thing> scan_lease(
+                        scan.models,&planar_discovery_models);
                     auto const *sector_mask=
                         planar_thing_visibility_world==world &&
                         planar_thing_visibility_frame==gpu_3do_present_serial &&
                         !planar_thing_sector_visibility.empty()
                         ?&planar_thing_sector_visibility:nullptr;
                     if(collect_planar_reflection_things(
-                           read,world,scan,sector_mask)) {
+                           read,world,scan,sector_mask,nullptr,true)) {
                         hidden_by_flags=scan.excluded_flags;
                         hidden_by_geo=scan.excluded_geo_mode;
                         auto &things=scan.models;
@@ -13742,7 +14678,8 @@ namespace jkgm {
                             things,things.size(),
                             radius_cull_available
                                 ?&reflected_frustum:nullptr,
-                            radius_cull_available?&view:nullptr);
+                            radius_cull_available?&view:nullptr,
+                            &planar_acquisition_nodes);
                     }
                 }
             }
@@ -13765,6 +14702,8 @@ namespace jkgm {
             // Portal discovery, posed geometry, material state, GL and alpha
             // ordering remain on the main thread.
             std::vector<gpu_3do_instance const *> planar_models;
+            reflection_capture_buffer_scope<gpu_3do_instance const *> planar_model_lease(
+                planar_models,&planar_model_pointers);
             planar_models.reserve(offscreen.nodes.size()+
                                   frame_gpu_3do_instances.size());
             for(auto const &inst:offscreen.nodes)
@@ -13773,13 +14712,14 @@ namespace jkgm {
                 if(!inst.shadow_owner ||
                    !acquired_owners.count(inst.shadow_owner))
                     planar_models.push_back(&inst);
-            std::vector<reflection_capture_parallel_visibility>
-                planar_model_visibility;
-            std::vector<uint8_t> planar_world_rejected;
+            auto &planar_model_visibility=planar_visibility_scratch;
+            auto &planar_world_rejected=planar_world_visibility_scratch;
+            constexpr bool accept_whole_mesh=true,compact_visibility=true;
+            size_t compact_meshes=0U,compact_groups_skipped=0U;
             bool planar_parallel=false;
             size_t planar_parallel_work=0U;
             uint64_t planar_parallel_wall_us=0U;
-            if(the_config->experimental_multithreading) {
+            if((the_config->render_multithreading_mode>=1)) {
                 size_t group_work=0U;
                 for(auto const *inst:planar_models)
                     if(inst->geometry)group_work+=inst->geometry->groups.size();
@@ -13787,22 +14727,25 @@ namespace jkgm {
                 if(planar_parallel_work>=512U) {
                     if(!cpu_visibility_workers)
                         cpu_visibility_workers=
-                            std::make_unique<cpu_render_workers>();
+                            std::make_unique<cpu_render_workers>(
+                                unsigned(the_config->render_worker_threads));
                     auto &workers=*cpu_visibility_workers;
                     if(workers.available()) {
                         planar_model_visibility.resize(planar_models.size());
-                        planar_world_rejected.resize(
+                        planar_world_rejected.assign(
                             planar_frame_candidates.size(),0U);
                         auto const &cached_world=*world_cache_target;
                         auto const parallel_started=profile_clock::now();
-                        planar_parallel=workers.execute([&](unsigned lane) {
-                            for(size_t i=lane;i<planar_models.size();
-                                i+=cpu_render_workers::lanes)
-                                prepare_reflection_capture_parallel_visibility(
-                                    *planar_models[i],view,reflected_frustum,
-                                    false,0.0f,planar_model_visibility[i]);
+                        auto const active_lanes=workers.lane_count();
+                        planar_parallel=workers.execute([&,active_lanes](unsigned lane) {
+                            workers.for_each_lane_job(lane,planar_models.size(),[&](size_t i) {
+                                    prepare_reflection_capture_parallel_visibility(
+                                        *planar_models[i],view,reflected_frustum,
+                                        0.0f,planar_model_visibility[i],
+                                        accept_whole_mesh,false,compact_visibility); // planar serial path uses GL face culling
+                                });
                             for(size_t i=lane;i<planar_frame_candidates.size();
-                                i+=cpu_render_workers::lanes) {
+                                i+=active_lanes) {
                                 auto const &face=planar_frame_candidates[i];
                                 if(face.count==0U || face.passable_adjoin ||
                                    face.sky_flags!=0U ||
@@ -13843,16 +14786,18 @@ namespace jkgm {
             gl::set_cull_face_enabled(true);
             gl::set_face_cull_mode(gl::face_mode::back);
             shader.use_program();
+            // Sky uses independently staged vertices and has no surface IDs.
+            shader.set_world_surface_descriptors(false);
             shader.set_projection(projection);
             shader.set_clip(setup.clip_view);
             auto const fog=get_fog_settings();
             auto const fog_info=fog.info.value(),fog_rgb=fog.color.value();
             shader.set_fog(make_point(fog_info[0],fog_info[1],
-                the_config->enable_fog?fog_info[2]:0.0f,0.0f),
+                the_config->enable_fog?fog_info[2]:0.0f,fog_density(fog_info)),
                 make_point(fog_rgb[0],fog_rgb[1],fog_rgb[2]));
             jk_palette_effect effect{};
-            if(native_sector_palette_mode().load(
-                   std::memory_order_relaxed)!=0)
+            if(!the_config->enable_sector_crossing_lighting ||
+               native_sector_palette_mode().load(std::memory_order_relaxed)!=0)
                 effect=read_native_jk_hardware_color_effects();
             shader.set_color_effects(
                 make_point(float(effect.filter[0]),float(effect.filter[1]),
@@ -13900,9 +14845,11 @@ namespace jkgm {
             auto &cache=*world_cache_target;
             draw_reflection_capture_sky(shader,reflected,view,
                 reflected_frustum,projection,
-                setup.width,setup.height,setup.clip_view,true,true,false,
+                setup.width,setup.height,setup.clip_view,true,true,
                 planar_reflection_sky_visibility.empty()?nullptr:
                     &planar_reflection_sky_visibility);
+            shader.set_world_surface_descriptors(cache.descriptor_mode);
+            cache.bind_surface_descriptors();
             gl::bind_vertex_array(cache.vao);
             gl::set_front_face_raw(GL_CW); // reflected camera reverses handedness
             std::map<std::tuple<uintptr_t,int32_t,uint32_t>,
@@ -14014,12 +14961,14 @@ namespace jkgm {
                     gpu_3do_native_modelview(view,inst.transform);
                 if(!gpu_3do_matrix_finite(modelview))return;
                 std::array<float,3> mesh_min{},mesh_max{};
+                bool mesh_inside=false;
                 if((parallel &&
                     parallel->mesh!=reflection_capture_cull::visible) ||
                    (!parallel &&
                     inst.geometry->cached_group_bounds(mesh_min,mesh_max) &&
                     gpu_3do_batch_outside_frustum(
-                        reflected_frustum,modelview,mesh_min,mesh_max))) {
+                        reflected_frustum,modelview,mesh_min,mesh_max,
+                        accept_whole_mesh?&mesh_inside:nullptr))) {
                     model_culled+=inst.geometry->groups.size();
                     return; // avoid GL cache lookup and every group test
                 }
@@ -14028,13 +14977,12 @@ namespace jkgm {
                     if(gpu_3do_gl_cache.size()>8192U)return;
                     glmesh=gpu_3do_gl_cache.emplace(inst.id,
                         std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->experimental_packed_3do_vertices,
                             *inst.geometry,
                             the_config->profile_renderer
                                 ? &packed_3do_upload_profile : nullptr)).first;
                 }
                 shader.set_modelview(modelview,true,
-                    glmesh->second->packed_vertex_format);
+                    glmesh->second->vertex_format);
                 shader.set_thing_fade(inst.thing_opacity,
                     inst.thing_dither && inst.thing_opacity<0.999f?2:0);
                 shader.set_model_lighting(inst.ambient,inst.effective_light_mode,
@@ -14048,12 +14996,22 @@ namespace jkgm {
                 // reverse winding. Two reversals restore the normal front.
                 gl::set_front_face_raw(gpu_3do_reversed_winding(inst.transform)
                     ?GL_CCW:GL_CW);
-                for(size_t group_index=0;
-                    group_index<inst.geometry->groups.size();++group_index) {
+                bool const compact=parallel && parallel->compact_ready;
+                size_t const group_count=compact?parallel->visible_groups.size():
+                    inst.geometry->groups.size();
+                if(compact) {
+                    auto const skipped=inst.geometry->groups.size()-group_count;
+                    ++compact_meshes;
+                    compact_groups_skipped+=skipped;
+                    model_culled+=skipped;
+                }
+                for(size_t i=0;i<group_count;++i) {
+                    size_t const group_index=compact?parallel->visible_groups[i]:i;
                     auto const &group=inst.geometry->groups[group_index];
-                    if((parallel &&
+                    if((parallel && !compact &&
                         parallel->groups[group_index]!=reflection_capture_cull::visible) ||
-                       (!parallel && gpu_3do_batch_outside_frustum(
+                       (!parallel && !(mesh_inside && group.count!=0U) &&
+                        gpu_3do_batch_outside_frustum(
                            reflected_frustum,modelview,
                            group.bounds_min,group.bounds_max))) {
                         ++model_culled;continue;
@@ -14086,9 +15044,9 @@ namespace jkgm {
                     } else gl::set_cull_face_enabled(true);
                     gl::draw_elements(gl::element_type::triangles,
                         static_cast<GLsizei>(group.count),
-                        gl::index_type::uint32,
+                        glmesh->second->gl_index_type(),
                         static_cast<ptrdiff_t>(
-                            group.offset*sizeof(uint32_t)));
+                            glmesh->second->index_offset(group.offset)));
                     if(!mesh_drawn) {
                         gpu_3do_last_drawn[inst.id]=gpu_3do_present_serial;
                         mesh_drawn=true;
@@ -14116,7 +15074,7 @@ namespace jkgm {
                     auto const it=gpu_3do_gl_cache.find(inst.id);
                     if(it==gpu_3do_gl_cache.end())continue;
                     shader.set_modelview(draw.modelview,true,
-                        it->second->packed_vertex_format);
+                        it->second->vertex_format);
                     shader.set_thing_fade(inst.thing_opacity,1);
                     shader.set_model_lighting(inst.ambient,inst.effective_light_mode,
                         make_point(inst.colormap_tint[0],inst.colormap_tint[1],
@@ -14130,9 +15088,9 @@ namespace jkgm {
                     if(!submit_material(draw.material,draw.solid))continue;
                     gl::draw_elements(gl::element_type::triangles,
                         static_cast<GLsizei>(draw.group->count),
-                        gl::index_type::uint32,
+                        it->second->gl_index_type(),
                         static_cast<ptrdiff_t>(
-                            draw.group->offset*sizeof(uint32_t)));
+                            it->second->index_offset(draw.group->offset)));
                     gpu_3do_last_drawn[inst.id]=gpu_3do_present_serial;
                     ++model_drawn;
                 }
@@ -14164,7 +15122,7 @@ namespace jkgm {
                     auto const it=gpu_3do_gl_cache.find(batch.instance->id);
                     if(it==gpu_3do_gl_cache.end())continue;
                     shader.set_modelview(batch.modelview,true,
-                        it->second->packed_vertex_format);
+                        it->second->vertex_format);
                     auto const &inst=*batch.instance;
                     shader.set_thing_fade(inst.thing_opacity,0);
                     shader.set_model_lighting(
@@ -14180,9 +15138,9 @@ namespace jkgm {
                     if(!submit_material(batch.material,batch.solid))continue;
                     gl::draw_elements(gl::element_type::triangles,
                         static_cast<GLsizei>(batch.group->count),
-                        gl::index_type::uint32,
+                        it->second->gl_index_type(),
                         static_cast<ptrdiff_t>(
-                            batch.group->offset*sizeof(uint32_t)));
+                            it->second->index_offset(batch.group->offset)));
                     gpu_3do_last_drawn[inst.id]=gpu_3do_present_serial;
                     ++model_drawn;
                 }
@@ -14223,6 +15181,9 @@ namespace jkgm {
                          " parallel=",planar_parallel?1:0,
                          " parallel_work=",planar_parallel_work,
                          " parallel_us=",planar_parallel_wall_us,
+                         " compact_visibility=",compact_visibility?1:0,
+                         " compact_meshes=",compact_meshes,
+                         " compact_groups_skipped=",compact_groups_skipped,
                          " world_batches=",world_groups.size(),
                          " emissive_world_batches=",emissive_world.size(),
                          " model_groups=",model_drawn,
@@ -14262,9 +15223,11 @@ namespace jkgm {
             }
         }
 
-#include "hemi_reflection_capture.inc"
+#include "cube_reflection_capture.inc"
         void present_game() override
         {
+            native_simulation_profile::present();
+            native_visibility_profile::present();
             poll_audio_modules();
             bool const profiling = the_config->profile_renderer;
             auto const started = profile_clock::now();
@@ -14470,9 +15433,28 @@ namespace jkgm {
             {
                 profile_scope timer(profiling,
                     profile_frame.timings[profile_idx(profile_stage::opaque_pass)]);
+                lighting_gpu_profile::completed_sample lighting_completed{};
+                bool const lighting_timing=profiling &&
+                    lighting_gpu_queries.begin(lighting_completed);
+                if(lighting_completed.ready) {
+                    for(size_t i=0;i<lighting_gpu_ns.size();++i)
+                        lighting_gpu_ns[i]+=lighting_completed.nanoseconds[i];
+                    ++lighting_gpu_samples;
+                }
+                if(lighting_completed.skipped)++lighting_gpu_skipped;
+                if(lighting_timing)lighting_gpu_queries.timestamp(0U,true);
                 draw_spotlight_shadow_map();
+                if(lighting_timing) {
+                    lighting_gpu_queries.timestamp(0U,false);
+                    lighting_gpu_queries.timestamp(1U,true);
+                }
                 draw_sun_shadow_map();
+                if(lighting_timing) {
+                    lighting_gpu_queries.timestamp(1U,false);
+                    lighting_gpu_queries.timestamp(2U,true);
+                }
                 draw_sun_caustics();
+                if(lighting_timing)lighting_gpu_queries.timestamp(2U,false);
                 // A 0x20 Thing is expected to receive no added sunlight
                 // and contribute no shadow depth, but must never disable
                 // the shadow map for unrelated objects. Trace *transitions*
@@ -14541,10 +15523,11 @@ namespace jkgm {
                 profile_capture(1U,[&]{render_planar_capture();});
                 // Probe collection and rendering also run when realtime capture
                 // is off: pending one-shot CaptureEnvMap is independent.
-                profile_capture(2U,[&]{render_hemi_capture();});
+                profile_capture(2U,[&]{render_cube_capture();});
                 if(capture_timing)capture_gpu_queries.end();
                 if(scene_gpu_timing)scene_gpu_queries.timestamp(0U,true);
-                draw_game_gbuffer_pass(trimdl, posterize_lighting);
+                draw_game_gbuffer_pass(trimdl, posterize_lighting,lighting_timing);
+                if(lighting_timing)lighting_gpu_queries.end();
                 if(scene_gpu_timing)scene_gpu_queries.timestamp(0U,false);
             }
             {
@@ -14622,27 +15605,6 @@ namespace jkgm {
                 the_config->enable_sun_shadows) &&
                (gpu_3do_present_serial%16U)==0U) {
                 bool const profile_sweep=the_config->profile_renderer;
-                // Identify previous sweep victims recreated since their
-                // deletion, without adding work to the normal draw paths.
-                if(profile_sweep) {
-                    auto const lookup_started=profile_clock::now();
-                    for(auto it=gpu_gl_recent_swept_ids.begin();
-                        it!=gpu_gl_recent_swept_ids.end();) {
-                        uint64_t const age=gpu_3do_present_serial>=it->second
-                            ?gpu_3do_present_serial-it->second:~uint64_t(0);
-                        if(age>256U) {
-                            it=gpu_gl_recent_swept_ids.erase(it);
-                        } else if(gpu_3do_gl_cache.find(it->first)!=
-                                  gpu_3do_gl_cache.end()) {
-                            ++gpu_gl_sweep_window.reappeared;
-                            if(age<=64U)
-                                ++gpu_gl_sweep_window.reappeared_within_64;
-                            it=gpu_gl_recent_swept_ids.erase(it);
-                        } else ++it;
-                    }
-                    gpu_gl_sweep_window.reappearance_scan_ns+=
-                        elapsed_profile_ns(lookup_started,profile_clock::now());
-                }
                 auto const sweep_started=profile_sweep
                     ?profile_clock::now():profile_clock::time_point{};
                 uint64_t scanned=0,evicted=0;
@@ -14664,12 +15626,9 @@ namespace jkgm {
                             else ++s.expired;
                             auto const &mesh=*it->second;
                             s.estimated_bytes+=mesh.vertex_count*
-                                (mesh.packed_vertex_format
-                                    ?sizeof(gpu_3do_packed_vertex)
-                                    :sizeof(gpu_3do_vertex))+
-                                uint64_t(mesh.num_indices)*sizeof(uint32_t);
-                            gpu_gl_recent_swept_ids[it->first]=
-                                gpu_3do_present_serial;
+                                (mesh.packed_vertex_format?sizeof(gpu_3do_packed_vertex):
+                                    sizeof(gpu_3do_vertex))+
+                                uint64_t(mesh.num_indices)*mesh.index_stride;
                         }
                         if(!no_timestamp)
                             gpu_3do_last_drawn.erase(used);
@@ -14710,6 +15669,8 @@ namespace jkgm {
                 profile_frame.gpu_candidates+=stats.attempted;
                 profile_frame.gpu_culled+=stats.culled;
                 profile_frame.gpu_queued+=stats.queued;
+                profile_frame.gpu_lit_instances+=stats.lit_instances;
+                profile_frame.gpu_selected_light_records+=stats.selected_light_records;
                 profile_frame.gpu_snapshots+=stats.snapshots;
                 profile_frame.gpu_source_checks+=stats.source_checks;
                 profile_frame.gpu_source_ns+=stats.source_ns;
@@ -14763,6 +15724,19 @@ namespace jkgm {
                 profile_frame.native_mesh_queue_ns += native.mesh_queue_ns;
                 profile_frame.native_mesh_native_ns += native.mesh_native_ns;
                 profile_frame.native_mesh_decal_ns += native.mesh_decal_ns;
+                profile_frame.native_static_decal_capture_calls += native.static_decal_capture_calls;
+                profile_frame.native_static_decal_capture_skipped += native.static_decal_capture_skipped;
+                profile_frame.native_mesh_camera_reads += native.mesh_camera_reads;
+                profile_frame.native_direct_attempts += native.direct_attempts;
+                profile_frame.native_direct_drawn += native.direct_drawn;
+                profile_frame.native_direct_rejected += native.direct_rejected;
+                profile_frame.native_direct_fallbacks += native.direct_fallbacks;
+                profile_frame.native_direct_meshes += native.direct_meshes;
+                profile_frame.native_direct_topology_hits += native.direct_topology_hits;
+                profile_frame.native_direct_topology_misses += native.direct_topology_misses;
+                profile_frame.native_direct_pose_refreshes += native.direct_pose_refreshes;
+                profile_frame.native_direct_rollbacks += native.direct_rollbacks;
+                profile_frame.native_direct_queue_ns += native.direct_queue_ns;
                 profile_frame.native_mesh_gpu_calls += native.mesh_gpu_calls;
                 profile_frame.native_mesh_native_calls += native.mesh_native_calls;
                 auto const sprites=consume_native_sprite_sample();

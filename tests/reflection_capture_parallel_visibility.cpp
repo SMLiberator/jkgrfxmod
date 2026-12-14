@@ -1,6 +1,7 @@
 #include "renderer/reflection_capture_parallel_visibility.hpp"
 #include "renderer/cpu_render_workers.hpp"
 #include <cassert>
+#include <atomic>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -14,13 +15,8 @@ static gpu_3do_matrix34 identity() {
 static reflection_capture_cull expected(
     gpu_3do_matrix34 const &modelview,
     gpu_3do_native_frustum const &f,
-    bool hemi,float radius,gpu_3do_group const &g)
+    float radius,gpu_3do_group const &g)
 {
-    if(hemi)
-        return dual_paraboloid_bounds_outside(
-            modelview,g.bounds_min,g.bounds_max,radius)
-            ?reflection_capture_cull::hemisphere
-            :reflection_capture_cull::visible;
     if(radius>0.0f &&
        reflection_probe_bounds_outside_range(
            modelview,g.bounds_min,g.bounds_max,radius))
@@ -29,6 +25,31 @@ static reflection_capture_cull expected(
         f,modelview,g.bounds_min,g.bounds_max))
         return reflection_capture_cull::frustum;
     return reflection_capture_cull::visible;
+}
+// Verify the exact ordered visible subsequence and diagnostic counts.
+static void check_compact(reflection_capture_parallel_visibility const &baseline,
+                          reflection_capture_parallel_visibility const &compact) {
+    assert(compact.ready==baseline.ready);
+    assert(compact.mesh==baseline.mesh);
+    assert(compact.modelview==baseline.modelview);
+    assert(compact.groups.empty());
+    if(!compact.ready || compact.mesh!=reflection_capture_cull::visible) {
+        assert(!compact.compact_ready && compact.visible_groups.empty());
+        return;
+    }
+    assert(compact.compact_ready);
+    std::vector<uint32_t> expected_indices;
+    size_t range=0,backface=0;
+    for(size_t i=0;i<baseline.groups.size();++i) {
+        auto const reason=baseline.groups[i];
+        if(reason==reflection_capture_cull::visible)expected_indices.push_back(uint32_t(i));
+        else if(reason==reflection_capture_cull::range)++range;
+        else if(reason==reflection_capture_cull::backface)++backface;
+    }
+    assert(compact.visible_groups==expected_indices);
+    assert(compact.range_rejected==range && compact.backface_rejected==backface);
+    assert(compact.group_frustum_tests_avoided==baseline.group_frustum_tests_avoided);
+    assert(compact.group_range_tests_avoided==baseline.group_range_tests_avoided);
 }
 int main() {
     gpu_3do_native_frustum f{};
@@ -54,13 +75,13 @@ int main() {
     inst.transform[10]=10.0f;
     auto const view=identity();
     auto const modelview=gpu_3do_native_modelview(view,inst.transform);
-    auto check=[&](bool hemi,float radius,
+    auto check=[&](float radius,
                    reflection_capture_parallel_visibility const &r) {
         assert(r.ready && r.modelview==modelview);
         std::array<float,3> lo{},hi{};
         assert(geo->cached_group_bounds(lo,hi));
         auto const whole=reflection_capture_bounds_reason(
-            modelview,f,hemi,radius,lo,hi);
+            modelview,f,radius,lo,hi);
         assert(r.mesh==whole);
         if(whole!=reflection_capture_cull::visible) {
             assert(r.groups.empty());
@@ -68,30 +89,232 @@ int main() {
             assert(r.groups.size()==geo->groups.size());
             for(size_t i=0;i<geo->groups.size();++i)
                 assert(r.groups[i]==expected(
-                    modelview,f,hemi,radius,geo->groups[i]));
+                    modelview,f,radius,geo->groups[i]));
         }
     };
-    // Test unchanged per-face ordering and all three visibility modes.
+    // Check boundary/intersection cases with whole acceptance enabled and
+    // reuse the output across capture modes (no stale acceptance/flags).
+    {
+        reflection_capture_parallel_visibility reused{};
+        for(float radius:{0.0f,3.0f,100.0f}) {
+            prepare_reflection_capture_parallel_visibility(
+                inst,view,f,radius,reused,true);
+            check(radius,reused);
+        }
+    }
+    // Reuse the same output across all capture modes, both representations,
+    // whole acceptance settings, and fully rejected meshes.
+    {
+        reflection_capture_parallel_visibility reused{};
+        for(float radius:{0.0f,3.0f,12.0f,100.0f})
+        for(bool accept:{false,true})for(bool backfaces:{false,true}) {
+            reflection_capture_parallel_visibility baseline{};
+            prepare_reflection_capture_parallel_visibility(
+                inst,view,f,radius,baseline,accept,backfaces);
+            prepare_reflection_capture_parallel_visibility(
+                inst,view,f,radius,reused,accept,backfaces,true);
+            check_compact(baseline,reused);
+            prepare_reflection_capture_parallel_visibility(
+                inst,view,f,radius,reused,accept,backfaces,false);
+            assert(!reused.compact_ready && reused.visible_groups.empty());
+            assert(reused.groups==baseline.groups);
+        }
+        auto missing=inst;
+        missing.geometry.reset();
+        prepare_reflection_capture_parallel_visibility(
+            inst,view,f,0.0f,reused,true,true,true);
+        prepare_reflection_capture_parallel_visibility(
+            missing,view,f,0.0f,reused,true,true,true);
+        assert(!reused.ready && !reused.compact_ready && reused.visible_groups.empty());
+    }
+    // Prepared runs must retain exactly the same ranges, index strides,
+    // material/cel/solid keys and native-translucency barriers.
+    {
+        auto batch_geo=std::make_shared<gpu_3do_geometry>();
+        batch_geo->groups.resize(7);
+        int const materials[]={2,1,1,3,2,1,1};
+        for(size_t i=0;i<batch_geo->groups.size();++i) {
+            auto &g=batch_geo->groups[i];
+            g.material=materials[i];g.count=uint32_t(3U+i*3U);
+            g.offset=uint32_t(i*21U);
+            g.bounds_min={{-0.2f,-0.2f,-0.2f}};
+            g.bounds_max={{0.2f,0.2f,0.2f}};
+        }
+        batch_geo->groups[3].face_type=2U;
+        auto sample=inst;sample.geometry=batch_geo;
+        reflection_capture_parallel_visibility output{};
+        for(bool force_solid:{false,true}) {
+            sample.effective_geometry_mode=force_solid?3U:4U;
+            prepare_reflection_capture_parallel_visibility(
+                sample,view,f,0.0f,output,true,true,true,true);
+            auto const &b=output.batches;
+            assert(b.ready && b.counts.size()==7U && b.runs.size()==5U);
+            auto const &meta=batch_geo->cached_group_submissions();
+            size_t n=0U;
+            for(auto const &run:b.runs) {
+                assert(run.first==n);
+                for(size_t i=0;i<run.count;++i,++n) {
+                    assert(run.key==meta[n].capture_keys[force_solid?1U:0U]);
+                    assert(run.native_translucent==meta[n].native_translucent);
+                    assert(b.counts[n]==int(meta[n].index_count));
+                    assert(reinterpret_cast<uintptr_t>(b.offsets16[n])==
+                        uintptr_t(batch_geo->groups[n].offset)*2U);
+                    assert(reinterpret_cast<uintptr_t>(b.offsets32[n])==
+                        uintptr_t(batch_geo->groups[n].offset)*4U);
+                }
+            }
+            assert(n==7U);
+            reflection_capture_batch_order_stats stats{};
+            assert(!b.source_order_valid([](auto const &) {return true;},stats));
+            assert(stats.opaque_ranges==6U && stats.source_order_ranges==1U &&
+                stats.sorted_spans==2U);
+            assert(b.source_order_valid([](auto const &) {return false;},stats));
+            assert(stats.source_order_ranges==7U && stats.sorted_spans==0U);
+            assert(b.source_order_valid([](auto const &key) {
+                return std::get<0>(key)==1U;
+            },stats));
+            prepare_reflection_capture_parallel_visibility(
+                sample,view,f,0.0f,output,true,true,true,false);
+            assert(!output.batches.ready && output.batches.runs.empty());
+        }
+    }
+    // Exact matching and profitability of capture instancing.
+    {
+        auto a=inst,b=inst;
+        std::vector<uint32_t> const visible{0U,2U,4U};
+        assert(reflection_capture_instance_compatible(a,visible,false,b,visible,false));
+        assert(reflection_capture_instance_hash(a,visible,false)==
+            reflection_capture_instance_hash(b,visible,false));
+        assert(!reflection_capture_instance_compatible(a,visible,false,b,visible,true));
+        assert(!reflection_capture_instance_compatible(a,visible,false,b,{0U,4U},false));
+        b.effective_geometry_mode=3U;a.effective_geometry_mode=4U;
+        assert(!reflection_capture_instance_compatible(a,visible,false,b,visible,false));
+        b=a;b.geometry=std::make_shared<gpu_3do_geometry>();
+        assert(!reflection_capture_instance_compatible(a,visible,false,b,visible,false));
+        assert(!reflection_capture_instancing_worthwhile(1U,3U,1U,24U));
+        assert(!reflection_capture_instancing_worthwhile(2U,6U,1U,24U));
+        assert(reflection_capture_instancing_worthwhile(24U,6U,1U,24U));
+        assert(reflection_capture_instancing_worthwhile(25U,6U,1U,24U));
+    }
+    // Exercise all four containment combinations and retained group
+    // rejections, reusing the same output across different radii.
+    {
+        reflection_capture_parallel_visibility reused{};
+        for(bool wide:{false,true}) {
+            auto shape=std::make_shared<gpu_3do_geometry>();
+            shape->groups.resize(2);
+            auto &near_group=shape->groups[0];
+            auto &far_group=shape->groups[1];
+            near_group.count=far_group.count=3U;
+            near_group.bounds_min={{-0.2f,-3.0f,-0.2f}};
+            near_group.bounds_max={{0.2f,-2.0f,0.2f}};
+            far_group.bounds_min={{wide?15.0f:-0.2f,2.0f,-0.2f}};
+            far_group.bounds_max={{wide?16.0f:0.2f,3.0f,0.2f}};
+            auto sample=inst;
+            sample.geometry=shape;
+            for(float radius:{10.0f,100.0f}) {
+                reflection_capture_parallel_visibility baseline{};
+                prepare_reflection_capture_parallel_visibility(
+                    sample,view,f,radius,baseline);
+                prepare_reflection_capture_parallel_visibility(
+                    sample,view,f,radius,reused,true);
+                assert(reused.ready && reused.mesh==baseline.mesh);
+                assert(reused.groups==baseline.groups);
+                assert(reused.mesh_inside==!wide);
+                assert(reused.mesh_range_inside==(radius==100.0f));
+                assert(reused.group_range_tests_avoided==
+                    (radius==100.0f?2U:0U));
+                assert(reused.group_frustum_tests_avoided==
+                    (wide?0U:(radius==100.0f?2U:1U)));
+                assert(reused.groups[0]==reflection_capture_cull::visible);
+                assert(reused.groups[1]==(radius==10.0f
+                    ?reflection_capture_cull::range
+                    :wide?reflection_capture_cull::frustum
+                         :reflection_capture_cull::visible));
+            }
+        }
+        bool inside=true;
+        std::array<float,3> lo{{0.0f,0.0f,0.0f}},hi=lo;
+        assert(!reflection_probe_bounds_outside_range(modelview,lo,hi,10.0f,&inside));
+        assert(!inside);
+        assert(!reflection_probe_bounds_outside_range(modelview,lo,hi,0.0f,&inside));
+        assert(!inside);
+        hi[0]=std::numeric_limits<float>::quiet_NaN();
+        assert(!reflection_probe_bounds_outside_range(modelview,lo,hi,100.0f,&inside));
+        assert(!inside);
+    }
+    // Round-robin mesh/face jobs must be assigned exactly once, including
+    // across six faces and non-default worker counts, with identical output.
+    {
+        auto small_geo=std::make_shared<gpu_3do_geometry>();
+        small_geo->groups.push_back(geo->groups[0]);
+        auto small_instance=inst;
+        small_instance.geometry=small_geo;
+        std::vector<gpu_3do_instance const *> models{&inst,&small_instance,&inst,&small_instance,&inst};
+        for(unsigned count=1U;count<=cpu_render_workers::max_background_workers;++count) {
+            cpu_render_workers pool(count);
+            assert(pool.available());
+            for(size_t faces:{1U,2U,6U}) {
+                size_t const jobs=faces*models.size();
+                std::vector<reflection_capture_parallel_visibility> baseline(jobs),parallel(jobs);
+                std::vector<std::atomic<unsigned>> visits(jobs);
+                for(auto &v:visits)v.store(0U);
+                for(size_t i=0;i<jobs;++i)
+                    prepare_reflection_capture_parallel_visibility(
+                        *models[i%models.size()],view,f,12.0f,baseline[i],true);
+                assert(pool.execute([&](unsigned lane) {
+                    pool.for_each_lane_job(lane,jobs,[&](size_t i) {
+                        assert(i<jobs);
+                        visits[i].fetch_add(1U,std::memory_order_relaxed);
+                        prepare_reflection_capture_parallel_visibility(
+                            *models[i%models.size()],view,f,12.0f,parallel[i],true,true,true);
+                    });
+                }));
+                for(size_t i=0;i<jobs;++i) {
+                    assert(visits[i].load()==1U);
+                    assert(parallel[i].ready==baseline[i].ready);
+                    assert(parallel[i].mesh==baseline[i].mesh);
+                    check_compact(baseline[i],parallel[i]);
+                }
+            }
+        }
+    }
+    // Test unchanged per-face ordering and range and frustum visibility.
     cpu_render_workers workers;
     assert(workers.available());
-    struct job {bool hemi;float radius;};
-    std::vector<job> jobs{{false,0.0f},{false,3.0f},
-                           {true,0.0f},{true,12.0f}};
+    struct job {float radius;};
+    std::vector<job> jobs{{0.0f},{3.0f},{100.0f},{12.0f}};
     std::vector<reflection_capture_parallel_visibility> results(jobs.size());
     for(int pass=0;pass<4;++pass) {
         assert(workers.execute([&](unsigned lane) {
             for(size_t i=lane;i<jobs.size();i+=cpu_render_workers::lanes)
                 prepare_reflection_capture_parallel_visibility(
-                    inst,view,f,jobs[i].hemi,jobs[i].radius,results[i]);
+                    inst,view,f,jobs[i].radius,results[i]);
         }));
         for(size_t i=0;i<jobs.size();++i)
-            check(jobs[i].hemi,jobs[i].radius,results[i]);
+            check(jobs[i].radius,results[i]);
+    }
+    // Exercise production indexed dispatch with every configured pool size.
+    for(unsigned count=1U;count<=cpu_render_workers::max_background_workers;++count) {
+        cpu_render_workers pool(count);
+        assert(pool.available() && pool.lane_count()==count+1U);
+        std::array<std::atomic<unsigned>,37> visits{};
+        for(auto &v:visits)v.store(0U);
+        for(unsigned pass=0;pass<4U;++pass) {
+            assert(pool.execute([&](unsigned lane) {
+                pool.for_each_lane_job(lane,visits.size(),[&](size_t job) {
+                    visits[job].fetch_add(1U,std::memory_order_relaxed);
+                });
+                pool.for_each_lane_job(lane,0U,[](size_t) { assert(false); });
+            }));
+        }
+        for(auto &v:visits)assert(v.load()==4U);
     }
     // The serial route must produce identical results if workers fail.
     for(size_t i=0;i<jobs.size();++i) {
         reflection_capture_parallel_visibility serial{};
         prepare_reflection_capture_parallel_visibility(
-            inst,view,f,jobs[i].hemi,jobs[i].radius,serial);
+            inst,view,f,jobs[i].radius,serial);
         assert(serial.ready==results[i].ready);
         assert(serial.mesh==results[i].mesh);
         assert(serial.modelview==results[i].modelview);
@@ -118,14 +341,44 @@ int main() {
         test_instance.geometry=g;
         reflection_capture_parallel_visibility serial{},parallel{};
         prepare_reflection_capture_parallel_visibility(
-            test_instance,view,f,false,0.0f,serial);
+            test_instance,view,f,0.0f,serial);
         assert(serial.ready && serial.groups.size()==3U);
         assert(serial.groups[0]==reflection_capture_cull::visible);
         assert(serial.groups[1]==reflection_capture_cull::backface);
         assert(serial.groups[2]==reflection_capture_cull::visible);
+        reflection_capture_parallel_visibility compact{};
+        prepare_reflection_capture_parallel_visibility(
+            test_instance,view,f,0.0f,compact,false,true,true);
+        check_compact(serial,compact);
+        assert((compact.visible_groups==std::vector<uint32_t>{0U,2U}));
+        prepare_reflection_capture_parallel_visibility(
+            test_instance,view,f,0.0f,compact,false,false,true);
+        assert((compact.visible_groups==std::vector<uint32_t>{0U,1U,2U}));
+        reflection_capture_parallel_visibility accepted{};
+        prepare_reflection_capture_parallel_visibility(
+            test_instance,view,f,0.0f,accepted,true);
+        assert(accepted.ready && accepted.mesh_inside);
+        assert(accepted.group_frustum_tests_avoided==3U);
+        assert(accepted.groups==serial.groups);
+        prepare_reflection_capture_parallel_visibility(
+            test_instance,view,f,100.0f,accepted,true);
+        assert(accepted.mesh_inside && accepted.mesh_range_inside);
+        assert(accepted.group_frustum_tests_avoided==3U);
+        assert(accepted.group_range_tests_avoided==3U);
+        assert(accepted.groups==serial.groups);
+        prepare_reflection_capture_parallel_visibility(
+            test_instance,view,f,10.0f,accepted,true);
+        assert(accepted.mesh_inside && !accepted.mesh_range_inside);
+        assert(accepted.group_range_tests_avoided==0U);
+        assert(accepted.groups==serial.groups);
+        prepare_reflection_capture_parallel_visibility(
+            test_instance,view,f,0.0f,accepted,true,false);
+        assert(accepted.mesh_inside && !accepted.mesh_range_inside);
+        assert(accepted.group_range_tests_avoided==0U);
+        for(auto reason:accepted.groups)assert(reason==reflection_capture_cull::visible);
         assert(workers.execute([&](unsigned lane) {
             if(lane==0U)prepare_reflection_capture_parallel_visibility(
-                test_instance,view,f,false,0.0f,parallel);
+                test_instance,view,f,0.0f,parallel);
         }));
         assert(parallel.ready && parallel.groups==serial.groups);
     }
@@ -136,12 +389,12 @@ int main() {
     auto missing=inst;
     missing.geometry.reset();
     prepare_reflection_capture_parallel_visibility(
-        missing,view,f,false,0.0f,results[0]);
+        missing,view,f,0.0f,results[0]);
     assert(!results[0].ready);
     auto invalid=inst;
     invalid.transform[0]=std::numeric_limits<float>::quiet_NaN();
     prepare_reflection_capture_parallel_visibility(
-        invalid,view,f,false,0.0f,results[0]);
+        invalid,view,f,0.0f,results[0]);
     assert(!results[0].ready);
     return 0;
 }

@@ -34,6 +34,101 @@ int main() {
     assert(sector_crossing_select(snapshot,c,{{20,0,0}},11)==11);
     assert(sector_crossing_collect_candidates(
         snapshot,{{-7,0,0}},1,11).count==1);
+    // A finite doorway identifies the boundary; the entire sphere need not fit.
+    std::vector<sector_crossing_vec3> const doorway{
+        {{0,-2,-2}},{{0,2,-2}},{{0,2,2}},{{0,-2,2}}};
+    sector_crossing_portal pa{},pb{};
+    assert(sector_crossing_make_portal(1,{{-1,0,0}},doorway,pa));
+    auto reversed=doorway;
+    std::reverse(reversed.begin(),reversed.end());
+    assert(sector_crossing_make_portal(0,{{1,0,0}},reversed,pb));
+    assert(sector_crossing_matching_portals(pa,pb));
+    snapshot.sectors[0].portal_geometry_valid=true;
+    snapshot.sectors[1].portal_geometry_valid=true;
+    snapshot.sectors[0].portals={pa};
+    snapshot.sectors[1].portals={pb};
+    using audit=sector_crossing_portal_audit;
+    assert(sector_crossing_audit_portal(snapshot,{{0,0,0}},1,11)==
+           audit::eligible);
+    assert(sector_crossing_audit_portal(snapshot,{{0,0,0}},1,55)==
+           audit::eligible);
+    // Entirely in owner, but within the transition band.
+    assert(sector_crossing_audit_portal(snapshot,{{-0.12f,0,0}},0.1f,11)==
+           audit::eligible);
+    assert(sector_crossing_audit_portal(snapshot,{{0.12f,0,0}},0.1f,55)==
+           audit::eligible);
+    assert(sector_crossing_audit_portal(snapshot,{{-1,0,0}},0.1f,11)==
+           audit::no_near_portal);
+    assert(sector_crossing_audit_portal(snapshot,{{0,1.9f,0}},0.2f,11)==
+           audit::eligible);
+    // Larger than the aperture AND both sectors' lateral extents:
+    // lighting extends across the entire object, not only the opening.
+    assert(sector_crossing_audit_portal(snapshot,{{0,0,0}},6,11)==
+           audit::eligible);
+    // Portal AABB overlaps but the sphere misses the actual corner.
+    using reason=sector_crossing_portal_rejection;
+    reason why{};
+    assert(sector_crossing_audit_portal(snapshot,{{0.1f,2.4f,2.4f}},
+        0.5f,11,0.01f,nullptr,nullptr,&why)!=audit::eligible);
+    assert(sector_crossing_audit_portal(snapshot,{{0,4,0}},0.2f,11)==
+           audit::no_near_portal);
+    // Coplanar subdivisions to the same sector are one boundary.
+    std::vector<sector_crossing_vec3> const adjacent{
+        {{0,2,-2}},{{0,4,-2}},{{0,4,2}},{{0,2,2}}};
+    sector_crossing_portal pa2{},pb2{};
+    assert(sector_crossing_make_portal(1,{{-1,0,0}},adjacent,pa2));
+    assert(sector_crossing_make_portal(0,{{1,0,0}},adjacent,pb2));
+    snapshot.sectors[0].portals.push_back(pa2);
+    snapshot.sectors[1].portals.push_back(pb2);
+    assert(sector_crossing_audit_portal(snapshot,{{0,2,0}},1,11)==
+           audit::eligible);
+    assert(sector_crossing_audit_portal(snapshot,{{0,2,0}},1,55)==
+           audit::eligible);
+    // A distinct boundary to the same neighbor is still ambiguous.
+    auto different=adjacent;
+    for(auto &v:different)v[0]=0.25f;
+    sector_crossing_portal pa3{};
+    assert(sector_crossing_make_portal(1,{{-1,0,0}},different,pa3));
+    snapshot.sectors[0].portals.push_back(pa3);
+    assert(sector_crossing_audit_portal(snapshot,{{0,2,0}},1,11)==
+           audit::ambiguous);
+    snapshot.sectors[0].portals.pop_back();
+    // Competing third sector: a single plane is not enough.
+    auto third=room(77,0,10);
+    third.adjoining={0};
+    snapshot.sectors.push_back(third);
+    snapshot.index_by_id.emplace(77,2);
+    snapshot.sectors[0].adjoining.push_back(2);
+    assert(sector_crossing_audit_portal(snapshot,{{0,2,0}},1,11)==
+           audit::ambiguous);
+    snapshot.sectors[0].adjoining.pop_back();
+    snapshot.index_by_id.erase(77);
+    snapshot.sectors.pop_back();
+    snapshot.sectors[0].portals.pop_back();
+    snapshot.sectors[1].portals.pop_back();
+    snapshot.sectors[1].portal_geometry_valid=false;
+    assert(sector_crossing_audit_portal(snapshot,{{0,0,0}},1,11)==
+           audit::unavailable);
+    snapshot.sectors[1].portal_geometry_valid=true;
+    // Solid walls do not clip the extended lighting boundary.
+    snapshot.sectors[1].planes.push_back({{{0,1,0}},0});
+    assert(sector_crossing_audit_portal(snapshot,{{0,0,0}},1,11)==
+           audit::eligible);
+    snapshot.sectors[1].planes.pop_back();
+    // But a portal not present in the sector boundary cannot prove a cut.
+    auto const saved_boundary=snapshot.sectors[1].planes.front();
+    snapshot.sectors[1].planes.front().offset=1.0f;
+    assert(sector_crossing_audit_portal(snapshot,{{0,0,0}},1,11)==
+           audit::ambiguous);
+    snapshot.sectors[1].planes.front()=saved_boundary;
+    auto warped=doorway;
+    warped[2][0]=0.1f;
+    sector_crossing_portal bad{};
+    assert(!sector_crossing_make_portal(1,{{-1,0,0}},warped,bad));
+    auto concave=doorway;
+    concave.insert(concave.begin()+2,sector_crossing_vec3{{0,0,0}});
+    assert(!sector_crossing_make_portal(1,{{-1,0,0}},concave,bad));
+
     auto slanted=room(77,0,10);
     slanted.planes.push_back({{{-0.70710678f,0.70710678f,0}},0});
     assert(!sector_crossing_contains(slanted,{{4,0,0}}));
@@ -115,11 +210,14 @@ int main() {
     };
     u32(world+0x4c,2);
     u32(world+0x50,sector_base);
-    u32(world+0x88,1);
+    u32(world+0x88,4);
     u32(world+0x8c,vertices);
     u32(world+0xa8,2);
     u32(world+0xac,surfaces);
-    vec(vertices,{{0,0,0}});
+    for(uint32_t i=0;i<4;++i) {
+        vec(vertices+i*12U,doorway[i]);
+        u32(indices+i*4U,i);
+    }
     for(uint32_t i=0;i<2;++i) {
         uint32_t s=sector_base+i*0x98U,f=surfaces+i*0x5cU;
         uint32_t a=adjoin+i*0x20U;
@@ -132,10 +230,12 @@ int main() {
         u32(f+0x08,s);
         u32(f+0x0c,a);
         u32(f+0x10,0);
+        u32(f+0x28,4);
         u32(f+0x2c,indices);
         vec(f+0x48,{{i?1.0f:-1.0f,0,0}});
         u32(a,2); // movement-enabled, regardless of surface collision flag
         u32(a+0x04,sector_base+(1-i)*0x98U);
+        u32(a+0x08,f);
         u32(a+0x10,0); // linked list termination
     }
     u32(indices,0);
@@ -144,6 +244,18 @@ int main() {
     assert(extracted.native_sector_count==2 && extracted.valid_count==2);
     assert(extracted.sectors[0].planes.size()==1);
     assert(extracted.sectors[1].planes.size()==1);
+    assert(extracted.sectors[0].portal_geometry_valid);
+    assert(extracted.sectors[1].portal_geometry_valid);
+    assert(extracted.sectors[0].portals.size()==1);
+    assert(sector_crossing_audit_portal(extracted,{{0,0,0}},1,11)==
+           audit::eligible);
+    // A malformed polygon must not invalidate the existing volume path.
+    u32(surfaces+0x28,2);
+    assert(sector_crossing_capture(read,world,extracted));
+    assert(extracted.sectors[0].valid &&
+           !extracted.sectors[0].portal_geometry_valid);
+    u32(surfaces+0x28,4);
+    assert(sector_crossing_capture(read,world,extracted));
     assert(extracted.sectors[0].adjacency_valid);
     assert(extracted.sectors[1].adjacency_valid);
     assert(extracted.sectors[0].adjoining.size()==1 &&
@@ -173,5 +285,46 @@ int main() {
     u32(surfaces+0x2c,0x7fffffffU);
     assert(sector_crossing_capture(read,world,extracted));
     assert(extracted.valid_count==1 && !extracted.sectors[0].valid);
+    // A successful negative cache entry needs no GL texture and survives
+    // repeated frames. Native table identity changes invalidate it even
+    // when SithWorld itself reuses the same address.
+    std::array<uint32_t,6> const signature{{2,sector_base,4,vertices,2,surfaces}};
+    assert(sector_crossing_snapshot_needs_no_planes(extracted));
+    assert(sector_crossing_cache_matches(
+        extracted,signature,world,signature,false));
+    for(size_t i=0;i<signature.size();++i) {
+        auto changed=signature;
+        ++changed[i];
+        assert(!sector_crossing_cache_matches(
+            extracted,signature,world,changed,false));
+    }
+    assert(!sector_crossing_cache_matches(
+        extracted,signature,world+4U,signature,false));
+    assert(!sector_crossing_cache_matches(
+        sector_crossing_snapshot{},signature,world,signature,false));
+
+    // Repair the sector geometry: a multisector snapshot still requires
+    // a successfully uploaded plane texture, not just a matching world.
+    u32(surfaces+0x2c,indices);
+    assert(sector_crossing_capture(read,world,extracted));
+    assert(extracted.valid_count==2);
+    assert(!sector_crossing_snapshot_needs_no_planes(extracted));
+    assert(!sector_crossing_cache_matches(
+        extracted,signature,world,signature,false));
+    assert(sector_crossing_cache_matches(
+        extracted,signature,world,signature,true));
+
+    // A genuine one-sector native world (no neighboring adjoin) also
+    // qualifies, while an unsuccessful capture does not.
+    u32(world+0x4c,1);
+    u32(sector_base+0x2c,0);
+    u32(surfaces+0x0c,0);
+    u32(surfaces+0x10,4);
+    assert(sector_crossing_capture(read,world,extracted));
+    assert(extracted.native_sector_count==1 && extracted.valid_count==1);
+    assert(sector_crossing_snapshot_needs_no_planes(extracted));
+    u32(surfaces+0x2c,0x7fffffffU);
+    assert(!sector_crossing_capture(read,world,extracted));
+    assert(!sector_crossing_snapshot_needs_no_planes(extracted));
     return 0;
 }

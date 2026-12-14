@@ -76,16 +76,12 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("enable_fog")) {
             j.at("enable_fog").get_to(rv->enable_fog);
         }
-        if(j.contains("experimental_radial_fog")) {
-            j.at("experimental_radial_fog").get_to(rv->experimental_radial_fog);
-        }
-        if(j.contains("experimental_exponential_fog")) {
-            j.at("experimental_exponential_fog").get_to(rv->experimental_exponential_fog);
-        }
 
         if(j.contains("enable_post")) {
             j.at("enable_post").get_to(rv->enable_post);
         }
+        if(j.contains("experimental_bloom_optimization"))
+            j.at("experimental_bloom_optimization").get_to(rv->experimental_bloom_optimization);
 
         if(j.contains("enable_hdr")) {
             j.at("enable_hdr").get_to(rv->enable_hdr);
@@ -141,11 +137,18 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("enable_reflections")) {
             j.at("enable_reflections").get_to(rv->enable_reflections);
         }
-        if(j.contains("enable_gbuffer_packing")) {
-            j.at("enable_gbuffer_packing").get_to(rv->enable_gbuffer_packing);
-        } else if(j.contains("enable_gbuffer_color_packing")) {
-            // Compatibility alias for the previous color-only toggle.
-            j.at("enable_gbuffer_color_packing").get_to(rv->enable_gbuffer_packing);
+        if(j.contains("experimental_world_surface_descriptors")) {
+            auto const &value=j.at("experimental_world_surface_descriptors");
+            // Retain compatibility with the old experimental bool option.
+            if(value.is_boolean())
+                rv->experimental_world_surface_descriptors=value.get<bool>()?1:0;
+            else if(value.is_number_integer()) {
+                int const mode=value.get<int>();
+                if(mode<0 || mode>2)
+                    throw std::runtime_error("experimental_world_surface_descriptors must be 0, 1 or 2");
+                rv->experimental_world_surface_descriptors=mode;
+            } else throw std::runtime_error(
+                "experimental_world_surface_descriptors must be 0, 1 or 2");
         }
         if(j.contains("world_cache_fluid_debug_mode")) {
             auto const &mode=j.at("world_cache_fluid_debug_mode");
@@ -220,6 +223,23 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("experimental_sector_crossing_vertex").get_to(
                 rv->experimental_sector_crossing_vertex);
         }
+        if(j.contains("experimental_sector_crossing_mode")) {
+            j.at("experimental_sector_crossing_mode").get_to(
+                rv->experimental_sector_crossing_mode);
+            if(rv->experimental_sector_crossing_mode<0 ||
+               rv->experimental_sector_crossing_mode>2)
+                rv->experimental_sector_crossing_mode=-1;
+            if(rv->experimental_sector_crossing_mode>=0)
+                rv->experimental_sector_crossing_vertex=
+                    rv->experimental_sector_crossing_mode!=0;
+        }
+        if(j.contains("experimental_sector_crossing_blend_width")) {
+            j.at("experimental_sector_crossing_blend_width").get_to(
+                rv->experimental_sector_crossing_blend_width);
+            auto &width=rv->experimental_sector_crossing_blend_width;
+            if(!std::isfinite(width)||width<0.0001f||width>10.0f)
+                width=0.05f;
+        }
         if(j.contains("enable_ssao")) {
             j.at("enable_ssao").get_to(rv->enable_ssao);
         }
@@ -242,8 +262,65 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("enable_vsync")) {
             j.at("enable_vsync").get_to(rv->enable_vsync);
         }
+        if(j.contains("fps_limit")) {
+            auto const &v=j.at("fps_limit");
+            if(!v.is_number())
+                throw std::runtime_error("fps_limit must be numeric (0 or 10..1000 FPS)");
+            double const limit=v.get<double>();
+            if(!std::isfinite(limit) || limit<0.0 || limit>1000.0 ||
+               (limit>0.0 && limit<10.0))
+                throw std::runtime_error("fps_limit must be 0 (disabled) or between 10 and 1000 FPS");
+            rv->fps_limit=limit;
+        }
         if(j.contains("profile_renderer")) {
             j.at("profile_renderer").get_to(rv->profile_renderer);
+        }
+        if(j.contains("experimental_collision_broadphase")) {
+            j.at("experimental_collision_broadphase").get_to(rv->experimental_collision_broadphase);
+        }
+        if(j.contains("experimental_collision_plane_fast")) {
+            j.at("experimental_collision_plane_fast").get_to(rv->experimental_collision_plane_fast);
+        }
+        if(j.contains("experimental_collision_mesh_fast")) {
+            j.at("experimental_collision_mesh_fast").get_to(rv->experimental_collision_mesh_fast);
+        }
+        if(j.contains("experimental_cog_thing_in_view_fast")) {
+            j.at("experimental_cog_thing_in_view_fast").get_to(rv->experimental_cog_thing_in_view_fast);
+        }
+        if(j.contains("experimental_collision_sector_scan")) {
+            j.at("experimental_collision_sector_scan").get_to(rv->experimental_collision_sector_scan);
+        }
+        if(j.contains("fast_sector_mode")) {
+            j.at("fast_sector_mode").get_to(rv->fast_sector_mode);
+        } else if(j.contains("experimental_native_sector_visibility_mode")) {
+            j.at("experimental_native_sector_visibility_mode").get_to(rv->fast_sector_mode);
+            if(rv->fast_sector_mode==3) {
+                LOG_WARNING("Legacy connectivity-only sector mode retired; using fast_sector_mode=1");
+                rv->fast_sector_mode=1;
+            }
+        }
+        if(rv->fast_sector_mode<0 || rv->fast_sector_mode>2) {
+            LOG_WARNING("Invalid fast_sector_mode; using native mode 0");
+            rv->fast_sector_mode=0;
+        }
+        if(j.contains("experimental_native_visibility_prepared_frustum")) {
+            j.at("experimental_native_visibility_prepared_frustum").get_to(rv->experimental_native_visibility_prepared_frustum);
+        }
+        if(j.contains("experimental_native_visibility_profiling")) {
+            j.at("experimental_native_visibility_profiling").get_to(
+                rv->experimental_native_visibility_profiling);
+        }
+        if(j.contains("experimental_simulation_profiling")) {
+            j.at("experimental_simulation_profiling").get_to(rv->experimental_simulation_profiling);
+        }
+        if(j.contains("experimental_cog_verb_profiling")) {
+            j.at("experimental_cog_verb_profiling").get_to(rv->experimental_cog_verb_profiling);
+        }
+        if(j.contains("experimental_cog_vm_fast")) {
+            j.at("experimental_cog_vm_fast").get_to(rv->experimental_cog_vm_fast);
+        }
+        if(j.contains("experimental_cog_vm_direct_dispatch")) {
+            j.at("experimental_cog_vm_direct_dispatch").get_to(rv->experimental_cog_vm_direct_dispatch);
         }
         if(j.contains("profile_renderer_verbose")) {
             j.at("profile_renderer_verbose").get_to(rv->profile_renderer_verbose);
@@ -254,17 +331,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("use_gpu_cache")) {
             j.at("use_gpu_cache").get_to(rv->use_gpu_cache);
         }
-        if(j.contains("experimental_packed_3do_vertices")) {
-            j.at("experimental_packed_3do_vertices").get_to(
-                rv->experimental_packed_3do_vertices);
-        }
-                if(j.contains("experimental_3do_occlusion_culling")) {
+        if(j.contains("experimental_3do_occlusion_culling")) {
             j.at("experimental_3do_occlusion_culling").get_to(
                 rv->experimental_3do_occlusion_culling);
-        }
-        if(j.contains("experimental_3do_native_occlusion_culling")) {
-            j.at("experimental_3do_native_occlusion_culling").get_to(
-                rv->experimental_3do_native_occlusion_culling);
         }
         if(j.contains("gpu_3do_occlusion_proxy_mode")) {
             auto const &v=j.at("gpu_3do_occlusion_proxy_mode");
@@ -380,14 +449,13 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("debug_reflection_mode")) {
             auto const &v=j.at("debug_reflection_mode");
             if(!v.is_string())throw std::runtime_error(
-                "debug_reflection_mode must be off, cube, hemi, or shared");
+                "debug_reflection_mode must be off, cube, or shared");
             rv->debug_reflection_mode=v.get<std::string>();
             if(rv->debug_reflection_mode!="off" &&
                rv->debug_reflection_mode!="cube" &&
-               rv->debug_reflection_mode!="hemi" &&
                rv->debug_reflection_mode!="shared")
                 throw std::runtime_error(
-                    "debug_reflection_mode must be off, cube, hemi, or shared");
+                    "debug_reflection_mode must be off, cube, or shared");
         }
         if(j.contains("reflection_capture_resolution")) {
             auto const &v=j.at("reflection_capture_resolution");
@@ -439,54 +507,31 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                     "reflection_probe_max_distance must be 0 (unlimited) or between 4 and 4096");
             rv->reflection_probe_max_distance=static_cast<float>(distance);
         }
-        if(j.contains("experimental_screen_space_reflections")) {
-            j.at("experimental_screen_space_reflections").get_to(
-                rv->experimental_screen_space_reflections);
+        if(j.contains("enable_gpu_instancing")) {
+            j.at("enable_gpu_instancing").get_to(rv->enable_gpu_instancing);
         }
-        if(j.contains("ssr_resolution_scale")) {
-            auto const &v=j.at("ssr_resolution_scale");
-            if(!v.is_number())throw std::runtime_error(
-                "ssr_resolution_scale must be a number");
-            rv->ssr_resolution_scale=v.get<float>();
+        // The integer mode takes precedence over the old pair of booleans.
+        if(j.contains("render_multithreading_mode")) {
+            auto const &value=j.at("render_multithreading_mode");
+            if(!value.is_number_integer())
+                throw std::runtime_error("render_multithreading_mode must be an integer from 0 to 2");
+            int const mode=value.get<int>();
+            if(mode<0 || mode>2)
+                throw std::runtime_error("render_multithreading_mode must be an integer from 0 to 2");
+            rv->render_multithreading_mode=mode;
+        } else if(j.contains("experimental_multithreading") ||
+                  j.contains("experimental_reflection_capture_multithreading")) {
+            bool const main=j.value("experimental_multithreading",false);
+            bool const reflections=j.value("experimental_reflection_capture_multithreading",main);
+            rv->render_multithreading_mode=main?2:reflections?1:0;
+            if(main && !reflections)
+                LOG_WARNING("Legacy main-camera-only multithreading maps to mode 2 (main camera and reflections)");
         }
-        if(j.contains("ssr_ray_steps")) {
-            auto const &v=j.at("ssr_ray_steps");
-            if(!v.is_number_integer())throw std::runtime_error(
-                "ssr_ray_steps must be an integer 4..96");
-            rv->ssr_ray_steps=v.get<int>();
-        }
-        if(j.contains("ssr_ray_thickness")) {
-            auto const &v=j.at("ssr_ray_thickness");
-            if(!v.is_number())throw std::runtime_error(
-                "ssr_ray_thickness must be a number");
-            rv->ssr_ray_thickness=v.get<float>();
-        }
-        if(j.contains("ssr_max_distance")) {
-            auto const &v=j.at("ssr_max_distance");
-            if(!v.is_number())throw std::runtime_error(
-                "ssr_max_distance must be a number");
-            rv->ssr_max_distance=v.get<float>();
-        }
-        if(!std::isfinite(rv->ssr_resolution_scale) ||
-           rv->ssr_resolution_scale<0.125f ||
-           rv->ssr_resolution_scale>1.0f ||
-           rv->ssr_ray_steps<4 || rv->ssr_ray_steps>96 ||
-           !std::isfinite(rv->ssr_ray_thickness) ||
-           rv->ssr_ray_thickness<=0.0f || rv->ssr_ray_thickness>8.0f ||
-           !std::isfinite(rv->ssr_max_distance) ||
-           rv->ssr_max_distance<1.0f || rv->ssr_max_distance>2048.0f)
-            throw std::runtime_error("Invalid SSR resolution, steps, thickness or distance");
-        if(j.contains("enable_gpu_sprite_instancing")) {
-            j.at("enable_gpu_sprite_instancing").get_to(
-                rv->enable_gpu_sprite_instancing);
-        }
-        if(j.contains("enable_gpu_3do_instancing")) {
-            j.at("enable_gpu_3do_instancing").get_to(
-                rv->enable_gpu_3do_instancing);
-        }
-        if(j.contains("experimental_multithreading")) {
-            j.at("experimental_multithreading").get_to(
-                rv->experimental_multithreading);
+        if(j.contains("render_worker_threads") || j.contains("experimental_render_worker_threads")) {
+            auto const count=j.contains("render_worker_threads")
+                ?j.at("render_worker_threads").get<int>()
+                :j.at("experimental_render_worker_threads").get<int>();
+            rv->render_worker_threads=count<1?1:count>5?5:count;
         }
         if(j.contains("experimental_half_res_fluid_sprites")) {
             j.at("experimental_half_res_fluid_sprites").get_to(
@@ -788,6 +833,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             }
         }
 
+        if(j.contains("enable_texture_compression"))
+            j.at("enable_texture_compression").get_to(rv->enable_texture_compression);
         if(j.contains("vram_texture_preload_size")) {
             j.at("vram_texture_preload_size").get_to(rv->vram_texture_preload_size);
         }

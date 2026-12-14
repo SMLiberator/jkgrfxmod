@@ -1,10 +1,8 @@
-// G-buffer normal/class ABI: default RGB10_A2 Cartesian normals, or
-// octahedral XY + JK decal receiver light in B10 when packing is enabled.
+// G-buffer normal/class ABI: RGB10_A2 octahedral XY + decal receiver light in B10.
 // Alpha classification: 0=uncovered, 1=ordinary, 2=cutout sprite,
-// 3=covered but exempt from normal-dependent lighting (packed mode only).
+// 3=covered but exempt from normal-dependent lighting .
 #ifndef JKGM_GBUFFER_NORMAL_PACKED
 #define JKGM_GBUFFER_NORMAL_PACKED
-uniform int gbuffer_packing;
 
 vec2 gbuffer_oct_encode(vec3 n)
 {
@@ -28,11 +26,6 @@ vec3 gbuffer_oct_decode(vec2 uv)
 }
 vec4 gbuffer_pack_normal(vec3 n,float receiver_class,float receiver_light)
 {
-    if(gbuffer_packing==0) {
-        float c=clamp(receiver_class,0.0,3.0)*(1.0/3.0);
-        if(dot(n,n)<0.0001)return vec4(0.0,0.0,0.0,c);
-        return vec4(clamp(n*0.5+0.5,vec3(0.0),vec3(1.0)),c);
-    }
     float cls=dot(n,n)<0.0001?3.0:
         (receiver_class>1.5?2.0:1.0);
     vec2 oct=cls>2.5?vec2(0.5):gbuffer_oct_encode(normalize(n));
@@ -48,13 +41,8 @@ vec4 gbuffer_unpack_normal(vec4 encoded)
 {
     float receiver_class=floor(encoded.a*3.0+0.5);
     if(receiver_class<0.5)return vec4(0.0);
-    if(gbuffer_packing!=0) {
-        if(receiver_class>2.5)return vec4(0.0,0.0,0.0,receiver_class);
-        return vec4(gbuffer_oct_decode(encoded.rg),receiver_class);
-    }
-    vec3 n=all(equal(encoded.rgb,vec3(0.0)))
-        ?vec3(0.0):encoded.rgb*2.0-1.0;
-    return vec4(n,receiver_class);
+    if(receiver_class>2.5)return vec4(0.0,0.0,0.0,receiver_class);
+    return vec4(gbuffer_oct_decode(encoded.rg),receiver_class);
 }
 float gbuffer_receiver_light(vec4 encoded)
 {
@@ -62,6 +50,6 @@ float gbuffer_receiver_light(vec4 encoded)
 }
 bool gbuffer_is_sprite(vec4 decoded)
 {
-    return decoded.a>1.5 && (gbuffer_packing==0 || decoded.a<2.5);
+    return decoded.a>1.5 && decoded.a<2.5;
 }
 #endif

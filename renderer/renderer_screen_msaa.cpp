@@ -47,19 +47,17 @@ jkgm::render_buffer_msaa::render_buffer_msaa(size<2, int> dims,
 jkgm::render_gbuffer_msaa::render_gbuffer_msaa(size<2, int> dims,
                                                int num_samples,
                                                render_depthbuffer_msaa *rbo,
-                                               bool spotlight_albedo,
-                                               bool packed_color)
+                                               bool spotlight_albedo)
     : viewport(make_point(0, 0), dims)
 {
     gl::bind_framebuffer(gl::framebuffer_bind_target::any, fbo);
-    has_pigment=packed_color && spotlight_albedo;
+    has_pigment=spotlight_albedo;
 
     // Match the MSAA color attachment to the selected resolve format.
     gl::bind_texture(gl::texture_bind_target::texture_2d_multisample, color_tex);
     gl::tex_image_2d_multisample(gl::texture_bind_target::texture_2d_multisample,
                                  num_samples,
-                                 packed_color ? gl::texture_internal_format::r11f_g11f_b10f :
-                                                gl::texture_internal_format::rgba16f,
+                                 gl::texture_internal_format::r11f_g11f_b10f,
                                  dims,
                                  /*fixed sample locations*/ true);
     gl::set_texture_max_level(gl::texture_bind_target::texture_2d_multisample, 0U);
@@ -70,8 +68,7 @@ jkgm::render_gbuffer_msaa::render_gbuffer_msaa(size<2, int> dims,
     gl::bind_texture(gl::texture_bind_target::texture_2d_multisample, emissive_tex);
     gl::tex_image_2d_multisample(gl::texture_bind_target::texture_2d_multisample,
                                  num_samples,
-                                 packed_color ? gl::texture_internal_format::r11f_g11f_b10f :
-                                                gl::texture_internal_format::rgba16f,
+                                 gl::texture_internal_format::r11f_g11f_b10f,
                                  dims,
                                  /*fixed sample locations*/ true);
     gl::set_texture_max_level(gl ::texture_bind_target::texture_2d_multisample, 0U);
@@ -109,9 +106,7 @@ jkgm::render_gbuffer_msaa::render_gbuffer_msaa(size<2, int> dims,
     gl::bind_texture(gl::texture_bind_target::texture_2d_multisample, depth_tex);
     gl::tex_image_2d_multisample(gl::texture_bind_target::texture_2d_multisample,
                                  num_samples,
-                                 (spotlight_albedo && !packed_color) ?
-                                     gl::texture_internal_format::rgba16f :
-                                     gl::texture_internal_format::r16f,
+                                 gl::texture_internal_format::r16f,
                                  dims,
                                  /*fixed sample locations*/ true);
     gl::set_texture_max_level(gl::texture_bind_target::texture_2d_multisample, 0U);
@@ -211,36 +206,27 @@ jkgm::msaa_resolve_buffer::msaa_resolve_buffer(size<2, int> dims,
 jkgm::renderer_screen_msaa::renderer_screen_msaa(size<2, int> screen_res,
                                                  int num_samples,
                                                  std::optional<float> min_sample_factor,
-                                                 bool spotlight_albedo,
-                                                 bool packed_color)
+                                                 bool spotlight_albedo)
     : shared_depthbuffer(screen_res, num_samples)
     , screen_buffer(screen_res, num_samples, &shared_depthbuffer)
-    , screen_gbuffer(screen_res, num_samples, &shared_depthbuffer, spotlight_albedo, packed_color)
+    , screen_gbuffer(screen_res, num_samples, &shared_depthbuffer, spotlight_albedo)
     , gbuffer_color_resolve(screen_res,
-                            packed_color ? gl::texture_internal_format::r11f_g11f_b10f :
-                                           gl::texture_internal_format::rgba16f,
-                            packed_color ? gl::texture_pixel_format::rgb :
-                                           gl::texture_pixel_format::rgba,
+                            gl::texture_internal_format::r11f_g11f_b10f,
+                            gl::texture_pixel_format::rgb,
                             gl::texture_pixel_type::float32)
     , gbuffer_emissive_resolve(screen_res,
-                               packed_color ? gl::texture_internal_format::r11f_g11f_b10f :
-                                              gl::texture_internal_format::rgba16f,
-                               packed_color ? gl::texture_pixel_format::rgb :
-                                              gl::texture_pixel_format::rgba,
+                               gl::texture_internal_format::r11f_g11f_b10f,
+                               gl::texture_pixel_format::rgb,
                                gl::texture_pixel_type::float32)
     , gbuffer_normal_resolve(screen_res,
                              gl::texture_internal_format::rgb10_a2,
                              gl::texture_pixel_format::rgba,
                              gl::texture_pixel_type::float32)
     , gbuffer_depth_resolve(screen_res,
-                            (spotlight_albedo && !packed_color) ?
-                                gl::texture_internal_format::rgba16f :
-                                gl::texture_internal_format::r16f,
-                            (spotlight_albedo && !packed_color) ?
-                                gl::texture_pixel_format::rgba :
-                                gl::texture_pixel_format::red,
+                            gl::texture_internal_format::r16f,
+                            gl::texture_pixel_format::red,
                             gl::texture_pixel_type::float32)
-    , gbuffer_pigment_resolve(packed_color && spotlight_albedo
+    , gbuffer_pigment_resolve(spotlight_albedo
           ?std::make_unique<msaa_resolve_buffer>(screen_res,
               gl::texture_internal_format::r11f_g11f_b10f,
               gl::texture_pixel_format::rgb,gl::texture_pixel_type::float32)

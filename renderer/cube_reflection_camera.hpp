@@ -1,21 +1,18 @@
 #pragma once
-// Fixed-axis perspective cameras shared by CUBE and HEMI source captures.
-// HEMI now samples two up/down paraboloid disks, not a camera-facing 160-degree
-// perspective image. The two hemisphere images are captured directly.
+// Fixed-axis perspective cameras for cubemap captures.
 #include "planar_reflection_camera.hpp"
-#include "dual_paraboloid_projection.hpp"
 #include <array>
 #include <cmath>
 #include <cstdint>
 
 namespace jkgm {
-// Dedicated Cube/Hemi range all native Things. Shared ranges only ordinary
+// Dedicated Cube range all native Things. Shared ranges only ordinary
 // Things; LEVELGEO (0x8), world surfaces and sky stay unrestricted.
 inline float reflection_probe_capture_distance_limit(
     int mode,bool global_capture,bool shared_capture,float configured)
 {
     if(global_capture ||
-       (mode!=5 && mode!=6 && !(shared_capture && mode==7)) ||
+       (mode!=6 && !(shared_capture && mode==7)) ||
        !std::isfinite(configured) || configured<=0.0f)
         return 0.0f;
     return configured;
@@ -30,9 +27,8 @@ inline float reflection_probe_thing_distance_limit(
         (!flags_known || (flags&0x8U)!=0U) ?0.0f:configured_limit;
 }
 // Fixed world-axis cubemap orientation. Each square 90-degree perspective
-// view captures one layer of a single GL_TEXTURE_2D_ARRAY. Unlike the hemi
-// camera this orientation is independent of the viewer, avoiding rotation
-// jitter as the player moves around the reflective Thing.
+// view captures one layer of a single GL_TEXTURE_2D_ARRAY. Orientation is
+// independent of the viewer, avoiding rotation jitter.
 inline engine_camera make_cube_reflection_camera(
     std::array<float,3> const &probe,unsigned face)
 {

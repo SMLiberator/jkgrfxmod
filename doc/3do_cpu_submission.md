@@ -14,11 +14,13 @@ Compatible adjacent index-buffer ranges are coalesced into fewer indexed draws w
 
 ## CPU visibility work
 
-`experimental_multithreading` distributes eligible main-camera and reflection-capture visibility preparation across CPU workers. The original JK/COG simulation, native Thing posing, material resolution, OpenGL submission and alpha ordering remain on the render thread.
+`render_multithreading_mode` selects serial visibility (0), reflection-only workers (1, default), or workers for reflections and eligible main-camera 3DO visibility (2). `render_worker_threads` controls the number of background workers (default 5); the render thread also participates. Small workloads and failed dispatches use serial fallback. The original JK/COG simulation, native Thing posing, material resolution, OpenGL submission and alpha ordering remain on the render thread.
 
 Camera and reflection frustum/portal tests reject offscreen geometry before submitting it. A conservative Thing-level frustum check can avoid expensive pose work on rejected models.
 
 ## Cache invalidation and memory
+
+Reflection captures retain empty CPU scratch buffer capacity between refreshes, rebuilding live instances and visibility each time. Shared cubemap captures use prepared draw ranges and compatible instanced batches when worker preparation succeeds. Material discovery reuses matching geometry classifications within one capture-discovery invocation.
 
 Source mesh revisions invalidate affected cached geometry when it is next used. JKGM mesh-modification verbs update mutation epochs used by both the main camera and reflection discovery. Unused cache entries can be reclaimed under memory pressure without discarding active geometry; mesh IDs remain independent of native source filenames.
 

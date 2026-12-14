@@ -3,7 +3,7 @@
         // selected from main-camera 3DOs, sorted nearest first, then capped to
         // limit memory and six-face capture cost. Each owner retains its
         // previous image between refreshes; no sharing of another car's map.
-        void render_hemi_capture()
+        void render_cube_capture()
         {
             // The COG capture is independent of realtime per-Thing probes.
             // Retain completed EnvMaps between frames, dropping them only
@@ -26,8 +26,15 @@
                     global_env_retired.push_back(std::move(global_env_previous));
                 global_env_completed_sequence=0U;
             }
+            // An unsuccessful request must not turn a one-shot capture into
+            // an unbounded six-view render loop. New requests reset the budget.
+            if(global_env_attempt_sequence!=global_env_active_sequence) {
+                global_env_attempt_sequence=global_env_active_sequence;
+                global_env_attempt_count=0U;
+            }
             bool const capture_global=global_request &&
-                global_request->sequence!=global_env_completed_sequence;
+                global_request->sequence!=global_env_completed_sequence &&
+                global_env_attempt_count<global_env_max_attempts;
             if(!the_config->enable_reflections || !the_config->use_gpu_cache ||
                mode!=renderer_mode::ingame || !ogs ||
                !world_cache_target || !world_cache_target->ready ||
@@ -71,6 +78,11 @@
             std::vector<candidate> candidates;
             std::unordered_set<uint64_t> visited;
             std::map<std::pair<uintptr_t,int32_t>,gpu_3do_texture> mats;
+            // Geometry snapshots are immutable and shared by instances. Match
+            // the lifetime of the existing MAT/cel cache: no classification
+            // survives this invocation (animated cels and COG overrides).
+            std::unordered_map<void const *,int> probe_modes;
+            std::unordered_map<void const *,std::vector<gpu_3do_group const *>> shared_groups;
             for(auto const &instance:frame_gpu_3do_instances) {
                 if(!instance.shadow_owner ||
                    visited.count(instance.shadow_owner)!=0U ||
@@ -79,23 +91,29 @@
                    instance.is_sprite_quad || instance.is_projected_decal ||
                    instance.camera_hud || instance.thing_opacity<=0.0f)
                     continue;
-                int candidate_mode=0;
-                for(auto const &group:instance.geometry->groups) {
-                    auto const key=std::make_pair(group.material,group.cel);
-                    auto it=mats.find(key);
-                    if(it==mats.end())
-                        it=mats.emplace(key,resolve_gpu_3do_material(group)).first;
-                    int const reflection_mode=it->second.reflection_mode;
-                    if(realtime_supported &&
-                       the_config->enable_reflection_probes &&
-                       (reflection_mode==5 || reflection_mode==6) &&
-                        (it->second.reflection_strength>0.0f ||
-                         (fragment_units>=28 &&
-                          get<0>(it->second.clearcoat_params)>0.0f))) {
-                        candidate_mode=reflection_mode;
-                        break;
+                auto classify_probe=[&]() -> int {
+                    for(auto const &group:instance.geometry->groups) {
+                        auto const key=std::make_pair(group.material,group.cel);
+                        auto it=mats.find(key);
+                        if(it==mats.end())
+                            it=mats.emplace(key,resolve_gpu_3do_material(group)).first;
+                        int const reflection_mode=it->second.reflection_mode;
+                        if(realtime_supported &&
+                           the_config->enable_reflection_probes &&
+                           reflection_mode==6 &&
+                            (it->second.reflection_strength>0.0f ||
+                             (fragment_units>=28 &&
+                              get<0>(it->second.clearcoat_params)>0.0f))) {
+                            return reflection_mode;
+                        }
                     }
-                }
+                    return 0;
+                };
+                auto const key=instance.geometry.get();
+                auto it=probe_modes.find(key);
+                if(it==probe_modes.end())
+                    it=probe_modes.emplace(key,classify_probe()).first;
+                int const candidate_mode=it->second;
                 if(!candidate_mode)continue;
                 visited.insert(instance.shadow_owner);
                 candidate item{};
@@ -132,46 +150,60 @@
             // currently eligible visible 3DO or world material requests it.
             // It is outside the per-Thing probe budget.
             bool shared_requested=false;
-            bool shared_material_seen=false;
             if(realtime_supported) {
-                if(the_config->profile_renderer)
-                    ++shared_capture_profile_window.eligibility_frames;
                 for(auto const &inst:frame_gpu_3do_instances) {
                     if(!inst.geometry || inst.shadow_only || inst.camera_hud ||
                        inst.is_sprite_quad || inst.is_projected_decal ||
                        inst.thing_opacity<=0.0f)continue;
                     gpu_3do_matrix34 main_modelview{};
                     bool main_modelview_ready=false;
-                    for(auto const &group:inst.geometry->groups) {
+                    auto matches_shared=[&](gpu_3do_group const &group) {
                         auto const key=std::make_pair(group.material,group.cel);
                         auto it=mats.find(key);
                         if(it==mats.end())
                             it=mats.emplace(
                                 key,resolve_gpu_3do_material(group)).first;
-                        if(effective_capture_reflection_mode(
-                               it->second.reflection_mode)==7 &&
-                           (it->second.reflection_strength>0.0f ||
-                            (fragment_units>=28 &&
-                             get<0>(it->second.clearcoat_params)>0.0f))) {
-                            shared_material_seen=true;
-                            // Match the existing main-camera conservative
-                            // cached-group frustum check. Invalid transforms
-                            // or bounds fail OPEN to protect reflection parity.
-                            if(!main_modelview_ready) {
-                                main_modelview=gpu_3do_native_modelview(
-                                    frame_world_cache_camera.native_view,
-                                    inst.transform);
-                                main_modelview_ready=true;
+                        return effective_capture_reflection_mode(
+                                   it->second.reflection_mode)==7 &&
+                               (it->second.reflection_strength>0.0f ||
+                                (fragment_units>=28 &&
+                                 get<0>(it->second.clearcoat_params)>0.0f));
+                    };
+                    auto visible_shared=[&](gpu_3do_group const &group) {
+                        // Visibility is per instance, even for shared materials.
+                        // Invalid transforms/bounds still fail open.
+                        if(!main_modelview_ready) {
+                            main_modelview=gpu_3do_native_modelview(
+                                frame_world_cache_camera.native_view,
+                                inst.transform);
+                            main_modelview_ready=true;
+                        }
+                        if(gpu_3do_batch_outside_frustum(
+                               frame_world_cache_camera.frustum,
+                               main_modelview,group.bounds_min,group.bounds_max)) {
+                            return false;
+                        }
+                        return true;
+                    };
+                    {
+                        auto const key=inst.geometry.get();
+                        auto found=shared_groups.find(key);
+                        if(found!=shared_groups.end()) {
+                            for(auto const *group:found->second)
+                                if(visible_shared(*group)) {
+                                    shared_requested=true;break;
+                                }
+                        } else {
+                            auto &matching=shared_groups[key];
+                            for(auto const &group:inst.geometry->groups) {
+                                if(!matches_shared(group))continue;
+                                matching.push_back(&group);
+                                if(visible_shared(group)) {
+                                    // An incomplete list is safe: a successful
+                                    // match terminates the entire shared scan.
+                                    shared_requested=true;break;
+                                }
                             }
-                            if(gpu_3do_batch_outside_frustum(
-                                   frame_world_cache_camera.frustum,
-                                   main_modelview,
-                                   group.bounds_min,group.bounds_max)) {
-                                if(the_config->profile_renderer)
-                                    ++shared_capture_profile_window.eligibility_3do_rejected;
-                                continue;
-                            }
-                            shared_requested=true;break;
                         }
                     }
                     if(shared_requested)break;
@@ -202,8 +234,6 @@
                                            frame_world_cache_camera.frustum,
                                            frame_world_cache_camera.native_view,
                                            surface.bounds_min,surface.bounds_max)) {
-                                        if(the_config->profile_renderer)
-                                            ++shared_capture_profile_window.eligibility_world_rejected;
                                         continue;
                                     }
                                 }
@@ -220,7 +250,6 @@
                                (mat.reflection_strength>0.0f ||
                                 (fragment_units>=28 &&
                                  get<0>(mat.clearcoat_params)>0.0f))) {
-                                shared_material_seen=true;
                                 return true;
                             }
                         }
@@ -228,11 +257,6 @@
                     };
                     shared_requested=wants_shared(cache.sector_candidates) ||
                         wants_shared(cache.sector_special_candidates);
-                }
-                if(the_config->profile_renderer) {
-                    auto &diag=shared_capture_profile_window;
-                    if(shared_requested)++diag.eligibility_requested_frames;
-                    else if(shared_material_seen)++diag.eligibility_culled_frames;
                 }
             }
             if(the_config->debug_reflection_mode=="shared" && debug_supported)
@@ -256,12 +280,10 @@
             }
             // A separate camera-centered owner selects the same dedicated
             // capture mode, not a simplified or less-culled debug pipeline.
-            if(debug_supported &&
-               (the_config->debug_reflection_mode=="cube" ||
-                the_config->debug_reflection_mode=="hemi")) {
+            if(debug_supported && the_config->debug_reflection_mode=="cube") {
                 candidate debug{};
                 debug.owner=debug_reflection_owner_key;
-                debug.mode=the_config->debug_reflection_mode=="hemi"?5:6;
+                debug.mode=6;
                 debug.position=viewer.position;
                 debug.is_debug=true;
                 candidates.push_back(debug);
@@ -275,8 +297,8 @@
                 else ++it;
             }
             if(candidates.empty())return;
-            if(!hemi_capture_program)
-                hemi_capture_program=
+            if(!cube_capture_program)
+                cube_capture_program=
                     std::make_unique<planar_reflection_capture_shader>(
                         the_config->data_path);
             // Share the planar portal graph, but traverse independently for
@@ -300,6 +322,7 @@
             struct capture_portal_view {
                 bool valid=false,thing_mask_fail_open=false;
                 uint32_t visible_sectors=0U,extra_thing_sectors=0U;
+                uint32_t near_portal_inherited=0U;
                 char const *reason="portal_graph_unavailable";
                 std::vector<uint8_t> surfaces,thing_sectors;
             };
@@ -319,6 +342,7 @@
                 result.reason=stats.reason;
                 if(!stats.valid)return result;
                 result.visible_sectors=stats.visible_sectors;
+                result.near_portal_inherited=stats.near_portal_inherited;
                 result.extra_thing_sectors=stats.extra_thing_sectors;
                 result.thing_mask_fail_open=stats.thing_mask_fail_open;
                 auto const &lookup=probe_world.cached_surface_lookup;
@@ -342,6 +366,13 @@
             };
             auto const now=std::chrono::steady_clock::now();
             for(auto const &candidate:candidates) {
+                if(candidate.is_global) {
+                    ++global_env_attempt_count;
+                    if(global_env_attempt_count==global_env_max_attempts)
+                        LOG_INFO("CaptureEnvMap final retry: sequence=",
+                                 global_env_active_sequence,
+                                 " (new request resets retry budget)");
+                }
                 uint64_t const selected_owner=candidate.is_global
                     ?candidate.exclude_owner
                     :((candidate.is_shared || candidate.is_debug)
@@ -369,16 +400,8 @@
                     static_capture_owners.emplace(owner,eligible);
                     return eligible;
                 };
-                // Shared (mode 7) and Cube (mode 6) always use six faces;
-                // only dedicated Hemi (mode 5) uses two paraboloid disks.
-                bool const paraboloid_mode=selected_mode==5;
-                int const face_count=paraboloid_mode?2:6;
-                if(paraboloid_mode && !paraboloid_capture_program)
-                    paraboloid_capture_program=
-                        std::make_unique<planar_reflection_capture_shader>(
-                            the_config->data_path,true);
-                auto &shader=paraboloid_mode
-                    ?*paraboloid_capture_program:*hemi_capture_program;
+                constexpr int face_count=6;
+                auto &shader=*cube_capture_program;
                 // Debug views do not override the real mode's distance rule.
                 float const probe_distance_limit=
                     reflection_probe_capture_distance_limit(
@@ -386,14 +409,12 @@
                         the_config->reflection_probe_max_distance);
                 float const far_plane=reflection_capture_scene_far(focus);
                 if(!(std::isfinite(far_plane)&&far_plane>0.1f))continue;
-                // Capture source: original 128x128 cube face. Hemi output:
-                // two 256x256 disks with 5-degree overlap past the horizon.
                 int const side=candidate.is_global
                     ?the_config->envmap_capture_face_resolution
                     :the_config->reflection_capture_resolution;
-                int const output_side=paraboloid_mode?side*2:side;
-                int const output_layers=paraboloid_mode?2:6;
-                int const capture_side=paraboloid_mode?output_side:side;
+                int const output_side=side;
+                constexpr int output_layers=6;
+                int const capture_side=side;
                 auto &entry=reflection_probes[candidate.owner];
                 entry.seen_frame=gpu_3do_present_serial;
                 bool const needs_reconfigure=entry.mode!=selected_mode ||
@@ -423,7 +444,7 @@
                 auto *probe_target=entry.target.get();
                 if(!probe_target->ensure(output_side,output_layers))continue;
                 // Build a Thing-attached reflection family once per probe
-                // refresh; all hemi/cube views share the same exclusions.
+                // refresh; all cube views share the same exclusions.
                 // CaptureEnvMap keeps its separate Cog-only capture policy.
                 std::unordered_set<uint64_t> reflection_excluded_owners{
                     selected_owner};
@@ -447,7 +468,7 @@
                     candidate.is_shared && the_config->profile_renderer;
                 auto const shared_refresh_started=profile_shared
                     ?profile_clock::now():profile_clock::time_point{};
-                // All 2-/6-view probe captures cover a full sphere.
+                // All six-view probe captures cover a full sphere.
                 // Build directional portals once. Shared acquisition uses
                 // their union, while rendering retains per-face masks.
                 // If any directional portal view fails, the union fails
@@ -487,33 +508,6 @@
                     }
                     if(!complete)all_directions_visibility={};
                 }
-                if((candidate.is_shared || candidate.is_debug) &&
-                   (the_config->profile_renderer ||
-                    the_config->debug_reflection_mode!="off") &&
-                   gpu_3do_present_serial%120U==0U) {
-                    uint32_t valid_faces=0U,visible_sector_sum=0U;
-                    uint32_t extra_thing_sum=0U,thing_fail_open_faces=0U;
-                    char const *first_failure="none";
-                    for(auto const &face:cube_visibility) {
-                        if(face.valid) {
-                            ++valid_faces;
-                            visible_sector_sum+=face.visible_sectors;
-                            extra_thing_sum+=face.extra_thing_sectors;
-                            if(face.thing_mask_fail_open)
-                                ++thing_fail_open_faces;
-                        } else if(first_failure[0]=='n')
-                            first_failure=face.reason;
-                    }
-                    LOG_INFO("REFLECTION portal audit mode=",selected_mode,
-                             " graph_ready=",portal_ready?1:0,
-                             " face_masks_ready=",valid_faces,"/6",
-                             " sector_reach_sum=",visible_sector_sum,
-                             " adjacent_thing_sector_sum=",extra_thing_sum,
-                             " thing_mask_failopen_faces=",thing_fail_open_faces,
-                             " all_views_union_ready=",
-                                 all_directions_visibility.valid?1:0,
-                             " first_failure=",first_failure);
-                }
                 if(profile_shared)
                     shared_capture_profile_window.cpu_ns[0]+=
                         elapsed_profile_ns(
@@ -536,8 +530,10 @@
                         return engine_material_debug::read_bytes(at,dst,bytes);
                     };
                     planar_reflection_thing_scan scan{};
+                    reflection_capture_buffer_scope<planar_reflection_model_thing> scan_lease(
+                        scan.models,&probe_discovery_models);
                     if(!collect_planar_reflection_things(
-                           read,world,scan,sector_mask))
+                           read,world,scan,sector_mask,nullptr,true))
                         return scene;
                     auto &things=scan.models;
                     things.erase(std::remove_if(things.begin(),things.end(),
@@ -574,7 +570,8 @@
                             return distance2(a)<distance2(b);
                         });
                     return acquire_planar_reflection_offscreen_gpu(
-                        things,things.size(),nullptr,nullptr);
+                        things,things.size(),nullptr,nullptr,
+                        &probe_acquisition_nodes);
                 };
                 auto const *capture_thing_mask=
                     all_directions_visibility.valid &&
@@ -590,6 +587,15 @@
                     diag.cpu_ns[1]+=elapsed_profile_ns(
                         acquisition_started,profile_clock::now());
                     diag.acquired_nodes+=capture_offscreen.stats.ready_nodes;
+                    auto const &stats=capture_offscreen.stats;
+                    diag.acquire_pose_ns+=stats.pose_ns;
+                    diag.acquire_pose_accessor_calls+=stats.pose_accessor_calls;
+                    diag.acquire_sector_ns+=stats.sector_ns;
+                    diag.acquire_mesh_ns+=stats.mesh_ns;
+                    diag.acquire_native_ns+=stats.acquire_ns;
+                    diag.acquire_mesh_hits+=stats.mesh_memo_hits;
+                    diag.acquire_mesh_entries+=stats.mesh_memo_entries;
+                    diag.acquire_sector_hits+=stats.sector_memo_hits;
                 }
                 std::unordered_set<uint64_t> acquired;
                 for(auto const &inst:capture_offscreen.nodes)
@@ -603,6 +609,8 @@
                 // Native scans, poses, materials and GL remain on the render
                 // thread; only immutable face and model visibility is shared.
                 std::vector<gpu_3do_instance const *> capture_models;
+                reflection_capture_buffer_scope<gpu_3do_instance const *> model_lease(
+                    capture_models,&probe_model_pointers);
                 capture_models.reserve(capture_offscreen.nodes.size()+
                                        frame_gpu_3do_instances.size());
                 for(auto const &inst:capture_offscreen.nodes)
@@ -615,6 +623,8 @@
                 // CPU workers read the immutable distance-limit array.
                 std::unordered_map<uint64_t,float> owner_distance_limits;
                 std::vector<float> capture_model_distance_limits;
+                reflection_capture_buffer_scope<float> limits_lease(
+                    capture_model_distance_limits,&probe_model_limits);
                 capture_model_distance_limits.reserve(capture_models.size());
                 size_t shared_range_exempt_nodes=0U;
                 for(auto const *inst:capture_models) {
@@ -641,12 +651,16 @@
                     }
                     capture_model_distance_limits.push_back(limit);
                 }
-                std::vector<reflection_capture_parallel_visibility> capture_model_visibility;
-                std::vector<reflection_capture_cull> capture_world_visibility;
+                auto const visibility_started=profile_shared
+                    ?profile_clock::now():profile_clock::time_point{};
+                auto &capture_model_visibility=probe_visibility_scratch;
+                auto &capture_world_visibility=probe_world_visibility_scratch;
+                constexpr bool accept_whole_mesh=true,compact_visibility=true,prepare_batches=true;
+                bool const instance_capture=candidate.is_shared;
                 bool capture_parallel=false;
                 size_t capture_parallel_work=0U;
                 uint64_t capture_parallel_wall_us=0U;
-                if(the_config->experimental_multithreading) {
+                if((the_config->render_multithreading_mode>=1)) {
                     std::vector<size_t> world_indices;
                     for(auto const &bucket:reflection_world_buckets.buckets())
                         world_indices.insert(world_indices.end(),
@@ -661,9 +675,7 @@
                         std::array<gpu_3do_native_frustum,6> capture_frusta{};
                         bool views_ready=true;
                         for(int f=0;f<face_count;++f) {
-                            auto const c=paraboloid_mode
-                                ?make_dual_paraboloid_camera(focus,unsigned(f))
-                                :make_cube_reflection_camera(focus,unsigned(f));
+                            auto const c=make_cube_reflection_camera(focus,unsigned(f));
                             if(!c.valid) {views_ready=false;break;}
                             auto const projection=make_offscreen_capture_projection(
                                 capture_side,capture_side,c.fov,0.0f,far_plane);
@@ -682,35 +694,32 @@
                         if(views_ready) {
                             if(!cpu_visibility_workers)
                                 cpu_visibility_workers=
-                                    std::make_unique<cpu_render_workers>();
+                                    std::make_unique<cpu_render_workers>(
+                                        unsigned(the_config->render_worker_threads));
                             auto &workers=*cpu_visibility_workers;
                             if(workers.available()) {
                                 auto const count=capture_models.size();
                                 auto const world_count=world_indices.size();
                                 auto const surface_count=cache.mesh.surfaces.size();
                                 capture_model_visibility.resize(size_t(face_count)*count);
-                                capture_world_visibility.resize(
+                                capture_world_visibility.assign(
                                     size_t(face_count)*surface_count,
                                     reflection_capture_cull::visible);
                                 auto const parallel_started=profile_clock::now();
                                 capture_parallel=workers.execute([&](unsigned lane) {
-                                    for(size_t job=lane;job<size_t(face_count)*count;
-                                        job+=cpu_render_workers::lanes) {
+                                    workers.for_each_lane_job(lane,size_t(face_count)*count,[&](size_t job) {
                                         size_t const f=job/count;
                                         prepare_reflection_capture_parallel_visibility(
                                             *capture_models[job%count],
                                             capture_views[f],capture_frusta[f],
-                                            paraboloid_mode,
                                             capture_model_distance_limits[job%count],
-                                            capture_model_visibility[job]);
-                                    }
-                                    for(size_t job=lane;job<size_t(face_count)*world_count;
-                                        job+=cpu_render_workers::lanes) {
+                                            capture_model_visibility[job],accept_whole_mesh,true,compact_visibility,prepare_batches);
+                                    });
+                                    workers.for_each_lane_job(lane,size_t(face_count)*world_count,[&](size_t job) {
                                         size_t const f=job/world_count;
                                         size_t const index=world_indices[job%world_count];
                                         auto const &surface=cache.mesh.surfaces[index];
-                                        auto const &portal=paraboloid_mode
-                                            ?all_directions_visibility:cube_visibility[f];
+                                        auto const &portal=cube_visibility[f];
                                         auto &reason=capture_world_visibility[f*surface_count+index];
                                         if(portal.valid &&
                                            (surface.surface_index>=portal.surfaces.size() ||
@@ -718,16 +727,24 @@
                                             reason=reflection_capture_cull::portal;
                                         } else reason=reflection_capture_bounds_reason(
                                             capture_views[f],capture_frusta[f],
-                                            paraboloid_mode,0.0f,
+                                            0.0f,
                                             surface.bounds_min,surface.bounds_max);
-                                    }
+                                    });
                                 });
                                 capture_parallel_wall_us=elapsed_profile_us(parallel_started,profile_clock::now());
+                                if(profile_shared) {
+                                    auto &diag=shared_capture_profile_window;
+                                    ++diag.visibility_dispatches;
+                                    if(!capture_parallel)++diag.visibility_failures;
+                                    diag.visibility_dispatch_us+=capture_parallel_wall_us;
+                                }
                             }
                         }
                     }
                 }
-                // Keep scratch allocation capacity across all 2/6 faces.
+                if(profile_shared)shared_capture_profile_window.visibility_ns+=
+                    elapsed_profile_ns(visibility_started,profile_clock::now());
+                // Keep scratch allocation capacity across all six faces.
                 std::vector<GLsizei> counts;
                 std::vector<void const *> offsets;
                 std::vector<gpu_3do_group_submission const *>
@@ -772,18 +789,14 @@
                 // Per-face framebuffer/shader/depth initialization is kept.
                 offscreen_capture_gl_scope restore;
                 for(int face=0;face<face_count;++face) {
-                    auto const camera=paraboloid_mode
-                        ?make_dual_paraboloid_camera(focus,unsigned(face))
-                        :make_cube_reflection_camera(focus,unsigned(face));
+                    auto const camera=make_cube_reflection_camera(focus,unsigned(face));
                     if(!camera.valid) {all_faces_ready=false;break;}
                     if(face==0)first_camera=camera;
                     auto const view=planar_camera_native_view(camera);
                     auto const projection=make_offscreen_capture_projection(
                         capture_side,capture_side,camera.fov,0.0f,far_plane);
                     if(!projection.valid) {all_faces_ready=false;break;}
-                    auto const &portal_visibility=paraboloid_mode
-                        ?all_directions_visibility
-                        :cube_visibility[size_t(face)];
+                    auto const &portal_visibility=cube_visibility[size_t(face)];
                     if(portal_visibility.valid)++portal_views_used;
                     auto const *thing_sector_mask=portal_visibility.valid &&
                         !portal_visibility.thing_sectors.empty()
@@ -815,11 +828,7 @@
             glDepthMask(GL_TRUE);
             gl::set_cull_face_enabled(true);
             gl::set_face_cull_mode(gl::face_mode::back);
-            gl::set_front_face_raw(paraboloid_mode?GL_CW:GL_CCW);
-            if(paraboloid_mode) {
-                glEnable(GL_CLIP_DISTANCE0);
-                glEnable(GL_CLIP_DISTANCE1);
-            }
+            gl::set_front_face_raw(GL_CCW);
             glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
             // A globally captured EnvMap must remain opaque even where
             // sky faces or translucent surfaces are not rendered. Use fog
@@ -831,18 +840,19 @@
                          candidate.is_global?1.0f:0.0f);
             glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
             shader.use_program();
+            // Initialize sampler types even when descriptor decoding is off.
+            // The sky VAO has no world descriptors.
+            shader.set_world_surface_descriptors(0);
             shader.set_projection(projection);
-            if(paraboloid_mode)
-                shader.set_paraboloid(unsigned(face),far_plane);
             shader.set_clip({{0.0f,0.0f,0.0f,0.0f}},false);
             auto const fog=get_fog_settings();
             auto const fi=fog.info.value(),fc=fog.color.value();
             shader.set_fog(make_point(fi[0],fi[1],
-                the_config->enable_fog?fi[2]:0.0f,0.0f),
+                the_config->enable_fog?fi[2]:0.0f,fog_density(fi)),
                 make_point(fc[0],fc[1],fc[2]));
             jk_palette_effect effect{};
-            if(native_sector_palette_mode().load(
-                std::memory_order_relaxed)!=0)
+            if(!the_config->enable_sector_crossing_lighting ||
+               native_sector_palette_mode().load(std::memory_order_relaxed)!=0)
                 effect=read_native_jk_hardware_color_effects();
             shader.set_color_effects(
                 make_point(float(effect.filter[0]),float(effect.filter[1]),
@@ -851,7 +861,7 @@
                 make_point(effect.add[0]/255.0f,effect.add[1]/255.0f,
                     effect.add[2]/255.0f,effect.fade),
                 authored_light_limit(the_config->enable_baked_overbright));
-            // Keep MAT depth preference in Hemi/Cube/Shared/EnvMap
+            // Keep MAT depth preference in Cube/Shared/EnvMap
             // captures; reuse the state while adjacent buckets share bias.
             gpu_cached_polygon_offset capture_depth_offset(0.0f,0.0f);
             // Reuse a material binding only while the shader and sampler
@@ -898,10 +908,12 @@
             draw_reflection_capture_sky(shader,camera,view,frustum,
                 projection,capture_side,capture_side,
                 {{0.0f,0.0f,0.0f,0.0f}},false,false,
-                paraboloid_mode,surface_mask);
+                surface_mask);
             if(profile_shared)shared_capture_profile_window.cpu_ns[2]+=
                 elapsed_profile_ns(sky_started,profile_clock::now());
-            gl::set_front_face_raw(paraboloid_mode?GL_CW:GL_CCW);
+            shader.set_world_surface_descriptors(cache.descriptor_mode);
+            cache.bind_surface_descriptors();
+            gl::set_front_face_raw(GL_CCW);
             shader.set_modelview(view,false);
             shader.set_thing_fade(1.0f,0);
             gl::bind_vertex_array(cache.vao);
@@ -920,7 +932,7 @@
                         auto const reason=capture_world_visibility[
                             size_t(face)*cache.mesh.surfaces.size()+index];
                         if(reason!=reflection_capture_cull::visible) {
-                            if(reason==reflection_capture_cull::hemisphere)
+                            if(reason==reflection_capture_cull::frustum)
                                 ++total_world_bounds_culled;
                             continue;
                         }
@@ -928,15 +940,10 @@
                     if(surface_mask &&
                        (surface.surface_index>=surface_mask->size() ||
                         !(*surface_mask)[surface.surface_index]))continue;
-                    if(paraboloid_mode &&
-                       dual_paraboloid_bounds_outside(
-                           view,surface.bounds_min,surface.bounds_max,0.0f)) {
+                    if(gpu_3do_batch_outside_frustum(
+                            frustum,view,surface.bounds_min,surface.bounds_max)) {
                         ++total_world_bounds_culled;continue;
                     }
-                    if(!paraboloid_mode &&
-                       gpu_3do_batch_outside_frustum(
-                           frustum,view,surface.bounds_min,surface.bounds_max))
-                        continue;
                     }
                     counts.push_back(GLsizei(surface.count));
                     offsets.push_back(reinterpret_cast<void const *>(
@@ -956,6 +963,195 @@
             }
             if(profile_shared)shared_capture_profile_window.cpu_ns[3]+=
                 elapsed_profile_ns(world_started,profile_clock::now());
+            struct capture_instance_member {
+                gpu_3do_instance const *instance;
+                reflection_capture_parallel_visibility const *visibility;
+            };
+            struct capture_instance_bucket {
+                std::vector<capture_instance_member> members;
+                bool reversed=false,worthwhile=false,submitted=false;
+            };
+            std::vector<capture_instance_bucket> instance_buckets;
+            std::vector<std::pair<size_t,size_t>> instance_source_order;
+            std::unordered_multimap<uint64_t,size_t> instance_bucket_lookup;
+            auto submit_model=[&](gpu_3do_instance const &inst,
+                gpu_3do_matrix34 const &modelview,
+                reflection_capture_prepared_batches const *prepared,
+                std::vector<gpu_3do_group_submission const *> const &model_group_scratch,
+                std::vector<capture_instance_member> const *members,
+                size_t first_member,size_t instance_count) {
+                bool const force_solid=inst.effective_geometry_mode==3U;
+                auto group_key=[force_solid](gpu_3do_group_submission const *entry)
+                    ->gpu_3do_group_submission::capture_key const & {
+                    return entry->capture_keys[force_solid?1U:0U];
+                };
+                auto it=gpu_3do_gl_cache.find(inst.id);
+                if(it==gpu_3do_gl_cache.end()) {
+                    if(gpu_3do_gl_cache.size()>=8192U)return;
+                    it=gpu_3do_gl_cache.emplace(inst.id,
+                        std::make_unique<gpu_3do_gl_mesh>(
+                            *inst.geometry,
+                            the_config->profile_renderer
+                                ?&packed_3do_upload_profile:nullptr)).first;
+                }
+                // The normal view and shadow passes update last_drawn, but
+                // offscreen-only meshes may be invisible to both. Without
+                // this touch, the periodic 16-frame sweep immediately evicts
+                // actively used capture meshes, forcing repeated GL uploads.
+                // A capture counts as genuine mesh use, not a speculative
+                // acquisition. Keep the ordinary 256-frame expiration policy.
+                gpu_3do_last_drawn[inst.id]=gpu_3do_present_serial;
+                shader.set_modelview(modelview,true,
+                                     it->second->vertex_format);
+                shader.set_model_lighting(inst.ambient,inst.effective_light_mode,
+                    make_point(inst.colormap_tint[0],inst.colormap_tint[1],
+                               inst.colormap_tint[2]),
+                    make_point(inst.sector_tint[0],inst.sector_tint[1],
+                               inst.sector_tint[2]));
+                if(instance_count>1U) {
+                    std::array<float,24U*planar_reflection_capture_shader::max_capture_instances> data{};
+                    for(size_t n=0;n<instance_count;++n) {
+                        auto const &member=(*members)[first_member+n];
+                        auto const &m=member.visibility->modelview;
+                        auto const &source=*member.instance;
+                        float *d=data.data()+24U*n;
+                        for(size_t axis=0;axis<4U;++axis)
+                            for(size_t c=0;c<3U;++c)d[4U*axis+c]=m[3U*axis+c];
+                        d[3]=source.ambient;
+                        d[7]=float(source.effective_light_mode);
+                        for(size_t c=0;c<3U;++c) {
+                            d[16U+c]=source.colormap_tint[c];
+                            d[20U+c]=source.sector_tint[c];
+                        }
+                    }
+                    shader.set_capture_instances(data,instance_count);
+                }
+                shader.set_thing_fade(1.0f,0);
+                gl::bind_vertex_array(it->second->vao);
+                // Keep the projection-specific front convention, but use
+                // the same mirrored-Thing CullFace policy as the main view.
+                gl::set_front_face_raw(GL_CCW);
+                gl::set_face_cull_mode(gpu_3do_reversed_winding(inst.transform)
+                    ?gl::face_mode::front:gl::face_mode::back);
+                // Keep source order for exactly coplanar alpha cutouts.
+                size_t const item_count=prepared?prepared->runs.size():model_group_scratch.size();
+                for(size_t i=0;i<item_count;) {
+                    auto const &key=prepared?prepared->runs[i].key:group_key(model_group_scratch[i]);
+                    size_t group_end=i+1U;
+                    while(group_end<item_count &&
+                          (prepared?prepared->runs[group_end].key:
+                              group_key(model_group_scratch[group_end]))==key)
+                        ++group_end;
+                    reflection_capture_material_key const material_key{
+                        std::get<0>(key),std::get<1>(key),
+                        std::get<2>(key)};
+                    bool const solid=std::get<2>(key);
+                    auto const &mat=resolve_capture_material(material_key);
+                    if(submit_material(mat,solid,material_key,true)) {
+                        if(std::get<3>(key))gl::set_cull_face_enabled(false);
+                        else gl::set_cull_face_enabled(true);
+                        GLsizei const *draw_counts=nullptr;
+                        void const *const *draw_offsets=nullptr;
+                        size_t draw_range_count=0U;
+                        if(prepared) {
+                            auto const first=prepared->runs[i].first;
+                            auto const &last=prepared->runs[group_end-1U];
+                            draw_range_count=last.first+last.count-first;
+                            draw_counts=prepared->counts.data()+first;
+                            auto const &prepared_offsets=it->second->packed_index_format
+                                ?prepared->offsets16:prepared->offsets32;
+                            draw_offsets=prepared_offsets.data()+first;
+                        } else {
+                            counts.clear();offsets.clear();
+                            for(size_t k=i;k<group_end;++k) {
+                                auto const *group=model_group_scratch[k];
+                                counts.push_back(GLsizei(group->index_count));
+                                offsets.push_back(
+                                    reinterpret_cast<void const *>(
+                                        it->second->index_offset(
+                                            group->index_offset_bytes/sizeof(uint32_t))));
+                            }
+                            draw_counts=counts.data();draw_offsets=offsets.data();
+                            draw_range_count=counts.size();
+                        }
+                        if(instance_count>1U) {
+                            // Preserve each mesh's exact group sequence. One
+                            // instanced draw per original selected range.
+                            for(size_t k=0;k<draw_range_count;++k)
+                                glDrawElementsInstanced(GL_TRIANGLES,draw_counts[k],
+                                    it->second->raw_index_type(),draw_offsets[k],
+                                    GLsizei(instance_count));
+                            model_drawn+=draw_range_count*instance_count;
+                            total_model_batches+=draw_range_count;
+                            if(profile_shared) {
+                                auto &diag=shared_capture_profile_window;
+                                diag.model_batches+=draw_range_count;
+                                diag.model_ranges+=draw_range_count*instance_count;
+                                diag.instance_draws+=draw_range_count;
+                                diag.instance_ranges+=draw_range_count*instance_count;
+                                diag.instance_baseline_batches+=instance_count;
+                            }
+                            i=group_end;
+                            continue;
+                        }
+                        if(profile_shared) {
+                            auto &diag=shared_capture_profile_window;
+                            ++diag.model_batches;
+                            diag.model_ranges+=draw_range_count;
+                        }
+                        glMultiDrawElements(GL_TRIANGLES,draw_counts,
+                            it->second->raw_index_type(),draw_offsets,
+                            GLsizei(draw_range_count));
+                        model_drawn+=draw_range_count;
+                        ++total_model_batches;
+                    }
+                    i=group_end;
+                }
+                if(instance_count>1U)shader.set_capture_instances({},0U);
+            };
+            auto flush_instance_buckets=[&] {
+                if(instance_buckets.empty())return;
+                constexpr size_t limit=planar_reflection_capture_shader::max_capture_instances;
+                for(auto &bucket:instance_buckets) {
+                    auto const &b=bucket.members.front().visibility->batches;
+                    size_t material_batches=0U;
+                    for(size_t i=0;i<b.runs.size();++i)
+                        if(i==0U || b.runs[i].key!=b.runs[i-1U].key)++material_batches;
+                    bucket.worthwhile=reflection_capture_instancing_worthwhile(
+                        bucket.members.size(),b.counts.size(),material_batches,limit);
+                    if(profile_shared) {
+                        auto &diag=shared_capture_profile_window;
+                        ++diag.instance_buckets;
+                        diag.instance_candidates+=bucket.members.size();
+                    }
+                }
+                std::vector<gpu_3do_group_submission const *> const unused_groups;
+                // Unprofitable buckets are replayed at their original
+                // positions; profitable ones draw at their first occurrence.
+                for(auto const &pos:instance_source_order) {
+                    auto &bucket=instance_buckets[pos.first];
+                    if(!bucket.worthwhile) {
+                        auto const &member=bucket.members[pos.second];
+                        submit_model(*member.instance,member.visibility->modelview,
+                            &member.visibility->batches,unused_groups,nullptr,0U,1U);
+                        continue;
+                    }
+                    if(bucket.submitted)continue;
+                    bucket.submitted=true;
+                    for(size_t i=0;i<bucket.members.size();) {
+                        size_t const n=(std::min)(limit,bucket.members.size()-i);
+                        auto const &member=bucket.members[i];
+                        if(profile_shared && n>1U)
+                            shared_capture_profile_window.instance_batched_meshes+=n;
+                        submit_model(*member.instance,member.visibility->modelview,
+                            &member.visibility->batches,unused_groups,&bucket.members,i,n);
+                        i+=n;
+                    }
+                }
+                instance_source_order.clear();
+                instance_bucket_lookup.clear();
+                instance_buckets.clear();
+            };
             auto draw_model=[&](gpu_3do_instance const &inst,size_t model_index) {
                 if(reflection_excluded_owners.count(inst.shadow_owner)!=0U ||
                    inst.shadow_only || inst.camera_hud ||
@@ -1001,16 +1197,14 @@
                     return;
                 }
                 std::array<float,3> mesh_min{},mesh_max{};
+                bool mesh_inside=parallel && parallel->mesh_inside;
+                bool mesh_range_inside=parallel && parallel->mesh_range_inside;
                 if(!parallel && inst.geometry->cached_group_bounds(mesh_min,mesh_max)) {
-                    bool const outside=paraboloid_mode
-                        ?dual_paraboloid_bounds_outside(
-                            modelview,mesh_min,mesh_max,model_distance_limit)
-                        :((model_distance_limit>0.0f &&
-                            reflection_probe_bounds_outside_range(
-                                modelview,mesh_min,mesh_max,
-                                model_distance_limit)) ||
-                           gpu_3do_batch_outside_frustum(
-                               frustum,modelview,mesh_min,mesh_max));
+                    bool const outside=reflection_capture_bounds_reason(
+                        modelview,frustum,model_distance_limit,
+                        mesh_min,mesh_max,accept_whole_mesh?&mesh_inside:nullptr,
+                        accept_whole_mesh?&mesh_range_inside:nullptr)
+                        !=reflection_capture_cull::visible;
                     if(outside) {
                         total_model_groups_culled+=inst.geometry->groups.size();
                         if(profile_shared) {
@@ -1021,6 +1215,15 @@
                         return;
                     }
                 }
+                if(profile_shared) {
+                    auto &diag=shared_capture_profile_window;
+                    if(mesh_inside)++diag.accepted_meshes;
+                    if(mesh_range_inside)++diag.range_accepted_meshes;
+                    if(parallel) {
+                        diag.frustum_tests_avoided+=parallel->group_frustum_tests_avoided;
+                        diag.range_tests_avoided+=parallel->group_range_tests_avoided;
+                    }
+                }
                 // Like the main-camera path, transform the local eye once
                 // per model, not once for every opaque material group.
                 std::array<float,3> local_eye{};
@@ -1028,7 +1231,7 @@
                     gpu_3do_local_eye(modelview,local_eye);
                 // Capture blending is disabled. Shared capture sorts only
                 // uninterrupted fully opaque runs. Alpha-tested groups keep
-                // authored order; Hemi/Cube/EnvMap behavior is unchanged.
+                // authored order; Cube/EnvMap behavior is unchanged.
                 model_group_scratch.clear();
                 bool const force_solid=inst.effective_geometry_mode==3U;
                 auto const &submission=inst.geometry->cached_group_submissions();
@@ -1037,38 +1240,75 @@
                     ->gpu_3do_group_submission::capture_key const & {
                     return entry->capture_keys[force_solid?1U:0U];
                 };
-                for(auto const &entry:submission) {
+                auto const *prepared=parallel && parallel->batches.ready
+                    ?&parallel->batches:nullptr;
+                auto opaque_capture_key=[&](gpu_3do_group_submission::capture_key const &key) {
+                    reflection_capture_material_key const mat_key{
+                        std::get<0>(key),std::get<1>(key),std::get<2>(key)};
+                    auto const &mat=resolve_capture_material(mat_key);
+                    return !mat.alpha && !mat.masked && !mat.dithered &&
+                        !mat.special && !mat.emissive_only &&
+                        mat.blend!=material_blend_mode::fluid &&
+                        mat.blend!=material_blend_mode::multiply &&
+                        std::isfinite(mat.opacity) && mat.opacity>=0.999f;
+                };
+                reflection_capture_batch_order_stats prepared_order{};
+                if(prepared && candidate.is_shared &&
+                   !prepared->source_order_valid(opaque_capture_key,prepared_order)) {
+                    if(profile_shared)++shared_capture_profile_window.prepared_order_fallbacks;
+                    prepared=nullptr;
+                }
+                if(parallel && parallel->compact_ready) {
+                    // Submission metadata is cached in native group order.
+                    // Keep the original opaque-span ordering/barriers below;
+                    // the worker list changes only which groups we visit.
+                    if(!prepared)for(auto index:parallel->visible_groups)
+                        model_group_scratch.push_back(&submission[index]);
+                    total_model_groups_culled+=parallel->range_rejected;
+                    total_model_backface_culled+=parallel->backface_rejected;
+                    if(profile_shared) {
+                        auto &diag=shared_capture_profile_window;
+                        auto const selected=parallel->visible_groups.size();
+                        ++diag.compact_meshes;
+                        diag.compact_groups_skipped+=submission.size()-selected;
+                        // Count actual per-group serial visits, not ranges
+                        // already represented in the worker's draw runs.
+                        if(!prepared)diag.groups_checked+=selected;
+                        diag.groups_selected+=selected;
+                        if(prepared && selected) {
+                            ++diag.prepared_meshes;
+                            diag.prepared_ranges+=selected;
+                        }
+                    }
+                } else for(auto const &entry:submission) {
                     auto const &group=inst.geometry->groups[entry.group_index];
                     if(profile_shared)
                         ++shared_capture_profile_window.groups_checked;
                     if(parallel) {
                         auto const reason=parallel->groups[entry.group_index];
                         if(reason!=reflection_capture_cull::visible) {
-                            if(reason==reflection_capture_cull::hemisphere ||
-                               reason==reflection_capture_cull::range)
+                            if(reason==reflection_capture_cull::range)
                                 ++total_model_groups_culled;
                             if(reason==reflection_capture_cull::backface)
                                 ++total_model_backface_culled;
                             continue;
                         }
                     } else {
-                    if(paraboloid_mode &&
-                       dual_paraboloid_bounds_outside(
-                           modelview,group.bounds_min,group.bounds_max,
-                           model_distance_limit)) {
-                        ++total_model_groups_culled;continue;
-                    }
-                    if(!paraboloid_mode &&
-                       model_distance_limit>0.0f &&
+                    bool const accepted_range=mesh_range_inside && group.count!=0U;
+                    if(profile_shared && accepted_range)
+                        ++shared_capture_profile_window.range_tests_avoided;
+                    if(model_distance_limit>0.0f && !accepted_range &&
                        reflection_probe_bounds_outside_range(
                            modelview,group.bounds_min,group.bounds_max,
                            model_distance_limit)) {
                         ++total_model_groups_culled;continue;
                     }
-                    if(!paraboloid_mode &&
+                    if(!(mesh_inside && group.count!=0U) &&
                        gpu_3do_batch_outside_frustum(
                            frustum,modelview,
                            group.bounds_min,group.bounds_max))continue;
+                    if(profile_shared && mesh_inside && group.count!=0U)
+                        ++shared_capture_profile_window.frustum_tests_avoided;
                     // Match the main-camera authored JK face-plane test.
                     if(has_local_eye && !(group.face_type&0x1U) &&
                        group.plane_count>0 &&
@@ -1096,23 +1336,13 @@
                 }
                 // No drawable groups: skip GL cache lookup, shader uniforms,
                 // VAO binding and material resolution for this 3DO node.
-                if(model_group_scratch.empty())return;
+                if(prepared?prepared->counts.empty():model_group_scratch.empty())return;
                 if(candidate.is_shared) {
-                    auto const order=order_reflection_capture_opaque_spans(
+                    if(!prepared)order_reflection_capture_opaque_spans(
                         model_group_scratch,
                         [&](gpu_3do_group_submission const *entry) {
                             if(entry->native_translucent)return false;
-                            auto const &key=group_key(entry);
-                            reflection_capture_material_key const mat_key{
-                                std::get<0>(key),std::get<1>(key),
-                                std::get<2>(key)};
-                            auto const &mat=resolve_capture_material(mat_key);
-                            return !mat.alpha && !mat.masked && !mat.dithered &&
-                                !mat.special && !mat.emissive_only &&
-                                mat.blend!=material_blend_mode::fluid &&
-                                mat.blend!=material_blend_mode::multiply &&
-                                std::isfinite(mat.opacity) &&
-                                mat.opacity>=0.999f;
+                            return opaque_capture_key(group_key(entry));
                         },
                         [&](gpu_3do_group_submission const *a,
                             gpu_3do_group_submission const *b) {
@@ -1120,112 +1350,54 @@
                             if(ak!=bk)return ak<bk;
                             return a->group_index<b->group_index;
                         });
-                    if(profile_shared) {
-                        auto &diag=shared_capture_profile_window;
-                        diag.reorder_opaque_ranges+=order.opaque_ranges;
-                        diag.reorder_barriers+=order.source_order_ranges;
-                        diag.reorder_spans+=order.sorted_spans;
-                    }
                 }
-                auto it=gpu_3do_gl_cache.find(inst.id);
-                if(it==gpu_3do_gl_cache.end()) {
-                    if(gpu_3do_gl_cache.size()>=8192U)return;
-                    it=gpu_3do_gl_cache.emplace(inst.id,
-                        std::make_unique<gpu_3do_gl_mesh>(
-                            the_config->experimental_packed_3do_vertices,
-                            *inst.geometry,
-                            the_config->profile_renderer
-                                ?&packed_3do_upload_profile:nullptr)).first;
-                }
-                // The normal view and shadow passes update last_drawn, but
-                // offscreen-only meshes may be invisible to both. Without
-                // this touch, the periodic 16-frame sweep immediately evicts
-                // actively used capture meshes, forcing repeated GL uploads.
-                // A capture counts as genuine mesh use, not a speculative
-                // acquisition. Keep the ordinary 256-frame expiration policy.
-                gpu_3do_last_drawn[inst.id]=gpu_3do_present_serial;
-                shader.set_modelview(modelview,true,
-                                     it->second->packed_vertex_format);
-                shader.set_model_lighting(inst.ambient,inst.effective_light_mode,
-                    make_point(inst.colormap_tint[0],inst.colormap_tint[1],
-                               inst.colormap_tint[2]),
-                    make_point(inst.sector_tint[0],inst.sector_tint[1],
-                               inst.sector_tint[2]));
-                shader.set_thing_fade(1.0f,0);
-                gl::bind_vertex_array(it->second->vao);
-                // Keep the projection-specific front convention, but use
-                // the same mirrored-Thing CullFace policy as the main view.
-                gl::set_front_face_raw(paraboloid_mode?GL_CW:GL_CCW);
-                gl::set_face_cull_mode(gpu_3do_reversed_winding(inst.transform)
-                    ?gl::face_mode::front:gl::face_mode::back);
-                // Keep source order for exactly coplanar alpha cutouts.
-                for(size_t i=0;i<model_group_scratch.size();) {
-                    auto const &key=group_key(model_group_scratch[i]);
-                    size_t group_end=i+1U;
-                    while(group_end<model_group_scratch.size() &&
-                          group_key(model_group_scratch[group_end])==key)
-                        ++group_end;
-                    reflection_capture_material_key const material_key{
-                        std::get<0>(key),std::get<1>(key),
-                        std::get<2>(key)};
-                    bool const solid=std::get<2>(key);
-                    auto const &mat=resolve_capture_material(material_key);
-                    if(submit_material(mat,solid,material_key,true)) {
-                        if(std::get<3>(key))gl::set_cull_face_enabled(false);
-                        else gl::set_cull_face_enabled(true);
-                        counts.clear();offsets.clear();
-                        for(size_t k=i;k<group_end;++k) {
-                            auto const *group=model_group_scratch[k];
-                            counts.push_back(GLsizei(group->index_count));
-                            offsets.push_back(
-                                reinterpret_cast<void const *>(
-                                    group->index_offset_bytes));
+                // Cross-Thing reordering is experimental: capture has
+                // depth writes and no blending, but equal-depth ties can
+                // differ across distinct Things. Preserve order within each
+                // mesh, require exact selected ranges, and never batch HUD,
+                // sprites, decals, faded Things or a sorter fallback.
+                if(instance_capture && prepared && inst.shadow_owner &&
+                   !inst.transient_procedural) {
+                    bool const reversed=gpu_3do_reversed_winding(inst.transform);
+                    auto const hash=reflection_capture_instance_hash(
+                        inst,parallel->visible_groups,reversed);
+                    auto const candidates=instance_bucket_lookup.equal_range(hash);
+                    size_t bucket_index=instance_buckets.size();
+                    for(auto it=candidates.first;it!=candidates.second;++it) {
+                        auto const &bucket=instance_buckets[it->second];
+                        auto const &first=bucket.members.front();
+                        if(reflection_capture_instance_compatible(
+                            inst,parallel->visible_groups,reversed,
+                            *first.instance,first.visibility->visible_groups,bucket.reversed)) {
+                            bucket_index=it->second;break;
                         }
-                        if(profile_shared) {
-                            auto &diag=shared_capture_profile_window;
-                            ++diag.model_batches;
-                            diag.model_ranges+=counts.size();
-                            if(counts.size()==1U)++diag.model_single_batches;
-                            else if(counts.size()<=3U)
-                                ++diag.model_small_batches;
-                            else ++diag.model_large_batches;
-                            // Sample 1/32 calls instead of timing each one;
-                            // GL driver work can be deferred to later calls.
-                            if((diag.model_batches&31U)==0U) {
-                                auto const gl_started=profile_clock::now();
-                                glMultiDrawElements(GL_TRIANGLES,counts.data(),
-                                    GL_UNSIGNED_INT,offsets.data(),
-                                    GLsizei(counts.size()));
-                                diag.sampled_gl_ns+=elapsed_profile_ns(
-                                    gl_started,profile_clock::now());
-                                ++diag.sampled_gl_calls;
-                            } else {
-                                glMultiDrawElements(GL_TRIANGLES,counts.data(),
-                                    GL_UNSIGNED_INT,offsets.data(),
-                                    GLsizei(counts.size()));
-                            }
-                        } else {
-                            glMultiDrawElements(GL_TRIANGLES,counts.data(),
-                                GL_UNSIGNED_INT,offsets.data(),
-                                GLsizei(counts.size()));
-                        }
-                        model_drawn+=counts.size();
-                        ++total_model_batches;
                     }
-                    i=group_end;
+                    if(bucket_index==instance_buckets.size()) {
+                        instance_buckets.push_back({{},reversed});
+                        instance_bucket_lookup.emplace(hash,bucket_index);
+                    }
+                    auto &bucket=instance_buckets[bucket_index];
+                    instance_source_order.emplace_back(bucket_index,bucket.members.size());
+                    bucket.members.push_back({&inst,parallel});
+                    return;
                 }
+                // Do not reorder past a model using the original collector
+                // or one which was deliberately excluded from instancing.
+                flush_instance_buckets();
+                submit_model(inst,modelview,prepared,model_group_scratch,nullptr,0U,1U);
             };
             auto const models_started=profile_shared
                 ?profile_clock::now():profile_clock::time_point{};
             for(size_t i=0;i<capture_models.size();++i)
                 draw_model(*capture_models[i],i);
+            flush_instance_buckets();
             if(profile_shared)shared_capture_profile_window.cpu_ns[4]+=
                 elapsed_profile_ns(models_started,profile_clock::now());
             total_world_drawn+=world_drawn;
             total_model_drawn+=model_drawn;
             if(face==0)
                 total_acquired_nodes+=offscreen.stats.ready_nodes;
-            } // Direct: two paraboloid passes; otherwise six cube faces.
+            } // Six cube faces.
                 } // Restore external GL state once after all faces.
             auto const mips_started=profile_shared
                 ?profile_clock::now():profile_clock::time_point{};
@@ -1277,9 +1449,9 @@
                         " model_groups_bounds_rejected=",total_model_groups_culled,
                         " NOTE=world_geometry_no_distance_limit");
             }
-            if(the_config->profile_renderer)
-                ++reflection_refreshes_window[candidate.is_global?3U:
-                    candidate.is_shared?0U:paraboloid_mode?1U:2U];
+            if(the_config->profile_renderer && !candidate.is_global)
+                ++reflection_refreshes_window[
+                    candidate.is_shared?0U:1U];
             if(candidate.is_global) {
                 // Publish only after all six scene views and the complete
                 // equirectangular image have been drawn. A failure leaves
@@ -1345,6 +1517,8 @@
                         global_env_fade_seconds=global_request->fade_time;
                         global_env_fade_start=published_at;
                         global_env_completed_sequence=global_request->sequence;
+                        if(the_config->profile_renderer)
+                            ++reflection_refreshes_window[2U];
                         LOG_INFO("CaptureEnvMap published: source=",selected_owner,
                                  " face=",side," equirect=",side*4,"x",side*2,
                                  " fade=",global_env_fade_seconds,
@@ -1352,6 +1526,11 @@
                                  origin==global_env_fade_origin::composited_capture
                                      ?1:0);
                     }
+                } else {
+                    LOG_WARNING("CaptureEnvMap conversion failed: sequence=",
+                                global_env_active_sequence,
+                                " attempt=",global_env_attempt_count,
+                                " previous map retained");
                 }
                 reflection_probes.erase(0U);
                 continue;
@@ -1359,8 +1538,7 @@
             if(the_config->profile_renderer && gpu_3do_present_serial%120U==0U)
                 LOG_INFO(candidate.is_shared
                              ?"SHARED cube owner="
-                             :(paraboloid_mode?"HEMI paraboloid owner=":
-                                                "CUBE capture owner="),
+                             :"CUBE capture owner=",
                          selected_owner,
                          " capture_side=",capture_side,
                          " distance_limit=",probe_distance_limit,
@@ -1370,6 +1548,9 @@
                           " parallel=",capture_parallel?1:0,
                           " parallel_work=",capture_parallel_work,
                           " parallel_us=",capture_parallel_wall_us,
+                          " compact_visibility=",compact_visibility?1:0,
+                          " prepared_batches=",prepare_batches?1:0,
+                          " instancing=",instance_capture?1:0,
                          " result_side=",output_side,
                          " result_layers=",output_layers,
                          " world_faces=",total_world_drawn,
@@ -1380,6 +1561,8 @@
                          " world_bounds_culled=",total_world_bounds_culled,
                          " thing_range_culled=",total_thing_range_culled,
                          " shared_range_exempt_nodes=",shared_range_exempt_nodes,
+                         " probe_classified_geometries=",probe_modes.size(),
+                         " shared_classified_geometries=",shared_groups.size(),
                          " scene_preparations=",capture_scene_preps,
                          " acquired_nodes=",total_acquired_nodes,
                          " cached_owners=",reflection_probes.size());
