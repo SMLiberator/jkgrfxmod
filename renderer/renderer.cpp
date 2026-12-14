@@ -7938,10 +7938,8 @@ void main() {
             // Preserve all ordering barriers after the saber layer fixup.
             // A homogeneous eligible list needs no depth sort at all.
             if(order_independent_alpha) {
-                using alpha_key_type=decltype(alpha_batch_key(std::declval<pending_draw const &>()));
-                static thread_local std::vector<std::pair<alpha_key_type,pending_draw>> alpha_order_scratch;
                 auto const stats=gpu_3do_alpha_reorder_runs(
-                    draws,commutative_mode,alpha_batch_key,alpha_order_scratch);
+                    draws,commutative_mode,alpha_batch_key);
                 if(gpu_profiling && gpu_3do_present_serial%120U==0U)
                     LOG_INFO("PERF order_independent_alpha frame=",gpu_3do_present_serial,
                         " depth_sort_skipped=",skip_alpha_depth_sort,

@@ -95,6 +95,16 @@ namespace jkgm {
         scratch.clear();
         return stats;
     }
+    // Keep persistent scratch outside the very large renderer function:
+    // MSVC limits block-scope static objects with nontrivial lifetimes.
+    template<class Draw,class Mode,class Key>
+    inline gpu_3do_alpha_run_stats gpu_3do_alpha_reorder_runs(
+        std::vector<Draw> &draws,Mode mode,Key key)
+    {
+        using key_type=decltype(key(std::declval<Draw const &>()));
+        static thread_local std::vector<std::pair<key_type,Draw>> scratch;
+        return gpu_3do_alpha_reorder_runs(draws,mode,key,scratch);
+    }
     // Emissive-only material coverage is independent of albedo alpha:
     // emission must blend additively even when the base is fully invisible.
     // This works with or without a texture image.

@@ -19,7 +19,7 @@ int main() {
         for(size_t i=0;i<mixed.size();++i)assert(mixed[i].id==expected[i]);
         std::vector<item> homogeneous{{2,2,0},{2,1,1},{2,2,2}};
         assert(gpu_3do_alpha_single_commutative_run(homogeneous,mode));
-        stats=gpu_3do_alpha_reorder_runs(homogeneous,mode,key,scratch);
+        stats=gpu_3do_alpha_reorder_runs(homogeneous,mode,key);
         assert(stats.runs==1 && stats.ranges==3);
         assert(homogeneous[0].id==1 && homogeneous[1].id==0 && homogeneous[2].id==2);
         std::vector<item> normal{{0,2,0},{0,1,1}};
@@ -28,7 +28,7 @@ int main() {
         assert(stats.runs==0 && normal[0].id==0 && normal[1].id==1);
         std::vector<item> empty;
         assert(!gpu_3do_alpha_single_commutative_run(empty,mode));
-        assert(gpu_3do_alpha_reorder_runs(empty,mode,key,scratch).runs==0);
+        assert(gpu_3do_alpha_reorder_runs(empty,mode,key).runs==0);
     }
     auto solid=choose_gpu_3do_alpha_mode(false,false,false,false,1.f);
     auto mixed=choose_gpu_3do_alpha_mode(false,true,false,false,1.f);
