@@ -2249,7 +2249,7 @@ namespace {
             lookup_ns=0,acquire_ns=0,restored_joints=0,
             retained_in_interval=0,refreshed_native_stale=0,
             refresh_skipped_native_current=0,
-            captured_world_parity_rejects=0,source_identity_rejects=0,
+            captured_world_parity_rejects=0,
             early_attempts=0,early_hits=0,early_due=0,early_guards=0,
             early_source_misses=0,early_queue_rejects=0,
             early_local_builds=0,early_local_hits=0,
@@ -5459,7 +5459,10 @@ namespace {
                             state.rd,model,plan.geoset,plan.node_count,
                             mesh_revision::pose_uncertainty_epoch()) &&
                         pose.draw_local.size()==plan.node_count &&
-                        cached_draw_cuts_match(pose,cuts.data(),plan.node_count);
+                        cached_draw_cuts_match(pose,cuts.data(),plan.node_count) &&
+                        // Hierarchy/active-node membership is structural;
+                        // drawable mesh assignments are never part of it.
+                        cached_draw_nodes_match(pose,plan,cuts.data());
                     if(!stable) {
                         ++lp.early_guards;
                         erase_limited_pose(owner);
@@ -8354,7 +8357,6 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                     " sampled_with_native_stale=",l.refreshed_native_stale,
                     " capture_skipped_native_current=",l.refresh_skipped_native_current,
                     " captured_world_parity_rejects=",l.captured_world_parity_rejects,
-                    " source_identity_rejects=",l.source_identity_rejects,
                     " budget_rejects=",l.budget_rejects," restored_joints=",l.restored_joints,
                     " lookup_us_avg=",double(l.lookup_ns)/1000.0/p.frames,
                     " acquire_us_avg=",double(l.acquire_ns)/1000.0/p.frames,
