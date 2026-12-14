@@ -187,6 +187,33 @@ struct articulated_3do_draw_state {
     gpu_3do_matrix34 cached_placement{};
     uint64_t cached_owner=0;
 };
+// The persistent GPU path composes (camera * Thing placement) * local
+// per vertex. Compare that association with the ordinary CPU world-joint
+// view transform before admitting an anchor to the local palette. Rotation
+// order, mirrored/scaled nodes and large-world translation are all allowed;
+// imprecise or invalid compositions fall back to world-space submission.
+inline bool articulated_3do_local_view_parity(
+    gpu_3do_matrix34 const &camera,gpu_3do_matrix34 const &placement,
+    gpu_3do_matrix34 const &local,gpu_3do_matrix34 const &world,
+    double &maximum_error) {
+    if(!gpu_3do_matrix_finite(camera) || !gpu_3do_matrix_finite(placement) ||
+       !gpu_3do_matrix_finite(local) || !gpu_3do_matrix_finite(world))return false;
+    auto const composed=gpu_3do_native_modelview(
+        gpu_3do_native_modelview(camera,placement),local);
+    auto const reference=gpu_3do_native_modelview(camera,world);
+    for(size_t i=0;i<composed.size();++i) {
+        if(!std::isfinite(composed[i]) || !std::isfinite(reference[i]))return false;
+        double const error=std::abs(double(composed[i])-double(reference[i]));
+        maximum_error=std::max(maximum_error,error);
+        // Two CPU affine multiplies versus one GPU affine composition.
+        // Allow bounded float reassociation; reject actual pose divergence.
+        double const scale=std::max(std::abs(double(composed[i])),
+                                    std::abs(double(reference[i])));
+        if(error>0.0005+16.0*double(std::numeric_limits<float>::epsilon())*scale)
+            return false;
+    }
+    return true;
+}
 // A compact model keeps one ordered world-space list. Each joint's
 // mask preserves the ordinary mesh sphere test (including diffuse mode).
 // No native pointers or camera IDs are used as bit positions.

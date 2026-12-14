@@ -2180,6 +2180,7 @@ namespace {
             acquire_ns=0,build_ns=0,pose_ns=0,total_ns=0,
             evictions=0,fast_models=0,fast_meshes=0,fast_queue_ns=0,
             whole_models=0,whole_joints=0,whole_light_rejects=0,whole_other_rejects=0,
+            whole_cached_slot_models=0,whole_skipped_inactive_slots=0,
             whole_context_rejects=0,
             whole_owner_key_rejects=0,
             whole_owner_eligibility_rejects=0,
@@ -4852,6 +4853,11 @@ namespace {
             return true;
         };
         if(state->cached_active_slots) {
+            if(the_config->profile_renderer) {
+                ++p.whole_cached_slot_models;
+                p.whole_skipped_inactive_slots+=
+                    pose.joints.size()-state->cached_active_slots->size();
+            }
             // An immutable prepared set skips the full source-slot scan.
             // Topology, source identity and cut bits were already checked
             // by the owner early-cache guard before reaching this packet.
@@ -5504,14 +5510,20 @@ namespace {
                                         auto world=std::make_shared<
                                             articulated_3do_draw_state>();
                                         world->source=source_it->second.geometry;
-                                        // Early FPS-limited packets deliberately
-                                        // use the established WORLD-space joint
-                                        // SSBO path first. Its correctness is
-                                        // already exercised by live articulated
-                                        // models; the persistent GPU-local path
-                                        // needs a separate visual parity audit.
-                                        world->cached_owner=0;
+                                        // Ordinary CPU world-space joints stay
+                                        // present for culling, light selection,
+                                        // capture parity and compatibility.
+                                        // When requested, the GL path can
+                                        // instead reuse an immutable local
+                                        // palette with Thing placement in the
+                                        // vertex shader. The GL admission
+                                        // checks view-space parity and can
+                                        // return to these world joints.
                                         world->cached_placement=world_placement;
+                                        if(the_config->experimental_articulated_3do_persistent_palette) {
+                                            world->cached_owner=owner;
+                                            world->cached_local_joints=cache.local;
+                                        }
                                         world->cached_active_slots=cache.active_slots;
                                         world->pose.active=cache.active;
                                         world->pose.joints.resize(cache.active.size());
@@ -8171,6 +8183,8 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                     " fast_models=",a.fast_models," fast_meshes=",a.fast_meshes,
                     " fast_queue_us_avg=",avg(a.fast_queue_ns),
                     " whole_models=",a.whole_models," whole_joints=",a.whole_joints,
+                    " cached_slot_models=",a.whole_cached_slot_models,
+                    " skipped_inactive_slots=",a.whole_skipped_inactive_slots,
                     " whole_light_rejects=",a.whole_light_rejects," whole_other_rejects=",a.whole_other_rejects,
                     " whole_context_rejects=",a.whole_context_rejects,
                     " whole_owner_key_rejects=",a.whole_owner_key_rejects,
@@ -8316,7 +8330,7 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                     " world_builds=",l.early_world_builds,
                     " world_hits=",l.early_world_hits,
                     " cpu_us_avg=",double(l.early_ns)/1000.0/p.frames,
-                    " NOTE=early_compact_articulated;world_palette_parity_route;no_native_pose_or_KEY_cursor_or_model_pose_revalidation_between_samples");
+                    " NOTE=early_compact_articulated;local_GPU_palette_if_enabled_and_parity_checked;CPU_world_for_culling;no_native_pose_or_KEY_cursor_revalidation_between_samples");
             }
             limited_pose_profile={};
             report_procedural_event_audit(p.frames);

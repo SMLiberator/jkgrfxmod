@@ -8195,12 +8195,15 @@ void main() {
             static thread_local std::unordered_map<articulated_3do_draw_state const *,int> articulated_offsets;
             static thread_local uint64_t articulated_palette_serial=0;
             uint64_t local_hits=0,local_uploads=0,local_bytes=0,local_fallbacks=0,
+                local_parity_rejects=0,local_audit_joints=0,
                 local_draw_calls=0,local_draw_ranges=0,local_mdi_calls=0,local_mdi_commands=0;
             bool const persistent_local_enabled=the_config->experimental_articulated_3do_persistent_palette;
             auto retain_local_palette=[&](articulated_3do_draw_state const &state)->int {
                 if(!persistent_local_enabled || !state.cached_owner || !state.cached_local_joints)return 0;
                 auto const &joints=*state.cached_local_joints;
-                if(joints.empty() || joints.size()!=state.pose.joints.size())return 0;
+                if(joints.empty() || joints.size()!=state.pose.joints.size() ||
+                   state.pose.active.size()!=joints.size() ||
+                   !gpu_3do_matrix_finite(state.cached_placement))return 0;
                 size_t const bytes=joints.size()*sizeof(articulated_3do_joint);
                 size_t const cap=std::min<size_t>(modern_gl::instance_ssbo_bytes,8U*1024U*1024U);
                 // Reserve 256 ordered MDI root records, two joint-sized
@@ -8217,6 +8220,31 @@ void main() {
                     std::memcmp(it->second.joints->data(),joints.data(),bytes)==0)) {
                     it->second.last_frame=gpu_3do_present_serial;++local_hits;
                     return -int(it->second.offset/sizeof(articulated_3do_joint))-2;
+                }
+                // Test first, middle and final active joints against the
+                // already-built world reference. This is a small bounded
+                // CPU audit per Thing; no native KEY/hierarchy evaluation.
+                // Rejection uses the existing world-palette draw unchanged.
+                std::array<size_t,3> checks{{joints.size(),joints.size(),joints.size()}};
+                for(size_t k=0;k<joints.size();++k)if(state.pose.active[k]) {
+                    if(checks[0]==joints.size())checks[0]=k;
+                    checks[2]=k;
+                }
+                if(checks[0]==joints.size())return 0;
+                size_t const midpoint=(checks[0]+checks[2])/2U;
+                for(size_t k=midpoint;k<joints.size();++k)
+                    if(state.pose.active[k]){checks[1]=k;break;}
+                double max_error=0.0;
+                for(size_t k:checks) {
+                    if(k==joints.size())continue;
+                    ++local_audit_joints;
+                    if(!articulated_3do_local_view_parity(native_view,
+                        state.cached_placement,
+                        unpack_articulated_3do_joint(joints[k]),
+                        unpack_articulated_3do_joint(state.pose.joints[k]),
+                        max_error)) {
+                        ++local_parity_rejects;++local_fallbacks;return 0;
+                    }
                 }
                 // Never overwrite a slot already referenced by this frame.
                 if(it!=articulated_local_entries.end() && it->second.last_frame==gpu_3do_present_serial) {
@@ -8320,6 +8348,8 @@ void main() {
                 LOG_INFO("PERF articulated_persistent_palette frame=",gpu_3do_present_serial,
                     " enabled=",persistent_local_enabled," hits=",local_hits," uploads=",local_uploads,
                     " uploaded_bytes=",local_bytes," fallbacks=",local_fallbacks,
+                    " parity_rejects=",local_parity_rejects,
+                    " parity_checked_joints=",local_audit_joints,
                     " retained=",articulated_local_entries.size()," used_bytes=",articulated_local_used,
                     " allocated_bytes=",articulated_local_capacity,
                     " NOTE=sample_frame;validated_local_anchors;CPU_world_compat_retained");

@@ -60,6 +60,19 @@ int main() {
     rotations[3][0]=0x3f800000U;assert(idle_draw_authored_rotations(idle_plan,rotations));
     rotations[0][1]=0x3f800000U;assert(!idle_draw_authored_rotations(idle_plan,rotations));
     }
+    // The GPU local-joint path composes camera*root*local, while its CPU
+    // compatibility rendering uses camera*world. Equivalent affine
+    // matrices must be admitted, but diverging poses must fall back.
+    {
+        gpu_3do_matrix34 camera{{0,1,0,-1,0,0,0,0,1,150,20,-40}};
+        gpu_3do_matrix34 root{{0,-1,0,1,0,0,0,0,1,110,-37,5}};
+        gpu_3do_matrix34 local{{-2,0,0,0,0.5f,0,0,0,3,2,3,4}};
+        auto world=gpu_3do_restore_world_joint(root,local);
+        double max_error=0.0;
+        assert(articulated_3do_local_view_parity(camera,root,local,world,max_error));
+        world[9]+=0.25f;
+        assert(!articulated_3do_local_view_parity(camera,root,local,world,max_error));
+    }
     // Immutable sampled joint membership can be processed without walking
     // the entire model hierarchy or scanning inactive source slots each draw.
     std::vector<uint16_t> sampled_slots;
