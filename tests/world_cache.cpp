@@ -439,6 +439,19 @@ int main()
            sector_frame.hits==1U && sector_frame.failed_reads==0U);
     assert(sector_reads==1U && cmp_reads==1U);
     assert(face_tint[0]==face_tint[4] && cmp_rgb[0]==cmp_rgb[4]);
+    // Descriptor modes use the same cached state without vertex tint arrays.
+    auto const legacy_light=rgb;
+    for(auto const &face:{lit_face,same_sector_face}) {
+        world_cache_sector_frame_state state{};
+        uint32_t owner=0;
+        assert(sample_world_cache_surface_light(
+            counted_light_read,light_surfaces,mesh,face,8U,dynamic_lights,rgb,
+            nullptr,nullptr,false,0.0f,nullptr,nullptr,0U,nullptr,false,
+            &sector_frame,&owner,&state));
+        assert(state.tint==face_tint[0] && state.cmp_tint==cmp_rgb[0]);
+        assert(owner==light_sector && sector_reads==1U && cmp_reads==1U);
+    }
+    assert(legacy_light==rgb);
     // The snapshot does not change partway through one render frame.
     lf32(light_sector+0x10U,0.42f);
     assert(cached_light(same_sector_face,sector_frame,counted_light_read));

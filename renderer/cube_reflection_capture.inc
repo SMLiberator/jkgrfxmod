@@ -38,7 +38,7 @@
             if(!the_config->enable_reflections || !the_config->use_gpu_cache ||
                mode!=renderer_mode::ingame || !ogs ||
                !world_cache_target || !world_cache_target->ready ||
-               !frame_world_cache_camera.valid ||
+               !world_prep.ready || !frame_world_cache_camera.valid ||
                !frame_world_cache_camera.perspective) {
                 reflection_probes.clear();
                 return;
@@ -624,11 +624,13 @@
                 std::unordered_set<uint64_t> acquired;
                 for(auto const &inst:capture_offscreen.nodes)
                     if(inst.shadow_owner)acquired.insert(inst.shadow_owner);
-                // Static surface organization survives across faces, owners
-                // and world-cache frames, but not world geometry revisions.
                 auto &cache=*world_cache_target;
-                reflection_world_buckets.refresh(
-                    cache.loaded_world,cache.revision,cache.mesh.surfaces);
+                prepare_capture_world([&](world_cache_surface_range const &surface) {
+                    auto const &all=all_directions_visibility;
+                    return !all.valid || (surface.surface_index<all.surfaces.size() &&
+                                          all.surfaces[surface.surface_index]);
+                });
+                upload_world_attributes();
 
                 // Native scans, poses, materials and GL remain on the render
                 // thread; only immutable face and model visibility is shared.
@@ -754,15 +756,11 @@
                 size_t capture_parallel_work=0U;
                 uint64_t capture_parallel_wall_us=0U;
                 if((the_config->render_multithreading_mode>=1)) {
-                    std::vector<size_t> world_indices;
-                    for(auto const &bucket:reflection_world_buckets.buckets())
-                        world_indices.insert(world_indices.end(),
-                            bucket.surfaces.begin(),bucket.surfaces.end());
                     size_t group_work=0;
                     for(auto const *inst:capture_models)
                         if(inst->geometry)group_work+=inst->geometry->groups.size();
                     capture_parallel_work=size_t(face_count)*
-                        (group_work+world_indices.size());
+                        (group_work+reflection_world_buckets.size());
                     if(capture_parallel_work>=512U) {
                         std::array<gpu_3do_matrix34,6> capture_views{};
                         std::array<gpu_3do_native_frustum,6> capture_frusta{};
@@ -792,12 +790,10 @@
                             auto &workers=*cpu_visibility_workers;
                             if(workers.available()) {
                                 auto const count=capture_models.size();
-                                auto const world_count=world_indices.size();
-                                auto const surface_count=cache.mesh.surfaces.size();
+                                reflection_world_buckets.flatten(probe_world_indices);
+                                auto const world_count=probe_world_indices.size();
                                 capture_model_visibility.resize(size_t(face_count)*count);
-                                capture_world_visibility.assign(
-                                    size_t(face_count)*surface_count,
-                                    reflection_capture_cull::visible);
+                                capture_world_visibility.resize(size_t(face_count)*world_count);
                                 auto const parallel_started=profile_clock::now();
                                 capture_parallel=workers.execute([&](unsigned lane) {
                                     workers.for_each_lane_job(lane,size_t(face_count)*count,[&](size_t job) {
@@ -813,10 +809,10 @@
                                     });
                                     workers.for_each_lane_job(lane,size_t(face_count)*world_count,[&](size_t job) {
                                         size_t const f=job/world_count;
-                                        size_t const index=world_indices[job%world_count];
+                                        size_t const index=probe_world_indices[job%world_count];
                                         auto const &surface=cache.mesh.surfaces[index];
                                         auto const &portal=cube_visibility[f];
-                                        auto &reason=capture_world_visibility[f*surface_count+index];
+                                        auto &reason=capture_world_visibility[job];
                                         if(portal.valid &&
                                            (surface.surface_index>=portal.surfaces.size() ||
                                             !portal.surfaces[surface.surface_index])) {
@@ -1059,13 +1055,13 @@
             // visibility and transformed geometry bounds vary per direction.
             auto const world_started=profile_shared
                 ?profile_clock::now():profile_clock::time_point{};
+            size_t visibility_slot=size_t(face)*reflection_world_buckets.size();
             for(auto const &bucket:reflection_world_buckets.buckets()) {
                 counts.clear();offsets.clear();
                 for(size_t const index:bucket.surfaces) {
                     auto const &surface=cache.mesh.surfaces[index];
                     if(capture_parallel) {
-                        auto const reason=capture_world_visibility[
-                            size_t(face)*cache.mesh.surfaces.size()+index];
+                        auto const reason=capture_world_visibility[visibility_slot++];
                         if(reason!=reflection_capture_cull::visible) {
                             if(reason==reflection_capture_cull::frustum)
                                 ++total_world_bounds_culled;

@@ -28,7 +28,7 @@
                 pending.push_back(request);
             }
             if(pending.empty())return;
-            if(!the_config->use_gpu_cache || !ogs ||
+            if(!world_prep.ready || !the_config->use_gpu_cache || !ogs ||
                mode!=renderer_mode::ingame || !world_cache_target ||
                !world_cache_target->ready || !frame_world_cache_camera.valid ||
                !engine_material_debug::matches_tested_executable()) {
@@ -44,8 +44,6 @@
                 return engine_material_debug::read_bytes(at,dst,bytes);
             };
             auto &cache=*world_cache_target;
-            reflection_world_buckets.refresh(
-                cache.loaded_world,cache.revision,cache.mesh.surfaces);
             bool const portal_ready=cache.reflected_portal_graph.ensure(
                 read,cache.loaded_world,cache.revision,cache.world,
                 cache.mesh,cache.cached_surface_lookup);
@@ -177,6 +175,15 @@
                             }
                     } else visible_thing_sectors.clear();
                 }
+
+                prepare_capture_world([&](world_cache_surface_range const &surface) {
+                    if(!visible_surfaces.empty() &&
+                       (surface.surface_index>=visible_surfaces.size() ||
+                        !visible_surfaces[surface.surface_index]))return false;
+                    return projection.orthographic || !gpu_3do_batch_outside_frustum(
+                        frustum,view,surface.bounds_min,surface.bounds_max);
+                });
+                upload_world_attributes();
 
                 // Native Thing discovery must use the new camera, never the
                 // main viewer. For orthographic capture the standard JK
@@ -315,14 +322,6 @@
                         counts.clear();offsets.clear();
                         for(size_t index:bucket.surfaces) {
                             auto const &surface=cache.mesh.surfaces[index];
-                            if(!visible_surfaces.empty() &&
-                               (surface.surface_index>=visible_surfaces.size() ||
-                                !visible_surfaces[surface.surface_index]))
-                                continue;
-                            if(!projection.orthographic &&
-                               gpu_3do_batch_outside_frustum(
-                                   frustum,view,surface.bounds_min,
-                                   surface.bounds_max))continue;
                             counts.push_back(GLsizei(surface.count));
                             offsets.push_back(reinterpret_cast<void const *>(
                                 uintptr_t(surface.first_index)*

@@ -42,13 +42,12 @@ int main() {
     }
     std::vector<uint32_t> lookup(14U,0xffffffffU);
     for(uint32_t i=0;i<4;++i)lookup[10U+i]=i;
-    std::vector<std::array<float,3>> tint(16,{{0.25f,0.5f,0.75f}});
-    std::vector<std::array<float,3>> cmp(16,{{1.0f,0.0f,0.25f}});
-    std::vector<std::array<float,2>> uv(16,{{-17.0f,99.25f}});
+    std::array<float,3> tint{{0.25f,0.5f,0.75f}},cmp{{1.0f,0.0f,0.25f}};
     world_cache_draw_candidate a{};
+    a.uv_offset={{-17.0f,99.25f}};
     a.surface_index=12U;a.first_index=12U;a.count=6U;
     assert(stage_world_cache_surface_descriptor(
-        mesh,lookup,a,tint,cmp,uv,desc));
+        mesh,lookup,a,tint,cmp,desc));
     assert(desc[2].normal_scroll_x[3]==-17.0f);
     assert(desc[2].tint_scroll_y[0]==0.25f);
     assert(desc[2].tint_scroll_y[3]==99.25f);
@@ -66,11 +65,11 @@ int main() {
     assert(plan_world_cache_live_upload(desc,uploaded,stream).empty());
     a.surface_index=13U;a.first_index=18U;
     assert(stage_world_cache_surface_descriptor(
-        mesh,lookup,a,tint,cmp,uv,desc));
+        mesh,lookup,a,tint,cmp,desc));
     assert(desc[3].tint_scroll_y[3]==99.25f);
     a.count=3U;
     assert(!stage_world_cache_surface_descriptor(
-        mesh,lookup,a,tint,cmp,uv,desc));
+        mesh,lookup,a,tint,cmp,desc));
     // Mode 2 deduplicates live sector state across two independent faces,
     // and validates the native contiguous SithSector ownership mapping.
     uint32_t sector=0U;
@@ -94,7 +93,7 @@ int main() {
     a.surface_index=12U;a.first_index=12U;a.count=6U;
     assert(stage_world_cache_sector_surface_descriptor(
         mesh,lookup,a,sector_table+0x98U,sector_table,4U,
-        tint,cmp,uv,sdesc,sectors,&staged));
+        tint,cmp,sdesc,sectors,&staged));
     assert(staged==1U);
     assert(sdesc[2].normal_scroll_x[3]==-17.0f);
     assert(sdesc[2].scroll_y_sector[0]==99.25f);
@@ -103,7 +102,7 @@ int main() {
     a.surface_index=13U;a.first_index=18U;
     assert(stage_world_cache_sector_surface_descriptor(
         mesh,lookup,a,sector_table+0x98U,sector_table,4U,
-        tint,cmp,uv,sdesc,sectors,&staged));
+        tint,cmp,sdesc,sectors,&staged));
     assert(staged==1U && sdesc[3].scroll_y_sector[1]==1.0f);
     auto selected=plan_world_cache_sector_descriptor_stream(4U,{1U,1U});
     assert(selected.valid && selected.touched_vertices==1U);
@@ -113,18 +112,18 @@ int main() {
     record_world_cache_live_upload(sectors,previous,changed);
     assert(previous[1].tint[1]==0.5f);
     assert(plan_world_cache_live_upload(sectors,previous,selected).empty());
-    tint[8]={{0.75f,0.0f,0.0f}}; // surface 12 begins at vertex 8
+    tint={{0.75f,0.0f,0.0f}}; // surface 12 begins at vertex 8
     a.surface_index=12U;a.first_index=12U;
     assert(stage_world_cache_sector_surface_descriptor(
         mesh,lookup,a,sector_table+0x98U*2U,sector_table,4U,
-        tint,cmp,uv,sdesc,sectors,&staged));
+        tint,cmp,sdesc,sectors,&staged));
     assert(staged==2U && sdesc[2].scroll_y_sector[1]==2.0f);
     assert(sectors[1].tint[0]==0.25f); // former sector intact
     assert(sectors[2].tint[0]==0.75f);
     a.surface_index=13U;a.first_index=18U;
     assert(!stage_world_cache_sector_surface_descriptor(
         mesh,lookup,a,sector_table+0x99U,sector_table,4U,
-        tint,cmp,uv,sdesc,sectors,&staged));
+        tint,cmp,sdesc,sectors,&staged));
     selected=plan_world_cache_sector_descriptor_stream(4U,{1U,4U});
     assert(!selected.valid);
     auto bad=mesh;

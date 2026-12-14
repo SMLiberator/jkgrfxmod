@@ -1,3 +1,4 @@
+#include "renderer/reflection_capture_world_buckets.hpp"
 #include "renderer/reflection_capture_parallel_visibility.hpp"
 #include "renderer/cpu_render_workers.hpp"
 #include <cassert>
@@ -51,7 +52,61 @@ static void check_compact(reflection_capture_parallel_visibility const &baseline
     assert(compact.group_frustum_tests_avoided==baseline.group_frustum_tests_avoided);
     assert(compact.group_range_tests_avoided==baseline.group_range_tests_avoided);
 }
+// Surface IDs are deliberately different from immutable mesh indices.
+static void check_live_capture_world() {
+    world_cache_mesh mesh;
+    for(uint32_t id:{12U,2U,9U,7U,5U,4U}) {
+        world_cache_surface_range s{};
+        s.surface_index=id;
+        s.count=6;
+        mesh.surfaces.push_back(s);
+    }
+    reflection_capture_world_buckets groups;
+    world_cache_draw_candidate main{};
+    main.surface_index=9;
+    main.material=0x30000;
+    main.cel=1;
+    auto portal=[](auto const &s) { return s.surface_index!=2; };
+    auto all=[](auto const &) { return true; };
+    size_t stages=0;
+    auto stage=[&](auto const &s) {
+        ++stages;
+        if(s.surface_index==4)return; // failed native read must not publish
+        auto face=main;
+        face.surface_index=s.surface_index;
+        face.passable_adjoin=s.surface_index==5;
+        if(s.surface_index==7)face.material=0x20000;
+        groups.remember(face);
+    };
+    groups.begin_frame();
+    groups.seed(13,{main});
+    groups.collect(mesh,portal,stage);
+    assert(stages==4 && groups.size()==3 && groups.buckets().size()==2);
+    assert(!groups.contains(2) && !groups.contains(4));
+    std::vector<size_t> indices;
+    groups.flatten(indices);
+    assert((indices==std::vector<size_t>{3,0,2}));
+    // A second independent view sees one more face and retries the failure.
+    groups.collect(mesh,all,stage);
+    groups.flatten(indices);
+    assert(stages==6 && (indices==std::vector<size_t>{3,0,1,2}));
+    // Same world and immutable geometry, new cel, material and solid mode.
+    groups.begin_frame();
+    assert(!groups.contains(9));
+    main.cel=5;
+    main.material=0x10000;
+    main.geometry_mode=3;
+    groups.seed(13,{main});
+    groups.collect(mesh,[](auto const &s){return s.surface_index==9;},stage);
+    assert(stages==6 && groups.size()==1 && groups.buckets().size()==1);
+    assert(groups.buckets()[0].key==std::make_tuple(uintptr_t(0x10000),5,true));
+    groups.collect(mesh,[](auto const &){return false;},stage);
+    groups.flatten(indices);
+    assert(indices.empty() && groups.buckets().empty() && groups.size()==0);
+}
+
 int main() {
+    check_live_capture_world();
     gpu_3do_native_frustum f{};
     f.near_plane=0.1f;
     f.far_plane=100.0f;

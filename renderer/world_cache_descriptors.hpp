@@ -80,9 +80,7 @@ inline bool stage_world_cache_surface_descriptor(
     world_cache_mesh const &mesh,
     std::vector<uint32_t> const &lookup,
     world_cache_draw_candidate const &face,
-    std::vector<std::array<float,3>> const &sector_tint,
-    std::vector<std::array<float,3>> const &sector_cmp_tint,
-    std::vector<std::array<float,2>> const &uv_offset,
+    std::array<float,3> const &tint,std::array<float,3> const &cmp,
     std::vector<world_cache_surface_descriptor> &descriptors)
 {
     if(face.surface_index>=lookup.size())return false;
@@ -94,15 +92,14 @@ inline bool stage_world_cache_surface_descriptor(
        face.count<3U || face.count%3U!=0U ||
        uint64_t(face.first_index)+face.count>mesh.indices.size())
         return false;
-    size_t const base=mesh.indices[face.first_index];
-    if(base>=sector_tint.size() || base>=sector_cmp_tint.size() ||
-       base>=uv_offset.size())return false;
+    if(uint64_t(mesh.indices[face.first_index])+face.count/3U+2U>
+       mesh.vertices.size())return false;
     auto &d=descriptors[id];
-    d.normal_scroll_x[3]=uv_offset[base][0];
-    d.tint_scroll_y={{sector_tint[base][0],sector_tint[base][1],
-                      sector_tint[base][2],uv_offset[base][1]}};
-    d.cmp_reserved={{sector_cmp_tint[base][0],sector_cmp_tint[base][1],
-                     sector_cmp_tint[base][2],0.0f}};
+    d.normal_scroll_x[3]=face.uv_offset[0];
+    d.tint_scroll_y={{tint[0],tint[1],
+                      tint[2],face.uv_offset[1]}};
+    d.cmp_reserved={{cmp[0],cmp[1],
+                     cmp[2],0.0f}};
     return true;
 }
 
@@ -157,9 +154,7 @@ inline bool stage_world_cache_sector_surface_descriptor(
     std::vector<uint32_t> const &lookup,
     world_cache_draw_candidate const &face,
     uintptr_t owner,uintptr_t sector_table,uint32_t sector_count,
-    std::vector<std::array<float,3>> const &tints,
-    std::vector<std::array<float,3>> const &cmps,
-    std::vector<std::array<float,2>> const &offsets,
+    std::array<float,3> const &tint,std::array<float,3> const &cmp,
     std::vector<world_cache_surface_sector_descriptor> &surfaces,
     std::vector<world_cache_sector_descriptor> &sectors,
     uint32_t *staged_sector=nullptr)
@@ -176,15 +171,14 @@ inline bool stage_world_cache_sector_surface_descriptor(
     uint32_t sector=0U;
     if(!world_cache_sector_index(owner,sector_table,sector_count,sector) ||
        sector>=sectors.size())return false;
-    size_t const base=mesh.indices[range.first_index];
-    if(base>=tints.size() || base>=cmps.size() || base>=offsets.size())
-        return false;
+    if(uint64_t(mesh.indices[face.first_index])+face.count/3U+2U>
+       mesh.vertices.size())return false;
     auto &s=surfaces[si];
-    s.normal_scroll_x[3]=offsets[base][0];
-    s.scroll_y_sector={{offsets[base][1],float(sector),0.0f,0.0f}};
+    s.normal_scroll_x[3]=face.uv_offset[0];
+    s.scroll_y_sector={{face.uv_offset[1],float(sector),0.0f,0.0f}};
     auto &d=sectors[sector];
-    d.tint={{tints[base][0],tints[base][1],tints[base][2],0.0f}};
-    d.cmp={{cmps[base][0],cmps[base][1],cmps[base][2],0.0f}};
+    d.tint={{tint[0],tint[1],tint[2],0.0f}};
+    d.cmp={{cmp[0],cmp[1],cmp[2],0.0f}};
     if(staged_sector)*staged_sector=sector;
     return true;
 }
