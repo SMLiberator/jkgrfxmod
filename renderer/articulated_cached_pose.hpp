@@ -30,6 +30,16 @@ inline bool fps_limited_structure_epochs_match(cached_draw_pose_stamp const &sav
         saved.geoset==geoset && saved.nodes==nodes &&
         saved.mesh==mesh_epoch && saved.uncertainty==uncertainty;
 }
+// A fixed clock bucket can permit two adjacent samples milliseconds apart
+// on opposite sides of its boundary. Enforce a minimum elapsed interval per
+// Thing instead. A setting change or clock regression refreshes immediately.
+// No native pose evaluation is used to enforce this cadence.
+inline bool fps_limited_sample_due(uint64_t now_us,uint64_t sample_us,
+    unsigned fps,unsigned sample_fps) {
+    if(!fps || !sample_fps || fps!=sample_fps || now_us<sample_us)return true;
+    const uint64_t period_us=(1000000ULL+fps-1U)/fps;
+    return now_us-sample_us>=period_us;
+}
 // JKGM(5) builder 0x43f160, procedural array load 0x43f8c5,
 // rotation call 0x43f909, native allocation-growth helper 0x449010.
 // No active/paused tracks, no frozen builder flag. The exact current

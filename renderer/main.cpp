@@ -2238,7 +2238,8 @@ namespace {
         idle_pose_entry pose;
         std::array<uint32_t,6> identity{};
         uint32_t owner_puppet=0,model_hierarchy=0;
-        uint64_t sample_slot=0,source_id=0;
+        uint64_t sampled_at_us=0,source_id=0;
+        unsigned sampled_fps=0;
     };
     std::map<uint64_t,limited_pose_entry> limited_pose_entries;
     uint64_t limited_pose_bytes=0;
@@ -2246,6 +2247,8 @@ namespace {
         uint64_t attempts=0,bypasses=0,refreshes=0,due=0,no_anchor=0,
             guard_rejects=0,native_current=0,queue_fallbacks=0,budget_rejects=0,
             lookup_ns=0,acquire_ns=0,restored_joints=0,
+            retained_in_interval=0,refreshed_native_stale=0,
+            refresh_skipped_native_current=0,
             early_attempts=0,early_hits=0,early_due=0,early_guards=0,
             early_source_misses=0,early_queue_rejects=0,
             early_local_builds=0,early_local_hits=0,
@@ -3944,12 +3947,13 @@ namespace {
            the_config->experimental_3do_animation_fps_limit<=0)return 0;
         return unsigned(std::min(1000,the_config->experimental_3do_animation_fps_limit));
     }
-    uint64_t limited_pose_slot(uint64_t owner,unsigned fps) {
-        auto const us=uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+    uint64_t limited_pose_now_us() {
+        return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
-        // Stable per-Thing phase, independent of rendering FPS and frame serial.
-        uint64_t const phase=(owner^(owner>>33U)^(owner>>17U))*11400714819323198485ULL;
-        return (us*fps+phase%1000000U)/1000000U;
+    }
+    bool limited_pose_is_due(limited_pose_entry const &entry,unsigned fps) {
+        return jkgm::fps_limited_sample_due(limited_pose_now_us(),
+            entry.sampled_at_us,fps,entry.sampled_fps);
     }
     void erase_limited_pose(uint64_t owner) {
         auto it=limited_pose_entries.find(owner);
@@ -3991,7 +3995,7 @@ namespace {
         if(it==limited_pose_entries.end()){++p.no_anchor;return finish(false);}
         auto &e=it->second;
         auto &pose=e.pose;
-        if(limited_pose_slot(owner,fps)!=e.sample_slot){++p.due;return finish(false);}
+        if(limited_pose_is_due(e,fps)){++p.due;return finish(false);}
         std::array<uint32_t,6> identity{};
         uint32_t owner_puppet=0;
         uint32_t hierarchy=0;
@@ -4040,6 +4044,15 @@ namespace {
         auto &p=limited_pose_profile;
         auto const start=std::chrono::steady_clock::now();
         auto const owner=active_native_shadow_owner;
+        // A transient native draw or compact-queue failure must NOT
+        // reacquire an unscheduled live pose. Retain the sampled anchor
+        // until its actual per-Thing minimum interval has elapsed.
+        const auto old=limited_pose_entries.find(owner);
+        if(old!=limited_pose_entries.end() && !limited_pose_is_due(old->second,fps)) {
+            ++p.retained_in_interval;
+            p.acquire_ns+=elapsed_native_ns(start);
+            return;
+        }
         erase_limited_pose(owner);
         limited_pose_entry fresh{};
         auto &pose=fresh.pose;
@@ -4058,7 +4071,8 @@ namespace {
         if(!gpu_3do_invert_placement(placement,inverse)){reject();return;}
         pose.last_used=gpu_frame_serial;
         pose.anchor_version=++prepared_anchor_sequence;
-        fresh.sample_slot=limited_pose_slot(owner,fps);
+        fresh.sampled_fps=fps;
+        fresh.sampled_at_us=limited_pose_now_us();
         pose.draw_local.resize(plan.node_count);
         pose.draw_cuts.resize((plan.node_count+63U)/64U);
         for(size_t w=0;w<pose.draw_cuts.size();++w)
@@ -5408,7 +5422,7 @@ namespace {
             if(limited!=limited_pose_entries.end()) {
                 auto &sample=limited->second;
                 auto &pose=sample.pose;
-                if(limited_pose_slot(owner,early_limit)!=sample.sample_slot) {
+                if(limited_pose_is_due(sample,early_limit)) {
                     ++lp.early_due;
                 } else {
                     std::array<uint32_t,6> identity{};
@@ -5678,9 +5692,14 @@ namespace {
         bool const limit_allowed=limit && !whole && !bake_whole && !auto_lod &&
             state.modes.geo==4 && !active_native_model_camera_hud &&
             active_native_fast_3do_owner && active_native_shadow_owner;
-        bool const limited_bypass=limit_allowed && refreshed_pose && !idle_bypass &&
+        // The limiter controls the *rendered* pose even when another native
+        // system has already computed current-frame joint matrices. Use the
+        // saved renderer-owned pose wherever structurally valid instead of
+        // showing live animation just because the native stamp is current.
+        bool const limited_bypass=limit_allowed && !idle_bypass &&
             !frozen_bypass && prepare_limited_pose(state.rd,model,plan,cuts.data(),placement,cached_scratch,limit);
-        if(limit_allowed && !refreshed_pose)++limited_pose_profile.native_current;
+        if(limit_allowed && !refreshed_pose && !limited_bypass)
+            ++limited_pose_profile.native_current;
         bool const bypass=idle_bypass || frozen_bypass || limited_bypass;
         auto const frozen_owner=active_native_shadow_owner;
         if(refreshed_pose && !bypass) {
@@ -5758,9 +5777,17 @@ namespace {
                  bypass?&cached_scratch:nullptr);
         if(reuse_allowed && !bypass)
             acquire_cached_draw(state.rd,model,plan,cuts.data(),placement,matrices);
-        if(limit_allowed && !bypass)
-            acquire_limited_pose(state.rd,model,plan,cuts.data(),placement,matrices,limit,
-                articulated && articulated->source?articulated->source->id:0);
+        if(limit_allowed && !bypass) {
+            // A preexisting current-frame native matrix array may have
+            // been evaluated by gameplay/collision under a different
+            // placement. Do not derive a reusable local pose from matrices
+            // whose root placement this renderer did not supply.
+            if(refreshed_pose) {
+                ++limited_pose_profile.refreshed_native_stale;
+                acquire_limited_pose(state.rd,model,plan,cuts.data(),placement,matrices,limit,
+                    articulated && articulated->source?articulated->source->id:0);
+            } else ++limited_pose_profile.refresh_skipped_native_current;
+        }
         bool const use_prepared=fast_queue && bool(articulated);
         prepare_aux();
         set_direct_model_global(0x73a5d8U,uint32_t(state.modes.geo));
@@ -8315,6 +8342,9 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                     " attempts=",l.attempts," bypasses=",l.bypasses," refreshes=",l.refreshes,
                     " due=",l.due," no_anchor=",l.no_anchor," guard_rejects=",l.guard_rejects,
                     " native_current=",l.native_current," queue_fallbacks=",l.queue_fallbacks,
+                    " retained_in_interval=",l.retained_in_interval,
+                    " sampled_with_native_stale=",l.refreshed_native_stale,
+                    " capture_skipped_native_current=",l.refresh_skipped_native_current,
                     " budget_rejects=",l.budget_rejects," restored_joints=",l.restored_joints,
                     " lookup_us_avg=",double(l.lookup_ns)/1000.0/p.frames,
                     " acquire_us_avg=",double(l.acquire_ns)/1000.0/p.frames,

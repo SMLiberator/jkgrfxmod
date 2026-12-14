@@ -29,6 +29,15 @@ static gpu_3do_geometry triangle(uintptr_t material) {
     return g;
 }
 int main() {
+    // Time-bucket limiting could update twice in milliseconds around a
+    // bucket boundary. A Thing must instead wait a full elapsed interval.
+    assert(!fps_limited_sample_due(1999999,1000000,1,1));
+    assert(fps_limited_sample_due(2000000,1000000,1,1));
+    assert(!fps_limited_sample_due(1000001,1000000,1,1));
+    assert(fps_limited_sample_due(1000001,1000000,2,1));
+    assert(fps_limited_sample_due(900000,1000000,1,1));
+    assert(!fps_limited_sample_due(1016666,1000000,60,60));
+    assert(fps_limited_sample_due(1016667,1000000,60,60));
     // An explicitly sampled limiter ignores KEY cursor advancement,
     // but must reject source, model-pose and layout resource changes.
     {
