@@ -29,6 +29,21 @@ static gpu_3do_geometry triangle(uintptr_t material) {
     return g;
 }
 int main() {
+    // A sampled local pose preserves world positions as well as rotations,
+    // including nonuniform/scaled placement and nonzero joint translation.
+    {
+        gpu_3do_matrix34 placement{{-2,0,0,1,3,0,0,0,4,120,200,-60}};
+        gpu_3do_matrix34 world{{0,1,0,-1,0,0,0,0,1,150,180,-27}};
+        gpu_3do_inverse_basis inverse{};
+        assert(gpu_3do_invert_placement(placement,inverse));
+        gpu_3do_matrix34 local{},reconstructed{};
+        assert(gpu_3do_extract_local_joint(placement,inverse,world,local));
+        reconstructed=gpu_3do_restore_world_joint(placement,local);
+        double error=0;
+        assert(cached_pose_world_matches(reconstructed,world,error));
+        reconstructed[9]+=0.1f;
+        assert(!cached_pose_world_matches(reconstructed,world,error));
+    }
     // Time-bucket limiting could update twice in milliseconds around a
     // bucket boundary. A Thing must instead wait a full elapsed interval.
     assert(!fps_limited_sample_due(1999999,1000000,1,1));

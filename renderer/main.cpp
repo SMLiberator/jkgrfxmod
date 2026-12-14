@@ -2249,6 +2249,7 @@ namespace {
             lookup_ns=0,acquire_ns=0,restored_joints=0,
             retained_in_interval=0,refreshed_native_stale=0,
             refresh_skipped_native_current=0,
+            captured_world_parity_rejects=0,source_identity_rejects=0,
             early_attempts=0,early_hits=0,early_due=0,early_guards=0,
             early_source_misses=0,early_queue_rejects=0,
             early_local_builds=0,early_local_hits=0,
@@ -4017,6 +4018,16 @@ namespace {
                mesh_revision::pose_uncertainty_epoch()) ||
            !cached_draw_cuts_match(pose,cuts,plan.node_count) ||
            !cached_draw_nodes_match(pose,plan,cuts))return reject();
+        // Normal packet fallback must not apply an old sampled skeleton to
+        // a newly validated, different combined geometry source.
+        const uint64_t memo_id=(uint64_t(model)<<32U)|plan.geoset;
+        const auto source_memo=articulated_model_memos.find(memo_id);
+        if(source_memo!=articulated_model_memos.end() &&
+           source_memo->second.stamp.matches(model,gpu_frame_serial,
+               mesh_revision::current(),plan,64U) &&
+           source_memo->second.source_id!=e.source_id) {
+            ++p.source_identity_rejects;return reject();
+        }
         gpu_3do_matrix34 placement{};
         std::memcpy(placement.data(),native_placement,sizeof(placement));
         gpu_3do_inverse_basis inverse{};
@@ -4082,8 +4093,22 @@ namespace {
         bool const ok=visit_direct_model_meshes(plan,cuts,[&](direct_model_node const &node) {
             gpu_3do_matrix34 world{};
             std::memcpy(world.data(),reinterpret_cast<void const *>(uintptr_t(matrices)+node.node*48U),48U);
+            gpu_3do_matrix34 &local=pose.draw_local[node.node];
+            if(!gpu_3do_extract_local_joint(placement,inverse,world,local))
+                return false;
+            // A sampled renderer pose must preserve the native world
+            // translation as well as its orientation. This is checked
+            // only on scheduled acquisition, never on cache hits.
+            const auto reconstructed=gpu_3do_restore_world_joint(placement,local);
+            double maximum_error=0;
+            if(!cached_pose_world_matches(reconstructed,world,maximum_error)) {
+                ++p.captured_world_parity_rejects;
+                log_articulated_pose_event("fps_sample_world_parity_mismatch",
+                    model,rd,int(node.node),maximum_error,true);
+                return false;
+            }
             pose.draw_nodes.push_back(node.node);
-            return gpu_3do_extract_local_joint(placement,inverse,world,pose.draw_local[node.node]);
+            return true;
         });
         if(!ok || pose.draw_nodes.empty()){reject();return;}
         if(limited_pose_entries.size()>=8192U || pose.bytes()>idle_pose_budget-limited_pose_bytes) {
@@ -8348,6 +8373,8 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                     " retained_in_interval=",l.retained_in_interval,
                     " sampled_with_native_stale=",l.refreshed_native_stale,
                     " capture_skipped_native_current=",l.refresh_skipped_native_current,
+                    " captured_world_parity_rejects=",l.captured_world_parity_rejects,
+                    " source_identity_rejects=",l.source_identity_rejects,
                     " budget_rejects=",l.budget_rejects," restored_joints=",l.restored_joints,
                     " lookup_us_avg=",double(l.lookup_ns)/1000.0/p.frames,
                     " acquire_us_avg=",double(l.acquire_ns)/1000.0/p.frames,
