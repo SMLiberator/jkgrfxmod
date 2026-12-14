@@ -3992,15 +3992,22 @@ namespace {
         if(limited_pose_slot(owner,fps)!=e.sample_slot){++p.due;return finish(false);}
         std::array<uint32_t,6> identity{};
         uint32_t owner_puppet=0;
-        cached_draw_pose_stamp stamp{};
+        uint32_t hierarchy=0;
         auto reject=[&] {
             ++p.guard_rejects;erase_limited_pose(owner);return finish(false);
         };
-        if((pose.last_used!=gpu_frame_serial && pose.last_used+1U!=gpu_frame_serial) ||
-           !limited_pose_identity(rd,plan,identity,owner_puppet) ||
+        // Deliberately sampled FPS mode is not a strict frozen-pose cache:
+        // model COG pose setters and KEY cursors may change between slots.
+        // Do not resample because of an occluded/invisible frame gap either.
+        // Structural identity and resource revisions remain authoritative.
+        if(!limited_pose_identity(rd,plan,identity,owner_puppet) ||
            identity!=e.identity || owner_puppet!=e.owner_puppet ||
-           !read_cached_draw_stamp(rd,model,plan,stamp,nullptr,nullptr,false) ||
-           !(stamp==pose.draw_stamp) || stamp.geoset!=pose.draw_stamp.geoset ||
+           !e.model_hierarchy ||
+           !direct_model_read_value(uintptr_t(model)+0x58U,hierarchy) ||
+           hierarchy!=e.model_hierarchy ||
+           !fps_limited_structure_epochs_match(pose.draw_stamp,
+               rd,model,plan.geoset,plan.node_count,mesh_revision::current(),
+               mesh_revision::pose_uncertainty_epoch()) ||
            !cached_draw_cuts_match(pose,cuts,plan.node_count) ||
            !cached_draw_nodes_match(pose,plan,cuts))return reject();
         gpu_3do_matrix34 placement{};
