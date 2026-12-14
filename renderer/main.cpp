@@ -5359,7 +5359,7 @@ namespace {
            the_config->experimental_articulated_3do_whole_model &&
            state.modes.geo==4 && !active_native_model_camera_hud &&
            active_native_fast_3do_owner && active_native_shadow_owner &&
-           !get_camera_to_mat_controls().has_requests() &&
+           !jkgm::get_camera_to_mat_controls().has_requests() &&
            !(the_config->enable_decals &&
              (gpu_frame_serial<=native_decal_capture_until ||
               native_decal_active_things.count(active_native_shadow_owner)))) {
