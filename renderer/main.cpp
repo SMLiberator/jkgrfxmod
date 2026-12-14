@@ -2237,7 +2237,7 @@ namespace {
         idle_pose_entry pose;
         std::array<uint32_t,6> identity{};
         uint32_t owner_puppet=0,model_hierarchy=0;
-        uint64_t sample_slot=0;
+        uint64_t sample_slot=0,source_id=0;
     };
     std::map<uint64_t,limited_pose_entry> limited_pose_entries;
     uint64_t limited_pose_bytes=0;
@@ -2286,6 +2286,7 @@ namespace {
     struct prepared_pose_memo {
         uint64_t version=0,source=0,last_used=0,bytes=0;
         std::shared_ptr<std::vector<jkgm::articulated_3do_joint> const> local;
+        std::shared_ptr<std::vector<uint16_t> const> active_slots;
         std::vector<uint8_t> active;
         std::shared_ptr<jkgm::articulated_3do_draw_state const> world;
     };
@@ -4033,7 +4034,7 @@ namespace {
     }
     void acquire_limited_pose(uint32_t rd,uint32_t model,
         jkgm::direct_model_plan const &plan,uint32_t const *cuts,
-        void const *native_placement,uint32_t matrices,unsigned fps) {
+        void const *native_placement,uint32_t matrices,unsigned fps,uint64_t source_id) {
         using namespace jkgm;
         auto &p=limited_pose_profile;
         auto const start=std::chrono::steady_clock::now();
@@ -4041,8 +4042,9 @@ namespace {
         erase_limited_pose(owner);
         limited_pose_entry fresh{};
         auto &pose=fresh.pose;
+        fresh.source_id=source_id;
         auto reject=[&] {++p.guard_rejects;p.acquire_ns+=elapsed_native_ns(start);};
-        if(!limited_pose_identity(rd,plan,fresh.identity,fresh.owner_puppet) ||
+        if(!source_id || !limited_pose_identity(rd,plan,fresh.identity,fresh.owner_puppet) ||
            fresh.identity[3]!=matrices ||
            !direct_model_read_value(uintptr_t(model)+0x58U,fresh.model_hierarchy) ||
            !fresh.model_hierarchy ||
@@ -4603,6 +4605,11 @@ namespace {
                     fresh.active[j]=1;
                 }
                 fresh.local=std::move(local);
+                auto slots=std::make_shared<std::vector<uint16_t>>();
+                if(!articulated_3do_build_active_slots(fresh.active,*slots)) {
+                    ++p.pose_rejects;return {};
+                }
+                fresh.active_slots=std::move(slots);
                 fresh.bytes=uint64_t(source.native_nodes.size())*(2U*sizeof(articulated_3do_joint)+2U);
                 if(fresh.bytes>prepared_pose_budget-prepared_pose_bytes || prepared_pose_memos.size()>=8192U) {
                     ++stats.budget_rejects;return {};
@@ -4620,6 +4627,7 @@ namespace {
                 result->cached_owner=owner;
                 result->cached_placement=cached->placement;
                 result->cached_local_joints=entry.local;
+                result->cached_active_slots=entry.active_slots;
                 result->pose.active=entry.active;
                 result->pose.joints.resize(entry.active.size());
                 for(size_t j=0;j<entry.active.size();++j) {
@@ -4826,21 +4834,33 @@ namespace {
         bool const sun=the_config->enable_sun_shadows;
         bool const spots=the_config->enable_spotlights && the_config->enable_spotlight_shadows;
         uint64_t culled=0;
-        for(size_t k=0;k<pose.joints.size();++k) {
-            if(!pose.active[k])continue;
+        auto const admit_slot=[&](size_t k) {
+            if(k>=pose.joints.size() || !pose.active[k])return false;
             auto const *part=prepared.find(source.native_nodes[k]);
             if(!part || !part->cache || part->cache->id!=source.mesh_ids[k] ||
                (!memo_validated &&
                 (part->cache->source_checked_generation!=mesh_revision::source_current(uintptr_t(part->header.faces)) ||
                  part->cache->material_checked_generation!=mesh_revision::material_current(uintptr_t(part->header.faces)))))
-                return reject(p.whole_revision_rejects);
+                return false;
             auto matrix=unpack_articulated_3do_joint(pose.joints[k]);
             bool const outside=!sun && gpu_mesh_outside_prepared_frustum(
                 part->header.radius,matrix.data(),camera,frustum);
             if(outside && !(spots && native_mesh_overlaps_shadow_light(part->header,matrix.data()))) {
-                ++culled;continue;
+                ++culled;return true;
             }
             packet.visible.push_back(uint16_t(k));
+            return true;
+        };
+        if(state->cached_active_slots) {
+            // An immutable prepared set skips the full source-slot scan.
+            // Topology, source identity and cut bits were already checked
+            // by the owner early-cache guard before reaching this packet.
+            for(uint16_t k:*state->cached_active_slots)
+                if(!admit_slot(k))return reject(p.whole_revision_rejects);
+        } else {
+            for(size_t k=0;k<pose.joints.size();++k)
+                if(pose.active[k] && !admit_slot(k))
+                    return reject(p.whole_revision_rejects);
         }
         if(packet.visible.size()>16384U-std::min<size_t>(16384U,pending_gpu_expanded_count()))
             return reject(p.whole_capacity_rejects);
@@ -5404,8 +5424,7 @@ namespace {
                             mesh_revision::current(),
                             mesh_revision::pose_uncertainty_epoch()) &&
                         pose.draw_local.size()==plan.node_count &&
-                        cached_draw_cuts_match(pose,cuts.data(),plan.node_count) &&
-                        cached_draw_nodes_match(pose,plan,cuts.data());
+                        cached_draw_cuts_match(pose,cuts.data(),plan.node_count);
                     if(!stable) {
                         ++lp.early_guards;
                         erase_limited_pose(owner);
@@ -5420,6 +5439,8 @@ namespace {
                                model,gpu_frame_serial,mesh_revision::current(),plan,64U) ||
                            source_it==articulated_sources.end() ||
                            !source_it->second.geometry ||
+                           !sample.source_id ||
+                           source_it->second.geometry->id!=sample.source_id ||
                            source_it->second.geometry->id!=model_it->second.source_id) {
                             ++lp.early_source_misses;
                         } else {
@@ -5456,6 +5477,10 @@ namespace {
                                     entry.active[k]=1;
                                 }
                                 entry.local=std::move(local);
+                                auto slots=std::make_shared<std::vector<uint16_t>>();
+                                if(!articulated_3do_build_active_slots(entry.active,*slots))
+                                    valid=false;
+                                if(valid)entry.active_slots=std::move(slots);
                                 entry.bytes=uint64_t(source.native_nodes.size())*
                                     (2U*sizeof(articulated_3do_joint)+2U);
                                 if(valid && entry.bytes<=
@@ -5487,6 +5512,7 @@ namespace {
                                         // needs a separate visual parity audit.
                                         world->cached_owner=0;
                                         world->cached_placement=world_placement;
+                                        world->cached_active_slots=cache.active_slots;
                                         world->pose.active=cache.active;
                                         world->pose.joints.resize(cache.active.size());
                                         bool finite=true;
@@ -5721,7 +5747,8 @@ namespace {
         if(reuse_allowed && !bypass)
             acquire_cached_draw(state.rd,model,plan,cuts.data(),placement,matrices);
         if(limit_allowed && !bypass)
-            acquire_limited_pose(state.rd,model,plan,cuts.data(),placement,matrices,limit);
+            acquire_limited_pose(state.rd,model,plan,cuts.data(),placement,matrices,limit,
+                articulated && articulated->source?articulated->source->id:0);
         bool const use_prepared=fast_queue && bool(articulated);
         prepare_aux();
         set_direct_model_global(0x73a5d8U,uint32_t(state.modes.geo));

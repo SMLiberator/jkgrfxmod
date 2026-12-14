@@ -163,6 +163,19 @@ struct articulated_3do_pose {
     std::vector<articulated_3do_joint> joints;
     std::vector<uint8_t> active;
 };
+// Cache only the drawable slots of a verified sampled pose. The source's
+// native-node order and its joint indices remain immutable; this list is
+// invalidated with the sampled pose, never rebuilt for each camera draw.
+inline bool articulated_3do_build_active_slots(
+    std::vector<uint8_t> const &active,std::vector<uint16_t> &slots) {
+    if(active.size()>uint64_t(std::numeric_limits<uint16_t>::max())+1U)return false;
+    slots.clear();
+    for(size_t k=0;k<active.size();++k) {
+        if(active[k]>1U)return false;
+        if(active[k])slots.push_back(uint16_t(k));
+    }
+    return true;
+}
 // Shared only by this Thing's mesh draws. Deferred queues retain ownership.
 struct articulated_3do_draw_state {
     std::shared_ptr<articulated_3do_source const> source;
@@ -170,6 +183,7 @@ struct articulated_3do_draw_state {
     // Validated cache anchor in source-slot order; world pose retained for
     // CPU culling, light masks, compatibility expansion and captures.
     std::shared_ptr<std::vector<articulated_3do_joint> const> cached_local_joints;
+    std::shared_ptr<std::vector<uint16_t> const> cached_active_slots;
     gpu_3do_matrix34 cached_placement{};
     uint64_t cached_owner=0;
 };

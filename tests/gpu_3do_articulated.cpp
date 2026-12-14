@@ -60,6 +60,16 @@ int main() {
     rotations[3][0]=0x3f800000U;assert(idle_draw_authored_rotations(idle_plan,rotations));
     rotations[0][1]=0x3f800000U;assert(!idle_draw_authored_rotations(idle_plan,rotations));
     }
+    // Immutable sampled joint membership can be processed without walking
+    // the entire model hierarchy or scanning inactive source slots each draw.
+    std::vector<uint16_t> sampled_slots;
+    assert(articulated_3do_build_active_slots({0,1,0,1,1},sampled_slots));
+    assert((sampled_slots==std::vector<uint16_t>{1,3,4}));
+    assert(articulated_3do_build_active_slots({0,0,0},sampled_slots));
+    assert(sampled_slots.empty());
+    assert(!articulated_3do_build_active_slots({0,2,1},sampled_slots));
+    assert(!articulated_3do_build_active_slots(
+        std::vector<uint8_t>(65537U,0),sampled_slots));
     auto g=triangle(17);
     gpu_3do_geometry dummy;
     // Two nodes may reference exactly the same native/cached mesh.
