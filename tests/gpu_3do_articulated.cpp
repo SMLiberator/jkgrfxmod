@@ -80,6 +80,23 @@ int main() {
     assert(other_source.material_refs.size()==2 &&
            other_source.groups[1].material==18 && source.groups[1].material==17);
 
+    // Full-model prepared references share immutable geometry only while
+    // model, frame, mutation epoch and cached DFS layout all agree.
+    direct_model_prepared_stamp memo{};
+    memo.model=123;memo.frame=7;memo.mutation=42;
+    memo.plan.node_count=3;memo.plan.geoset=0;memo.plan.geoset_address=0x7000U;
+    memo.plan.nodes={{0x1000U,0,0},{0x2000U,1,1},{0x3000U,2,1}};
+    assert(memo.matches(123,7,42,memo.plan));
+    assert(!memo.matches(124,7,42,memo.plan));
+    assert(!memo.matches(123,8,42,memo.plan));
+    assert(!memo.matches(123,7,43,memo.plan));
+    auto altered=memo.plan;
+    altered.nodes[1].mesh=0x4000U;
+    assert(!memo.matches(123,7,42,altered));
+    altered=memo.plan;altered.nodes[1].depth=2;
+    assert(!memo.matches(123,7,42,altered));
+    altered=memo.plan;altered.geoset=1;
+    assert(!memo.matches(123,7,42,altered));
     // Original DFS includes meshless parents; a cut skips descendants.
     direct_model_plan plan;
     plan.node_count=57;

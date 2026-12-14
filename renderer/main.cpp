@@ -2141,12 +2141,31 @@ namespace {
     struct articulated_prepared_queue {
         std::array<uint16_t,1024> by_node{};
         std::vector<articulated_prepared_mesh> meshes;
+        // Borrow only during the current model invocation. Persistent
+        // memo parts own detached native-header/cache snapshots.
+        std::vector<articulated_prepared_mesh> const *memo_meshes=nullptr;
+        uint64_t memo_mutation_epoch=0;
         articulated_profile_source *source_cache=nullptr;
         articulated_prepared_mesh const *find(uint32_t node) const {
             if(node>=by_node.size() || !by_node[node])return nullptr;
-            return &meshes[by_node[node]-1U];
+            auto const &parts=memo_meshes?*memo_meshes:meshes;
+            const size_t i=size_t(by_node[node]-1U);
+            return i<parts.size()?&parts[i]:nullptr;
         }
     };
+    struct articulated_model_source_memo {
+        jkgm::direct_model_prepared_stamp stamp;
+        std::vector<uint64_t> source_key;
+        uint64_t source_id=0;
+        std::array<uint16_t,1024> by_node{};
+        std::vector<articulated_prepared_mesh> parts;
+        // Copy the small native metadata, not the actual vertices or indices.
+        // No pointer into gpu_mesh_cache survives a model invocation: the
+        // native cache may evict or replace entries under pressure.
+        std::vector<cached_gpu_mesh> snapshots;
+    };
+    std::map<uint64_t,articulated_model_source_memo> articulated_model_memos;
+    uint64_t articulated_model_memo_frame=~uint64_t(0);
     bool native_mesh_overlaps_shadow_light(native_mesh const &,void const *);
     bool assemble_gpu_3do_instance(jkgm::gpu_3do_instance &,native_mesh const &,void const *,int32_t,bool,bool,bool=false);
     bool submit_gpu_3do_instance(void const *,native_mesh const &,void const *,int32_t,
@@ -2172,7 +2191,9 @@ namespace {
             whole_assembly_rejects=0,
             whole_joint_light_rejects=0,
             whole_lit_models=0,whole_lit_joints=0,whole_light_records=0,
-            whole_queue_ns=0,expanded_joints=0,expand_ns=0;
+            whole_queue_ns=0,expanded_joints=0,expand_ns=0,
+            model_memo_hits=0,model_memo_misses=0,model_memo_invalidations=0,
+            model_memo_audits=0,model_memo_mismatches=0,model_memo_hit_ns=0;
     } articulated_profile;
     constexpr uint64_t articulated_profile_budget=64ULL*1024U*1024U;
     // Native evaluation acquires the anchor. Guarded reuse is renderer
@@ -4328,6 +4349,56 @@ namespace {
             return gpu_span_readable(at,sizeof(sig)) &&
                    std::memcmp(at,sig,sizeof(sig))==0;
         }();
+        auto it=articulated_sources.end();
+        bool model_memo_hit=false,model_memo_auditing=false;
+        uint64_t audit_source_id=0;
+        std::vector<uint64_t> audit_source_key;
+        uint64_t const memo_id=(uint64_t(model)<<32)|uint64_t(plan.geoset);
+        uint64_t const mesh_epoch=mesh_revision::current();
+        // Refresh the memo once per rendered frame. A mutator between Thing
+        // draws changes mesh_epoch, and the next access fully revalidates.
+        if(prepared) {
+            if(articulated_model_memo_frame!=gpu_frame_serial) {
+                articulated_model_memos.clear();
+                articulated_model_memo_frame=gpu_frame_serial;
+            }
+            auto memo=articulated_model_memos.find(memo_id);
+            if(memo==articulated_model_memos.end())++p.model_memo_misses;
+            else if(!memo->second.stamp.matches(model,gpu_frame_serial,mesh_epoch,plan)) {
+                articulated_model_memos.erase(memo);
+                ++p.model_memo_invalidations;
+            } else {
+                auto const begin=direct_pose_clock(the_config->profile_renderer);
+                it=articulated_sources.find(memo->second.source_key);
+                if(it==articulated_sources.end() ||
+                   it->second.geometry->id!=memo->second.source_id) {
+                    articulated_model_memos.erase(memo);
+                    it=articulated_sources.end();
+                    ++p.model_memo_invalidations;
+                } else if(the_config->profile_renderer &&
+                          (p.model_memo_hits+p.model_memo_audits+1U)%256U==0U) {
+                    // A sampled full validation can reject the memo too:
+                    // detach it *before* checking native mesh headers.
+                    model_memo_auditing=true;
+                    audit_source_id=memo->second.source_id;
+                    audit_source_key=memo->second.source_key;
+                    articulated_model_memos.erase(memo);
+                    ++p.model_memo_audits;
+                    it=articulated_sources.end();
+                } else {
+                    prepared->by_node=memo->second.by_node;
+                    prepared->memo_meshes=&memo->second.parts;
+                    prepared->memo_mutation_epoch=mesh_epoch;
+                    prepared->source_cache=&it->second;
+                    model_memo_hit=true;
+                    ++p.model_memo_hits;++p.hits;
+                    p.acquire_ns+=elapsed_native_ns(start);
+                    if(the_config->profile_renderer)
+                        p.model_memo_hit_ns+=elapsed_native_ns(begin);
+                }
+            }
+        }
+        if(!model_memo_hit) {
         std::vector<uint64_t> key;
         std::vector<articulated_3do_part> parts;
         key.reserve(3U+plan.nodes.size()*2U);
@@ -4385,7 +4456,7 @@ namespace {
             ++p.single_rejects;p.total_ns+=elapsed_native_ns(start);
             return {};
         }
-        auto it=articulated_sources.find(key);
+        it=articulated_sources.find(key);
         if(it==articulated_sources.end()) {
             if(source_rejection_hit(rejected_articulated_sources,key)) {
                 ++articulated_reject_hits;p.total_ns+=elapsed_native_ns(start);return {};
@@ -4443,6 +4514,28 @@ namespace {
             articulated_source_bytes+=it->second.bytes;
             ++p.builds;
         } else ++p.hits;
+        if(prepared) {
+            // The full validation is authoritative. Audit a retained memo
+            // against the validated source before replacing its snapshots.
+            if(model_memo_auditing &&
+               (audit_source_id!=it->second.geometry->id ||
+                audit_source_key!=it->first))
+                ++p.model_memo_mismatches;
+            articulated_model_source_memo memo{};
+            memo.stamp={model,gpu_frame_serial,mesh_epoch,plan};
+            memo.source_id=it->second.geometry->id;
+            memo.source_key=it->first;
+            memo.by_node=prepared->by_node;
+            memo.parts=prepared->meshes;
+            memo.snapshots.reserve(memo.parts.size());
+            for(auto &part:memo.parts) {
+                if(!part.cache)continue;
+                memo.snapshots.push_back(*part.cache);
+                part.cache=&memo.snapshots.back();
+            }
+            articulated_model_memos[memo_id]=std::move(memo);
+        }
+        } // Complete native mesh validation was needed for this model.
         it->second.last_used=gpu_frame_serial;
         if(prepared)prepared->source_cache=&it->second;
         auto const &source=*it->second.geometry;
@@ -4655,6 +4748,12 @@ namespace {
         if(!active_native_fast_3do_owner)return reject(p.whole_owner_eligibility_rejects);
         auto const &source=*state->source;
         auto const &pose=state->pose;
+        // A COG mutation between preparation and queueing must never reuse
+        // detached mesh headers, even when the immutable source is shared.
+        if(prepared.memo_meshes &&
+           prepared.memo_mutation_epoch!=mesh_revision::current())
+            return reject(p.whole_revision_rejects);
+        bool const memo_validated=bool(prepared.memo_meshes);
         if(source.native_nodes.size()!=pose.joints.size() ||
            pose.active.size()!=pose.joints.size() ||
            source.mesh_geometry.size()!=pose.joints.size() ||
@@ -4693,8 +4792,10 @@ namespace {
             if(!pose.active[k])continue;
             auto const *part=prepared.find(source.native_nodes[k]);
             if(!part || !part->cache || part->cache->id!=source.mesh_ids[k] ||
-               part->cache->source_checked_generation!=mesh_revision::source_current(uintptr_t(part->header.faces)) ||
-               part->cache->material_checked_generation!=mesh_revision::material_current(uintptr_t(part->header.faces)))return reject(p.whole_revision_rejects);
+               (!memo_validated &&
+                (part->cache->source_checked_generation!=mesh_revision::source_current(uintptr_t(part->header.faces)) ||
+                 part->cache->material_checked_generation!=mesh_revision::material_current(uintptr_t(part->header.faces)))))
+                return reject(p.whole_revision_rejects);
             auto matrix=unpack_articulated_3do_joint(pose.joints[k]);
             bool const outside=!sun && gpu_mesh_outside_prepared_frustum(
                 part->header.radius,matrix.data(),camera,frustum);
@@ -7795,6 +7896,14 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                     " cached_sources=",articulated_sources.size(),
                     " cached_payload_bytes=",articulated_source_bytes,
                     " NOTE=whole_packet_and_compatibility_expansion;queue_timings_nested_in_traversal;counts_window_totals;expansion_at_frame_boundary;early_skips_excluded");
+                LOG_INFO("PERF articulated_model_memo frames=",p.frames,
+                    " hits=",a.model_memo_hits," misses=",a.model_memo_misses,
+                    " invalidations=",a.model_memo_invalidations,
+                    " audits=",a.model_memo_audits,
+                    " source_mismatches=",a.model_memo_mismatches,
+                    " hit_us_avg=",avg(a.model_memo_hit_ns),
+                    " retained=",articulated_model_memos.size(),
+                    " NOTE=frame_scoped;native_mesh_headers_and_cache_lookups_bypassed;global_mutator_epoch_conservative;full_validation_on_miss");
                 if(the_config->experimental_articulated_3do_local_pose) {
                     auto const &l=articulated_local_profile;
                     LOG_INFO("PERF articulated_local_pose frames=",p.frames,

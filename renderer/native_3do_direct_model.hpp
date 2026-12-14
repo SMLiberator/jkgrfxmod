@@ -46,6 +46,27 @@ struct direct_model_plan {
     uint32_t geoset=0,geoset_address=0,node_count=0;
     std::vector<direct_model_node> nodes;
 };
+// Reuse a prepared native model only within its acquiring frame and mesh
+// mutation epoch. Compare the already-cached DFS (no native mesh reads), so
+// pointer reuse or an updated node-to-mesh mapping cannot silently match.
+struct direct_model_prepared_stamp {
+    uint32_t model=0;
+    uint64_t frame=0,mutation=0;
+    direct_model_plan plan;
+    bool matches(uint32_t m,uint64_t f,uint64_t r,
+                 direct_model_plan const &candidate) const {
+        if(model!=m || frame!=f || mutation!=r ||
+           plan.geoset!=candidate.geoset ||
+           plan.geoset_address!=candidate.geoset_address ||
+           plan.node_count!=candidate.node_count ||
+           plan.nodes.size()!=candidate.nodes.size())return false;
+        for(size_t i=0;i<plan.nodes.size();++i) {
+            auto const &a=plan.nodes[i],&b=candidate.nodes[i];
+            if(a.node!=b.node || a.mesh!=b.mesh || a.depth!=b.depth)return false;
+        }
+        return true;
+    }
+};
 inline bool direct_model_span(uint64_t at,uint64_t size) {
     return at>=0x10000U && size && at+size<=0x80000000ULL;
 }
