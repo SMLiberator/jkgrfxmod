@@ -29,6 +29,21 @@ static gpu_3do_geometry triangle(uintptr_t material) {
     return g;
 }
 int main() {
+    // An explicitly sampled limiter ignores KEY cursor advancement,
+    // but must reject source, model-pose and layout resource changes.
+    {
+    cached_draw_pose_stamp saved{};
+    saved.rd=11;saved.model=23;saved.geoset=2;saved.nodes=33;
+    saved.mesh=41;saved.target=47;saved.uncertainty=53;
+    assert(fps_limited_pose_epochs_match(saved,11,23,2,33,41,47,53));
+    assert(!fps_limited_pose_epochs_match(saved,12,23,2,33,41,47,53));
+    assert(!fps_limited_pose_epochs_match(saved,11,24,2,33,41,47,53));
+    assert(!fps_limited_pose_epochs_match(saved,11,23,0,33,41,47,53));
+    assert(!fps_limited_pose_epochs_match(saved,11,23,2,34,41,47,53));
+    assert(!fps_limited_pose_epochs_match(saved,11,23,2,33,42,47,53));
+    assert(!fps_limited_pose_epochs_match(saved,11,23,2,33,41,48,53));
+    assert(!fps_limited_pose_epochs_match(saved,11,23,2,33,41,47,54));
+    }
     // Geometry epochs and authored GeoSets are not pose identity.
     {
     cached_draw_pose_stamp a{1,2,3,4,5,6,7,0,8},b=a;

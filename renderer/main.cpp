@@ -2236,7 +2236,7 @@ namespace {
     struct limited_pose_entry {
         idle_pose_entry pose;
         std::array<uint32_t,6> identity{};
-        uint32_t owner_puppet=0;
+        uint32_t owner_puppet=0,model_hierarchy=0;
         uint64_t sample_slot=0;
     };
     std::map<uint64_t,limited_pose_entry> limited_pose_entries;
@@ -2244,7 +2244,11 @@ namespace {
     struct limited_pose_totals {
         uint64_t attempts=0,bypasses=0,refreshes=0,due=0,no_anchor=0,
             guard_rejects=0,native_current=0,queue_fallbacks=0,budget_rejects=0,
-            lookup_ns=0,acquire_ns=0,restored_joints=0;
+            lookup_ns=0,acquire_ns=0,restored_joints=0,
+            early_attempts=0,early_hits=0,early_due=0,early_guards=0,
+            early_source_misses=0,early_queue_rejects=0,
+            early_local_builds=0,early_local_hits=0,
+            early_world_builds=0,early_world_hits=0,early_ns=0;
     } limited_pose_profile;
     std::unordered_set<uint64_t> positive_3do_admissions;
     std::map<uint64_t,articulated_local_entry> articulated_local_poses;
@@ -4033,6 +4037,8 @@ namespace {
         auto reject=[&] {++p.guard_rejects;p.acquire_ns+=elapsed_native_ns(start);};
         if(!limited_pose_identity(rd,plan,fresh.identity,fresh.owner_puppet) ||
            fresh.identity[3]!=matrices ||
+           !direct_model_read_value(uintptr_t(model)+0x58U,fresh.model_hierarchy) ||
+           !fresh.model_hierarchy ||
            !read_cached_draw_stamp(rd,model,plan,pose.draw_stamp,nullptr,nullptr,false)) {
             reject();return;
         }
@@ -5341,6 +5347,217 @@ namespace {
         }
         // A rejected source does not need another GeoSet 0 submission.
         if(source_rejected && !baked_enabled && !bake_whole && !authored_lod0())return false;
+        // FPS-limited animation is explicitly sampled, not an ordinary
+        // stable-pose cache: KEY cursor changes between sample slots are
+        // expected. Reuse the native-confirmed local palette and compact
+        // source before native matrix validation, KEY/procedural audits, or
+        // hierarchy pose evaluation. Mutations and incompatible passes still
+        // return to the original live renderer path.
+        const unsigned early_limit=animation_fps_limit();
+        if(early_limit && allow_whole && !whole && !bake_whole && !auto_lod &&
+           the_config->experimental_articulated_3do &&
+           the_config->experimental_articulated_3do_whole_model &&
+           state.modes.geo==4 && !active_native_model_camera_hud &&
+           active_native_fast_3do_owner && active_native_shadow_owner &&
+           !get_camera_to_mat_controls().has_requests() &&
+           !(the_config->enable_decals &&
+             (gpu_frame_serial<=native_decal_capture_until ||
+              native_decal_active_things.count(active_native_shadow_owner)))) {
+            using namespace jkgm;
+            auto &lp=limited_pose_profile;
+            ++lp.early_attempts;
+            const auto early_start=direct_pose_clock(profiling);
+            // This scope must outlive all pointers borrowed from model and
+            // owner caches, including the compact queue's native metadata.
+            const auto owner=active_native_shadow_owner;
+            auto limited=limited_pose_entries.find(owner);
+            bool accepted=false;
+            if(limited!=limited_pose_entries.end()) {
+                auto &sample=limited->second;
+                auto &pose=sample.pose;
+                if(limited_pose_slot(owner,early_limit)!=sample.sample_slot) {
+                    ++lp.early_due;
+                } else {
+                    std::array<uint32_t,6> identity{};
+                    uint32_t puppet=0,hierarchy=0;
+                    // These are structural/resource guards, not KEY cursor
+                    // checks. A scheduled sample itself refreshes the pose.
+                    // Targeted COG revisions make a full model fingerprint
+                    // unnecessary on every intermediate rendering frame.
+                    const bool stable=
+                        mesh_revision::pose_tracking_ready() &&
+                        sample.model_hierarchy &&
+                        direct_model_read_value(uintptr_t(model)+0x58U,hierarchy) &&
+                        hierarchy==sample.model_hierarchy &&
+                        limited_pose_identity(state.rd,plan,identity,puppet) &&
+                        identity==sample.identity &&
+                        puppet==sample.owner_puppet &&
+                        fps_limited_pose_epochs_match(pose.draw_stamp,
+                            state.rd,model,plan.geoset,plan.node_count,
+                            mesh_revision::current(),
+                            mesh_revision::targeted_pose(model,hierarchy).revision,
+                            mesh_revision::pose_uncertainty_epoch()) &&
+                        pose.draw_local.size()==plan.node_count &&
+                        cached_draw_cuts_match(pose,cuts.data(),plan.node_count) &&
+                        cached_draw_nodes_match(pose,plan,cuts.data());
+                    if(!stable) {
+                        ++lp.early_guards;
+                        erase_limited_pose(owner);
+                    } else {
+                        const uint64_t model_id=(uint64_t(model)<<32)|plan.geoset;
+                        const auto model_it=articulated_model_memos.find(model_id);
+                        const auto source_it=model_it==articulated_model_memos.end()
+                            ?articulated_sources.end()
+                            :articulated_sources.find(model_it->second.source_key);
+                        if(model_it==articulated_model_memos.end() ||
+                           !model_it->second.stamp.matches(
+                               model,gpu_frame_serial,mesh_revision::current(),plan,64U) ||
+                           source_it==articulated_sources.end() ||
+                           !source_it->second.geometry ||
+                           source_it->second.geometry->id!=model_it->second.source_id) {
+                            ++lp.early_source_misses;
+                        } else {
+                            auto const &source=*source_it->second.geometry;
+                            auto ready=prepared_pose_memos.find(owner);
+                            if(ready!=prepared_pose_memos.end() &&
+                               (ready->second.version!=pose.anchor_version ||
+                                ready->second.source!=source.id)) {
+                                prepared_pose_bytes-=ready->second.bytes;
+                                ready=prepared_pose_memos.erase(ready);
+                            }
+                            if(ready==prepared_pose_memos.end()) {
+                                prepared_pose_memo entry{};
+                                entry.version=pose.anchor_version;
+                                entry.source=source.id;
+                                auto local=std::make_shared<
+                                    std::vector<articulated_3do_joint>>(
+                                        source.native_nodes.size());
+                                entry.active.resize(source.native_nodes.size(),0);
+                                bool valid=!source.native_nodes.empty();
+                                for(size_t k=0;valid && k<source.native_nodes.size();++k) {
+                                    const auto node=source.native_nodes[k];
+                                    if(node>=pose.draw_local.size()) {valid=false;break;}
+                                    // Amputated nodes are inactive even though
+                                    // the immutable source retains all meshes.
+                                    if(std::find(pose.draw_nodes.begin(),
+                                                 pose.draw_nodes.end(),node)==
+                                       pose.draw_nodes.end())continue;
+                                    if(!gpu_3do_matrix_finite(pose.draw_local[node])) {
+                                        valid=false;break;
+                                    }
+                                    (*local)[k]=pack_articulated_3do_joint(
+                                        pose.draw_local[node]);
+                                    entry.active[k]=1;
+                                }
+                                entry.local=std::move(local);
+                                entry.bytes=uint64_t(source.native_nodes.size())*
+                                    (2U*sizeof(articulated_3do_joint)+2U);
+                                if(valid && entry.bytes<=
+                                        prepared_pose_budget-prepared_pose_bytes &&
+                                   prepared_pose_memos.size()<8192U) {
+                                    prepared_pose_bytes+=entry.bytes;
+                                    ready=prepared_pose_memos.emplace(owner,std::move(entry)).first;
+                                    ++lp.early_local_builds;
+                                }
+                            } else ++lp.early_local_hits;
+                            if(ready!=prepared_pose_memos.end()) {
+                                gpu_3do_matrix34 world_placement{};
+                                std::memcpy(world_placement.data(),placement,48U);
+                                if(gpu_3do_matrix_finite(world_placement)) {
+                                    auto &cache=ready->second;
+                                    cache.last_used=gpu_frame_serial;
+                                    if(cache.world &&
+                                       cache.world->cached_placement==world_placement)
+                                        ++lp.early_world_hits;
+                                    else {
+                                        auto world=std::make_shared<
+                                            articulated_3do_draw_state>();
+                                        world->source=source_it->second.geometry;
+                                        world->cached_owner=owner;
+                                        world->cached_placement=world_placement;
+                                        world->cached_local_joints=cache.local;
+                                        world->pose.active=cache.active;
+                                        world->pose.joints.resize(cache.active.size());
+                                        bool finite=true;
+                                        for(size_t k=0;k<cache.active.size();++k) {
+                                            if(!cache.active[k])continue;
+                                            const auto joint=gpu_3do_restore_world_joint(
+                                                world_placement,
+                                                unpack_articulated_3do_joint(
+                                                    (*cache.local)[k]));
+                                            if(!gpu_3do_matrix_finite(joint)) {
+                                                finite=false;break;
+                                            }
+                                            world->pose.joints[k]=
+                                                pack_articulated_3do_joint(joint);
+                                        }
+                                        if(finite) {
+                                            cache.world=std::move(world);
+                                            ++lp.early_world_builds;
+                                        }
+                                    }
+                                    if(cache.world &&
+                                       cache.world->cached_placement==world_placement) {
+                                        articulated_prepared_queue prepared_queue{};
+                                        prepared_queue.by_node=model_it->second.by_node;
+                                        prepared_queue.memo_meshes=&model_it->second.parts;
+                                        prepared_queue.memo_mutation_epoch=mesh_revision::current();
+                                        prepared_queue.source_cache=
+                                            &source_it->second;
+                                        prepare_aux();
+                                        direct_scope.state.geo_mode={
+                                            true,std::optional<int32_t>(state.modes.geo)};
+                                        direct_scope.state.light_mode={
+                                            true,std::optional<int32_t>(state.modes.light)};
+                                        direct_scope.state.decal_geoset={true,plan.geoset};
+                                        direct_scope.state.share_direct_lighting=
+                                            plan.nodes.size()>1U;
+                                        accepted=queue_articulated_model(
+                                            cache.world,prepared_queue,plan.geoset);
+                                        if(!accepted)++lp.early_queue_rejects;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if(profiling)lp.early_ns+=elapsed_native_ns(early_start);
+            if(accepted) {
+                auto &pose=limited_pose_entries.find(owner)->second.pose;
+                pose.last_used=gpu_frame_serial;
+                ++lp.early_hits;++lp.bypasses;
+                if(profiling) {
+                    ++native_totals.direct_drawn;
+                    ++direct_pose_profile.early_models;
+                    direct_pose_profile.early_nodes+=plan.node_count;
+                }
+                const uint64_t nodes=pose.draw_nodes.size();
+                if(nodes) {
+                    const auto last=std::find_if(plan.nodes.begin(),plan.nodes.end(),
+                        [&](direct_model_node const &n) {
+                            return n.node==pose.draw_nodes.back();
+                        });
+                    if(last!=plan.nodes.end())
+                        set_direct_model_global(0x73c1e8U,last->mesh);
+                }
+                set_direct_model_global(0x73c320U,state.rd);
+                set_direct_model_global(0x73c210U,model);
+                set_direct_model_global(0x73c1ecU,1U);
+                set_direct_model_global(0x73a420U,plan.geoset_address);
+                set_direct_model_global(0x73a5d8U,uint32_t(state.modes.geo));
+                set_direct_model_global(0x73c218U,uint32_t(state.modes.light));
+                set_direct_model_global(0x73a9e4U,uint32_t(state.modes.tex));
+                uint32_t drawn=0;
+                if(direct_model_read_value(0x73c32cU,drawn))
+                    set_direct_model_global(0x73c32cU,drawn+1U);
+                log_positive_3do_admission(
+                    model,state.rd,3U,"early_limited_articulated");
+                debug_route=gpu_3do_preparation_route::cached_articulated;
+                result=1;
+                return true;
+            }
+        }
         auto validate_matrices=[&] {
             auto const begin=direct_pose_clock(profiling);
             bool const valid=direct_model_read_value(state.rd+0x20,matrices) &&
@@ -8039,6 +8256,17 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                     " acquire_us_avg=",double(l.acquire_ns)/1000.0/p.frames,
                     " retained=",limited_pose_entries.size()," bytes=",limited_pose_bytes,
                     " NOTE=renderer_only;native_current_preferred;exact_cache_precedes_limiter");
+                LOG_INFO("PERF animation_fps_early frames=",p.frames,
+                    " attempts=",l.early_attempts," hits=",l.early_hits,
+                    " due=",l.early_due," guard_invalidations=",l.early_guards,
+                    " source_misses=",l.early_source_misses,
+                    " queue_rejects=",l.early_queue_rejects,
+                    " local_builds=",l.early_local_builds,
+                    " local_hits=",l.early_local_hits,
+                    " world_builds=",l.early_world_builds,
+                    " world_hits=",l.early_world_hits,
+                    " cpu_us_avg=",double(l.early_ns)/1000.0/p.frames,
+                    " NOTE=early_compact_articulated;no_native_pose_or_KEY_cursor_validation_between_samples");
             }
             limited_pose_profile={};
             report_procedural_event_audit(p.frames);

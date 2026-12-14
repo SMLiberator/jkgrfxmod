@@ -19,6 +19,19 @@ struct cached_draw_pose_stamp {
             rd==b.rd && model==b.model && nodes==b.nodes;
     }
 };
+// FPS limiting intentionally samples KEY/procedural animation cursors only
+// at scheduled frames. Between samples, test structural identity and the
+// intercepted model/source mutation epochs instead of rescanning the full
+// authored model fingerprint or comparing live KEY cursors every frame.
+// The native engine remains free to evaluate its own pose for gameplay.
+inline bool fps_limited_pose_epochs_match(cached_draw_pose_stamp const &saved,
+    uint32_t rd,uint32_t model,uint32_t geoset,uint32_t nodes,
+    uint64_t mesh_epoch,uint64_t pose_target,uint64_t uncertainty) {
+    return saved.rd==rd && saved.model==model &&
+        saved.geoset==geoset && saved.nodes==nodes &&
+        saved.mesh==mesh_epoch && saved.target==pose_target &&
+        saved.uncertainty==uncertainty;
+}
 // JKGM(5) builder 0x43f160, procedural array load 0x43f8c5,
 // rotation call 0x43f909, native allocation-growth helper 0x449010.
 // No active/paused tracks, no frozen builder flag. The exact current
