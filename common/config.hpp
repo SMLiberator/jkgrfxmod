@@ -96,6 +96,7 @@ namespace jkgm {
         bool experimental_articulated_3do_alpha_mdi = true; // ordered cross-Thing commands
         bool experimental_articulated_3do_alpha_batching = true; // ordered compatible joint ranges
         int experimental_3do_animation_fps_limit = 0; // renderer-only diagnostic pose sampling
+        bool experimental_3do_animation_early_submit = false; // opt-in early pre-native shortcut; isolated regression A/B
         bool experimental_articulated_3do_cached_pose_verify = false; // debug only: native evaluation and comparison instead of bypass
         bool experimental_collision_broadphase = false; // fast native sphere misses
         bool experimental_collision_plane_fast = false; // fast native plane misses
