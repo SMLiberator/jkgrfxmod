@@ -2253,7 +2253,11 @@ namespace {
             early_attempts=0,early_hits=0,early_due=0,early_guards=0,
             early_source_misses=0,early_queue_rejects=0,
             early_local_builds=0,early_local_hits=0,
-            early_world_builds=0,early_world_hits=0,early_ns=0;
+            early_world_builds=0,early_world_hits=0,early_ns=0,
+            transition_checks=0,transition_joint_checks=0,
+            transition_alias_candidates=0,transition_packet_mismatches=0,
+            transition_without_packet=0;
+        double transition_max_packet_translation=0,transition_max_packet_basis=0;
     } limited_pose_profile;
     std::unordered_set<uint64_t> positive_3do_admissions;
     std::map<uint64_t,articulated_local_entry> articulated_local_poses;
@@ -4040,6 +4044,128 @@ namespace {
         p.restored_joints+=restored;
         return finish(true);
     }
+    // FPS-limited diagnostics only: compare a scheduled live refresh with
+    // the previous renderer-owned sample BEFORE acquire_limited_pose replaces
+    // that sample. No additional native accessor calls or cache mutations.
+    // A translation resembling another joint is only a lead, not proof of a
+    // slot permutation: real KEY animation can also move joints nearby.
+    void audit_limited_pose_transition(uint32_t rd,uint32_t model,
+        jkgm::direct_model_plan const &plan,void const *native_placement,
+        uint32_t matrices,
+        std::shared_ptr<jkgm::articulated_3do_draw_state const> const &articulated) {
+        using namespace jkgm;
+        if(!the_config->profile_renderer || !the_config->profile_articulated_3do ||
+           !active_native_shadow_owner)return;
+        auto const old=limited_pose_entries.find(active_native_shadow_owner);
+        if(old==limited_pose_entries.end() ||
+           !limited_pose_is_due(old->second,animation_fps_limit()))return;
+        auto const &sample=old->second.pose;
+        if(sample.draw_stamp.rd!=rd || sample.draw_stamp.model!=model ||
+           sample.draw_stamp.nodes!=plan.node_count ||
+           sample.draw_local.size()!=plan.node_count ||
+           !native_placement || !gpu_span_readable(native_placement,48U) ||
+           !direct_model_span(matrices,uint64_t(plan.node_count)*48U) ||
+           !gpu_span_readable(reinterpret_cast<void const *>(uintptr_t(matrices)),
+                              size_t(plan.node_count)*48U))return;
+        auto &stats=limited_pose_profile;
+        ++stats.transition_checks;
+        if(!articulated || !articulated->source)++stats.transition_without_packet;
+        gpu_3do_matrix34 placement{};
+        std::memcpy(placement.data(),native_placement,sizeof(placement));
+        if(!gpu_3do_matrix_finite(placement))return;
+        struct old_joint {
+            uint32_t node=0;
+            std::array<double,3> position{};
+        };
+        std::vector<old_joint> old_joints;
+        old_joints.reserve(sample.draw_nodes.size());
+        for(uint32_t node:sample.draw_nodes) {
+            if(node>=sample.draw_local.size())continue;
+            auto const world=gpu_3do_restore_world_joint(placement,sample.draw_local[node]);
+            if(!gpu_3do_matrix_finite(world))continue;
+            old_joints.push_back({node,{{world[9],world[10],world[11]}}});
+        }
+        auto distance=[](std::array<double,3> const &a,
+                         std::array<double,3> const &b) {
+            const double dx=a[0]-b[0],dy=a[1]-b[1],dz=a[2]-b[2];
+            return std::sqrt(dx*dx+dy*dy+dz*dz);
+        };
+        static uint64_t detailed_logs=0;
+        uint64_t logged_this_model=0;
+        for(auto const &node:plan.nodes) {
+            if(!node.mesh)continue;
+            auto const self=std::find_if(old_joints.begin(),old_joints.end(),
+                [&](old_joint const &j){return j.node==node.node;});
+            if(self==old_joints.end())continue;
+            gpu_3do_matrix34 native{};
+            std::memcpy(native.data(),reinterpret_cast<void const *>(
+                uintptr_t(matrices)+size_t(node.node)*48U),48U);
+            if(!gpu_3do_matrix_finite(native))continue;
+            ++stats.transition_joint_checks;
+            const std::array<double,3> now{{native[9],native[10],native[11]}};
+            const double own=distance(now,self->position);
+            uint32_t nearest_node=node.node;
+            double nearest=std::numeric_limits<double>::infinity();
+            for(auto const &other:old_joints) {
+                if(other.node==node.node)continue;
+                double const d=distance(now,other.position);
+                if(d<nearest){nearest=d;nearest_node=other.node;}
+            }
+            double packet_basis=0,packet_translation=0;
+            int slot=-1;
+            uint64_t mesh_id=0;
+            if(articulated && articulated->source) {
+                auto const &source=*articulated->source;
+                auto const found=std::find(source.native_nodes.begin(),
+                                           source.native_nodes.end(),node.node);
+                if(found!=source.native_nodes.end()) {
+                    size_t const k=size_t(found-source.native_nodes.begin());
+                    slot=int(k);
+                    if(k<source.mesh_ids.size())mesh_id=source.mesh_ids[k];
+                    if(k<articulated->pose.joints.size() &&
+                       k<articulated->pose.active.size() &&
+                       articulated->pose.active[k]) {
+                        auto const packet=unpack_articulated_3do_joint(
+                            articulated->pose.joints[k]);
+                        for(unsigned j=0;j<12;++j) {
+                            double const e=std::abs(double(native[j])-packet[j]);
+                            if(j<9)packet_basis=std::max(packet_basis,e);
+                            else packet_translation=std::max(packet_translation,e);
+                        }
+                    }
+                }
+            }
+            stats.transition_max_packet_translation=std::max(
+                stats.transition_max_packet_translation,packet_translation);
+            stats.transition_max_packet_basis=std::max(
+                stats.transition_max_packet_basis,packet_basis);
+            bool const alias=nearest_node!=node.node && own>0.75 &&
+                nearest<0.2 && nearest*3.0<own;
+            bool const packet_mismatch=packet_basis>0.005 ||
+                packet_translation>0.025;
+            if(alias)++stats.transition_alias_candidates;
+            if(packet_mismatch)++stats.transition_packet_mismatches;
+            if((alias || packet_mismatch) && detailed_logs<96U &&
+               logged_this_model<4U) {
+                ++detailed_logs;++logged_this_model;
+                LOG_INFO("PERF fps_refresh_joint_anomaly 3do=",
+                    active_native_debug_model_filename(),
+                    " model_ptr=",model," rdthing=",rd,
+                    " owner_key=",active_native_shadow_owner,
+                    " frame=",gpu_frame_serial," native_node=",node.node,
+                    " source_slot=",slot," mesh_id=",mesh_id,
+                    " candidate_other_node=",nearest_node,
+                    " prior_own_distance=",own," prior_other_distance=",nearest,
+                    " packet_basis_error=",packet_basis,
+                    " packet_translation_error=",packet_translation,
+                    " old_sample_fps=",old->second.sampled_fps,
+                    " old_sample_age_us=",limited_pose_now_us()-old->second.sampled_at_us,
+                    " kind=",alias?(packet_mismatch?"alias_and_packet":"alias_candidate")
+                                :"packet_mismatch",
+                    " NOTE=refresh_boundary_only;no_extra_native_evaluation");
+            }
+        }
+    }
     void acquire_limited_pose(uint32_t rd,uint32_t model,
         jkgm::direct_model_plan const &plan,uint32_t const *cuts,
         void const *native_placement,uint32_t matrices,unsigned fps) {
@@ -5792,6 +5918,9 @@ namespace {
         if(reuse_allowed && !bypass)
             acquire_cached_draw(state.rd,model,plan,cuts.data(),placement,matrices);
         if(limit_allowed && !bypass) {
+            if(refreshed_pose)
+                audit_limited_pose_transition(state.rd,model,plan,placement,
+                    matrices,articulated);
             // A preexisting current-frame native matrix array may have
             // been evaluated by gameplay/collision under a different
             // placement. Do not derive a reusable local pose from matrices
@@ -8357,6 +8486,13 @@ jkgm::native_3do_sample jkgm::consume_native_3do_sample()
                     " sampled_with_native_stale=",l.refreshed_native_stale,
                     " capture_skipped_native_current=",l.refresh_skipped_native_current,
                     " captured_world_parity_rejects=",l.captured_world_parity_rejects,
+                    " transition_checks=",l.transition_checks,
+                    " transition_joints=",l.transition_joint_checks,
+                    " transition_alias_candidates=",l.transition_alias_candidates,
+                    " transition_packet_mismatches=",l.transition_packet_mismatches,
+                    " transition_no_packet=",l.transition_without_packet,
+                    " transition_max_packet_translation=",l.transition_max_packet_translation,
+                    " transition_max_packet_basis=",l.transition_max_packet_basis,
                     " budget_rejects=",l.budget_rejects," restored_joints=",l.restored_joints,
                     " lookup_us_avg=",double(l.lookup_ns)/1000.0/p.frames,
                     " acquire_us_avg=",double(l.acquire_ns)/1000.0/p.frames,
