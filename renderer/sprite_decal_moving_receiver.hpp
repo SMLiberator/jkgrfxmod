@@ -38,19 +38,22 @@ inline void collect_sprite_decal_receivers(
             append_ordinary(ordinary[cursor++]);
         if(!packet.decal_model || !packet.common.shadow_owner ||
            !packet.common.articulated || !packet.common.articulated->source ||
-           packet.occurrences.size()!=packet.visible.size())continue;
+           packet.occurrences.size()!=packet.visible.size() ||
+           packet.decal_mesh_addresses.size()!=packet.visible.size() ||
+           packet.decal_mesh_revisions.size()!=packet.visible.size())continue;
         auto const &state=*packet.common.articulated;
         auto const &source=*state.source;
         for(size_t i=0;i<packet.visible.size();++i) {
             auto const k=packet.visible[i];
             if(k>=state.pose.joints.size() || k>=source.mesh_geometry.size() ||
-               k>=source.mesh_addresses.size() || k>=source.mesh_revisions.size() ||
-               !source.mesh_geometry[k] || !source.mesh_addresses[k])continue;
+               !source.mesh_geometry[k] || !packet.decal_mesh_addresses[i])continue;
             gpu_3do_decal_receiver_state receiver{};
             receiver.decal_receiver_thing=packet.common.shadow_owner;
             receiver.decal_receiver_model=packet.decal_model;
-            receiver.decal_receiver_mesh=source.mesh_addresses[k];
-            receiver.decal_receiver_revision=source.mesh_revisions[k];
+            // Shared source geometry must not replace this Thing's native
+            // mesh identity, which follows visible-slot packet order.
+            receiver.decal_receiver_mesh=packet.decal_mesh_addresses[i];
+            receiver.decal_receiver_revision=packet.decal_mesh_revisions[i];
             receiver.decal_receiver_geoset=packet.geoset;
             receiver.decal_receiver_occurrence=packet.occurrences[i];
             out.push_back({source.mesh_geometry[k].get(),

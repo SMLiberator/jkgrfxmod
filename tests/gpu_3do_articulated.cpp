@@ -161,6 +161,8 @@ int main() {
     packets[0].decal_model=88;
     packets[0].geoset=2;
     packets[0].occurrences={1,2};
+    packets[0].decal_mesh_addresses={123,124};
+    packets[0].decal_mesh_revisions={456,457};
     ordinary[0].geometry=shared_mesh;
     auto receiver=std::make_shared<gpu_3do_decal_receiver_state>();
     receiver->decal_receiver_thing=99;
@@ -182,8 +184,31 @@ int main() {
            decal_receivers[0].geometry==shared_mesh.get() &&
            decal_receivers[0].transform==unpack_articulated_3do_joint(a.joints[1]));
     assert(decal_receivers[1].receiver.decal_receiver_occurrence==2 &&
+           decal_receivers[1].receiver.decal_receiver_mesh==124 &&
+           decal_receivers[1].receiver.decal_receiver_revision==457 &&
            decal_receivers[1].transform==unpack_articulated_3do_joint(a.joints[0]) &&
            decal_receivers[2].receiver.decal_receiver_thing==99);
+    // The same immutable articulated source can serve another Thing with
+    // independent native receiver identity and revision.
+    packets[1].common.shadow_owner=78;
+    packets[1].decal_model=88;
+    packets[1].geoset=3;
+    packets[1].occurrences={4};
+    packets[1].decal_mesh_addresses={987};
+    packets[1].decal_mesh_revisions={654};
+    collect_sprite_decal_receivers(ordinary,packets,decal_receivers);
+    assert(decal_receivers.size()==4 &&
+           decal_receivers[3].geometry==shared_mesh.get() &&
+           decal_receivers[3].receiver.decal_receiver_thing==78 &&
+           decal_receivers[3].receiver.decal_receiver_mesh==987 &&
+           decal_receivers[3].receiver.decal_receiver_revision==654 &&
+           decal_receivers[3].receiver.decal_receiver_occurrence==4 &&
+           decal_receivers[3].receiver.decal_receiver_geoset==3);
+    // Incomplete packet identities are rejected without indexing beyond
+    // visible-slot metadata.
+    packets[1].decal_mesh_revisions.clear();
+    collect_sprite_decal_receivers(ordinary,packets,decal_receivers);
+    assert(decal_receivers.size()==3);
     ordinary.reserve(32);
     assert(decal_receivers[2].geometry==shared_mesh.get());
     collect_sprite_decal_receivers(ordinary,{},decal_receivers);
