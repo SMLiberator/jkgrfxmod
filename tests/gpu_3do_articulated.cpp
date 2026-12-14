@@ -54,8 +54,8 @@ int main() {
     assert(!fps_limited_sample_due(1016666,1000000,60,60));
     assert(fps_limited_sample_due(1016667,1000000,60,60));
     // An explicitly sampled limiter ignores KEY cursor advancement and
-    // unrelated global mesh mutations; targeted topology is checked by the
-    // renderer separately from this pose identity.
+    // unrelated or targeted mesh mutations; source validation is separate
+    // from this pose identity, including across GeoSet changes.
     {
     cached_draw_pose_stamp saved{};
     saved.rd=11;saved.model=23;saved.geoset=2;saved.nodes=33;
@@ -63,7 +63,7 @@ int main() {
     assert(fps_limited_structure_epochs_match(saved,11,23,2,33,53));
     assert(!fps_limited_structure_epochs_match(saved,12,23,2,33,53));
     assert(!fps_limited_structure_epochs_match(saved,11,24,2,33,53));
-    assert(!fps_limited_structure_epochs_match(saved,11,23,0,33,53));
+    assert(fps_limited_structure_epochs_match(saved,11,23,0,33,53));
     assert(!fps_limited_structure_epochs_match(saved,11,23,2,34,53));
     assert(!fps_limited_structure_epochs_match(saved,11,23,2,33,54));
     saved.mesh++; // another model changed its mesh; still the same pose

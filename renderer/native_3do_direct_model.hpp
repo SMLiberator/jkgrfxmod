@@ -225,19 +225,28 @@ public:
         return &fresh.plan;
     }
 };
-// The root is always visited; skipping a cut node skips its entire subtree,
-// including hierarchy nodes that have no mesh. Callback may fail a transaction.
+// A sampled pose covers every root-reachable active node, including meshless
+// ancestors. Mesh attachments and GeoSet changes cannot change this coverage.
+// The root is unconditional; amputations skip their entire subtrees.
 template<class Visit>
-bool visit_direct_model_meshes(direct_model_plan const &plan,
-                               uint32_t const *cuts,Visit const &visit) {
+bool visit_direct_model_nodes(direct_model_plan const &plan,
+                              uint32_t const *cuts,Visit const &visit) {
     uint32_t cut_depth=0;
     for(auto const &node:plan.nodes) {
         if(cut_depth && node.depth>cut_depth)continue;
         cut_depth=0;
         if(node.depth && cuts[node.node]) {cut_depth=node.depth;continue;}
-        if(node.mesh && !visit(node))return false;
+        if(!visit(node))return false;
     }
     return true;
+}
+// Submission remains mesh-filtered; this must not determine pose coverage.
+template<class Visit>
+bool visit_direct_model_meshes(direct_model_plan const &plan,
+                               uint32_t const *cuts,Visit const &visit) {
+    return visit_direct_model_nodes(plan,cuts,[&](direct_model_node const &node) {
+        return !node.mesh || visit(node);
+    });
 }
 struct direct_model_modes {int32_t geo=0,light=0,tex=0;};
 inline direct_model_modes predict_direct_model_modes(

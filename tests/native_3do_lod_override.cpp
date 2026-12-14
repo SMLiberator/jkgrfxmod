@@ -179,14 +179,31 @@ int main() {
     assert(again==full && hit);
     assert(visit_direct_model_meshes(*again,live_cuts,visit));
     assert((order==std::vector<uint32_t>{0,2,3,1}));
+    // Mesh additions/removals must not change the sampled pose coverage.
+    // Both meshless ancestors and mesh-bearing nodes retain joint slots.
+    std::vector<uint32_t> pose_nodes;
+    assert(visit_direct_model_nodes(*again,live_cuts,
+        [&](direct_model_node const &n) {
+            pose_nodes.push_back(n.node);return true;
+        }));
+    assert((pose_nodes==std::vector<uint32_t>{0,2,3,1}));
     assert(!visit_direct_model_meshes(*again,live_cuts,
         [](direct_model_node const &n) {return n.node!=2;}));
     node(2,0xffffffffU,1,hierarchy+3*0xb4,hierarchy+0xb4);
     topology.prepare(2,1,true);
     full=topology.get(read,uint32_t(rdthing),hit);
     assert(full && !hit);
-    live_cuts[2]=1;order.clear();
+    live_cuts[2]=0;order.clear();
     assert(visit_direct_model_meshes(*full,live_cuts,visit));
+    assert((order==std::vector<uint32_t>{0,3,1}));
+    pose_nodes.clear();
+    assert(visit_direct_model_nodes(*full,live_cuts,
+        [&](direct_model_node const &n) {
+            pose_nodes.push_back(n.node);return true;
+        }));
+    assert((pose_nodes==std::vector<uint32_t>{0,2,3,1}));
+    live_cuts[2]=1;order.clear();
+    assert(visit_direct_model_nodes(*full,live_cuts,visit));
     assert((order==std::vector<uint32_t>{0,1}));
     write(cuts+8,0);write(cuts,0);
     node(2,1,1,hierarchy,hierarchy+0xb4);

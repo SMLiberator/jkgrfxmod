@@ -10,7 +10,7 @@ namespace jkgm {
 // Renderer-only guard. These are observed/validated identities, not a
 // native animation stamp. A failed guard must resume the original accessor.
 struct cached_draw_pose_stamp {
-    // mesh/geoset are diagnostic context only, never pose validity.
+    // mesh/geoset are diagnostic geometry context, never pose validity.
     uint64_t model_pose=0,layout=0,target=0,mesh=0,uncertainty=0;
     uint32_t rd=0,model=0,geoset=0,nodes=0;
     bool operator==(cached_draw_pose_stamp const &b) const {
@@ -22,15 +22,14 @@ struct cached_draw_pose_stamp {
 // The *rendered* animation is deliberately sampled at the configured FPS.
 // A model-level COG pose edit, just like a KEY cursor/procedural rotation,
 // may wait until the next sample. The *global* mesh mutation counter is not
-// a Thing's pose revision: an unrelated model's mesh edit must not reset
-// every actor's FPS limit. The caller separately checks the tracked targeted
-// topology epoch, source identity, and per-Thing structural allocation.
+// a Thing's pose revision. Even a targeted mesh replacement or GeoSet
+// switch must preserve the sampled joints; geometry rebinding is handled by
+// validated source caches, independent of per-Thing structural allocation.
 inline bool fps_limited_structure_epochs_match(cached_draw_pose_stamp const &saved,
-    uint32_t rd,uint32_t model,uint32_t geoset,uint32_t nodes,
+    uint32_t rd,uint32_t model,uint32_t /*geoset*/,uint32_t nodes,
     uint64_t uncertainty) {
     return saved.rd==rd && saved.model==model &&
-        saved.geoset==geoset && saved.nodes==nodes &&
-        saved.uncertainty==uncertainty;
+        saved.nodes==nodes && saved.uncertainty==uncertainty;
 }
 // A fixed clock bucket can permit two adjacent samples milliseconds apart
 // on opposite sides of its boundary. Enforce a minimum elapsed interval per

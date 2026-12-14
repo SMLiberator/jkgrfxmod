@@ -2238,7 +2238,7 @@ namespace {
         idle_pose_entry pose;
         std::array<uint32_t,6> identity{};
         uint32_t owner_puppet=0,model_hierarchy=0;
-        uint64_t sampled_at_us=0,source_id=0,topology_revision=0;
+        uint64_t sampled_at_us=0;
         unsigned sampled_fps=0;
     };
     std::map<uint64_t,limited_pose_entry> limited_pose_entries;
@@ -3492,7 +3492,7 @@ namespace {
         if(!gpu_3do_invert_placement(world_placement,inverse)){
             ++p.read_rejects;key_stability_entries.erase(owner);return;
         }
-        bool const ok=visit_direct_model_meshes(plan,current.cuts.data(),
+        bool const ok=visit_direct_model_nodes(plan,current.cuts.data(),
             [&](direct_model_node const &node) {
                 gpu_3do_matrix34 world{},local{};
                 if(!direct_model_read(uintptr_t(matrices)+node.node*48U,world.data(),48U) ||
@@ -3699,7 +3699,7 @@ namespace {
         if(!verify && the_config->experimental_articulated_3do_persistent_palette &&
            the_config->experimental_articulated_3do_whole_model) {
             size_t k=0;
-            bool const matches=visit_direct_model_meshes(plan,cuts,[&](direct_model_node const &node) {
+            bool const matches=visit_direct_model_nodes(plan,cuts,[&](direct_model_node const &node) {
                 return k<old.nodes.size() && old.nodes[k++]==node.node;
             });
             if(!matches || k!=old.nodes.size() || old.local.size()!=k)
@@ -3713,7 +3713,7 @@ namespace {
         if(!scratch.acquire(plan.node_count))return false;
         auto const restore=std::chrono::steady_clock::now();
         size_t index=0;
-        bool const ok=visit_direct_model_meshes(plan,cuts,[&](direct_model_node const &node) {
+        bool const ok=visit_direct_model_nodes(plan,cuts,[&](direct_model_node const &node) {
             if(index>=old.local.size() || index>=old.nodes.size() || old.nodes[index]!=node.node)return false;
             auto &world=cached_draw_world[node.node];
             world=gpu_3do_restore_world_joint(world_placement,old.local[index++]);
@@ -3733,7 +3733,7 @@ namespace {
         auto const start=std::chrono::steady_clock::now();
         auto &p=key_coverage_profile;
         double error=0;int failed_node=-1;
-        bool const ok=visit_direct_model_meshes(plan,cuts,[&](direct_model_node const &node) {
+        bool const ok=visit_direct_model_nodes(plan,cuts,[&](direct_model_node const &node) {
             gpu_3do_matrix34 native{};
             bool const match=direct_model_read(uintptr_t(matrices)+node.node*48U,native.data(),48U) &&
                 cached_pose_world_matches(cached_draw_world[node.node],native,error);
@@ -3759,10 +3759,11 @@ namespace {
     // A renderer pose anchor is independent of GPU geometry acquisition.
     // Confirm the same native node-local matrices over a settling interval;
     // never anchor from a renderer-restored pose.
+    // Compare active skeleton coverage, not the nodes that currently have meshes.
     bool cached_draw_nodes_match(idle_pose_entry const &e,
         jkgm::direct_model_plan const &plan,uint32_t const *cuts) {
         size_t index=0;
-        bool const ok=jkgm::visit_direct_model_meshes(plan,cuts,[&](jkgm::direct_model_node const &node) {
+        bool const ok=jkgm::visit_direct_model_nodes(plan,cuts,[&](jkgm::direct_model_node const &node) {
             if(index>=e.draw_nodes.size() || e.draw_nodes[index]!=node.node)return false;
             ++index;return true;
         });
@@ -3803,7 +3804,7 @@ namespace {
         if(same) {
             auto &e=it->second;
             double error=0;
-            bool const match=visit_direct_model_meshes(plan,cuts,[&](direct_model_node const &node) {
+            bool const match=visit_direct_model_nodes(plan,cuts,[&](direct_model_node const &node) {
                 gpu_3do_matrix34 world{},local{};
                 std::memcpy(world.data(),reinterpret_cast<void const *>(uintptr_t(matrices)+node.node*48U),48U);
                 if(!gpu_3do_extract_local_joint(placement,inverse,world,local))return false;
@@ -3833,7 +3834,7 @@ namespace {
         fresh.draw_cuts.resize((plan.node_count+63U)/64U);
         for(size_t w=0;w<fresh.draw_cuts.size();++w)
             fresh.draw_cuts[w]=cached_pose_cut_word(cuts,plan.node_count,w);
-        bool const ok=visit_direct_model_meshes(plan,cuts,[&](direct_model_node const &node) {
+        bool const ok=visit_direct_model_nodes(plan,cuts,[&](direct_model_node const &node) {
             gpu_3do_matrix34 world{};
             std::memcpy(world.data(),reinterpret_cast<void const *>(uintptr_t(matrices)+node.node*48U),48U);
             fresh.draw_nodes.push_back(node.node);
@@ -3929,7 +3930,7 @@ namespace {
         if(!scratch.acquire(plan.node_count))return false;
         auto const restore=std::chrono::steady_clock::now();
         uint64_t restored=0;
-        bool const ok=visit_direct_model_meshes(plan,cuts,[&](direct_model_node const &node) {
+        bool const ok=visit_direct_model_nodes(plan,cuts,[&](direct_model_node const &node) {
             auto &world=cached_draw_world[node.node];
             world=gpu_3do_restore_world_joint(placement,e.draw_local[node.node]);
             ++restored;return gpu_3do_matrix_finite(world);
@@ -4006,28 +4007,18 @@ namespace {
         // Deliberately sampled FPS mode is not a strict frozen-pose cache:
         // model COG pose setters and KEY cursors may change between slots.
         // Do not resample because of an occluded/invisible frame gap either.
-        // Structural identity and resource revisions remain authoritative.
+        // Pose allocation, hierarchy ownership, and amputation coverage
+        // remain guards. Mesh topology/source generations are not pose epochs.
         if(!limited_pose_identity(rd,plan,identity,owner_puppet) ||
            identity!=e.identity || owner_puppet!=e.owner_puppet ||
            !e.model_hierarchy ||
            !direct_model_read_value(uintptr_t(model)+0x58U,hierarchy) ||
            hierarchy!=e.model_hierarchy ||
-           e.topology_revision!=mesh_revision::topology_target(model,hierarchy) ||
            !fps_limited_structure_epochs_match(pose.draw_stamp,
                rd,model,plan.geoset,plan.node_count,
                mesh_revision::pose_uncertainty_epoch()) ||
            !cached_draw_cuts_match(pose,cuts,plan.node_count) ||
            !cached_draw_nodes_match(pose,plan,cuts))return reject();
-        // Normal packet fallback must not apply an old sampled skeleton to
-        // a newly validated, different combined geometry source.
-        const uint64_t memo_id=(uint64_t(model)<<32U)|plan.geoset;
-        const auto source_memo=articulated_model_memos.find(memo_id);
-        if(source_memo!=articulated_model_memos.end() &&
-           source_memo->second.stamp.matches(model,gpu_frame_serial,
-               mesh_revision::current(),plan,64U) &&
-           source_memo->second.source_id!=e.source_id) {
-            ++p.source_identity_rejects;return reject();
-        }
         gpu_3do_matrix34 placement{};
         std::memcpy(placement.data(),native_placement,sizeof(placement));
         gpu_3do_inverse_basis inverse{};
@@ -4039,7 +4030,7 @@ namespace {
         }
         if(!scratch.acquire(plan.node_count))return finish(false);
         uint64_t restored=0;
-        bool const ok=visit_direct_model_meshes(plan,cuts,[&](direct_model_node const &node) {
+        bool const ok=visit_direct_model_nodes(plan,cuts,[&](direct_model_node const &node) {
             auto &world=cached_draw_world[node.node];
             world=gpu_3do_restore_world_joint(placement,pose.draw_local[node.node]);
             ++restored;return gpu_3do_matrix_finite(world);
@@ -4051,7 +4042,7 @@ namespace {
     }
     void acquire_limited_pose(uint32_t rd,uint32_t model,
         jkgm::direct_model_plan const &plan,uint32_t const *cuts,
-        void const *native_placement,uint32_t matrices,unsigned fps,uint64_t source_id) {
+        void const *native_placement,uint32_t matrices,unsigned fps) {
         using namespace jkgm;
         auto &p=limited_pose_profile;
         auto const start=std::chrono::steady_clock::now();
@@ -4068,16 +4059,14 @@ namespace {
         erase_limited_pose(owner);
         limited_pose_entry fresh{};
         auto &pose=fresh.pose;
-        fresh.source_id=source_id;
         auto reject=[&] {++p.guard_rejects;p.acquire_ns+=elapsed_native_ns(start);};
-        if(!source_id || !limited_pose_identity(rd,plan,fresh.identity,fresh.owner_puppet) ||
+        if(!limited_pose_identity(rd,plan,fresh.identity,fresh.owner_puppet) ||
            fresh.identity[3]!=matrices ||
            !direct_model_read_value(uintptr_t(model)+0x58U,fresh.model_hierarchy) ||
            !fresh.model_hierarchy ||
            !read_cached_draw_stamp(rd,model,plan,pose.draw_stamp,nullptr,nullptr,false)) {
             reject();return;
         }
-        fresh.topology_revision=mesh_revision::topology_target(model,fresh.model_hierarchy);
         gpu_3do_matrix34 placement{};
         std::memcpy(placement.data(),native_placement,sizeof(placement));
         gpu_3do_inverse_basis inverse{};
@@ -4090,7 +4079,7 @@ namespace {
         pose.draw_cuts.resize((plan.node_count+63U)/64U);
         for(size_t w=0;w<pose.draw_cuts.size();++w)
             pose.draw_cuts[w]=cached_pose_cut_word(cuts,plan.node_count,w);
-        bool const ok=visit_direct_model_meshes(plan,cuts,[&](direct_model_node const &node) {
+        bool const ok=visit_direct_model_nodes(plan,cuts,[&](direct_model_node const &node) {
             gpu_3do_matrix34 world{};
             std::memcpy(world.data(),reinterpret_cast<void const *>(uintptr_t(matrices)+node.node*48U),48U);
             gpu_3do_matrix34 &local=pose.draw_local[node.node];
@@ -5463,8 +5452,6 @@ namespace {
                         sample.model_hierarchy &&
                         direct_model_read_value(uintptr_t(model)+0x58U,hierarchy) &&
                         hierarchy==sample.model_hierarchy &&
-                        sample.topology_revision==
-                            mesh_revision::topology_target(model,hierarchy) &&
                         limited_pose_identity(state.rd,plan,identity,puppet) &&
                         identity==sample.identity &&
                         puppet==sample.owner_puppet &&
@@ -5487,8 +5474,6 @@ namespace {
                                model,gpu_frame_serial,mesh_revision::current(),plan,64U) ||
                            source_it==articulated_sources.end() ||
                            !source_it->second.geometry ||
-                           !sample.source_id ||
-                           source_it->second.geometry->id!=sample.source_id ||
                            source_it->second.geometry->id!=model_it->second.source_id) {
                             ++lp.early_source_misses;
                         } else {
@@ -5635,15 +5620,13 @@ namespace {
                     ++direct_pose_profile.early_models;
                     direct_pose_profile.early_nodes+=plan.node_count;
                 }
-                const uint64_t nodes=pose.draw_nodes.size();
-                if(nodes) {
-                    const auto last=std::find_if(plan.nodes.begin(),plan.nodes.end(),
-                        [&](direct_model_node const &n) {
-                            return n.node==pose.draw_nodes.back();
-                        });
-                    if(last!=plan.nodes.end())
-                        set_direct_model_global(0x73c1e8U,last->mesh);
-                }
+                // Native last-mesh state is geometric, not the last pose node.
+                uint32_t last_mesh=0;
+                visit_direct_model_meshes(plan,cuts.data(),
+                    [&](direct_model_node const &n) {
+                        last_mesh=n.mesh;return true;
+                    });
+                if(last_mesh)set_direct_model_global(0x73c1e8U,last_mesh);
                 set_direct_model_global(0x73c320U,state.rd);
                 set_direct_model_global(0x73c210U,model);
                 set_direct_model_global(0x73c1ecU,1U);
@@ -5812,8 +5795,7 @@ namespace {
             // whose root placement this renderer did not supply.
             if(refreshed_pose) {
                 ++limited_pose_profile.refreshed_native_stale;
-                acquire_limited_pose(state.rd,model,plan,cuts.data(),placement,matrices,limit,
-                    articulated && articulated->source?articulated->source->id:0);
+                acquire_limited_pose(state.rd,model,plan,cuts.data(),placement,matrices,limit);
             } else ++limited_pose_profile.refresh_skipped_native_current;
         }
         bool const use_prepared=fast_queue && bool(articulated);
@@ -5871,14 +5853,12 @@ namespace {
         if(whole_articulated && articulated && !submitted_whole)
             log_3do_admission(model,state.rd,2U,"articulated_packet_rejected");
         bool const queued=submitted_whole && cached_scratch.deferred?[&] {
-            auto const &nodes=*cached_scratch.nodes;
-            meshes=nodes.size();
-            if(!nodes.empty()) {
-                auto const last=std::find_if(plan.nodes.begin(),plan.nodes.end(),
-                    [&](auto const &node){return node.node==nodes.back();});
-                if(last!=plan.nodes.end())last_mesh=last->mesh;
-            }
-            return true;
+            // Deferred palettes include meshless joints; actual draw counts
+            // and native last-mesh state must still follow drawable meshes.
+            return jkgm::visit_direct_model_meshes(plan,cuts.data(),
+                [&](jkgm::direct_model_node const &node) {
+                    last_mesh=node.mesh;++meshes;return true;
+                });
         }():submitted_whole?jkgm::visit_direct_model_meshes(plan,cuts.data(),
             [&](jkgm::direct_model_node const &node) {
                 last_mesh=node.mesh;++meshes;return true;
