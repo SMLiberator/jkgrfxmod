@@ -387,6 +387,15 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("experimental_articulated_3do_alpha_mdi").get_to(rv->experimental_articulated_3do_alpha_mdi);
         if(j.contains("experimental_articulated_3do_alpha_batching"))
             j.at("experimental_articulated_3do_alpha_batching").get_to(rv->experimental_articulated_3do_alpha_batching);
+        if(j.contains("experimental_transparency_debug_mode")) {
+            auto const &mode=j.at("experimental_transparency_debug_mode");
+            if(!mode.is_number_integer())throw std::runtime_error(
+                "experimental_transparency_debug_mode must be an integer from 0 to 2");
+            int const value=mode.get<int>();
+            if(value<0 || value>2)throw std::runtime_error(
+                "experimental_transparency_debug_mode must be an integer from 0 to 2");
+            rv->experimental_transparency_debug_mode=value;
+        }
         if(j.contains("experimental_3do_animation_fps_limit"))
             j.at("experimental_3do_animation_fps_limit").get_to(rv->experimental_3do_animation_fps_limit);
         if(j.contains("experimental_3do_animation_early_submit"))
