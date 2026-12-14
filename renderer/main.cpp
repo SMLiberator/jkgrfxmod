@@ -4229,6 +4229,57 @@ namespace {
         if(limited_pose_entries.size()>=8192U || pose.bytes()>idle_pose_budget-limited_pose_bytes) {
             ++p.budget_rejects;p.acquire_ns+=elapsed_native_ns(start);return;
         }
+        // Profiling-only source-model fingerprint. It is intentionally
+        // independent of GL palette selection and mesh revision events, so
+        // actors with unusual hierarchies or local bases can be identified
+        // even when a glitch occurs without any SetModelNodeMesh call.
+        if(the_config->profile_renderer && the_config->profile_articulated_3do) {
+            static std::unordered_set<uint32_t> logged_models;
+            if(logged_models.size()<128U && logged_models.insert(model).second) {
+                size_t drawable=0;
+                std::unordered_set<uint32_t> unique_meshes;
+                for(auto const &node:plan.nodes)if(node.mesh) {
+                    ++drawable;unique_meshes.insert(node.mesh);
+                }
+                size_t mirrored=0,nonorthogonal=0;
+                double scale_delta=0.0,axis_dot=0.0;
+                for(uint32_t node:pose.draw_nodes) {
+                    if(node>=pose.draw_local.size())continue;
+                    auto const &m=pose.draw_local[node];
+                    auto const length=[&](unsigned base) {
+                        double const a=m[base],b=m[base+1],c=m[base+2];
+                        return std::sqrt(a*a+b*b+c*c);
+                    };
+                    double const a=length(0),b=length(3),c=length(6);
+                    scale_delta=std::max(scale_delta,std::max(
+                        std::abs(a-1.0),std::max(std::abs(b-1.0),std::abs(c-1.0))));
+                    auto const dot=[&](unsigned x,unsigned y) {
+                        return std::abs(double(m[x])*m[y]+double(m[x+1])*m[y+1]+
+                                        double(m[x+2])*m[y+2]);
+                    };
+                    double const cross=std::max(dot(0,3),std::max(dot(0,6),dot(3,6)));
+                    axis_dot=std::max(axis_dot,cross);
+                    if(std::abs(a-1.0)>1e-3 || std::abs(b-1.0)>1e-3 ||
+                       std::abs(c-1.0)>1e-3 || cross>1e-3)++nonorthogonal;
+                    double const det=double(m[0])*(double(m[4])*m[8]-double(m[5])*m[7])-
+                        double(m[3])*(double(m[1])*m[8]-double(m[2])*m[7])+
+                        double(m[6])*(double(m[1])*m[5]-double(m[2])*m[4]);
+                    if(det<0.0)++mirrored;
+                }
+                LOG_INFO("PERF fps_model_layout 3do=",
+                    active_native_debug_model_filename()," model_ptr=",model,
+                    " rdthing=",rd," owner_key=",owner,
+                    " geoset=",plan.geoset," declared_nodes=",plan.node_count,
+                    " reachable_nodes=",pose.draw_nodes.size(),
+                    " drawable_nodes=",drawable," unique_mesh_addresses=",unique_meshes.size(),
+                    " repeated_mesh_nodes=",drawable-unique_meshes.size(),
+                    " nonorthogonal_local_joints=",nonorthogonal,
+                    " mirrored_local_joints=",mirrored,
+                    " max_axis_length_delta=",scale_delta,
+                    " max_axis_dot=",axis_dot,
+                    " NOTE=first_valid_sample_per_model;not_inferred_glitch");
+            }
+        }
         limited_pose_bytes+=pose.bytes();
         limited_pose_entries.emplace(owner,std::move(fresh));
         ++p.refreshes;p.acquire_ns+=elapsed_native_ns(start);
@@ -4839,6 +4890,9 @@ namespace {
         auto result=std::make_shared<articulated_3do_draw_state>();
         result->source=it->second.geometry;
         result->pose=std::move(pose);
+        // Owner is only an identity, not permission to use a local GPU palette.
+        // The latter still requires cached_local_joints and its own checks.
+        result->cached_owner=active_native_shadow_owner;
         if(cached_kind && cached_placement && active_native_shadow_owner &&
            the_config->experimental_articulated_3do_persistent_palette) {
             // Read the validated anchor, not an inverse of reconstructed world matrices.
@@ -5676,8 +5730,10 @@ namespace {
                                         // checks view-space parity and can
                                         // return to these world joints.
                                         world->cached_placement=world_placement;
+                                        // Diagnostic identity remains available when
+                                        // persistent GPU palettes are disabled.
+                                        world->cached_owner=owner;
                                         if(the_config->experimental_articulated_3do_persistent_palette) {
-                                            world->cached_owner=owner;
                                             world->cached_local_joints=cache.local;
                                         }
                                         world->cached_active_slots=cache.active_slots;
