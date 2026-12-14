@@ -3638,6 +3638,10 @@ void main() {
             if(the_config->experimental_articulated_3do)
                 LOG_INFO("GL_ARTICULATED_3DO enabled=",modern_gl::articulated_joint_ssbo,
                          " NOTE=combined_geometry_joint_SSBO_parity;ordinary_unbatched_draws_only");
+            if(the_config->experimental_transparency_debug_mode)
+                LOG_WARNING("TRANSPARENCY DEBUG mode=",the_config->experimental_transparency_debug_mode,
+                    " NOTE=1_skips_all_scene_alpha_draws;2_skips_cached_3do_sprite_alpha_only;"
+                    "opaque_pass_3do_alpha_classification_unchanged;not_for_gameplay");
             modern_gl::opaque_group_mdi=the_config->experimental_gpu_opaque_groups &&
                 the_config->experimental_gpu_opaque_group_mdi && modern_gl::instance_ssbo_bytes!=0 &&
                 modern_gl::api.caps.draw_parameters && modern_gl::api.caps.multi_draw_indirect;
@@ -7666,8 +7670,24 @@ void main() {
             // This is consumed once during the ordinary transparent pass.
             // Both MAT element addresses and ordinary per-Thing contexts
             // remain stable until then, including across decal rendering.
-            if(prepare_both)
+            if(prepare_both) {
                 ordinary_alpha_serial=gpu_3do_present_serial;
+                // Audit alpha policy before either diagnostic skip mode.
+                // These are draw ranges, NOT measured pixels or GPU time.
+                if(the_config->profile_renderer && gpu_3do_present_serial%120U==0U) {
+                    uint64_t mixed=0,blended=0,other=0;
+                    for(auto const &item:ordinary_alpha_draws)
+                        if(item.policy==gpu_3do_alpha_mode::mixed)++mixed;
+                        else if(item.policy==gpu_3do_alpha_mode::blend_only)++blended;
+                        else ++other;
+                    LOG_INFO("PERF transparent_3do_policy frame=",gpu_3do_present_serial,
+                        " mode=",the_config->experimental_transparency_debug_mode,
+                        " mixed_ranges=",mixed," blend_only_ranges=",blended,
+                        " other_ranges=",other,
+                        " NOTE=ordinary_alpha_draw_candidates;counts_not_pixels;"
+                        "classification_still_runs_even_when_alpha_draws_skipped");
+                }
+            }
             if(reuse_alpha) {
                 draws.swap(ordinary_alpha_draws);
                 ordinary_alpha_serial=0;
@@ -16622,7 +16642,8 @@ void main() {
             // earlier so translucent world pixels may correctly cover them.
             if(scene_gpu_timing)scene_gpu_queries.timestamp(1U,false);
             if(scene_gpu_timing)scene_gpu_queries.timestamp(2U,true);
-            draw_gpu_3do_preview(true);
+            if(the_config->experimental_transparency_debug_mode!=2)
+                draw_gpu_3do_preview(true);
             if(scene_gpu_timing)scene_gpu_queries.timestamp(2U,false);
             ogs->game_transparency_pass_program.use_program();
             restore_native_fluid_depth();
@@ -18584,7 +18605,26 @@ void main() {
             {
                 profile_scope timer(profiling,
                     profile_frame.timings[profile_idx(profile_stage::transparent_pass)]);
-                draw_game_transparency_pass(trimdl, posterize_lighting);
+                if(the_config->experimental_transparency_debug_mode==1) {
+                    // Completely skip scene translucent DRAWING for a
+                    // controlled A/B. The G-buffer/opaque composite already
+                    // resides in screen_buffer; keep its FBO bound for the
+                    // same end-frame resolve/post-processing pipeline.
+                    frame_screen->begin_transparency_pass();
+                    // Preserve three GPU timing intervals even in skipped
+                    // frames so deferred asynchronous queries remain valid.
+                    if(scene_gpu_timing) {
+                        scene_gpu_queries.timestamp(1U,true);
+                        scene_gpu_queries.timestamp(1U,false);
+                        scene_gpu_queries.timestamp(2U,true);
+                        scene_gpu_queries.timestamp(2U,false);
+                    }
+                    // The regular transparency function restores these
+                    // states at exit; preserve the downstream contract.
+                    gl::enable(gl::capability::depth_test);
+                    gl::enable(gl::capability::blend);
+                    gl::set_depth_mask(true);
+                } else draw_game_transparency_pass(trimdl,posterize_lighting);
             }
             if(scene_gpu_timing)scene_gpu_queries.end();
             scene_gpu_timing=false;
