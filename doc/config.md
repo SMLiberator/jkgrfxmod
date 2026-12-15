@@ -107,6 +107,8 @@ On the verified JK 2.3 executable, the existing in-game brightness slider contro
 | **sun_shadow_near_distance** | Camera-local near sun cascade coverage in JK units, range `2..128`. Smaller extents increase nearby shadow texel density at the same map resolution but transition to the far map sooner. Test `8` versus `16`. | number | `16` |
 | **sun_shadow_far_distance** | Camera-local far sun cascade coverage in JK units, range `4..512`. Must exceed `sun_shadow_near_distance`. Smaller extents improve distant cascade detail at the cost of shorter shadow reach. Test `64` versus `128`. | number | `128` |
 | **sun_max_distance** | Maximum camera distance for added sunlight and its shadows in JK units; `0` means unlimited. | number | `0` |
+| **experimental_sun_identity_geometry_cache** | Reuse stationary caster group bounds and hashes by owner, mesh ID and geometry identity rather than submission position. Exact transform/group/material guards remain; old positional path when false. Bounded to 8192 entries/1 million groups, retains one absent validation, uncached fallback on capacity. | boolean | `true` |
+| **experimental_sun_skip_specular_shadows** | Diagnostic only: skip directional GGX cascade/dynamic-atlas depth comparisons in cached 3DO and native opaque shaders, retaining distance fade, sky aperture, GGX, environment reflections and diffuse shadows. Highlights may appear in shadow. | boolean | `false` |
 | **sun_shadow_update_interval** | Minimum seconds between static sun cascade validation passes; `0` checks each frame. | number | `0.0` |
 | **sun_shadow_resolution** | Width and height of the NEAR 24-bit sun depth map and, by default, the FAR map. Range `64..4096`. Both cascades retain separate static depth caches. Resolution never changes either cascade's world-space reach. | integer | `512` |
 | **sun_shadow_far_resolution** | Far shadow-cascade depth resolution; `0` inherits the near cascade resolution. | integer | `0` |
@@ -187,6 +189,8 @@ required.
 
 GPU mesh mutation tracking and adaptive HUD dirty-rectangle updates operate automatically. GPU caching, Camera HUD, sprite instancing, MAT warmup and native fallback remain individually configurable.
 
+
+With verbose renderer profiling, `SUN static caster delta` reports per-cascade owner membership and aggregate signature differences versus the preceding validation, including removals absent from the current submitted snapshot, changes in group/instance count, geometry IDs, transforms and remaining signature inputs. These are diagnostic aggregates, not a definitive cause attribution or new validity rule. `SUN identity geometry cache` reports lookup hits, misses, retained groups, evictions and capacity fallbacks; lookup hits still require exact pose and group validation. Neither experiment changes acquisition of casters or static cascade signature policy.
 
 ### Standard sunlight shadow optimizations
 

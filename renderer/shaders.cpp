@@ -28,6 +28,7 @@ jkgm::shaders::translucent_sun_uniforms::translucent_sun_uniforms(
     : enabled(gl::get_uniform_location(program,"translucent_sun_enabled"))
     , maps_ready(gl::get_uniform_location(program,"translucent_sun_maps_ready"))
     , dynamic_count(gl::get_uniform_location(program,"translucent_sun_dynamic_count"))
+    , skip_specular_shadows(gl::get_uniform_location(program,"translucent_sun_skip_specular_shadows"))
     , direction(gl::get_uniform_location(program,"translucent_sun_direction"))
     , color(gl::get_uniform_location(program,"translucent_sun_color"))
     , split(gl::get_uniform_location(program,"translucent_sun_split"))
@@ -56,6 +57,11 @@ jkgm::shaders::translucent_sun_uniforms::translucent_sun_uniforms(
                 program,"translucent_sun_tile_rect["+slot));
         }
     }
+}
+
+void jkgm::shaders::translucent_sun_uniforms::set_skip_specular_shadows(bool skip)
+{
+    gl::set_uniform_integer(skip_specular_shadows,skip?1:0);
 }
 
 void jkgm::shaders::translucent_sun_uniforms::set_state(

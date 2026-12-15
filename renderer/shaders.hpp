@@ -66,6 +66,7 @@ namespace jkgm {
         // GPU-cached 3DO translucency. Row vectors map world XYZ to shadow UV.
         struct translucent_sun_uniforms {
             gl::uniform_location_id enabled,maps_ready,dynamic_count;
+            gl::uniform_location_id skip_specular_shadows;
             gl::uniform_location_id direction,color,split,bias_scale,pcf_radius;
             gl::uniform_location_id dynamic_pcf_radius;
             gl::uniform_location_id near_depth,far_depth,dynamic_depth;
@@ -74,6 +75,7 @@ namespace jkgm {
             gl::uniform_location_id max_distance;
             std::vector<gl::uniform_location_id> x,y,z,rect;
             explicit translucent_sun_uniforms(gl::program_view program);
+            void set_skip_specular_shadows(bool skip);
             void set_state(bool active,bool ready,int dynamic,
                            point<3,float> sun_dir,point<4,float> sun_color,
                            float split_distance,float receiver_bias,

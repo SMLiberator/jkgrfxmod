@@ -775,6 +775,7 @@ vec2 gpu_parallax_uv(vec2 tc)
 
 uniform int translucent_sun_enabled;
 uniform int translucent_sun_maps_ready;
+uniform int translucent_sun_skip_specular_shadows;
 uniform int translucent_sun_dynamic_count;
 uniform vec3 translucent_sun_direction;
 uniform vec4 translucent_sun_color; // RGB, positive direct intensity
@@ -859,8 +860,15 @@ float sun_specular_shadow_factor(float depth,float incidence)
     }
     if(translucent_sun_maps_ready==0 && translucent_sun_dynamic_count==0)
         return fade;
+    // Diagnostic: keep the directional BRDF, distance fade and aperture
+    // gate, but do not evaluate cascade/atlas depth comparisons for GGX.
+    // Diffuse receivers still use the original shadow visibility function.
+    if(translucent_sun_skip_specular_shadows!=0 &&
+       translucent_sun_sky_aperture_active==0)return fade;
     vec3 world=translucent_spotlight_world_pos(depth);
-    return fade*translucent_sun_sky_aperture(world)*
+    float aperture=translucent_sun_sky_aperture(world);
+    if(translucent_sun_skip_specular_shadows!=0)return fade*aperture;
+    return fade*aperture*
            translucent_sun_visibility(world,max(incidence,0.35));
 }
 

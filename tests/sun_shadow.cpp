@@ -8,11 +8,36 @@
 #include <cstring>
 #include <limits>
 #include <unordered_set>
+#include <map>
 
 using namespace jkgm;
 
 int main()
 {
+    {
+        // Identity lookup is unaffected by submission order; different
+        // owners and geometry snapshots remain distinct.
+        std::map<sun_shadow_static_cache_key,int> slots;
+        slots[{1,10,100}]=42;slots[{2,10,100}]=17;
+        assert(slots.at({2,10,100})==17 && slots.at({1,10,100})==42);
+        assert(slots.count({1,10,101})==0 && slots.count({1,11,100})==0);
+        sun_shadow_owner_signatures before,after;
+        std::array<float,12> pose{};
+        before[1].add(10);before[2].add(20);before[3].add(30);
+        before[4].add_instance(10,pose);before[4].add(40);
+        after[3].add(30);after[5].add(50);
+        pose[0]=1.f;
+        after[4].add_instance(10,pose);after[4].add(41);
+        auto delta=sun_shadow_compare_owners(before,after,{2,3,4,5});
+        assert(delta.added==1 && delta.removed==2 && delta.removed_not_submitted==1);
+        assert(delta.changed==1 && delta.pose_changed==1 && delta.other_changed==0);
+        after[3].add(31);
+        delta=sun_shadow_compare_owners(before,after,{2,3,4,5});
+        assert(delta.changed==2 && delta.group_count_changed==1);
+        sun_shadow_owner_signatures a,b;
+        a[1].add(9);a[1].add(7);b[1].add(7);b[1].add(9);
+        assert(sun_shadow_compare_owners(a,b,{1}).changed==0);
+    }
     // Only a sky-flagged non-adjoin is a physical sunlight aperture.
     // Rendering GeoMode is deliberately irrelevant to this predicate.
     assert(sun_sky_surface_eligible(0x200U,0U));

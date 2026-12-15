@@ -10,6 +10,8 @@
 #include <limits>
 #include <vector>
 #include <unordered_set>
+#include <unordered_map>
+#include <tuple>
 #include <utility>
 
 namespace jkgm {
@@ -47,6 +49,64 @@ inline bool sun_shadow_static_geometry_reusable(
     return owner!=0 && id!=0 && geometry!=0 && !dynamic_motion &&
            owner==old_owner && id==old_id && geometry==old_geometry &&
            transform==old_transform && group_count==old_group_count;
+}
+
+// Stable lookup only; the existing exact pose/descriptor validation still
+// decides whether any group bounds or signature can actually be reused.
+using sun_shadow_static_cache_key=std::tuple<uint64_t,uint64_t,uintptr_t>;
+
+// Diagnostic-only aggregate of the exact static member signatures. The
+// original multiset signature and cache validity rules remain authoritative.
+struct sun_shadow_owner_signature {
+    uint64_t count=0,sum=0,squared=0;
+    uint64_t instances=0,geometry_sum=0,pose_sum=0;
+    void add(uint64_t member) {
+        ++count;sum+=member;squared+=member*member;
+    }
+    void add_instance(uint64_t geometry,std::array<float,12> const &transform) {
+        ++instances;geometry_sum+=geometry;
+        uint64_t hash=14695981039346656037ULL;
+        for(float value:transform) {
+            uint32_t bits=0;
+            std::memcpy(&bits,&value,sizeof(bits));
+            hash^=bits;hash*=1099511628211ULL;
+        }
+        pose_sum+=hash;
+    }
+};
+using sun_shadow_owner_signatures=std::unordered_map<uint64_t,sun_shadow_owner_signature>;
+struct sun_shadow_owner_delta {
+    size_t added=0,removed=0,removed_not_submitted=0,changed=0;
+    size_t group_count_changed=0,geometry_changed=0,pose_changed=0,other_changed=0;
+};
+inline sun_shadow_owner_delta sun_shadow_compare_owners(
+    sun_shadow_owner_signatures const &previous,
+    sun_shadow_owner_signatures const &current,
+    std::unordered_set<uint64_t> const &submitted)
+{
+    sun_shadow_owner_delta d{};
+    for(auto const &entry:previous) {
+        auto const it=current.find(entry.first);
+        if(it==current.end()) {
+            ++d.removed;
+            if(submitted.count(entry.first)==0)++d.removed_not_submitted;
+            continue;
+        }
+        auto const &a=entry.second;
+        auto const &b=it->second;
+        if(a.count==b.count && a.sum==b.sum && a.squared==b.squared)continue;
+        ++d.changed;
+        bool const count=a.count!=b.count || a.instances!=b.instances;
+        bool const geometry=a.geometry_sum!=b.geometry_sum;
+        bool const pose=a.pose_sum!=b.pose_sum;
+        if(count)++d.group_count_changed;
+        if(geometry)++d.geometry_changed;
+        if(pose)++d.pose_changed;
+        if(!count && !geometry && !pose)++d.other_changed;
+    }
+    for(auto const &entry:current)
+        if(previous.count(entry.first)==0)++d.added;
+    return d;
 }
 
 // The original cutout group hash includes exactly these five live floats.

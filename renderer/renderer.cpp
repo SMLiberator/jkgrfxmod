@@ -2172,9 +2172,20 @@ void main() {
             std::array<float,12> transform{};
             std::vector<sun_cached_static_group> groups;
         };
-        // Index-aligned to the current frame's instances. Reordering causes
-        // a safe miss; changes to owner, geometry or transform invalidate.
+        // Keep the old index-aligned cache for a same-build A/B.
         std::vector<sun_cached_static_instance> sun_static_geometry_cache;
+        struct sun_identity_cache_entry {
+            sun_cached_static_instance slot;
+            uint64_t last_seen=0;
+        };
+        std::map<sun_shadow_static_cache_key,sun_identity_cache_entry> sun_identity_cache;
+        uint64_t sun_identity_validation=0;
+        size_t sun_identity_groups=0;
+        uint32_t sun_identity_world=0;
+        uint64_t sun_profile_identity_hits=0,sun_profile_identity_misses=0;
+        uint64_t sun_profile_identity_evicted=0,sun_profile_identity_budget=0;
+        std::array<sun_shadow_owner_signatures,2> sun_previous_owners;
+        std::array<bool,2> sun_previous_owners_ready{{false,false}};
         uint64_t sun_profile_static_bounds_reused=0;
         uint64_t sun_profile_static_signature_reused=0;
         uint64_t sun_profile_static_bounds_calculated=0;
@@ -3405,6 +3416,10 @@ void main() {
                 sun_level_sky_world=0;
                 sun_level_sky_last_audit_frame=0;
                 sun_static_geometry_cache.clear();
+                sun_identity_cache.clear();
+                sun_identity_groups=0;sun_identity_validation=0;sun_identity_world=0;
+                for(auto &owners:sun_previous_owners)owners.clear();
+                sun_previous_owners_ready.fill(false);
                 sun_dynamic_views.clear();
             sun_dynamic_tiles.clear();
                 sun_dynamic_atlas_owners.clear();
@@ -11842,6 +11857,8 @@ void main() {
             auto const off=make_point(0.0f,0.0f,1.0f);
             auto const dark=make_point(0.0f,0.0f,0.0f,0.0f);
             auto &uniforms=prog.translucent_sun;
+            uniforms.set_skip_specular_shadows(
+                the_config->experimental_sun_skip_specular_shadows);
             uniforms.set_state(false,false,0,off,dark,
                                the_config->sun_shadow_near_distance,1.0f,0.0f);
             uniforms.set_sky_aperture(false,
@@ -13097,6 +13114,21 @@ void main() {
             std::vector<sun_model_candidate> model_candidates;
             std::vector<impostor_sun_caster> impostor_casters;
             size_t skipped_skybox_instances=0;
+            bool const identity_cache=the_config->experimental_sun_identity_geometry_cache;
+            bool const owner_diagnostics=the_config->profile_renderer &&
+                the_config->profile_renderer_verbose;
+            std::unordered_set<uint64_t> submitted_shadow_owners;
+            if(sun_identity_world!=world) {
+                sun_static_geometry_cache.clear();
+                sun_identity_cache.clear();
+                sun_identity_groups=0;sun_identity_validation=0;sun_identity_world=world;
+                for(auto &owners:sun_previous_owners)owners.clear();
+                sun_previous_owners_ready.fill(false);
+            }
+            if(!owner_diagnostics) {
+                for(auto &owners:sun_previous_owners)owners.clear();
+                sun_previous_owners_ready.fill(false);
+            }
             if(!skip_cascade_validation) {
             std::vector<decal_volume_aabb> model_bounds;
             auto const candidate_begin=the_config->profile_renderer
@@ -13135,12 +13167,30 @@ void main() {
             };
             size_t noncaster_bounds_skipped=0;
             uint64_t candidate_sample_index=0;
-            // Verify exact source geometry and pose for each slot. Do not
-            // assume frame submission order is stable between frames.
-            sun_static_geometry_cache.resize(secondary_3do_instances().size());
+            // Retain identity entries across one absent validation. Limit
+            // the experiment's extra memory on the x86 renderer; exceeding
+            // the budget recomputes that instance rather than dropping it.
+            constexpr size_t max_identity_groups=1000000U;
+            constexpr size_t max_identity_entries=8192U;
+            ++sun_identity_validation;
+            if(identity_cache) {
+                sun_static_geometry_cache.clear();
+                for(auto it=sun_identity_cache.begin();it!=sun_identity_cache.end();) {
+                    if(sun_identity_validation-it->second.last_seen>2U) {
+                        sun_identity_groups-=it->second.slot.groups.size();
+                        it=sun_identity_cache.erase(it);
+                        ++sun_profile_identity_evicted;
+                    } else ++it;
+                }
+            } else {
+                sun_identity_cache.clear();sun_identity_groups=0;
+                sun_static_geometry_cache.resize(secondary_3do_instances().size());
+            }
             for(size_t instance_idx=0;
                 instance_idx<secondary_3do_instances().size();++instance_idx) {
                 auto const &instance=secondary_3do_instances()[instance_idx];
+                if(owner_diagnostics && instance.shadow_owner)
+                    submitted_shadow_owners.insert(instance.shadow_owner);
                 if(instance.impostor_early_proxy) {
                     if(the_config->impostor_sun_shadows) {
                         impostor_sun_caster caster{};
@@ -13163,7 +13213,27 @@ void main() {
                 // keep the original recomputation behavior.
                 if(instance.shadow_owner!=0 && !instance.dynamic_sun_caster &&
                    !instance.is_sprite_quad && !instance.transient_procedural) {
-                    auto &slot=sun_static_geometry_cache[instance_idx];
+                    sun_cached_static_instance *slot_ptr=nullptr;
+                    if(identity_cache) {
+                        auto const key=sun_shadow_static_cache_key{
+                            instance.shadow_owner,instance.id,
+                            reinterpret_cast<uintptr_t>(instance.geometry.get())};
+                        auto it=sun_identity_cache.find(key);
+                        bool const existing=it!=sun_identity_cache.end();
+                        size_t const old_groups=existing?it->second.slot.groups.size():0U;
+                        size_t const new_groups=instance.geometry->groups.size();
+                        if((existing || sun_identity_cache.size()<max_identity_entries) &&
+                           new_groups<=max_identity_groups-(sun_identity_groups-old_groups)) {
+                            if(!existing)it=sun_identity_cache.try_emplace(key).first;
+                            it->second.last_seen=sun_identity_validation;
+                            slot_ptr=&it->second.slot;
+                            sun_identity_groups=sun_identity_groups-old_groups+new_groups;
+                            if(existing)++sun_profile_identity_hits;
+                            else ++sun_profile_identity_misses;
+                        } else ++sun_profile_identity_budget;
+                    } else slot_ptr=&sun_static_geometry_cache[instance_idx];
+                    if(slot_ptr) {
+                    auto &slot=*slot_ptr;
                     if(!sun_shadow_static_geometry_reusable(
                            instance.shadow_owner,instance.id,
                            reinterpret_cast<uintptr_t>(instance.geometry.get()),
@@ -13180,6 +13250,7 @@ void main() {
                         slot.groups.assign(instance.geometry->groups.size(),{});
                     }
                     cached=&slot;
+                    }
                 }
                 auto const &groups=instance.geometry->groups;
                 for(size_t group_idx=0;group_idx<groups.size();++group_idx) {
@@ -13792,6 +13863,18 @@ void main() {
                 return sun_shadow_caster_in_static_cascades(
                     instance.shadow_owner,sun_dynamic_atlas_owners);
             };
+            sun_shadow_owner_signatures current_owners;
+            gpu_3do_instance const *last_diagnostic_instance=nullptr;
+            sun_shadow_owner_signature *diagnostic_owner=nullptr;
+            auto note_owner=[&](gpu_3do_instance const &instance,uint64_t member) {
+                if(!owner_diagnostics || !instance.shadow_owner)return;
+                if(last_diagnostic_instance!=&instance) {
+                    last_diagnostic_instance=&instance;
+                    diagnostic_owner=&current_owners[instance.shadow_owner];
+                    diagnostic_owner->add_instance(instance.id,instance.transform);
+                }
+                diagnostic_owner->add(member);
+            };
             for(auto const &prepared:model_candidates) {
                 auto const &instance=*prepared.instance;
                 auto const &group=*prepared.group;
@@ -13824,6 +13907,7 @@ void main() {
                     static_sum+=member;
                     static_sum_sq+=member*member;
                     ++static_count;
+                    note_owner(instance,member);
                 }
             }
             std::vector<impostor_sun_caster const *> cascade_impostors,static_impostors;
@@ -13843,7 +13927,27 @@ void main() {
                     static_sum+=caster.signature;
                     static_sum_sq+=caster.signature*caster.signature;
                     ++static_count;
+                    note_owner(instance,caster.signature);
                 }
+            }
+            if(owner_diagnostics) {
+                auto &previous=sun_previous_owners[cascade];
+                auto const delta=sun_shadow_compare_owners(previous,current_owners,
+                                                           submitted_shadow_owners);
+                LOG_INFO("SUN static caster delta frame=",gpu_3do_present_serial,
+                    " cascade=",cascade," baseline=",sun_previous_owners_ready[cascade],
+                    " submitted_owners=",submitted_shadow_owners.size(),
+                    " previous_owners=",previous.size()," current_owners=",current_owners.size(),
+                    " added=",delta.added," removed=",delta.removed,
+                    " removed_not_submitted=",delta.removed_not_submitted,
+                    " changed=",delta.changed,
+                    " group_or_instance_count_changed=",delta.group_count_changed,
+                    " geometry_changed=",delta.geometry_changed,
+                    " pose_changed=",delta.pose_changed,
+                    " other_signature_changed=",delta.other_changed,
+                    " NOTE=diagnostic_vs_previous_validation;causes_overlap;not_proof_of_occlusion");
+                previous.swap(current_owners);
+                sun_previous_owners_ready[cascade]=true;
             }
             append_model_set(caster_signature,all_count,all_sum,all_sum_sq);
             append_model_set(static_signature,static_count,static_sum,
@@ -14507,6 +14611,15 @@ void main() {
                     " instance_invalidations=",sun_profile_static_instance_invalidations,
                     " hashes_calculated=",sun_profile_static_signature_calculated,
                     " NOTE=live_materials_still_resolved_each_check");
+                LOG_INFO("SUN identity geometry cache enabled=",
+                    the_config->experimental_sun_identity_geometry_cache,
+                    " retained_entries=",sun_identity_cache.size(),
+                    " retained_groups=",sun_identity_groups,
+                    " lookup_hits=",sun_profile_identity_hits,
+                    " lookup_misses=",sun_profile_identity_misses,
+                    " evicted=",sun_profile_identity_evicted,
+                    " budget_fallbacks=",sun_profile_identity_budget,
+                    " NOTE=lookup_hits_still_require_exact_pose_and_group_validation");
                 LOG_INFO("SUN cache global CPU candidate_bounds_us_total=",
                     sun_profile_candidate_us,
                     " candidate_groups_total=",sun_profile_candidate_groups,
@@ -14567,6 +14680,8 @@ void main() {
                 sun_profile_cutout_material_invalidations=0;
                 sun_profile_static_group_invalidations=0;
                 sun_profile_static_instance_invalidations=0;
+                sun_profile_identity_hits=sun_profile_identity_misses=0;
+                sun_profile_identity_evicted=sun_profile_identity_budget=0;
                 sun_gpu_ns.fill(0);
                 sun_gpu_samples=sun_gpu_skipped=0;
                 sun_profile_static_submit_us.fill(0);
