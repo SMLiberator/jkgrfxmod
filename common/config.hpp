@@ -96,6 +96,7 @@ namespace jkgm {
         bool experimental_articulated_3do_alpha_mdi = true; // ordered cross-Thing commands
         bool experimental_articulated_3do_alpha_batching = true; // ordered compatible joint ranges
         bool experimental_gpu_alpha_group_unanchored_commutative = true; // allow lit ordinary same-mode draws in compact order proof
+        bool experimental_gpu_alpha_group_depth_partitions = true; // bounded exact painter-depth membership partitions
         bool experimental_gpu_alpha_group_mixed_runs = true; // keep depth-disjoint commutative anchors
         bool experimental_gpu_alpha_group_separate_ring = true; // isolate alpha compute fences and buffers
         bool experimental_gpu_alpha_groups = false; // homogeneous commutative alpha visibility

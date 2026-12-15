@@ -389,6 +389,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("experimental_articulated_3do_alpha_batching").get_to(rv->experimental_articulated_3do_alpha_batching);
         if(j.contains("experimental_gpu_alpha_group_unanchored_commutative"))
             j.at("experimental_gpu_alpha_group_unanchored_commutative").get_to(rv->experimental_gpu_alpha_group_unanchored_commutative);
+        if(j.contains("experimental_gpu_alpha_group_depth_partitions"))
+            j.at("experimental_gpu_alpha_group_depth_partitions").get_to(rv->experimental_gpu_alpha_group_depth_partitions);
         if(j.contains("experimental_gpu_alpha_group_mixed_runs"))
             j.at("experimental_gpu_alpha_group_mixed_runs").get_to(rv->experimental_gpu_alpha_group_mixed_runs);
         if(j.contains("experimental_gpu_alpha_group_separate_ring"))

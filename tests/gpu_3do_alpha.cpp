@@ -119,6 +119,39 @@ int main() {
         check({{2,4,2},{7,6,1}},{0,0});
         check({},{});
     }
+    {
+        // Full painter-order keys, including equal depth ties. Members on
+        // either side of an incompatible draw must land in separate runs.
+        using key=gpu_3do_alpha_order_key;
+        std::vector<key> barriers{{2.f,5U},{7.f,8U},{2.f,2U}};
+        std::sort(barriers.begin(),barriers.end());
+        size_t n=99U;
+        auto check=[&](key k,size_t expected) {
+            assert(gpu_3do_alpha_partition_index(barriers,k,n) && n==expected);
+        };
+        check({9.f,0U},0U);check({7.f,7U},0U);
+        check({7.f,9U},1U);check({2.f,1U},1U);
+        check({2.f,3U},2U);check({2.f,6U},3U);
+        check({1.f,0U},3U);
+        assert(!gpu_3do_alpha_partition_index(barriers,{2.f,5U},n));
+        assert(!gpu_3do_alpha_partition_index(barriers,
+            {std::numeric_limits<float>::quiet_NaN(),0U},n));
+        barriers.clear();
+        check({2.f,5U},0U);
+        // Compare partitioned order to exact painter sort at all boundaries
+        // (order inside a commutative partition is intentionally arbitrary).
+        barriers={{8.f,1U},{5.f,3U},{5.f,9U},{1.f,5U}};
+        std::vector<key> members{{5.f,10U},{10.f,0U},{5.f,4U},{3.f,0U},
+            {5.f,2U},{1.f,1U},{0.f,0U},{8.f,2U}};
+        std::vector<size_t> labels;
+        std::sort(members.begin(),members.end());
+        for(auto k:members) {
+            assert(gpu_3do_alpha_partition_index(barriers,k,n));
+            labels.push_back(n);
+        }
+        assert(std::is_sorted(labels.begin(),labels.end()));
+        assert(labels==std::vector<size_t>({0,1,1,2,3,3,3,4}));
+    }
     auto solid=choose_gpu_3do_alpha_mode(false,false,false,false,1.f);
     auto mixed=choose_gpu_3do_alpha_mode(false,true,false,false,1.f);
     auto masked=choose_gpu_3do_alpha_mode(false,true,true,false,1.f);

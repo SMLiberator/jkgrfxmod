@@ -111,6 +111,41 @@ namespace jkgm {
         }
         return keep;
     }
+    // Same comparator as the renderer's original painter sort. Partition
+    // at complete (depth, source order) keys, not merely depth: equal-depth
+    // members on opposite sides of an ordinary draw must not be interchanged.
+    struct gpu_3do_alpha_order_key {
+        float depth;
+        size_t order;
+        bool operator<(gpu_3do_alpha_order_key const &b) const {
+            return depth==b.depth?order<b.order:depth>b.depth;
+        }
+    };
+    // Barriers must be sorted with the comparator above. An identical key
+    // is ambiguous in the old unstable sort, so retain the old fallback.
+    inline bool gpu_3do_alpha_partition_index(
+        std::vector<gpu_3do_alpha_order_key> const &barriers,
+        gpu_3do_alpha_order_key key,size_t &index)
+    {
+        if(!std::isfinite(key.depth))return false;
+        auto const it=std::lower_bound(barriers.begin(),barriers.end(),key);
+        if(it!=barriers.end() && !(key<*it))return false;
+        index=size_t(it-barriers.begin());
+        return true;
+    }
+    template<class Member> struct gpu_3do_alpha_partition_bucket {
+        std::vector<Member> seeds,deferred;
+    };
+    // Reuse workspace outside the MSVC-limited renderer function. No
+    // frame-local pointers are consumed after the ordinary alpha pass.
+    template<class Member> inline auto &gpu_3do_alpha_partition_scratch() {
+        static thread_local std::vector<gpu_3do_alpha_partition_bucket<Member>> buckets;
+        return buckets;
+    }
+    template<class Member> inline auto &gpu_3do_alpha_partition_lists() {
+        static thread_local std::vector<std::vector<Member>> lists;
+        return lists;
+    }
     struct gpu_3do_alpha_run_stats {
         size_t runs=0,ranges=0,buckets=0;
     };

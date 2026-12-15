@@ -316,6 +316,16 @@ public:
         head=id;
         return id;
     }
+    // A partition is a submission-only slot; never link it into a mesh
+    // layout or change the original opaque/alpha collection membership.
+    size_t detached_range(uintptr_t material,gpu_3do_alpha_mode policy) {
+        size_t const id=++used_slots;
+        if(slots.size()<id)slots.emplace_back();
+        auto &slot=slots[id-1U];
+        slot.material=material;slot.policy=policy;slot.next=0U;
+        slot.buffer_offset=0U;slot.eligible=true;slot.members.clear();
+        return id;
+    }
     range_slot &range(size_t id) { return slots[id-1U]; }
     range_slot const &range(size_t id) const { return slots[id-1U]; }
     // The renderer visits each source instance once, in ascending order.

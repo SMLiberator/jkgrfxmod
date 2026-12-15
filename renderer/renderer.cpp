@@ -6762,6 +6762,7 @@ void main() {
                 size_t model_batch_group=0; // exact cross-Thing opaque batch
                 size_t gpu_class=0,gpu_job=0; // job is one-based, zero = CPU draw
                 size_t alpha_buffer_count=0,alpha_buffer_offset=0;
+                size_t alpha_partition=0; // one-based private deferred list; not an opaque class
             };
             // Opaque SPR draw state, excluding each Thing's transform.
             using sprite_batch_key=std::tuple<
@@ -6872,6 +6873,12 @@ void main() {
             static thread_local std::vector<std::vector<indexed_model_member>> gpu_deferred;
             // Preserve candidates across the intervening decal pass.
             if(opaque_gpu_group_draws)for(auto& v:gpu_deferred)v.clear();
+            auto &alpha_partition_lists=gpu_3do_alpha_partition_lists<indexed_model_member>();
+            static thread_local size_t alpha_partition_used=0U;
+            if(prepare_both) {
+                for(size_t n=0;n<alpha_partition_used;++n)alpha_partition_lists[n].clear();
+                alpha_partition_used=0U;
+            }
             // Ordering and shared draw-state eligibility are independent.
             // Only ordinary map-free rigid ranges have been audited here:
             // their source RGB is independent of the changing destination.
@@ -7790,6 +7797,8 @@ void main() {
                     ordinary_alpha_compact=ordinary_alpha_homogeneous;
                     size_t restored=0U,kept=ordinary_alpha_homogeneous?anchor_count:0U;
                     size_t depth_checks=0U,rejected_depth_overlap=0U;
+                    size_t partitioned_anchors=0U,partition_batches=0U,partition_checks=0U;
+                    size_t partition_promoted=0U,partition_culled=0U,partition_fallbacks=0U;
                     bool proof_aborted=false;
                     bool const sample_proof=gpu_profiling && gpu_3do_present_serial%120U==0U;
                     size_t unanchored_commutative=0U,unanchored_order_dependent=0U;
@@ -7899,6 +7908,114 @@ void main() {
                             }
                         } else if(the_config->experimental_gpu_alpha_group_mixed_runs &&
                                   anchors>max_depth_checks)proof_aborted=true;
+                        // First bounded partition experiment: all compact anchors
+                        // must share one operation. Other operations remain exact
+                        // point barriers. Use the original sort key, including ties,
+                        // and split compact member lists WITHOUT pending_draw
+                        // expansion or CPU backface walks over deferred tails.
+                        std::vector<gpu_3do_alpha_order_key> barriers;
+                        bool partition_ready=the_config->experimental_gpu_alpha_group_depth_partitions &&
+                            !proof_aborted && keep.size()==ordinary_alpha_draws.size();
+                        int partition_mode=0;
+                        if(partition_ready) {
+                            for(auto const &a:ordinary_alpha_draws)if(a.model_batch_group) {
+                                int const mode=proof_mode(a);
+                                if(!mode || (partition_mode && partition_mode!=mode)) {
+                                    partition_ready=false;break;
+                                }
+                                partition_mode=mode;
+                            }
+                        }
+                        if(partition_ready && partition_mode) {
+                            for(auto const &a:ordinary_alpha_draws)
+                                if(!a.model_batch_group && proof_mode(a)!=partition_mode)
+                                    barriers.push_back({a.depth,a.order});
+                            std::sort(barriers.begin(),barriers.end());
+                            partition_ready=!barriers.empty() && barriers.size()<=128U;
+                        } else partition_ready=false;
+                        constexpr size_t max_partition_batches=4096U;
+                        auto try_partition=[&](pending_draw const &anchor) -> bool {
+                            if(!partition_ready)return false;
+                            auto const &geo=*articulated_render_geometry(*anchor.instance);
+                            auto const &group=*anchor.group;
+                            size_t const group_index=size_t(anchor.group-geo.groups.data());
+                            auto const &members=model_collector.range(anchor.model_batch_group).members;
+                            auto &parts=gpu_3do_alpha_partition_scratch<indexed_model_member>();
+                            size_t const part_count=barriers.size()+1U;
+                            if(parts.size()<part_count)parts.resize(part_count);
+                            for(size_t n=0;n<part_count;++n) {
+                                parts[n].seeds.clear();parts[n].deferred.clear();
+                            }
+                            auto key_of=[&](indexed_model_member const &m) {
+                                return gpu_3do_alpha_order_key{
+                                    alpha_draw_depth(instances[m.instance_index],group),
+                                    m.context->source_order_base+group_index};
+                            };
+                            auto add=[&](indexed_model_member const &m,bool seed) {
+                                if(partition_checks>=max_depth_checks)return false;
+                                ++partition_checks;
+                                size_t n=0;
+                                if(!gpu_3do_alpha_partition_index(barriers,key_of(m),n))return false;
+                                auto &p=parts[n];
+                                (seed?p.seeds:p.deferred).push_back(m);
+                                return true;
+                            };
+                            for(auto const &m:members)if(!add(m,true))return false;
+                            if(anchor.gpu_class<gpu_deferred.size()) {
+                                auto const &list=gpu_deferred[anchor.gpu_class];
+                                auto const first=std::upper_bound(list.begin(),list.end(),
+                                    members.front().instance_index,
+                                    [](size_t id,indexed_model_member const &m){return id<m.instance_index;});
+                                for(auto m=first;m!=list.end();++m)if(!add(*m,false))return false;
+                            }
+                            size_t needed=0U;
+                            for(size_t n=0;n<part_count;++n)
+                                if(!parts[n].seeds.empty() || !parts[n].deferred.empty())++needed;
+                            if(needed>max_partition_batches-partition_batches)return false;
+                            // The existing indirect consumer needs a visible CPU
+                            // seed. If this partition lacks one, test only until
+                            // the first facing deferred member; the remaining
+                            // members still use GPU visibility. An entirely
+                            // backfacing partition safely disappears.
+                            for(size_t n=0;n<part_count;++n) {
+                                auto &p=parts[n];
+                                if(p.seeds.empty()) {
+                                    size_t cursor=0;
+                                    for(;cursor<p.deferred.size();++cursor) {
+                                        auto const &m=p.deferred[cursor];
+                                        auto const &c=*m.context;
+                                        if(gpu_profiling)++profile_frame.gpu_groups_considered;
+                                        if(c.has_local_eye && !(group.face_type&1U) && group.plane_count &&
+                                           group.plane_start<=geo.face_planes.size() &&
+                                           group.plane_count<=geo.face_planes.size()-group.plane_start &&
+                                           !gpu_3do_group_has_facing_plane(geo,group,c.local_eye,{})) {
+                                            ++partition_culled;
+                                            if(gpu_profiling)++profile_frame.gpu_groups_backface_culled;
+                                            continue;
+                                        }
+                                        p.seeds.push_back(m);++partition_promoted;++cursor;break;
+                                    }
+                                    p.deferred.erase(p.deferred.begin(),p.deferred.begin()+cursor);
+                                }
+                                if(p.seeds.empty())continue;
+                                auto const first=p.seeds.front();
+                                auto const key=key_of(first);
+                                auto item=anchor;
+                                item.instance=&instances[first.instance_index];item.context=first.context;
+                                item.depth=key.depth;item.order=key.order;item.gpu_job=0U;
+                                item.model_batch_group=model_collector.detached_range(
+                                    reinterpret_cast<uintptr_t>(anchor.texture),anchor.policy);
+                                model_collector.range(item.model_batch_group).members.swap(p.seeds);
+                                if(alpha_partition_lists.size()<=alpha_partition_used)
+                                    alpha_partition_lists.emplace_back();
+                                alpha_partition_lists[alpha_partition_used].swap(p.deferred);
+                                item.alpha_partition=++alpha_partition_used;
+                                merged_draws.push_back(std::move(item));
+                                ++partition_batches;
+                            }
+                            ++partitioned_anchors;
+                            return true;
+                        };
                         merged_draws.clear();
                         size_t anchor_index=0U;
                         for(auto const &anchor:ordinary_alpha_draws) {
@@ -7911,6 +8028,10 @@ void main() {
                             }
                             if(!anchor.model_batch_group) {
                                 merged_draws.push_back(anchor);continue;
+                            }
+                            if(partition_ready) {
+                                if(try_partition(anchor)){++kept;continue;}
+                                ++partition_fallbacks;
                             }
                             auto const &geo=*articulated_render_geometry(*anchor.instance);
                             auto const &group=*anchor.group;
@@ -7967,6 +8088,13 @@ void main() {
                             " unanchored_other=",unanchored_other,
                             " kept_anchors=",kept," depth_checks=",depth_checks,
                             " rejected_depth_overlap=",rejected_depth_overlap,
+                            " partitions_enabled=",the_config->experimental_gpu_alpha_group_depth_partitions,
+                            " partitioned_anchors=",partitioned_anchors,
+                            " partition_batches=",partition_batches,
+                            " partition_checks=",partition_checks,
+                            " partition_promoted=",partition_promoted,
+                            " partition_culled=",partition_culled,
+                            " partition_fallbacks=",partition_fallbacks,
                             " proof_aborted=",proof_aborted,
                             " NOTE=disjoint_incompatible_depth_spans;expanded_before_sort_on_barrier");
                 }
@@ -8007,8 +8135,13 @@ void main() {
             // Materialize exactly the deferred members of a slot if it
             // cannot use the GPU. All candidates after its original anchor
             // skipped that already-anchored range in the CPU collector.
+            auto deferred_list=[&](pending_draw const& anchor) -> std::vector<indexed_model_member> const & {
+                return anchor.alpha_partition?alpha_partition_lists[anchor.alpha_partition-1U]:
+                    gpu_deferred[anchor.gpu_class];
+            };
             auto deferred_begin=[&](pending_draw const& anchor) {
-                auto const& list=gpu_deferred[anchor.gpu_class];
+                auto const& list=deferred_list(anchor);
+                if(anchor.alpha_partition)return list.begin();
                 auto const first=model_collector.range(anchor.model_batch_group).members.front().instance_index;
                 return std::upper_bound(list.begin(),list.end(),first,
                     [](size_t i,indexed_model_member const& m){return i<m.instance_index;});
@@ -8017,7 +8150,7 @@ void main() {
                 auto& members=model_collector.range(anchor.model_batch_group).members;
                 auto const& geo=*articulated_render_geometry(*anchor.instance);
                 auto const& g=*anchor.group;
-                auto const& list=gpu_deferred[anchor.gpu_class];
+                auto const& list=deferred_list(anchor);
                 for(auto i=deferred_begin(anchor);i!=list.end();++i) {
                     auto const& c=*i->context;
                     if(c.has_local_eye && !(g.face_type&1U) && g.plane_count &&
@@ -8034,10 +8167,14 @@ void main() {
             if(gpu_group_draws) {
                 gpu_candidates.clear();gpu_planes.clear();gpu_jobs.clear();
                 if(cache_gpu_planes)group_compute.begin_plane_cache_frame();
-                gpu_class_bases.resize(gpu_deferred.size());
-                for(size_t c=0;c<gpu_deferred.size();++c) {
+                size_t const original_classes=gpu_deferred.size();
+                size_t const classes=original_classes+(compact_alpha_submit?alpha_partition_used:0U);
+                gpu_class_bases.resize(classes);
+                for(size_t c=0;c<classes;++c) {
                     gpu_class_bases[c]=gpu_candidates.size();
-                    for(auto const& m:gpu_deferred[c]) {
+                    auto const &list=c<original_classes?gpu_deferred[c]:
+                        alpha_partition_lists[c-original_classes];
+                    for(auto const& m:list) {
                         opaque_compute::candidate a{};
                         for(size_t k=0;k<3;++k)a.eye[k]=m.context->local_eye[k];
                         a.meta={uint32_t(m.context-contexts.data()),m.context->has_local_eye?1U:0U,0U,0U};
@@ -8046,8 +8183,11 @@ void main() {
                 }
                 gpu_deferred_meshes=gpu_candidates.size();
                 for(auto& anchor:draws) {
-                    if(!anchor.model_batch_group || anchor.gpu_class>=gpu_deferred.size())continue;
-                    auto const& list=gpu_deferred[anchor.gpu_class];
+                    if(!anchor.model_batch_group ||
+                       (!anchor.alpha_partition && anchor.gpu_class>=gpu_deferred.size()))continue;
+                    auto const& list=deferred_list(anchor);
+                    size_t const class_index=anchor.alpha_partition?
+                        original_classes+anchor.alpha_partition-1U:anchor.gpu_class;
                     if(list.empty())continue;
                     auto const first=deferred_begin(anchor);
                     if(first==list.end())continue;
@@ -8077,7 +8217,7 @@ void main() {
                         }
                     } else if(plane_count>1048576U-gpu_planes.size()){restore_deferred(anchor);continue;}
                     opaque_compute::job job{};
-                    job.input={uint32_t(gpu_class_bases[anchor.gpu_class]+size_t(first-list.begin())),
+                    job.input={uint32_t(gpu_class_bases[class_index]+size_t(first-list.begin())),
                         uint32_t(list.end()-first),plane_offset,plane_count};
                     job.output={0U,uint32_t(members.size()),g.count,first_index};
                     // CPU seeds can interleave with fully contained deferred
