@@ -25,6 +25,17 @@ int main() {
             shared|bit(R::per_thing_lights),true,0)==bit(R::per_thing_lights));
     }
     {
+        // Shared sun uniforms do not require an individual alpha draw.
+        // Preserve the previous rejection when the experiment is off.
+        for(bool enabled:{false,true}) {
+            assert(gpu_3do_alpha_instancing_specular_allowed(enabled,0.f,true,true));
+            assert(gpu_3do_alpha_instancing_specular_allowed(enabled,1.f,false,false));
+            assert(!gpu_3do_alpha_instancing_specular_allowed(enabled,1.f,false,true));
+            assert(!gpu_3do_alpha_instancing_specular_allowed(enabled,1.f,true,true));
+            assert(gpu_3do_alpha_instancing_specular_allowed(enabled,1.f,true,false)==enabled);
+        }
+    }
+    {
         std::array<float,12> const matrix{{1,2,3,4,5,6,7,8,9,10,11,12}};
         auto const rows=gpu_3do_instance_transform_texels(matrix);
         for(size_t row=0;row<3U;++row)

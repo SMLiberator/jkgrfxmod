@@ -60,6 +60,15 @@ inline constexpr uint32_t gpu_3do_instancing_material_policy(
         reasons |= gpu_3do_instancing_rejection_bit(R::local_probe);
     return reasons;
 }
+// The map-free alpha shader derives the sun GGX view vector, normal
+// basis and shadow coordinates from the selected instance's transform.
+// Native point lights still require individual draw-wide uniforms. This
+// predicate is supplementary to the existing material and instance guards.
+inline constexpr bool gpu_3do_alpha_instancing_specular_allowed(
+    bool sun_ggx_enabled,float strength,bool sun_active,bool point_active) {
+    return !(strength>0.0f) ||
+        (!point_active && (!sun_active || sun_ggx_enabled));
+}
 inline uint32_t gpu_3do_instancing_float_bits(float x) {
     uint32_t bits=0;
     std::memcpy(&bits,&x,sizeof(bits));

@@ -6920,6 +6920,13 @@ void main() {
                     (wz-cam.position[2])*cam.forward[2];
                 return depth+articulated_render_base(inst).sprite_depth_bias;
             };
+            // Opaque shared-material policy already admits sun GGX; only
+            // the stricter map-free alpha consumers need this experiment.
+            auto alpha_specular_allowed=[&](float strength,bool point_active=false) {
+                return gpu_3do_alpha_instancing_specular_allowed(
+                    the_config->experimental_alpha_instanced_sun_ggx,
+                    strength,sun_active,point_active);
+            };
             auto instancing_material_rejections=[&](
                 auto const &inst,gpu_3do_texture const &material) {
                 bool const default_spec_eligible=
@@ -7672,7 +7679,7 @@ void main() {
                            !opaque_eligible && group.count!=0U &&
                            commutative_mode(candidate)!=0 &&
                            get<0>(tex.clearcoat_params)<=0.0f &&
-                           !(sun_active && gpu_specular_parameters(tex,false).first>0.0f)) {
+                           alpha_specular_allowed(gpu_specular_parameters(tex,false).first)) {
                             size_t const slot=model_collector.find_range(
                                 model_class,group_index,reinterpret_cast<uintptr_t>(&tex),
                                 policy,[]{return true;});
@@ -8404,7 +8411,7 @@ void main() {
                     draws,[&](pending_draw const &d) {
                         if(commutative_mode(d)==0 ||
                            !(get<0>(d.texture->clearcoat_params)<=0.0f) ||
-                           (sun_active && gpu_specular_parameters(*d.texture,false).first>0.0f))
+                           !alpha_specular_allowed(gpu_specular_parameters(*d.texture,false).first))
                             return false;
                         buffered_alpha_lead_key=alpha_batch_key(d);
                         return true;
@@ -9216,7 +9223,7 @@ void main() {
                    !articulated_render_base(inst).is_sprite_quad && simple_eligible &&
                    (material.blend==material_blend_mode::normal ||
                     (order_independent_alpha && commutative_mode(draw)!=0)) &&
-                   !(specular.first>0.0f && (sun_active || point_specular_active)) &&
+                   alpha_specular_allowed(specular.first,point_specular_active) &&
                    instance_candidate(inst) &&
                    !group.saber_trail_join && !group.saber_trail_tip_bridge) {
                     std::array<uint32_t,11> state{};
