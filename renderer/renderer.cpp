@@ -7892,7 +7892,28 @@ void main() {
                     reinterpret_cast<uintptr_t>(articulated_render_geometry(*d.instance).get()),
                     reinterpret_cast<uintptr_t>(d.group),
                     reinterpret_cast<uintptr_t>(d.texture),
-                    static_cast<int>(d.policy),state,d.order);
+                    static_cast<int>(d.policy),state);
+            };
+            auto alpha_sort_key=[&](pending_draw const &d) {
+                return std::tuple_cat(alpha_batch_key(d),std::make_tuple(d.order));
+            };
+            // Hash all exact state fields once per range. Equality of the
+            // complete tuple remains authoritative, including collisions.
+            using alpha_key_type=decltype(alpha_batch_key(std::declval<pending_draw const &>()));
+            struct alpha_key_hash {
+                size_t operator()(alpha_key_type const &k) const {
+                    size_t h=0;
+                    auto mix=[&](size_t x) {
+                        h^=x+size_t(0x9e3779b9U)+(h<<6U)+(h>>2U);
+                    };
+                    auto id=std::get<0>(k);
+                    mix(static_cast<size_t>(id));
+                    mix(static_cast<size_t>(id>>32U));
+                    mix(std::get<1>(k));mix(std::get<2>(k));mix(std::get<3>(k));
+                    mix(static_cast<size_t>(std::get<4>(k)));
+                    for(auto x:std::get<5>(k))mix(x);
+                    return h;
+                }
             };
             bool const skip_alpha_depth_sort=order_independent_alpha &&
                 gpu_3do_alpha_single_commutative_run(draws,commutative_mode);
@@ -7938,12 +7959,16 @@ void main() {
             // Preserve all ordering barriers after the saber layer fixup.
             // A homogeneous eligible list needs no depth sort at all.
             if(order_independent_alpha) {
-                auto const stats=gpu_3do_alpha_reorder_runs(
-                    draws,commutative_mode,alpha_batch_key);
+                bool const buckets=the_config->experimental_order_independent_alpha_buckets;
+                auto const stats=buckets
+                    ?gpu_3do_alpha_bucket_runs(draws,commutative_mode,alpha_batch_key,alpha_key_hash{})
+                    :gpu_3do_alpha_reorder_runs(draws,commutative_mode,alpha_sort_key);
                 if(gpu_profiling && gpu_3do_present_serial%120U==0U)
                     LOG_INFO("PERF order_independent_alpha frame=",gpu_3do_present_serial,
                         " depth_sort_skipped=",skip_alpha_depth_sort,
+                        " grouping=",buckets?"buckets":"sort",
                         " grouped_runs=",stats.runs," grouped_ranges=",stats.ranges,
+                        " buckets=",stats.buckets,
                         " total_ranges=",draws.size(),
                         " NOTE=same_mode_runs_only;no_cross_mode_reordering");
             }

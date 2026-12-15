@@ -29,6 +29,24 @@ int main() {
         std::vector<item> empty;
         assert(!gpu_3do_alpha_single_commutative_run(empty,mode));
         assert(gpu_3do_alpha_reorder_runs(empty,mode,key).runs==0);
+        // Force hash collisions: only exact equal keys may share a bucket.
+        auto bucket_key=[](item const &d){return d.key;};
+        auto collide=[](int){return size_t(0);};
+        std::vector<item> buckets{
+            {2,2,0},{2,1,1},{2,2,2},{0,0,3},
+            {2,1,4},{2,2,5},{2,1,6},{1,2,7},{1,1,8},{1,2,9}};
+        stats=gpu_3do_alpha_bucket_runs(buckets,mode,bucket_key,collide);
+        assert(stats.runs==3 && stats.ranges==9 && stats.buckets==6);
+        int bucket_expected[]={0,2,1,3,4,6,5,7,9,8};
+        for(size_t i=0;i<buckets.size();++i)assert(buckets[i].id==bucket_expected[i]);
+        // Repeat using the same retained workspace, including empty runs.
+        stats=gpu_3do_alpha_bucket_runs(buckets,mode,bucket_key,collide);
+        for(size_t i=0;i<buckets.size();++i)assert(buckets[i].id==bucket_expected[i]);
+        std::vector<item> one_bucket{{2,1,0},{2,1,1},{2,1,2}};
+        stats=gpu_3do_alpha_bucket_runs(one_bucket,mode,bucket_key,collide);
+        assert(stats.buckets==1 && stats.ranges==3 && one_bucket[2].id==2);
+        assert(gpu_3do_alpha_bucket_runs(empty,mode,bucket_key,collide).runs==0);
+        assert(gpu_3do_alpha_bucket_runs(normal,mode,bucket_key,collide).runs==0);
     }
     auto solid=choose_gpu_3do_alpha_mode(false,false,false,false,1.f);
     auto mixed=choose_gpu_3do_alpha_mode(false,true,false,false,1.f);

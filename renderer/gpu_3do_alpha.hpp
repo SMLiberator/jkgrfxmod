@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 namespace jkgm {
     enum class gpu_3do_alpha_mode : int {
@@ -63,7 +64,7 @@ namespace jkgm {
             [&](Draw const &d){return mode(d)==first;});
     }
     struct gpu_3do_alpha_run_stats {
-        size_t runs=0,ranges=0;
+        size_t runs=0,ranges=0,buckets=0;
     };
     // Group consecutive same-mode runs in the established painter order.
     // Decorate once per range: avoid state extraction per comparison.
@@ -104,6 +105,67 @@ namespace jkgm {
         using key_type=decltype(key(std::declval<Draw const &>()));
         static thread_local std::vector<std::pair<key_type,Draw>> scratch;
         return gpu_3do_alpha_reorder_runs(draws,mode,key,scratch);
+    }
+    // Direct collection, with first-seen bucket order and original member
+    // order. No comparison sort; exact key equality handles hash collisions.
+    // Reuse all vector storage. The hash table allocates only per distinct
+    // state bucket, not per draw range. Never cross a blend-mode barrier.
+    template<class Draw,class Mode,class Key,class Hash>
+    inline gpu_3do_alpha_run_stats gpu_3do_alpha_bucket_runs(
+        std::vector<Draw> &draws,Mode mode,Key key,Hash hash)
+    {
+        using key_type=decltype(key(std::declval<Draw const &>()));
+        struct bucket { size_t first,last; };
+        struct workspace {
+            std::unordered_map<key_type,size_t,Hash> lookup;
+            std::vector<bucket> buckets;
+            std::vector<size_t> next;
+            std::vector<Draw> ordered;
+            explicit workspace(Hash h):lookup(0,h){}
+        };
+        // Keep nontrivial static storage outside the MSVC-limited renderer.
+        static thread_local workspace scratch(hash);
+        gpu_3do_alpha_run_stats stats;
+        for(size_t start=0;start<draws.size();) {
+            auto const operation=mode(draws[start]);
+            if(operation==0){++start;continue;}
+            size_t end=start+1;
+            while(end<draws.size() && mode(draws[end])==operation)++end;
+            size_t const count=end-start;
+            if(count>1) {
+                scratch.lookup.clear();
+                scratch.buckets.clear();
+                scratch.next.assign(count,count);
+                for(size_t i=0;i<count;++i) {
+                    auto const found=scratch.lookup.try_emplace(
+                        key(draws[start+i]),scratch.buckets.size());
+                    if(found.second) {
+                        scratch.buckets.push_back({i,i});
+                    } else {
+                        auto &b=scratch.buckets[found.first->second];
+                        scratch.next[b.last]=i;
+                        b.last=i;
+                    }
+                }
+                if(scratch.buckets.size()>1) {
+                    scratch.ordered.clear();
+                    scratch.ordered.reserve(count);
+                    for(auto const &b:scratch.buckets)
+                        for(size_t i=b.first;i!=count;i=scratch.next[i])
+                            scratch.ordered.push_back(std::move(draws[start+i]));
+                    for(size_t i=0;i<count;++i)
+                        draws[start+i]=std::move(scratch.ordered[i]);
+                    scratch.ordered.clear();
+                }
+                ++stats.runs;
+                stats.ranges+=count;
+                stats.buckets+=scratch.buckets.size();
+            }
+            start=end;
+        }
+        // No borrowed frame-local geometry/material key survives the pass.
+        scratch.lookup.clear();
+        return stats;
     }
     // Emissive-only material coverage is independent of albedo alpha:
     // emission must blend additively even when the base is fully invisible.
