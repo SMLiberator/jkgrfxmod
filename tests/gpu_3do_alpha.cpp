@@ -152,6 +152,34 @@ int main() {
         assert(std::is_sorted(labels.begin(),labels.end()));
         assert(labels==std::vector<size_t>({0,1,1,2,3,3,3,4}));
     }
+    {
+        // Proof visits seeds, then deferred members; ordinary point draws
+        // occupy an empty span. Reuse is exact and frame-local.
+        gpu_3do_alpha_depth_cache cache;
+        cache.reset();
+        cache.start_span();cache.append(7.0f);cache.append(-0.0f);
+        cache.append(2.0f); // deferred suffix
+        cache.start_span(); // ordinary barrier
+        cache.start_span();cache.append(-4.0f);cache.append(2.0f);
+        assert(!cache.span(0,3)); // incomplete/aborted proof
+        cache.finish();
+        auto a=cache.span(0,3);
+        assert(a && a[0]==7.0f && std::signbit(a[1]) && a[2]==2.0f);
+        assert(!cache.span(0,2) && !cache.span(1,0) && !cache.span(1,1));
+        auto b=cache.span(2,2);
+        assert(b && b[0]==-4.0f && b[1]==2.0f);
+        assert(!cache.span(3,1) && !cache.span(size_t(-1),1));
+        std::vector<gpu_3do_alpha_order_key> barriers{{2.f,5U}};
+        size_t before=99U,after=99U;
+        assert(gpu_3do_alpha_partition_index(barriers,{a[2],4U},before));
+        assert(gpu_3do_alpha_partition_index(barriers,{b[1],6U},after));
+        assert(before==0U && after==1U);
+        cache.reset();
+        assert(!cache.span(0,3));
+        cache.start_span();cache.append(9.f);cache.finish();
+        assert(cache.span(0,1) && cache.span(0,1)[0]==9.f);
+        assert(!cache.span(0,3) && !cache.span(2,2));
+    }
     auto solid=choose_gpu_3do_alpha_mode(false,false,false,false,1.f);
     auto mixed=choose_gpu_3do_alpha_mode(false,true,false,false,1.f);
     auto masked=choose_gpu_3do_alpha_mode(false,true,true,false,1.f);

@@ -7805,6 +7805,8 @@ void main() {
                     size_t restored=0U,kept=ordinary_alpha_homogeneous?anchor_count:0U;
                     size_t depth_checks=0U,rejected_depth_overlap=0U;
                     size_t partitioned_anchors=0U,partition_batches=0U,partition_checks=0U;
+                    size_t partition_depth_reused=0U,partition_depth_recomputed=0U;
+                    size_t partition_rep_depth_reused=0U,partition_rep_depth_recomputed=0U;
                     size_t partition_promoted=0U,partition_culled=0U,partition_fallbacks=0U;
                     bool proof_aborted=false;
                     bool const sample_proof=gpu_profiling && gpu_3do_present_serial%120U==0U;
@@ -7834,12 +7836,42 @@ void main() {
                         // Bound extra CPU work on pathological mixed lists.
                         // Exhaustion restores the complete original list.
                         constexpr size_t max_depth_checks=262144U;
+                        // Determine whether point-barrier partitioning is even
+                        // possible before retaining any proof depths. Do not
+                        // sort barrier keys until the finite-depth proof passes.
+                        std::vector<gpu_3do_alpha_order_key> barriers;
+                        bool partition_ready=the_config->experimental_gpu_alpha_group_depth_partitions &&
+                            the_config->experimental_gpu_alpha_group_mixed_runs &&
+                            anchor_count!=0U && anchors<=max_depth_checks;
+                        int partition_mode=0;
+                        if(partition_ready) {
+                            for(auto const &a:ordinary_alpha_draws)if(a.model_batch_group) {
+                                int const mode=proof_mode(a);
+                                if(!mode || (partition_mode && partition_mode!=mode)) {
+                                    partition_ready=false;break;
+                                }
+                                partition_mode=mode;
+                            }
+                        }
+                        if(partition_ready && partition_mode) {
+                            for(auto const &a:ordinary_alpha_draws)
+                                if(!a.model_batch_group && proof_mode(a)!=partition_mode) {
+                                    if(barriers.size()==128U) {partition_ready=false;break;}
+                                    barriers.push_back({a.depth,a.order});
+                                }
+                            partition_ready=partition_ready && !barriers.empty();
+                        } else partition_ready=false;
+                        bool const reuse_depths=partition_ready &&
+                            the_config->experimental_gpu_alpha_group_reuse_depths;
+                        auto &depth_cache=gpu_3do_alpha_depth_cache_scratch();
+                        depth_cache.reset();
                         if(the_config->experimental_gpu_alpha_group_mixed_runs &&
                            anchors<=max_depth_checks &&
                            anchor_count!=0U) {
                             std::vector<gpu_3do_alpha_depth_span> spans;
                             spans.reserve(anchors);
                             for(auto const &anchor:ordinary_alpha_draws) {
+                                if(reuse_depths)depth_cache.start_span();
                                 // The saber fixup can move ranges out of their
                                 // sorted depth order. Do not compact this list.
                                 if(!std::isfinite(anchor.depth) ||
@@ -7859,6 +7891,7 @@ void main() {
                                         if(articulated_render_base(inst).saber_trail_active)return false;
                                         float const depth=alpha_draw_depth(inst,*anchor.group);
                                         if(!std::isfinite(depth))return false;
+                                        if(reuse_depths)depth_cache.append(depth);
                                         span.lo=std::min(span.lo,depth);
                                         span.hi=std::max(span.hi,depth);
                                         return true;
@@ -7879,6 +7912,7 @@ void main() {
                                 spans.push_back(span);
                             }
                             if(!proof_aborted) {
+                                if(reuse_depths)depth_cache.finish();
                                 keep=gpu_3do_alpha_safe_spans(spans);
                                 if(sample_proof) {
                                     // One actual overlapping pair is enough to
@@ -7915,33 +7949,13 @@ void main() {
                             }
                         } else if(the_config->experimental_gpu_alpha_group_mixed_runs &&
                                   anchors>max_depth_checks)proof_aborted=true;
-                        // First bounded partition experiment: all compact anchors
-                        // must share one operation. Other operations remain exact
-                        // point barriers. Use the original sort key, including ties,
-                        // and split compact member lists WITHOUT pending_draw
-                        // expansion or CPU backface walks over deferred tails.
-                        std::vector<gpu_3do_alpha_order_key> barriers;
-                        bool partition_ready=the_config->experimental_gpu_alpha_group_depth_partitions &&
-                            !proof_aborted && keep.size()==ordinary_alpha_draws.size();
-                        int partition_mode=0;
-                        if(partition_ready) {
-                            for(auto const &a:ordinary_alpha_draws)if(a.model_batch_group) {
-                                int const mode=proof_mode(a);
-                                if(!mode || (partition_mode && partition_mode!=mode)) {
-                                    partition_ready=false;break;
-                                }
-                                partition_mode=mode;
-                            }
-                        }
-                        if(partition_ready && partition_mode) {
-                            for(auto const &a:ordinary_alpha_draws)
-                                if(!a.model_batch_group && proof_mode(a)!=partition_mode)
-                                    barriers.push_back({a.depth,a.order});
-                            std::sort(barriers.begin(),barriers.end());
-                            partition_ready=!barriers.empty() && barriers.size()<=128U;
-                        } else partition_ready=false;
+                        // Only a complete, finite proof can authorize any
+                        // partition. Keep exact (depth,source-order) ties.
+                        partition_ready=partition_ready && !proof_aborted &&
+                            keep.size()==ordinary_alpha_draws.size();
+                        if(partition_ready)std::sort(barriers.begin(),barriers.end());
                         constexpr size_t max_partition_batches=4096U;
-                        auto try_partition=[&](pending_draw const &anchor) -> bool {
+                        auto try_partition=[&](pending_draw const &anchor,size_t original_index) -> bool {
                             if(!partition_ready)return false;
                             auto const &geo=*articulated_render_geometry(*anchor.instance);
                             auto const &group=*anchor.group;
@@ -7953,28 +7967,52 @@ void main() {
                             for(size_t n=0;n<part_count;++n) {
                                 parts[n].seeds.clear();parts[n].deferred.clear();
                             }
-                            auto key_of=[&](indexed_model_member const &m) {
+                            auto const *deferred=anchor.gpu_class<gpu_deferred.size()
+                                ?&gpu_deferred[anchor.gpu_class]:nullptr;
+                            size_t deferred_start=0U,deferred_count=0U;
+                            if(deferred) {
+                                auto const first=std::upper_bound(deferred->begin(),deferred->end(),
+                                    members.front().instance_index,
+                                    [](size_t id,indexed_model_member const &m){return id<m.instance_index;});
+                                deferred_start=size_t(first-deferred->begin());
+                                deferred_count=deferred->size()-deferred_start;
+                            }
+                            // The proof and this consumer visit exactly the
+                            // same immutable seed list and deferred suffix.
+                            // An absent/mismatched span simply recomputes.
+                            auto const *cached=reuse_depths
+                                ?depth_cache.span(original_index,members.size()+deferred_count):nullptr;
+                            size_t ordinal=0U;
+                            auto key_of=[&](indexed_model_member const &m,float depth) {
                                 return gpu_3do_alpha_order_key{
-                                    alpha_draw_depth(instances[m.instance_index],group),
-                                    m.context->source_order_base+group_index};
+                                    depth,m.context->source_order_base+group_index};
                             };
                             auto add=[&](indexed_model_member const &m,bool seed) {
                                 if(partition_checks>=max_depth_checks)return false;
                                 ++partition_checks;
+                                float depth;
+                                if(cached) {
+                                    depth=cached[ordinal];++partition_depth_reused;
+                                } else {
+                                    depth=alpha_draw_depth(instances[m.instance_index],group);
+                                    ++partition_depth_recomputed;
+                                }
+                                ++ordinal;
                                 size_t n=0;
-                                if(!gpu_3do_alpha_partition_index(barriers,key_of(m),n))return false;
+                                if(!gpu_3do_alpha_partition_index(barriers,key_of(m,depth),n))return false;
                                 auto &p=parts[n];
-                                (seed?p.seeds:p.deferred).push_back(m);
+                                auto &list=seed?p.seeds:p.deferred;
+                                if(list.empty()) {
+                                    if(seed)p.first_seed_depth=depth;
+                                    else p.first_deferred_depth=depth;
+                                }
+                                list.push_back(m);
                                 return true;
                             };
                             for(auto const &m:members)if(!add(m,true))return false;
-                            if(anchor.gpu_class<gpu_deferred.size()) {
-                                auto const &list=gpu_deferred[anchor.gpu_class];
-                                auto const first=std::upper_bound(list.begin(),list.end(),
-                                    members.front().instance_index,
-                                    [](size_t id,indexed_model_member const &m){return id<m.instance_index;});
-                                for(auto m=first;m!=list.end();++m)if(!add(*m,false))return false;
-                            }
+                            if(deferred)
+                                for(size_t k=deferred_start;k<deferred->size();++k)
+                                    if(!add((*deferred)[k],false))return false;
                             size_t needed=0U;
                             for(size_t n=0;n<part_count;++n)
                                 if(!parts[n].seeds.empty() || !parts[n].deferred.empty())++needed;
@@ -8000,13 +8038,33 @@ void main() {
                                             if(gpu_profiling)++profile_frame.gpu_groups_backface_culled;
                                             continue;
                                         }
-                                        p.seeds.push_back(m);++partition_promoted;++cursor;break;
+                                        p.seeds.push_back(m);
+                                        // In the usual case the first deferred
+                                        // member faces the camera. Preserve its
+                                        // exact key; recompute only if promotion
+                                        // had to skip an earlier candidate.
+                                        if(reuse_depths) {
+                                            if(cursor==0U)p.first_seed_depth=p.first_deferred_depth;
+                                            else {
+                                                p.first_seed_depth=alpha_draw_depth(instances[m.instance_index],group);
+                                                ++partition_rep_depth_recomputed;
+                                            }
+                                        }
+                                        ++partition_promoted;++cursor;break;
                                     }
                                     p.deferred.erase(p.deferred.begin(),p.deferred.begin()+cursor);
                                 }
                                 if(p.seeds.empty())continue;
                                 auto const first=p.seeds.front();
-                                auto const key=key_of(first);
+                                float first_depth;
+                                if(reuse_depths) {
+                                    first_depth=p.first_seed_depth;
+                                    ++partition_rep_depth_reused;
+                                } else {
+                                    first_depth=alpha_draw_depth(instances[first.instance_index],group);
+                                    ++partition_rep_depth_recomputed;
+                                }
+                                auto const key=key_of(first,first_depth);
                                 auto item=anchor;
                                 item.instance=&instances[first.instance_index];item.context=first.context;
                                 item.depth=key.depth;item.order=key.order;item.gpu_job=0U;
@@ -8037,7 +8095,7 @@ void main() {
                                 merged_draws.push_back(anchor);continue;
                             }
                             if(partition_ready) {
-                                if(try_partition(anchor)){++kept;continue;}
+                                if(try_partition(anchor,anchor_index-1U)){++kept;continue;}
                                 ++partition_fallbacks;
                             }
                             auto const &geo=*articulated_render_geometry(*anchor.instance);
@@ -8099,6 +8157,11 @@ void main() {
                             " partitioned_anchors=",partitioned_anchors,
                             " partition_batches=",partition_batches,
                             " partition_checks=",partition_checks,
+                            " depth_reuse_enabled=",the_config->experimental_gpu_alpha_group_reuse_depths,
+                            " partition_depth_reused=",partition_depth_reused,
+                            " partition_depth_recomputed=",partition_depth_recomputed,
+                            " partition_rep_depth_reused=",partition_rep_depth_reused,
+                            " partition_rep_depth_recomputed=",partition_rep_depth_recomputed,
                             " partition_promoted=",partition_promoted,
                             " partition_culled=",partition_culled,
                             " partition_fallbacks=",partition_fallbacks,

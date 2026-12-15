@@ -391,6 +391,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("experimental_gpu_alpha_group_unanchored_commutative").get_to(rv->experimental_gpu_alpha_group_unanchored_commutative);
         if(j.contains("experimental_alpha_instanced_sun_ggx"))
             j.at("experimental_alpha_instanced_sun_ggx").get_to(rv->experimental_alpha_instanced_sun_ggx);
+        if(j.contains("experimental_gpu_alpha_group_reuse_depths"))
+            j.at("experimental_gpu_alpha_group_reuse_depths").get_to(rv->experimental_gpu_alpha_group_reuse_depths);
         if(j.contains("experimental_gpu_alpha_group_depth_partitions"))
             j.at("experimental_gpu_alpha_group_depth_partitions").get_to(rv->experimental_gpu_alpha_group_depth_partitions);
         if(j.contains("experimental_gpu_alpha_group_mixed_runs"))

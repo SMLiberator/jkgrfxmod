@@ -133,8 +133,36 @@ namespace jkgm {
         index=size_t(it-barriers.begin());
         return true;
     }
+    // Frame-local exact depth values, in the proof's traversal order:
+    // CPU seeds followed by the deferred suffix, one span per original
+    // draw record. No transform approximation or cross-frame validity.
+    // An incomplete proof must never expose its partially filled cache.
+    struct gpu_3do_alpha_depth_cache {
+        std::vector<float> values;
+        std::vector<size_t> offsets;
+        bool complete=false;
+        void reset() {
+            values.clear();offsets.clear();complete=false;
+        }
+        void start_span() { offsets.push_back(values.size()); }
+        void append(float depth) { values.push_back(depth); }
+        void finish() {
+            offsets.push_back(values.size());complete=true;
+        }
+        float const *span(size_t index,size_t count) const {
+            if(!complete || !count || offsets.empty() ||
+               index>=offsets.size()-1U ||
+               offsets[index+1U]-offsets[index]!=count)return nullptr;
+            return values.data()+offsets[index];
+        }
+    };
+    inline gpu_3do_alpha_depth_cache &gpu_3do_alpha_depth_cache_scratch() {
+        static thread_local gpu_3do_alpha_depth_cache cache;
+        return cache;
+    }
     template<class Member> struct gpu_3do_alpha_partition_bucket {
         std::vector<Member> seeds,deferred;
+        float first_seed_depth=0.0f,first_deferred_depth=0.0f;
     };
     // Reuse workspace outside the MSVC-limited renderer function. No
     // frame-local pointers are consumed after the ordinary alpha pass.
