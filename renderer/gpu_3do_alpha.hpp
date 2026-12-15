@@ -63,6 +63,47 @@ namespace jkgm {
         return first!=0 && std::all_of(draws.begin()+1,draws.end(),
             [&](Draw const &d){return mode(d)==first;});
     }
+    // A compact anchor represents every CPU seed and every potentially
+    // visible deferred instance of ONE commutative operation. Its inclusive
+    // depth envelope must not intersect any incompatible envelope. Treat
+    // unanchored draws as mode zero, even if individually commutative.
+    struct gpu_3do_alpha_depth_span {
+        float lo,hi;
+        int mode; // 0 = barrier, 1 = additive, 2 = multiply
+    };
+    inline std::vector<unsigned char> gpu_3do_alpha_safe_spans(
+        std::vector<gpu_3do_alpha_depth_span> const &spans)
+    {
+        using interval=std::pair<float,float>;
+        std::vector<interval> blockers[2];
+        std::vector<unsigned char> keep(spans.size(),0U);
+        for(auto const &s:spans) {
+            if(!std::isfinite(s.lo) || !std::isfinite(s.hi) ||
+               s.lo>s.hi || s.mode<0 || s.mode>2)return keep;
+            for(int mode=1;mode<=2;++mode)
+                if(s.mode!=mode)blockers[mode-1].emplace_back(s.lo,s.hi);
+        }
+        for(auto &list:blockers) {
+            std::sort(list.begin(),list.end());
+            size_t used=0U;
+            for(auto const &v:list) {
+                if(used && v.first<=list[used-1U].second)
+                    list[used-1U].second=std::max(list[used-1U].second,v.second);
+                else list[used++]=v;
+            }
+            list.resize(used);
+        }
+        for(size_t i=0;i<spans.size();++i) {
+            auto const &s=spans[i];
+            if(!s.mode)continue;
+            auto const &list=blockers[s.mode-1];
+            auto const first=std::lower_bound(list.begin(),list.end(),s.lo,
+                [](interval const &v,float depth){return v.second<depth;});
+            // Equal-depth ties remain barriers, regardless of source order.
+            keep[i]=first==list.end() || first->first>s.hi;
+        }
+        return keep;
+    }
     struct gpu_3do_alpha_run_stats {
         size_t runs=0,ranges=0,buckets=0;
     };

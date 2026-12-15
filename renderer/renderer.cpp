@@ -6785,6 +6785,7 @@ void main() {
             static thread_local std::vector<submission_context> isolated_contexts;
             static thread_local uint64_t ordinary_alpha_serial=0;
             static thread_local bool ordinary_alpha_compact=false;
+            static thread_local bool ordinary_alpha_homogeneous=false;
             static thread_local std::vector<sprite_batch_bucket> sprite_buckets;
             static thread_local std::map<sprite_batch_key,size_t> sprite_lookup;
             bool const ordinary_pass=!post_exempt && !decals_only;
@@ -6808,6 +6809,7 @@ void main() {
                 }
                 ordinary_alpha_serial=0;
                 ordinary_alpha_compact=false;
+                ordinary_alpha_homogeneous=false;
                 ordinary_alpha_draws.clear();
             }
             auto &contexts=ordinary_pass
@@ -6856,6 +6858,7 @@ void main() {
                 indexed_model_member> model_collector;
             if(collect_model_batches)model_collector.reset();
             bool const compact_alpha_submit=reuse_alpha && ordinary_alpha_compact;
+            bool const homogeneous_alpha_submit=compact_alpha_submit && ordinary_alpha_homogeneous;
             bool const submit_model_batches=collect_model_batches || compact_alpha_submit;
             bool const opaque_gpu_group_draws=collect_model_batches && opaque_group_compute.ready() &&
                 the_config->experimental_gpu_opaque_groups && have_perspective_frustum &&
@@ -7760,17 +7763,82 @@ void main() {
             if(prepare_both) {
                 ordinary_alpha_serial=gpu_3do_present_serial;
                 if(collect_gpu_alpha) {
-                    // All visible cached alpha entries must be anchored and
-                    // share one operation. Otherwise restore the sortable list.
-                    ordinary_alpha_compact=gpu_3do_alpha_single_commutative_run(
+                    // Preserve the zero-extra-work homogeneous path. For a
+                    // mixed list, retain only anchors whose complete potential
+                    // depth span cannot cross an incompatible draw. The proof
+                    // includes deferred candidates BEFORE GPU backface culling.
+                    ordinary_alpha_homogeneous=gpu_3do_alpha_single_commutative_run(
                         ordinary_alpha_draws,[&](pending_draw const &d) {
                             return d.model_batch_group?commutative_mode(d):0;
                         });
+                    ordinary_alpha_compact=ordinary_alpha_homogeneous;
                     size_t const anchors=ordinary_alpha_draws.size();
-                    size_t restored=0U;
-                    if(!ordinary_alpha_compact) {
+                    size_t restored=0U,kept=ordinary_alpha_homogeneous?anchors:0U;
+                    size_t depth_checks=0U;
+                    bool proof_aborted=false;
+                    if(!ordinary_alpha_homogeneous) {
+                        std::vector<unsigned char> keep;
+                        // Bound extra CPU work on pathological mixed lists.
+                        // Exhaustion restores the complete original list.
+                        constexpr size_t max_depth_checks=262144U;
+                        if(the_config->experimental_gpu_alpha_group_mixed_runs &&
+                           anchors<=max_depth_checks &&
+                           std::any_of(ordinary_alpha_draws.begin(),ordinary_alpha_draws.end(),
+                               [](pending_draw const &d){return d.model_batch_group!=0U;})) {
+                            std::vector<gpu_3do_alpha_depth_span> spans;
+                            spans.reserve(anchors);
+                            for(auto const &anchor:ordinary_alpha_draws) {
+                                // The saber fixup can move ranges out of their
+                                // sorted depth order. Do not compact this list.
+                                if(!std::isfinite(anchor.depth) ||
+                                   articulated_render_base(*anchor.instance).saber_trail_active) {
+                                    proof_aborted=true;break;
+                                }
+                                gpu_3do_alpha_depth_span span{anchor.depth,anchor.depth,
+                                    anchor.model_batch_group?commutative_mode(anchor):0};
+                                if(anchor.model_batch_group) {
+                                    if(!span.mode) {proof_aborted=true;break;}
+                                    auto const &members=model_collector.range(anchor.model_batch_group).members;
+                                    if(members.empty()) {proof_aborted=true;break;}
+                                    auto observe=[&](indexed_model_member const &member) {
+                                        if(depth_checks>=max_depth_checks)return false;
+                                        ++depth_checks;
+                                        auto const &inst=instances[member.instance_index];
+                                        if(articulated_render_base(inst).saber_trail_active)return false;
+                                        float const depth=alpha_draw_depth(inst,*anchor.group);
+                                        if(!std::isfinite(depth))return false;
+                                        span.lo=std::min(span.lo,depth);
+                                        span.hi=std::max(span.hi,depth);
+                                        return true;
+                                    };
+                                    for(auto const &member:members)
+                                        if(!observe(member)){proof_aborted=true;break;}
+                                    if(proof_aborted)break;
+                                    if(anchor.gpu_class<gpu_deferred.size()) {
+                                        auto const &list=gpu_deferred[anchor.gpu_class];
+                                        auto const first=std::upper_bound(list.begin(),list.end(),
+                                            members.front().instance_index,
+                                            [](size_t i,indexed_model_member const &m){return i<m.instance_index;});
+                                        for(auto i=first;i!=list.end();++i)
+                                            if(!observe(*i)){proof_aborted=true;break;}
+                                    }
+                                }
+                                if(proof_aborted)break;
+                                spans.push_back(span);
+                            }
+                            if(!proof_aborted)keep=gpu_3do_alpha_safe_spans(spans);
+                        } else if(the_config->experimental_gpu_alpha_group_mixed_runs &&
+                                  anchors>max_depth_checks)proof_aborted=true;
                         merged_draws.clear();
+                        size_t anchor_index=0U;
                         for(auto const &anchor:ordinary_alpha_draws) {
+                            bool const retain=anchor_index<keep.size() && keep[anchor_index]!=0U;
+                            ++anchor_index;
+                            if(retain && anchor.model_batch_group) {
+                                merged_draws.push_back(anchor);
+                                ++kept;
+                                continue;
+                            }
                             if(!anchor.model_batch_group) {
                                 merged_draws.push_back(anchor);continue;
                             }
@@ -7809,12 +7877,17 @@ void main() {
                         }
                         ordinary_alpha_draws.swap(merged_draws);
                         merged_draws.clear();
+                        ordinary_alpha_compact=kept!=0U;
                     }
                     if(gpu_profiling && gpu_3do_present_serial%120U==0U)
                         LOG_INFO("PERF gpu_alpha_collection frame=",gpu_3do_present_serial,
                             " compact=",ordinary_alpha_compact," collected_entries=",anchors,
                             " restored_ranges=",restored," alpha_entries=",ordinary_alpha_draws.size(),
-                            " NOTE=homogeneous_only;expanded_before_sort_on_ordering_barrier");
+                            " homogeneous=",ordinary_alpha_homogeneous,
+                            " mixed_runs_enabled=",the_config->experimental_gpu_alpha_group_mixed_runs,
+                            " kept_anchors=",kept," depth_checks=",depth_checks,
+                            " proof_aborted=",proof_aborted,
+                            " NOTE=disjoint_incompatible_depth_spans;expanded_before_sort_on_barrier");
                 }
                 // Audit effective alpha policy before either diagnostic skip mode.
                 // These are draw ranges, NOT measured pixels or GPU time.
@@ -8034,8 +8107,9 @@ void main() {
                     return h;
                 }
             };
-            bool const skip_alpha_depth_sort=compact_alpha_submit || (order_independent_alpha &&
-                gpu_3do_alpha_single_commutative_run(draws,commutative_mode));
+            bool const skip_alpha_depth_sort=homogeneous_alpha_submit ||
+                (!compact_alpha_submit && order_independent_alpha &&
+                 gpu_3do_alpha_single_commutative_run(draws,commutative_mode));
             if(transparent && !skip_alpha_depth_sort && !(post_exempt &&
                                 !the_config->camera_hud_depth_sort)) {
                 // JK's own translucent polygons are depth-sorted. Our faces
@@ -8077,11 +8151,16 @@ void main() {
             }
             // Preserve all ordering barriers after the saber layer fixup.
             // A homogeneous eligible list needs no depth sort at all.
-            if(order_independent_alpha && !compact_alpha_submit) {
+            if(order_independent_alpha && !homogeneous_alpha_submit) {
                 bool const buckets=the_config->experimental_order_independent_alpha_buckets;
+                // Retained GPU anchors are indivisible; ordinary runs on
+                // either side still benefit from existing CPU grouping.
+                auto ordinary_mode=[&](pending_draw const &d) {
+                    return d.model_batch_group?0:commutative_mode(d);
+                };
                 auto const stats=buckets
-                    ?gpu_3do_alpha_bucket_runs(draws,commutative_mode,alpha_batch_key,alpha_key_hash{})
-                    :gpu_3do_alpha_reorder_runs(draws,commutative_mode,alpha_sort_key);
+                    ?gpu_3do_alpha_bucket_runs(draws,ordinary_mode,alpha_batch_key,alpha_key_hash{})
+                    :gpu_3do_alpha_reorder_runs(draws,ordinary_mode,alpha_sort_key);
                 if(gpu_profiling && gpu_3do_present_serial%120U==0U)
                     LOG_INFO("PERF order_independent_alpha frame=",gpu_3do_present_serial,
                         " depth_sort_skipped=",skip_alpha_depth_sort,
@@ -8910,7 +8989,8 @@ void main() {
                 // retains its painter order; the experimental same-mode
                 // multiply/additive path may already have grouped compatible
                 // ranges above. All existing instance-state guards remain.
-                if(!compact_alpha_submit && !buffered_alpha_draw && transparent && !post_exempt && !decals_only &&
+                if(!homogeneous_alpha_submit && !compact_members && !buffered_alpha_draw &&
+                   transparent && !post_exempt && !decals_only &&
                    the_config->enable_gpu_instancing &&
                    !articulated_render_base(inst).is_sprite_quad && simple_eligible &&
                    (material.blend==material_blend_mode::normal ||
@@ -8926,7 +9006,8 @@ void main() {
                             auto const &next=draws[end];
                             auto const &other=*next.instance;
                             std::array<uint32_t,11> other_state{};
-                            if((buffered_model_batches && next.alpha_buffer_count>1U) ||
+                            if(next.model_batch_group ||
+                                (buffered_model_batches && next.alpha_buffer_count>1U) ||
                                 articulated_render_id(other)!=articulated_render_id(inst) || articulated_render_geometry(other).get()!=articulated_render_geometry(inst).get() ||
                                 next.group!=draw.group || next.texture!=draw.texture ||
                                next.policy!=draw.policy || next.instance==draw.instance ||

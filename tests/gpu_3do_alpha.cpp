@@ -1,6 +1,7 @@
 #include "renderer/gpu_3do_alpha.hpp"
 #include <cassert>
 #include <initializer_list>
+#include <limits>
 using namespace jkgm;
 int main() {
     // Test the same grouping helpers used by the renderer.
@@ -77,6 +78,28 @@ int main() {
         assert(!gpu_3do_alpha_single_commutative_run(compact,compact_mode));
         compact.back()={0,1,2};
         assert(!gpu_3do_alpha_single_commutative_run(compact,compact_mode));
+    }
+    {
+        // A distant barrier must not expand an otherwise safe compact list.
+        // Equal depths, crossing intervals, and mixed operations do not commute.
+        using span=gpu_3do_alpha_depth_span;
+        auto check=[](std::initializer_list<span> input,
+                      std::initializer_list<unsigned char> expected) {
+            assert(gpu_3do_alpha_safe_spans(std::vector<span>(input))==
+                   std::vector<unsigned char>(expected));
+        };
+        check({{2,5,2},{3,6,2},{10,10,0}},{1,1,0});
+        check({{2,5,2},{3,6,2},{5,5,0}},{0,0,0});
+        check({{2,4,2},{6,8,2},{5,5,0}},{1,1,0});
+        check({{2,4,2},{3,5,1},{7,8,2}},{0,0,1});
+        check({{2,4,2},{4,5,1}},{0,0});
+        check({{2,4,2},{5,6,1},{8,9,2}},{1,1,1});
+        check({{2,4,2},{5,6,1},{8,9,1},{7,7,2}},{1,1,1,1});
+        check({{2,4,2},{3,5,2},{4,4,0},{9,10,1}},{0,0,0,1});
+        check({{2,4,2},{5,6,0},{std::numeric_limits<float>::infinity(),9,1}},{0,0,0});
+        check({{2,4,2},{5,6,3}},{0,0});
+        check({{2,4,2},{7,6,1}},{0,0});
+        check({},{});
     }
     auto solid=choose_gpu_3do_alpha_mode(false,false,false,false,1.f);
     auto mixed=choose_gpu_3do_alpha_mode(false,true,false,false,1.f);
