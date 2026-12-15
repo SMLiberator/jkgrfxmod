@@ -6742,6 +6742,7 @@ void main() {
                 size_t sprite_batch_group=0;
                 size_t model_batch_group=0; // exact cross-Thing opaque batch
                 size_t gpu_class=0,gpu_job=0; // job is one-based, zero = CPU draw
+                size_t alpha_buffer_count=0,alpha_buffer_offset=0;
             };
             // Opaque SPR draw state, excluding each Thing's transform.
             using sprite_batch_key=std::tuple<
@@ -7972,7 +7973,34 @@ void main() {
                         " total_ranges=",draws.size(),
                         " NOTE=same_mode_runs_only;no_cross_mode_reordering");
             }
-            // One streaming buffer for this opaque pass. Transform rows
+            // Plan only contiguous eligible commutative ranges; keep the
+            // original list intact for uniform-array fallback.
+            bool const buffered_alpha_requested=order_independent_alpha &&
+                the_config->experimental_order_independent_alpha_ssbo &&
+                modern_gl::instance_ssbo_bytes!=0;
+            using buffered_alpha_key_type=decltype(alpha_batch_key(std::declval<pending_draw const &>()));
+            buffered_alpha_key_type buffered_alpha_lead_key{};
+            size_t alpha_membership_texels=0,alpha_buffer_planned=0;
+            if(buffered_alpha_requested) {
+                alpha_membership_texels=gpu_3do_alpha_plan_buffered_runs(
+                    draws,[&](pending_draw const &d) {
+                        if(commutative_mode(d)==0 ||
+                           !(get<0>(d.texture->clearcoat_params)<=0.0f) ||
+                           (sun_active && gpu_specular_parameters(*d.texture,false).first>0.0f))
+                            return false;
+                        buffered_alpha_lead_key=alpha_batch_key(d);
+                        return true;
+                    },[&](pending_draw const &lead,pending_draw const &next) {
+                        return next.instance!=lead.instance &&
+                            next.group==lead.group && next.texture==lead.texture &&
+                            next.policy==lead.policy && commutative_mode(next)!=0 &&
+                            buffered_alpha_lead_key==alpha_batch_key(next);
+                    },[&](size_t start,size_t count) {
+                        draws[start].alpha_buffer_count=count;
+                        ++alpha_buffer_planned;
+                    },size_t(std::numeric_limits<GLsizei>::max()));
+            }
+            // One streaming buffer for this pass. Transform rows
             // use stable context indices; membership lists pack four IDs per
             // vec4, regardless of the shader storage backend. Capacity or
             // allocation failure preserves the original 32-instance batches.
@@ -8102,7 +8130,7 @@ void main() {
                     " plane_upload_bytes=",opaque_group_compute.plane_upload_bytes,
                     " plane_upload_skips=",opaque_group_compute.plane_upload_skips,
                     " NOTE=cumulative_GPU_counters;frame_plan;ordinary_range_triangle_counts_CPU_seed_only");
-            if(collect_model_batches && !gpu_groups_active) {
+            if((collect_model_batches || alpha_membership_texels!=0U) && !gpu_groups_active) {
                 bool const ssbo=modern_gl::instance_ssbo_bytes!=0;
                 if(model_instance_max_texels<0 && ssbo)
                     model_instance_max_texels=GLint(modern_gl::instance_ssbo_bytes/16U);
@@ -8116,7 +8144,7 @@ void main() {
                         glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE,
                                       &model_instance_max_texels);
                 }
-                size_t membership_texels=0U;
+                size_t membership_texels=alpha_membership_texels;
                 for(auto const &anchor:draws) {
                     if(anchor.model_batch_group==0U)continue;
                     auto const n=model_collector.range(
@@ -8125,7 +8153,8 @@ void main() {
                 }
                 if(membership_texels!=0U &&
                    gpu_3do_instance_buffer_can_fit(contexts.size(),
-                       membership_texels,size_t(std::max(model_instance_max_texels,0)))) {
+                       membership_texels,std::min(size_t(std::max(model_instance_max_texels,0)),
+                           size_t(std::numeric_limits<GLsizeiptr>::max())/16U))) {
                     static thread_local std::vector<std::array<float,4>> texels;
                     texels.clear();
                     texels.reserve(contexts.size()*3U+membership_texels);
@@ -8143,6 +8172,20 @@ void main() {
                                 ids[j]=float(slot.members[i+j].context-contexts.data());
                             texels.push_back(ids);
                         }
+                    }
+                    // Alpha uses the same packed context IDs as opaque.
+                    if(alpha_membership_texels)for(size_t start=0;start<draws.size();++start) {
+                        auto &anchor=draws[start];
+                        size_t const count=anchor.alpha_buffer_count;
+                        if(!count)continue;
+                        anchor.alpha_buffer_offset=texels.size();
+                        for(size_t i=0;i<count;i+=4U) {
+                            std::array<float,4> ids{};
+                            for(size_t j=0;j<4U && i+j<count;++j)
+                                ids[j]=float(draws[start+i+j].context-contexts.data());
+                            texels.push_back(ids);
+                        }
+                        start+=count-1U;
                     }
                     if(!ssbo && !model_instance_texture)glGenTextures(1,&model_instance_texture);
                     if(ssbo || model_instance_texture) {
@@ -8262,6 +8305,8 @@ void main() {
             uint64_t single_sector_ggx_draws=0;
             uint64_t hud_draws=0,emission_draws=0;
             uint64_t alpha_instance_calls=0,alpha_instance_ranges=0;
+            uint64_t alpha_buffer_calls=0,alpha_buffer_ranges=0;
+            bool submitting_half_smoke=false;
             struct alpha_category_sample {
                 uint64_t calls=0,ranges=0,triangles=0,full_calls=0,
                     forced_face_ranges=0,reflection_calls=0;
@@ -8734,11 +8779,17 @@ void main() {
                         :std::min(compact_members->size()-compact_offset,
                             size_t(shaders::gpu_3do_preview_shader::max_sprite_instances));
                 }
+                bool const buffered_alpha_draw=!submitting_half_smoke &&
+                    buffered_model_batches && draw.alpha_buffer_count>1U;
+                if(buffered_alpha_draw) {
+                    model_batch_count=draw.alpha_buffer_count;
+                    draw_end=draw_start+model_batch_count;
+                }
                 // Adjacent exact-state alpha instances. Normal transparency
                 // retains its painter order; the experimental same-mode
                 // multiply/additive path may already have grouped compatible
                 // ranges above. All existing instance-state guards remain.
-                if(transparent && !post_exempt && !decals_only &&
+                if(!buffered_alpha_draw && transparent && !post_exempt && !decals_only &&
                    the_config->enable_gpu_instancing &&
                    !articulated_render_base(inst).is_sprite_quad && simple_eligible &&
                    (material.blend==material_blend_mode::normal ||
@@ -8754,8 +8805,9 @@ void main() {
                             auto const &next=draws[end];
                             auto const &other=*next.instance;
                             std::array<uint32_t,11> other_state{};
-                            if(articulated_render_id(other)!=articulated_render_id(inst) || articulated_render_geometry(other).get()!=articulated_render_geometry(inst).get() ||
-                               next.group!=draw.group || next.texture!=draw.texture ||
+                            if((buffered_model_batches && next.alpha_buffer_count>1U) ||
+                                articulated_render_id(other)!=articulated_render_id(inst) || articulated_render_geometry(other).get()!=articulated_render_geometry(inst).get() ||
+                                next.group!=draw.group || next.texture!=draw.texture ||
                                next.policy!=draw.policy || next.instance==draw.instance ||
                                !instance_candidate(other) ||
                                articulated_render_base(other).sprite_depth_bias!=0.0f ||
@@ -8820,7 +8872,8 @@ void main() {
                 while(!compact_members && sprite_batch_count==0 && model_batch_count==0 &&
                       draw_end<draws.size()) {
                     auto const &other=draws[draw_end];
-                    if((collect_model_batches && other.model_batch_group!=0U) ||
+                    if((buffered_model_batches && other.alpha_buffer_count>1U) ||
+                        (collect_model_batches && other.model_batch_group!=0U) ||
                        other.instance!=draw.instance ||
                        other.group->material!=group.material ||
                        other.group->cel!=group.cel ||
@@ -9009,8 +9062,9 @@ void main() {
                     // uses its own joint's combined EBO base, never the lead's.
                     while(draw_end<draws.size() && draw_end-draw_start<256U) {
                         auto const &next=draws[draw_end];
-                        if(&articulated_render_base(*next.instance)!=&articulated_render_base(inst) ||
-                           !joint_range_state_equal(draw,next))break;
+                        if((buffered_model_batches && next.alpha_buffer_count>1U) ||
+                            &articulated_render_base(*next.instance)!=&articulated_render_base(inst) ||
+                            !joint_range_state_equal(draw,next))break;
                         uint32_t offset=0;
                         if(!joint_range_offset(next,offset))break;
                         ++draw_end;
@@ -9524,6 +9578,19 @@ void main() {
                     // Uniforms still describe the lead; never borrow a
                     // different Thing's state on the following draw.
                     active_instance=nullptr;
+                } else if(buffered_alpha_draw) {
+                    prog.set_buffered_instances(static_cast<int>(draw.alpha_buffer_offset));
+                    glDrawElementsInstanced(GL_TRIANGLES,
+                        static_cast<GLsizei>(group.count),gpu_mesh.raw_index_type(),
+                        reinterpret_cast<void const *>(gpu_mesh.index_offset(group.offset)),
+                        static_cast<GLsizei>(model_batch_count));
+                    prog.set_buffered_instances(-1);
+                    active_instance=nullptr;
+                    if(gpu_profiling) {
+                        ++profile_frame.gpu_instance_buffer_draws;
+                        ++alpha_buffer_calls;
+                        alpha_buffer_ranges+=model_batch_count;
+                    }
                 } else if(buffered_model_batches && compact_members) {
                     bool const gpu_command=gpu_groups_active && draw.gpu_job!=0U;
                     bool const command_offset=gpu_command && modern_gl::opaque_group_mdi;
@@ -9858,6 +9925,13 @@ void main() {
                          " emission_draws=",emission_draws,
                          " alpha_instance_calls=",alpha_instance_calls,
                          " alpha_instance_ranges=",alpha_instance_ranges);
+            if(buffered_alpha_requested && sample_alpha)
+                LOG_INFO("PERF alpha_instance_ssbo frame=",gpu_3do_present_serial,
+                    " planned_batches=",alpha_buffer_planned,
+                    " active=",buffered_model_batches,
+                    " calls=",alpha_buffer_calls," ranges=",alpha_buffer_ranges,
+                    " membership_texels=",alpha_membership_texels,
+                    " NOTE=sample_frame;uniform_fallback_on_capacity_or_upload_failure");
             if(split_smoke && !smoke_draws.empty()) {
                 // No depth attachment in the half-res smoke target. Suspend
                 // polygon offset before switching FBOs and post composition.
@@ -9919,7 +9993,9 @@ void main() {
                 set_half_smoke_camera(prog);
                 auto const previous_simple=simple_fluid_draws;
                 auto const previous_full=full_draw_calls;
+                submitting_half_smoke=true;
                 submit_draws();
+                submitting_half_smoke=false;
                 material_depth_offset.reset();
                 if(simple_fluid_program) {
                     simple_fluid_program->use_program();

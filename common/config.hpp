@@ -95,6 +95,7 @@ namespace jkgm {
         bool experimental_articulated_3do_persistent_palette = true; // cached model-space GPU palettes
         bool experimental_articulated_3do_alpha_mdi = true; // ordered cross-Thing commands
         bool experimental_articulated_3do_alpha_batching = true; // ordered compatible joint ranges
+        bool experimental_order_independent_alpha_ssbo = false; // buffered rigid alpha instances
         bool experimental_order_independent_alpha_buckets = true; // direct collection instead of state sorting
         bool experimental_order_independent_alpha = false; // same-mode additive/multiply runs
         int experimental_transparency_debug_mode = 0; // 0=normal; 1=skip entire scene alpha; 2=skip cached 3DO/sprite alpha; 3=ordinary mixed to blend-only

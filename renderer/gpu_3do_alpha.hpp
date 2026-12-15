@@ -167,6 +167,28 @@ namespace jkgm {
         scratch.lookup.clear();
         return stats;
     }
+    // Plan contiguous compatible instance runs without removing/reordering draws.
+    template<class Draw,class Eligible,class Compatible,class Emit>
+    inline size_t gpu_3do_alpha_plan_buffered_runs(
+        std::vector<Draw> const &draws,Eligible eligible,Compatible compatible,
+        Emit emit,size_t max_count)
+    {
+        size_t texels=0;
+        if(max_count<2)return 0;
+        for(size_t start=0;start<draws.size();) {
+            size_t end=start+1;
+            if(eligible(draws[start]))
+                while(end<draws.size() && end-start<max_count &&
+                      compatible(draws[start],draws[end]))++end;
+            size_t const count=end-start;
+            if(count>1) {
+                emit(start,count);
+                texels+=(count+3U)/4U;
+            }
+            start=end;
+        }
+        return texels;
+    }
     // Emissive-only material coverage is independent of albedo alpha:
     // emission must blend additively even when the base is fully invisible.
     // This works with or without a texture image.

@@ -47,6 +47,27 @@ int main() {
         assert(stats.buckets==1 && stats.ranges==3 && one_bucket[2].id==2);
         assert(gpu_3do_alpha_bucket_runs(empty,mode,bucket_key,collide).runs==0);
         assert(gpu_3do_alpha_bucket_runs(normal,mode,bucket_key,collide).runs==0);
+        std::vector<item> buffer_input{{2,1,0},{2,1,1},{2,1,2},{0,1,3},
+            {2,1,4},{2,1,5},{1,1,6},{1,1,7},{1,2,8}};
+        auto eligible=[](item const &d){return d.mode!=0;};
+        auto compatible=[](item const &a,item const &b){
+            return a.mode==b.mode && a.key==b.key;
+        };
+        std::vector<std::pair<size_t,size_t>> plan;
+        auto emit=[&](size_t start,size_t count){plan.emplace_back(start,count);};
+        auto texels=gpu_3do_alpha_plan_buffered_runs(buffer_input,eligible,compatible,emit,100);
+        assert(texels==3 && plan.size()==3);
+        assert(plan[0]==std::make_pair(size_t(0),size_t(3)));
+        assert(plan[1]==std::make_pair(size_t(4),size_t(2)));
+        assert(plan[2]==std::make_pair(size_t(6),size_t(2)));
+        plan.clear();
+        texels=gpu_3do_alpha_plan_buffered_runs(buffer_input,eligible,compatible,emit,2);
+        assert(texels==3 && plan[0].second==2);
+        assert(gpu_3do_alpha_plan_buffered_runs(empty,eligible,compatible,emit,100)==0);
+        std::vector<item> large(1600,{2,1,0});
+        plan.clear();
+        texels=gpu_3do_alpha_plan_buffered_runs(large,eligible,compatible,emit,2000);
+        assert(texels==400 && plan.size()==1 && plan[0].second==1600);
     }
     auto solid=choose_gpu_3do_alpha_mode(false,false,false,false,1.f);
     auto mixed=choose_gpu_3do_alpha_mode(false,true,false,false,1.f);

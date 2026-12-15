@@ -387,6 +387,8 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
             j.at("experimental_articulated_3do_alpha_mdi").get_to(rv->experimental_articulated_3do_alpha_mdi);
         if(j.contains("experimental_articulated_3do_alpha_batching"))
             j.at("experimental_articulated_3do_alpha_batching").get_to(rv->experimental_articulated_3do_alpha_batching);
+        if(j.contains("experimental_order_independent_alpha_ssbo"))
+            j.at("experimental_order_independent_alpha_ssbo").get_to(rv->experimental_order_independent_alpha_ssbo);
         if(j.contains("experimental_order_independent_alpha_buckets"))
             j.at("experimental_order_independent_alpha_buckets").get_to(rv->experimental_order_independent_alpha_buckets);
         if(j.contains("experimental_order_independent_alpha"))
