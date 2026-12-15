@@ -65,9 +65,10 @@ inline uint32_t gpu_3do_instancing_float_bits(float x) {
     std::memcpy(&bits,&x,sizeof(bits));
     return bits;
 }
-// Solid, masked or material-dithered opaque model draws without per-Thing lights or
-// view-dependent state.
-inline bool gpu_3do_instancing_instance_candidate(
+// Conservative rigid/model-state prerequisites shared by instancing and
+// the ordinary alpha ordering proof. Per-Thing lights affect draw-state
+// sharing, not the blend equation.
+inline bool gpu_3do_instancing_base_candidate(
     gpu_3do_instance const &inst,uint64_t id,bool has_geometry)
 {
     return id!=0 && has_geometry &&
@@ -76,8 +77,15 @@ inline bool gpu_3do_instancing_instance_candidate(
         !inst.saber_trail_active && !inst.camera_hud &&
         !inst.skybox_vertex_lighting &&
         !inst.thing_dither && inst.thing_opacity==1.0f &&
-        inst.num_lights==0U && !inst.crossing_lighting &&
-        !inst.nonrigid_light_transform;
+        !inst.crossing_lighting && !inst.nonrigid_light_transform;
+}
+// Keep the existing draw-wide light uniform restriction for EVERY instance
+// submission, including the buffered alpha planner.
+inline bool gpu_3do_instancing_instance_candidate(
+    gpu_3do_instance const &inst,uint64_t id,bool has_geometry)
+{
+    return inst.num_lights==0U &&
+        gpu_3do_instancing_base_candidate(inst,id,has_geometry);
 }
 inline bool gpu_3do_instancing_instance_candidate(gpu_3do_instance const &inst)
 {

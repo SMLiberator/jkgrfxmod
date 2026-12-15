@@ -65,12 +65,19 @@ namespace jkgm {
     }
     // A compact anchor represents every CPU seed and every potentially
     // visible deferred instance of ONE commutative operation. Its inclusive
-    // depth envelope must not intersect any incompatible envelope. Treat
-    // unanchored draws as mode zero, even if individually commutative.
+    // depth envelope must not intersect any incompatible envelope. The
+    // caller assigns safe unanchored draws their operation and point depth,
+    // independently of whether they can share instanced draw state.
     struct gpu_3do_alpha_depth_span {
         float lo,hi;
         int mode; // 0 = barrier, 1 = additive, 2 = multiply
     };
+    inline bool gpu_3do_alpha_incompatible_overlap(
+        gpu_3do_alpha_depth_span const &anchor,gpu_3do_alpha_depth_span const &other)
+    {
+        return anchor.mode!=0 && anchor.mode!=other.mode &&
+            anchor.lo<=other.hi && other.lo<=anchor.hi;
+    }
     inline std::vector<unsigned char> gpu_3do_alpha_safe_spans(
         std::vector<gpu_3do_alpha_depth_span> const &spans)
     {

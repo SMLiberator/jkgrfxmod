@@ -74,6 +74,15 @@ int main() {
         assert(gpu_3do_alpha_single_commutative_run(compact,compact_mode));
         compact.push_back({2,0,2});
         assert(!gpu_3do_alpha_single_commutative_run(compact,compact_mode));
+        // A lit multiply draw is still in the same blend-order run; its
+        // non-instanceable state remains rejected by the buffered planner.
+        assert(gpu_3do_alpha_single_commutative_run(compact,mode));
+        plan.clear();
+        gpu_3do_alpha_plan_buffered_runs(compact,
+            [](item const &v){return v.key!=0 && v.mode!=0;},
+            [](item const &a,item const &b){return a.mode==b.mode && b.key!=0;},
+            emit,100);
+        assert(plan.size()==1 && plan[0]==std::make_pair(size_t(0),size_t(2)));
         compact.back()={1,1,2};
         assert(!gpu_3do_alpha_single_commutative_run(compact,compact_mode));
         compact.back()={0,1,2};
@@ -89,6 +98,15 @@ int main() {
                    std::vector<unsigned char>(expected));
         };
         check({{2,5,2},{3,6,2},{10,10,0}},{1,1,0});
+        // Lit/unanchored multiply ranges have point spans of mode 2.
+        // A normal sprite closer than every shadow cannot break the batches.
+        check({{2,5,2},{3,6,2},{4,4,2},{1,1,0}},{1,1,1,0});
+        check({{2,5,2},{3,6,2},{4,4,2},{4,4,0}},{0,0,0,0});
+        check({{2,5,2},{3,6,2},{4,4,1},{1,1,0}},{0,0,0,0});
+        assert(!gpu_3do_alpha_incompatible_overlap({2,5,2},{4,4,2}));
+        assert(!gpu_3do_alpha_incompatible_overlap({2,5,2},{1,1,0}));
+        assert(gpu_3do_alpha_incompatible_overlap({2,5,2},{5,5,0}));
+        assert(gpu_3do_alpha_incompatible_overlap({2,5,2},{4,4,1}));
         check({{2,5,2},{3,6,2},{5,5,0}},{0,0,0});
         check({{2,4,2},{6,8,2},{5,5,0}},{1,1,0});
         check({{2,4,2},{3,5,1},{7,8,2}},{0,0,1});

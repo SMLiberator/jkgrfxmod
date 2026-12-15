@@ -6872,17 +6872,20 @@ void main() {
             static thread_local std::vector<std::vector<indexed_model_member>> gpu_deferred;
             // Preserve candidates across the intervening decal pass.
             if(opaque_gpu_group_draws)for(auto& v:gpu_deferred)v.clear();
-            // Restrict this experiment to ordinary map-free rigid ranges.
-            // All other draws are barriers, even if their blend equations
-            // could commute in isolation.
-            auto commutative_mode=[&](pending_draw const &d) -> int {
+            // Ordering and shared draw-state eligibility are independent.
+            // Only ordinary map-free rigid ranges have been audited here:
+            // their source RGB is independent of the changing destination.
+            // Per-Thing light uniforms do not change the blend equation.
+            auto alpha_blend_order_mode=[&](pending_draw const &d) -> int {
                 auto const &m=*d.texture;
                 if(m.blend!=material_blend_mode::additive &&
                    m.blend!=material_blend_mode::multiply)return 0;
                 auto const &inst=*d.instance;
                 auto const &b=articulated_render_base(inst);
                 if(d.policy!=gpu_3do_alpha_mode::blend_only ||
-                   !instance_candidate(inst) || b.is_sprite_flare ||
+                   articulated_render_crossing(inst) ||
+                   !gpu_3do_instancing_base_candidate(b,articulated_render_id(inst),
+                       !!articulated_render_geometry(inst)) || b.is_sprite_flare ||
                    b.sprite_depth_bias!=0.0f || d.group->saber_trail_join ||
                    d.group->saber_trail_tip_bridge ||
                    m.reflection_mode!=0 || m.has_environment || m.has_environment2 ||
@@ -6892,6 +6895,12 @@ void main() {
                 std::array<uint32_t,11> state{};
                 if(!capture_model_state(inst,d.context->reversed_winding,state))return 0;
                 return m.blend==material_blend_mode::additive?1:2;
+            };
+            // Do NOT relax the existing CPU grouping, buffered instancing or
+            // indexed collection predicates: lit draws still use their own
+            // uniforms. Only the compact ordering proof uses the wider mode.
+            auto commutative_mode=[&](pending_draw const &d) -> int {
+                return instance_candidate(*d.instance)?alpha_blend_order_mode(d):0;
             };
             auto alpha_draw_depth=[&](auto const &inst,gpu_3do_group const &group) {
                 auto const &m=articulated_render_transform(inst);
@@ -7767,15 +7776,43 @@ void main() {
                     // mixed list, retain only anchors whose complete potential
                     // depth span cannot cross an incompatible draw. The proof
                     // includes deferred candidates BEFORE GPU backface culling.
-                    ordinary_alpha_homogeneous=gpu_3do_alpha_single_commutative_run(
-                        ordinary_alpha_draws,[&](pending_draw const &d) {
-                            return d.model_batch_group?commutative_mode(d):0;
-                        });
-                    ordinary_alpha_compact=ordinary_alpha_homogeneous;
+                    bool const allow_unanchored=the_config->experimental_gpu_alpha_group_mixed_runs &&
+                        the_config->experimental_gpu_alpha_group_unanchored_commutative;
+                    auto proof_mode=[&](pending_draw const &d) {
+                        if(d.model_batch_group)return commutative_mode(d);
+                        return allow_unanchored?alpha_blend_order_mode(d):0;
+                    };
                     size_t const anchors=ordinary_alpha_draws.size();
-                    size_t restored=0U,kept=ordinary_alpha_homogeneous?anchors:0U;
-                    size_t depth_checks=0U;
+                    size_t const anchor_count=std::count_if(ordinary_alpha_draws.begin(),
+                        ordinary_alpha_draws.end(),[](pending_draw const &d){return d.model_batch_group!=0U;});
+                    ordinary_alpha_homogeneous=anchor_count!=0U &&
+                        gpu_3do_alpha_single_commutative_run(ordinary_alpha_draws,proof_mode);
+                    ordinary_alpha_compact=ordinary_alpha_homogeneous;
+                    size_t restored=0U,kept=ordinary_alpha_homogeneous?anchor_count:0U;
+                    size_t depth_checks=0U,rejected_depth_overlap=0U;
                     bool proof_aborted=false;
+                    bool const sample_proof=gpu_profiling && gpu_3do_present_serial%120U==0U;
+                    size_t unanchored_commutative=0U,unanchored_order_dependent=0U;
+                    size_t unanchored_dynamic_light=0U,unanchored_light_only=0U;
+                    size_t unanchored_additive=0U,unanchored_multiply=0U,unanchored_normal=0U,unanchored_other=0U;
+                    if(sample_proof)for(auto const &item:ordinary_alpha_draws) {
+                        if(item.model_batch_group)continue;
+                        auto const mode=proof_mode(item);
+                        if(mode)++unanchored_commutative;
+                        else ++unanchored_order_dependent;
+                        auto const &b=articulated_render_base(*item.instance);
+                        if(b.num_lights!=0U) {
+                            ++unanchored_dynamic_light;
+                            if(alpha_blend_order_mode(item)!=0 && commutative_mode(item)==0)
+                                ++unanchored_light_only;
+                        }
+                        switch(item.texture->blend) {
+                        case material_blend_mode::additive: ++unanchored_additive;break;
+                        case material_blend_mode::multiply: ++unanchored_multiply;break;
+                        case material_blend_mode::normal: ++unanchored_normal;break;
+                        default: ++unanchored_other;break;
+                        }
+                    }
                     if(!ordinary_alpha_homogeneous) {
                         std::vector<unsigned char> keep;
                         // Bound extra CPU work on pathological mixed lists.
@@ -7783,8 +7820,7 @@ void main() {
                         constexpr size_t max_depth_checks=262144U;
                         if(the_config->experimental_gpu_alpha_group_mixed_runs &&
                            anchors<=max_depth_checks &&
-                           std::any_of(ordinary_alpha_draws.begin(),ordinary_alpha_draws.end(),
-                               [](pending_draw const &d){return d.model_batch_group!=0U;})) {
+                           anchor_count!=0U) {
                             std::vector<gpu_3do_alpha_depth_span> spans;
                             spans.reserve(anchors);
                             for(auto const &anchor:ordinary_alpha_draws) {
@@ -7795,7 +7831,7 @@ void main() {
                                     proof_aborted=true;break;
                                 }
                                 gpu_3do_alpha_depth_span span{anchor.depth,anchor.depth,
-                                    anchor.model_batch_group?commutative_mode(anchor):0};
+                                    proof_mode(anchor)};
                                 if(anchor.model_batch_group) {
                                     if(!span.mode) {proof_aborted=true;break;}
                                     auto const &members=model_collector.range(anchor.model_batch_group).members;
@@ -7826,7 +7862,41 @@ void main() {
                                 if(proof_aborted)break;
                                 spans.push_back(span);
                             }
-                            if(!proof_aborted)keep=gpu_3do_alpha_safe_spans(spans);
+                            if(!proof_aborted) {
+                                keep=gpu_3do_alpha_safe_spans(spans);
+                                if(sample_proof) {
+                                    // One actual overlapping pair is enough to
+                                    // diagnose the barrier; avoid an O(N^2)
+                                    // diagnostic walk over all rejected anchors.
+                                    size_t first_rejected=spans.size();
+                                    for(size_t n=0;n<keep.size();++n)
+                                        if(ordinary_alpha_draws[n].model_batch_group && !keep[n]) {
+                                            ++rejected_depth_overlap;
+                                            if(first_rejected==spans.size())first_rejected=n;
+                                        }
+                                    if(first_rejected<spans.size()) {
+                                        auto const &a=spans[first_rejected];
+                                        for(size_t n=0;n<spans.size();++n) {
+                                            auto const &b=spans[n];
+                                            if(!gpu_3do_alpha_incompatible_overlap(a,b))continue;
+                                            auto const &blocker=ordinary_alpha_draws[n];
+                                            auto const &inst=articulated_render_base(*blocker.instance);
+                                            LOG_INFO("PERF gpu_alpha_barrier frame=",gpu_3do_present_serial,
+                                                " anchor_mode=",a.mode," anchor_lo=",a.lo," anchor_hi=",a.hi,
+                                                " blocker_mode=",b.mode," blocker_lo=",b.lo," blocker_hi=",b.hi,
+                                                " blocker_blend=",static_cast<int>(blocker.texture->blend),
+                                                " blocker_policy=",static_cast<int>(blocker.policy),
+                                                " blocker_anchor=",blocker.model_batch_group!=0U,
+                                                " blocker_lights=",inst.num_lights,
+                                                " blocker_sprite=",inst.is_sprite_quad,
+                                                " blocker_flare=",inst.is_sprite_flare,
+                                                " blocker_depth_bias=",inst.sprite_depth_bias,
+                                                " NOTE=first_actual_inclusive_overlap;painter_depth_not_world_distance");
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
                         } else if(the_config->experimental_gpu_alpha_group_mixed_runs &&
                                   anchors>max_depth_checks)proof_aborted=true;
                         merged_draws.clear();
@@ -7879,13 +7949,24 @@ void main() {
                         merged_draws.clear();
                         ordinary_alpha_compact=kept!=0U;
                     }
-                    if(gpu_profiling && gpu_3do_present_serial%120U==0U)
+                    if(sample_proof)
                         LOG_INFO("PERF gpu_alpha_collection frame=",gpu_3do_present_serial,
                             " compact=",ordinary_alpha_compact," collected_entries=",anchors,
                             " restored_ranges=",restored," alpha_entries=",ordinary_alpha_draws.size(),
                             " homogeneous=",ordinary_alpha_homogeneous,
                             " mixed_runs_enabled=",the_config->experimental_gpu_alpha_group_mixed_runs,
+                            " unanchored_commutative_enabled=",allow_unanchored,
+                            " initial_anchors=",anchor_count,
+                            " unanchored_commutative=",unanchored_commutative,
+                            " unanchored_order_dependent=",unanchored_order_dependent,
+                            " unanchored_dynamic_light=",unanchored_dynamic_light,
+                            " unanchored_light_only=",unanchored_light_only,
+                            " unanchored_additive=",unanchored_additive,
+                            " unanchored_multiply=",unanchored_multiply,
+                            " unanchored_normal=",unanchored_normal,
+                            " unanchored_other=",unanchored_other,
                             " kept_anchors=",kept," depth_checks=",depth_checks,
+                            " rejected_depth_overlap=",rejected_depth_overlap,
                             " proof_aborted=",proof_aborted,
                             " NOTE=disjoint_incompatible_depth_spans;expanded_before_sort_on_barrier");
                 }
@@ -10138,7 +10219,10 @@ void main() {
                          " alpha_instance_ranges=",alpha_instance_ranges);
             if(compact_alpha_submit && sample_alpha)
                 LOG_INFO("PERF gpu_alpha_submission frame=",gpu_3do_present_serial,
-                    " active=",gpu_groups_active," ring=",separate_alpha_ring?"alpha":"shared"," anchors=",draws.size(),
+                    " active=",gpu_groups_active," ring=",separate_alpha_ring?"alpha":"shared",
+                    " anchors=",std::count_if(draws.begin(),draws.end(),
+                        [](pending_draw const &d){return d.model_batch_group!=0U;}),
+                    " alpha_entries=",draws.size(),
                     " indirect_calls=",alpha_gpu_indirect_calls,
                     " cpu_seed_ranges=",alpha_gpu_seed_ranges,
                     " deferred_candidates=",alpha_gpu_deferred_candidates,
