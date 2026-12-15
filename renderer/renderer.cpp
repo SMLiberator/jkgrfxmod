@@ -1362,6 +1362,7 @@ void main() {
         modern_gl::hiz_depth_pyramid hiz_depth;
         modern_gl::gpu_visibility_audit visibility_audit;
         modern_gl::gpu_opaque_group_compute opaque_group_compute;
+        modern_gl::gpu_opaque_group_compute alpha_group_compute;
         modern_gl::gpu_opaque_group_compute reflection_group_compute;
         reflection_gpu_template_cache reflection_gpu_templates;
         modern_gl::instance_stream persistent_instance_stream;
@@ -3209,6 +3210,7 @@ void main() {
             geometry_pool.release(hGLRC && wglGetCurrentContext()==hGLRC);
             visibility_audit.release(hGLRC && wglGetCurrentContext()==hGLRC);
             opaque_group_compute.release(hGLRC && wglGetCurrentContext()==hGLRC);
+            alpha_group_compute.release(hGLRC && wglGetCurrentContext()==hGLRC);
             reflection_group_compute.release(hGLRC && wglGetCurrentContext()==hGLRC);
             reflection_gpu_templates.clear();
             hiz_thing_tests.release(hGLRC && wglGetCurrentContext()==hGLRC);
@@ -3675,6 +3677,22 @@ void main() {
                 if(!opaque_group_compute.initialize(the_config->experimental_gpu_opaque_group_tiled_compaction,
                     3U,false,false,the_config->experimental_gpu_group_verify_output))LOG_WARNING("GL_GPU_OPAQUE_GROUPS unavailable; using CPU collector");
             }
+            // Two dispatches per main frame can contend for three fenced
+            // slots. Allocate an independent alpha ring only on opt-in.
+            if(the_config->experimental_gpu_alpha_groups &&
+               the_config->experimental_gpu_alpha_group_separate_ring &&
+               the_config->experimental_order_independent_alpha &&
+               the_config->experimental_order_independent_alpha_ssbo &&
+               the_config->enable_gpu_instancing && opaque_group_compute.ready()) {
+                if(!alpha_group_compute.initialize(the_config->experimental_gpu_opaque_group_tiled_compaction,
+                    3U,false,false,the_config->experimental_gpu_group_verify_output))
+                    LOG_WARNING("GL_GPU_ALPHA_GROUPS separate ring unavailable; using shared compute ring");
+            }
+            if(the_config->experimental_gpu_alpha_groups)
+                LOG_INFO("GL_GPU_ALPHA_GROUPS separate_requested=",
+                    the_config->experimental_gpu_alpha_group_separate_ring,
+                    " separate_ready=",alpha_group_compute.ready(),
+                    " ring=",alpha_group_compute.ready()?"separate":"shared");
             modern_gl::reflection_group_mdi=the_config->experimental_gpu_reflection_groups &&
                 modern_gl::api.caps.draw_parameters && modern_gl::api.caps.multi_draw_indirect &&
                 reflection_group_compute.initialize(the_config->experimental_gpu_opaque_group_tiled_compaction,12U,true,
@@ -7824,6 +7842,8 @@ void main() {
                 ordinary_alpha_serial=0;
             }
             using opaque_compute=modern_gl::gpu_opaque_group_compute;
+            bool const separate_alpha_ring=compact_alpha_submit && alpha_group_compute.ready();
+            auto &group_compute=separate_alpha_ring?alpha_group_compute:opaque_group_compute;
             static thread_local std::vector<opaque_compute::candidate> gpu_candidates;
             static thread_local std::vector<opaque_compute::plane> gpu_planes;
             static thread_local std::vector<opaque_compute::job> gpu_jobs;
@@ -7859,7 +7879,7 @@ void main() {
             };
             if(gpu_group_draws) {
                 gpu_candidates.clear();gpu_planes.clear();gpu_jobs.clear();
-                if(cache_gpu_planes)opaque_group_compute.begin_plane_cache_frame();
+                if(cache_gpu_planes)group_compute.begin_plane_cache_frame();
                 gpu_class_bases.resize(gpu_deferred.size());
                 for(size_t c=0;c<gpu_deferred.size();++c) {
                     gpu_class_bases[c]=gpu_candidates.size();
@@ -7898,7 +7918,7 @@ void main() {
                         g.plane_count<=geo.face_planes.size()-g.plane_start)?g.plane_count:0U;
                     uint32_t plane_offset=uint32_t(gpu_planes.size());
                     if(cache_gpu_planes) {
-                        if(!opaque_group_compute.cached_plane_range(articulated_render_geometry(*anchor.instance),g.plane_start,plane_count,plane_offset)) {
+                        if(!group_compute.cached_plane_range(articulated_render_geometry(*anchor.instance),g.plane_start,plane_count,plane_offset)) {
                             restore_deferred(anchor);continue;
                         }
                     } else if(plane_count>1048576U-gpu_planes.size()){restore_deferred(anchor);continue;}
@@ -8105,7 +8125,7 @@ void main() {
             bool buffered_model_batches=false;
             // Fence after the final consumer in this pass, even on early exit.
             modern_gl::instance_stream::lease persistent_lease(persistent_instance_stream);
-            opaque_compute::lease gpu_group_lease(opaque_group_compute);
+            opaque_compute::lease gpu_group_lease(group_compute);
             bool gpu_groups_active=false;
             if(gpu_group_draws && !gpu_jobs.empty()) {
                 // All conventional buffered batches share the same graphics
@@ -8178,7 +8198,7 @@ void main() {
                     // The whole GPU-written range is allocated and fenced
                     // exactly as before, even though its bytes are not copied.
                     gpu_groups_active=destination==reserved_texels &&
-                        opaque_group_compute.run(gpu_group_lease,gpu_candidates,gpu_planes,gpu_jobs,gpu_texels,
+                        group_compute.run(gpu_group_lease,gpu_candidates,gpu_planes,gpu_jobs,gpu_texels,
                             contexts.size(),3U,modern_gl::opaque_group_mdi,
                             reserved_texels,sparse?&gpu_texel_spans:nullptr,cache_gpu_planes);
                     if(gpu_groups_active) {
@@ -8199,35 +8219,36 @@ void main() {
             if(gpu_group_draws && gpu_profiling && gpu_3do_present_serial%120U==0U)
                 LOG_INFO(compact_alpha_submit?"PERF gpu_alpha_groups active=":
                      "PERF gpu_opaque_groups active=",gpu_groups_active,
-                    " compaction=",opaque_group_compute.tiled()?"tiled256":"scan64",
+                    " ring=",compact_alpha_submit?(separate_alpha_ring?"alpha":"shared"):"opaque",
+                    " compaction=",group_compute.tiled()?"tiled256":"scan64",
                     " deferred_meshes=",gpu_deferred_meshes," planned_jobs=",gpu_jobs.size(),
-                    " interleaved_jobs=",gpu_interleaved_jobs," fallback_slots=",gpu_fallback_slots," dispatches=",opaque_group_compute.dispatches,
-                    " jobs=",opaque_group_compute.jobs_submitted," candidates=",opaque_group_compute.candidates_submitted,
-                    " draws=",opaque_group_compute.draws," allocations=",opaque_group_compute.allocations,
+                    " interleaved_jobs=",gpu_interleaved_jobs," fallback_slots=",gpu_fallback_slots," dispatches=",group_compute.dispatches,
+                    " jobs=",group_compute.jobs_submitted," candidates=",group_compute.candidates_submitted,
+                    " draws=",group_compute.draws," allocations=",group_compute.allocations,
                     " mdi_enabled=",modern_gl::opaque_group_mdi,
-                    " mdi_calls=",opaque_group_compute.mdi_calls," mdi_commands=",opaque_group_compute.mdi_commands,
-                    " mdi_saved_calls=",opaque_group_compute.mdi_commands-opaque_group_compute.mdi_calls,
-                    " busy=",opaque_group_compute.busy," failures=",opaque_group_compute.failures,
-                    " validation_rejects=",opaque_group_compute.validation_rejects,
-                    " workload_rejects=",opaque_group_compute.workload_rejects,
-                    " memory_rejects=",opaque_group_compute.memory_rejects,
-                    " retained_bytes=",opaque_group_compute.retained_bytes(),
-                    " peak_retained_bytes=",opaque_group_compute.peak_retained_bytes,
-                    " last_dispatch_work=",opaque_group_compute.last_dispatch_work,
-                    " peak_dispatch_work=",opaque_group_compute.peak_dispatch_work,
+                    " mdi_calls=",group_compute.mdi_calls," mdi_commands=",group_compute.mdi_commands,
+                    " mdi_saved_calls=",group_compute.mdi_commands-group_compute.mdi_calls,
+                    " busy=",group_compute.busy," failures=",group_compute.failures,
+                    " validation_rejects=",group_compute.validation_rejects,
+                    " workload_rejects=",group_compute.workload_rejects,
+                    " memory_rejects=",group_compute.memory_rejects,
+                    " retained_bytes=",group_compute.retained_bytes(),
+                    " peak_retained_bytes=",group_compute.peak_retained_bytes,
+                    " last_dispatch_work=",group_compute.last_dispatch_work,
+                    " peak_dispatch_work=",group_compute.peak_dispatch_work,
                     " sparse_upload=",the_config->experimental_gpu_opaque_group_sparse_upload,
-                    " membership_upload_bytes=",opaque_group_compute.membership_upload_bytes,
-                    " membership_reserved_bytes=",opaque_group_compute.membership_reserved_bytes,
-                    " membership_copy_spans=",opaque_group_compute.membership_copy_spans,
+                    " membership_upload_bytes=",group_compute.membership_upload_bytes,
+                    " membership_reserved_bytes=",group_compute.membership_reserved_bytes,
+                    " membership_copy_spans=",group_compute.membership_copy_spans,
                     " plane_cache=",cache_gpu_planes,
-                    " cached_planes=",opaque_group_compute.cached_plane_count(),
-                    " plane_cache_hits=",opaque_group_compute.plane_cache_hits,
-                    " plane_cache_misses=",opaque_group_compute.plane_cache_misses,
-                    " plane_cache_resets=",opaque_group_compute.plane_cache_resets,
-                    " plane_cache_capacity_fallbacks=",opaque_group_compute.plane_cache_capacity_fallbacks,
-                    " plane_uploads=",opaque_group_compute.plane_uploads,
-                    " plane_upload_bytes=",opaque_group_compute.plane_upload_bytes,
-                    " plane_upload_skips=",opaque_group_compute.plane_upload_skips,
+                    " cached_planes=",group_compute.cached_plane_count(),
+                    " plane_cache_hits=",group_compute.plane_cache_hits,
+                    " plane_cache_misses=",group_compute.plane_cache_misses,
+                    " plane_cache_resets=",group_compute.plane_cache_resets,
+                    " plane_cache_capacity_fallbacks=",group_compute.plane_cache_capacity_fallbacks,
+                    " plane_uploads=",group_compute.plane_uploads,
+                    " plane_upload_bytes=",group_compute.plane_upload_bytes,
+                    " plane_upload_skips=",group_compute.plane_upload_skips,
                     " NOTE=cumulative_GPU_counters;frame_plan;ordinary_range_triangle_counts_CPU_seed_only");
             if((submit_model_batches || alpha_membership_texels!=0U) && !gpu_groups_active) {
                 bool const ssbo=modern_gl::instance_ssbo_bytes!=0;
@@ -9731,8 +9752,8 @@ void main() {
                             emitted_subranges=end-draw_start;
                             modern_gl::api.multi_draw_elements_indirect(GL_TRIANGLES,gpu_mesh.raw_index_type(),
                                 offset,static_cast<GLsizei>(emitted_subranges),0);
-                            ++opaque_group_compute.mdi_calls;
-                            opaque_group_compute.mdi_commands+=emitted_subranges;
+                            ++group_compute.mdi_calls;
+                            group_compute.mdi_commands+=emitted_subranges;
                             // Keep ordinary diagnostic counts CPU-seed-only,
                             // but account for every logical command in the run.
                             if(gpu_profiling)for(size_t n=draw_start;n<end;++n) {
@@ -9744,7 +9765,7 @@ void main() {
                             }
                             draw_end=end;
                         } else modern_gl::api.draw_elements_indirect(GL_TRIANGLES,gpu_mesh.raw_index_type(),offset);
-                        opaque_group_compute.draws+=emitted_subranges;
+                        group_compute.draws+=emitted_subranges;
                         if(compact_alpha_submit && gpu_profiling) {
                             ++alpha_gpu_indirect_calls;
                             alpha_gpu_seed_ranges+=model_batch_count;
@@ -10036,7 +10057,7 @@ void main() {
                          " alpha_instance_ranges=",alpha_instance_ranges);
             if(compact_alpha_submit && sample_alpha)
                 LOG_INFO("PERF gpu_alpha_submission frame=",gpu_3do_present_serial,
-                    " active=",gpu_groups_active," anchors=",draws.size(),
+                    " active=",gpu_groups_active," ring=",separate_alpha_ring?"alpha":"shared"," anchors=",draws.size(),
                     " indirect_calls=",alpha_gpu_indirect_calls,
                     " cpu_seed_ranges=",alpha_gpu_seed_ranges,
                     " deferred_candidates=",alpha_gpu_deferred_candidates,

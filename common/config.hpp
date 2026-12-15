@@ -95,6 +95,7 @@ namespace jkgm {
         bool experimental_articulated_3do_persistent_palette = true; // cached model-space GPU palettes
         bool experimental_articulated_3do_alpha_mdi = true; // ordered cross-Thing commands
         bool experimental_articulated_3do_alpha_batching = true; // ordered compatible joint ranges
+        bool experimental_gpu_alpha_group_separate_ring = true; // isolate alpha compute fences and buffers
         bool experimental_gpu_alpha_groups = false; // homogeneous commutative alpha visibility
         bool experimental_order_independent_alpha_ssbo = false; // buffered rigid alpha instances
         bool experimental_order_independent_alpha_buckets = true; // direct collection instead of state sorting
