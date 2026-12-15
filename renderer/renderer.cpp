@@ -6726,6 +6726,7 @@ void main() {
                 bool has_local_eye=false;
                 bool reversed_winding=false;
                 gpu_3do_gl_mesh *mesh=nullptr;
+                size_t source_order_base=0U;
             };
             struct pending_draw {
                 render_instance_type const *instance;
@@ -6765,6 +6766,7 @@ void main() {
             static thread_local std::vector<submission_context> ordinary_contexts;
             static thread_local std::vector<submission_context> isolated_contexts;
             static thread_local uint64_t ordinary_alpha_serial=0;
+            static thread_local bool ordinary_alpha_compact=false;
             static thread_local std::vector<sprite_batch_bucket> sprite_buckets;
             static thread_local std::map<sprite_batch_key,size_t> sprite_lookup;
             bool const ordinary_pass=!post_exempt && !decals_only;
@@ -6787,6 +6789,7 @@ void main() {
                         the_config->data_path,the_config->impostor_fragment_depth,impostor_shader_key());
                 }
                 ordinary_alpha_serial=0;
+                ordinary_alpha_compact=false;
                 ordinary_alpha_draws.clear();
             }
             auto &contexts=ordinary_pass
@@ -6834,11 +6837,52 @@ void main() {
             static thread_local gpu_3do_indexed_instancing_collector<
                 indexed_model_member> model_collector;
             if(collect_model_batches)model_collector.reset();
-            bool const gpu_group_draws=collect_model_batches && opaque_group_compute.ready() &&
+            bool const compact_alpha_submit=reuse_alpha && ordinary_alpha_compact;
+            bool const submit_model_batches=collect_model_batches || compact_alpha_submit;
+            bool const opaque_gpu_group_draws=collect_model_batches && opaque_group_compute.ready() &&
                 the_config->experimental_gpu_opaque_groups && have_perspective_frustum &&
                 the_config->render_multithreading_mode!=2 && !the_config->experimental_gpu_visibility_audit;
+            bool const gpu_group_draws=opaque_gpu_group_draws || compact_alpha_submit;
+            bool const collect_gpu_alpha=opaque_gpu_group_draws &&
+                the_config->experimental_gpu_alpha_groups &&
+                the_config->experimental_order_independent_alpha &&
+                the_config->experimental_order_independent_alpha_ssbo &&
+                modern_gl::instance_ssbo_bytes!=0;
             static thread_local std::vector<std::vector<indexed_model_member>> gpu_deferred;
-            if(gpu_group_draws)for(auto& v:gpu_deferred)v.clear();
+            // Preserve candidates across the intervening decal pass.
+            if(opaque_gpu_group_draws)for(auto& v:gpu_deferred)v.clear();
+            // Restrict this experiment to ordinary map-free rigid ranges.
+            // All other draws are barriers, even if their blend equations
+            // could commute in isolation.
+            auto commutative_mode=[&](pending_draw const &d) -> int {
+                auto const &m=*d.texture;
+                if(m.blend!=material_blend_mode::additive &&
+                   m.blend!=material_blend_mode::multiply)return 0;
+                auto const &inst=*d.instance;
+                auto const &b=articulated_render_base(inst);
+                if(d.policy!=gpu_3do_alpha_mode::blend_only ||
+                   !instance_candidate(inst) || b.is_sprite_flare ||
+                   b.sprite_depth_bias!=0.0f || d.group->saber_trail_join ||
+                   d.group->saber_trail_tip_bridge ||
+                   m.reflection_mode!=0 || m.has_environment || m.has_environment2 ||
+                   m.has_normal || m.has_normal2 || m.has_surface || m.has_matcap ||
+                   get<0>(m.clearcoat_params)>0.0f || m.displacement_factor!=0.0f ||
+                   m.emissive_only || !std::isfinite(m.opacity))return 0;
+                std::array<uint32_t,11> state{};
+                if(!capture_model_state(inst,d.context->reversed_winding,state))return 0;
+                return m.blend==material_blend_mode::additive?1:2;
+            };
+            auto alpha_draw_depth=[&](auto const &inst,gpu_3do_group const &group) {
+                auto const &m=articulated_render_transform(inst);
+                auto const &c=group.centroid;
+                float const wx=m[9]+m[0]*c[0]+m[3]*c[1]+m[6]*c[2];
+                float const wy=m[10]+m[1]*c[0]+m[4]*c[1]+m[7]*c[2];
+                float const wz=m[11]+m[2]*c[0]+m[5]*c[1]+m[8]*c[2];
+                float depth=(wx-cam.position[0])*cam.forward[0]+
+                    (wy-cam.position[1])*cam.forward[1]+
+                    (wz-cam.position[2])*cam.forward[2];
+                return depth+articulated_render_base(inst).sprite_depth_bias;
+            };
             auto instancing_material_rejections=[&](
                 auto const &inst,gpu_3do_texture const &material) {
                 bool const default_spec_eligible=
@@ -7242,6 +7286,7 @@ void main() {
                     layout_ranges=model_collector.collection_layout(model_class).data();
                 }
                 size_t const instance_order_base=next_draw_order;
+                context.source_order_base=instance_order_base;
                 if(opaque_order) next_draw_order+=groups.size();
                 // Fully contained ordinary meshes can collect already
                 // anchored groups without touching draw metadata, checking
@@ -7576,24 +7621,37 @@ void main() {
                            ?(opaque_eligible || alpha_eligible)
                            :gpu_3do_draws_in_pass(policy,transparent)))
                         continue;
-                    float depth=0.0f;
-                    if(transparent || alpha_eligible) {
-                        auto const &m=articulated_render_transform(inst);
-                        auto const &c=group.centroid;
-                        float const wx=m[9]+m[0]*c[0]+m[3]*c[1]+m[6]*c[2];
-                        float const wy=m[10]+m[1]*c[0]+m[4]*c[1]+m[7]*c[2];
-                        float const wz=m[11]+m[2]*c[0]+m[5]*c[1]+m[8]*c[2];
-                        depth=(wx-cam.position[0])*cam.forward[0]+
-                              (wy-cam.position[1])*cam.forward[1]+
-                              (wz-cam.position[2])*cam.forward[2];
-                        depth+=articulated_render_base(inst).sprite_depth_bias;
-                    }
+                    float const depth=(transparent || alpha_eligible)
+                        ?alpha_draw_depth(inst,group):0.0f;
                     size_t const source_order=opaque_order
                         ?instance_order_base+group_index:next_draw_order++;
                     pending_draw candidate{&inst,&group,&tex,policy,
                                            &context,depth,source_order};
-                    if(alpha_eligible)
-                        ordinary_alpha_draws.push_back(candidate);
+                    if(alpha_eligible) {
+                        // Alpha-only commutative ranges can establish the
+                        // same immutable layout slots as opaque ranges.
+                        bool anchored=false;
+                        if(collect_gpu_alpha && layout && model_class_ready &&
+                           !opaque_eligible && group.count!=0U &&
+                           commutative_mode(candidate)!=0 &&
+                           get<0>(tex.clearcoat_params)<=0.0f &&
+                           !(sun_active && gpu_specular_parameters(tex,false).first>0.0f)) {
+                            size_t const slot=model_collector.find_range(
+                                model_class,group_index,reinterpret_cast<uintptr_t>(&tex),
+                                policy,[]{return true;});
+                            if(model_collector.append(slot,{instance_index,&context})) {
+                                model_collector.mark_collection_slot(model_class,group_index,slot);
+                                if(model_collector.range(slot).members.size()==1U) {
+                                    auto anchor=candidate;
+                                    anchor.model_batch_group=slot;
+                                    anchor.gpu_class=model_class;
+                                    ordinary_alpha_draws.push_back(std::move(anchor));
+                                }
+                                anchored=true;
+                            }
+                        }
+                        if(!anchored)ordinary_alpha_draws.push_back(candidate);
+                    }
                     if(prepare_both && !opaque_eligible) continue;
                     // Ordinary opaque 3DOs and all transparent sprites stay
                     // on the original draw list; only compatible opaque
@@ -7683,19 +7741,80 @@ void main() {
             // remain stable until then, including across decal rendering.
             if(prepare_both) {
                 ordinary_alpha_serial=gpu_3do_present_serial;
+                if(collect_gpu_alpha) {
+                    // All visible cached alpha entries must be anchored and
+                    // share one operation. Otherwise restore the sortable list.
+                    ordinary_alpha_compact=gpu_3do_alpha_single_commutative_run(
+                        ordinary_alpha_draws,[&](pending_draw const &d) {
+                            return d.model_batch_group?commutative_mode(d):0;
+                        });
+                    size_t const anchors=ordinary_alpha_draws.size();
+                    size_t restored=0U;
+                    if(!ordinary_alpha_compact) {
+                        merged_draws.clear();
+                        for(auto const &anchor:ordinary_alpha_draws) {
+                            if(!anchor.model_batch_group) {
+                                merged_draws.push_back(anchor);continue;
+                            }
+                            auto const &geo=*articulated_render_geometry(*anchor.instance);
+                            auto const &group=*anchor.group;
+                            auto const group_index=size_t(anchor.group-geo.groups.data());
+                            auto const &members=model_collector.range(anchor.model_batch_group).members;
+                            auto emit=[&](indexed_model_member const &member) {
+                                auto item=anchor;
+                                item.instance=&instances[member.instance_index];
+                                item.context=member.context;
+                                item.order=member.context->source_order_base+group_index;
+                                item.depth=alpha_draw_depth(*item.instance,group);
+                                item.model_batch_group=0U;item.gpu_class=0U;item.gpu_job=0U;
+                                merged_draws.push_back(std::move(item));
+                                ++restored;
+                            };
+                            for(auto const &member:members)emit(member);
+                            if(anchor.gpu_class>=gpu_deferred.size())continue;
+                            auto const &list=gpu_deferred[anchor.gpu_class];
+                            auto const first=std::upper_bound(list.begin(),list.end(),
+                                members.front().instance_index,
+                                [](size_t i,indexed_model_member const &m){return i<m.instance_index;});
+                            for(auto i=first;i!=list.end();++i) {
+                                auto const &c=*i->context;
+                                if(gpu_profiling)++profile_frame.gpu_groups_considered;
+                                if(c.has_local_eye && !(group.face_type&1U) && group.plane_count &&
+                                   group.plane_start<=geo.face_planes.size() &&
+                                   group.plane_count<=geo.face_planes.size()-group.plane_start &&
+                                   !gpu_3do_group_has_facing_plane(geo,group,c.local_eye,{})) {
+                                    if(gpu_profiling)++profile_frame.gpu_groups_backface_culled;
+                                    continue;
+                                }
+                                emit(*i);
+                            }
+                        }
+                        ordinary_alpha_draws.swap(merged_draws);
+                        merged_draws.clear();
+                    }
+                    if(gpu_profiling && gpu_3do_present_serial%120U==0U)
+                        LOG_INFO("PERF gpu_alpha_collection frame=",gpu_3do_present_serial,
+                            " compact=",ordinary_alpha_compact," collected_entries=",anchors,
+                            " restored_ranges=",restored," alpha_entries=",ordinary_alpha_draws.size(),
+                            " NOTE=homogeneous_only;expanded_before_sort_on_ordering_barrier");
+                }
                 // Audit effective alpha policy before either diagnostic skip mode.
                 // These are draw ranges, NOT measured pixels or GPU time.
                 if(the_config->profile_renderer && gpu_3do_present_serial%120U==0U) {
                     uint64_t mixed=0,blended=0,other=0;
-                    for(auto const &item:ordinary_alpha_draws)
-                        if(item.policy==gpu_3do_alpha_mode::mixed)++mixed;
-                        else if(item.policy==gpu_3do_alpha_mode::blend_only)++blended;
-                        else ++other;
+                    for(auto const &item:ordinary_alpha_draws) {
+                        size_t const count=ordinary_alpha_compact && item.model_batch_group
+                            ?model_collector.range(item.model_batch_group).members.size():1U;
+                        if(item.policy==gpu_3do_alpha_mode::mixed)mixed+=count;
+                        else if(item.policy==gpu_3do_alpha_mode::blend_only)blended+=count;
+                        else other+=count;
+                    }
                     LOG_INFO("PERF transparent_3do_policy frame=",gpu_3do_present_serial,
                         " mode=",the_config->experimental_transparency_debug_mode,
                         " mixed_ranges=",mixed," blend_only_ranges=",blended,
                         " other_ranges=",other,
                         " mixed_to_blend_ranges=",debug_mixed_to_blend_ranges,
+                         " compact_alpha_cpu_seeds_only=",ordinary_alpha_compact,
                         " NOTE=effective_ordinary_alpha_draw_candidates;counts_not_pixels;"
                         "classification_still_runs_even_when_alpha_draws_skipped");
                 }
@@ -7865,27 +7984,6 @@ void main() {
             bool const order_independent_alpha=ordinary_pass && transparent &&
                 the_config->enable_gpu_instancing &&
                 the_config->experimental_order_independent_alpha;
-            // Restrict this experiment to ordinary map-free rigid ranges.
-            // All other draws are barriers, even if their blend equations
-            // could commute in isolation.
-            auto commutative_mode=[&](pending_draw const &d) -> int {
-                auto const &m=*d.texture;
-                if(m.blend!=material_blend_mode::additive &&
-                   m.blend!=material_blend_mode::multiply)return 0;
-                auto const &inst=*d.instance;
-                auto const &b=articulated_render_base(inst);
-                if(d.policy!=gpu_3do_alpha_mode::blend_only ||
-                   !instance_candidate(inst) || b.is_sprite_flare ||
-                   b.sprite_depth_bias!=0.0f || d.group->saber_trail_join ||
-                   d.group->saber_trail_tip_bridge ||
-                   m.reflection_mode!=0 || m.has_environment || m.has_environment2 ||
-                   m.has_normal || m.has_normal2 || m.has_surface || m.has_matcap ||
-                   get<0>(m.clearcoat_params)>0.0f || m.displacement_factor!=0.0f ||
-                   m.emissive_only || !std::isfinite(m.opacity))return 0;
-                std::array<uint32_t,11> state{};
-                if(!capture_model_state(inst,d.context->reversed_winding,state))return 0;
-                return m.blend==material_blend_mode::additive?1:2;
-            };
             auto alpha_batch_key=[&](pending_draw const &d) {
                 std::array<uint32_t,11> state{};
                 capture_model_state(*d.instance,d.context->reversed_winding,state);
@@ -7916,8 +8014,8 @@ void main() {
                     return h;
                 }
             };
-            bool const skip_alpha_depth_sort=order_independent_alpha &&
-                gpu_3do_alpha_single_commutative_run(draws,commutative_mode);
+            bool const skip_alpha_depth_sort=compact_alpha_submit || (order_independent_alpha &&
+                gpu_3do_alpha_single_commutative_run(draws,commutative_mode));
             if(transparent && !skip_alpha_depth_sort && !(post_exempt &&
                                 !the_config->camera_hud_depth_sort)) {
                 // JK's own translucent polygons are depth-sorted. Our faces
@@ -7959,7 +8057,7 @@ void main() {
             }
             // Preserve all ordering barriers after the saber layer fixup.
             // A homogeneous eligible list needs no depth sort at all.
-            if(order_independent_alpha) {
+            if(order_independent_alpha && !compact_alpha_submit) {
                 bool const buckets=the_config->experimental_order_independent_alpha_buckets;
                 auto const stats=buckets
                     ?gpu_3do_alpha_bucket_runs(draws,commutative_mode,alpha_batch_key,alpha_key_hash{})
@@ -7975,7 +8073,7 @@ void main() {
             }
             // Plan only contiguous eligible commutative ranges; keep the
             // original list intact for uniform-array fallback.
-            bool const buffered_alpha_requested=order_independent_alpha &&
+            bool const buffered_alpha_requested=!compact_alpha_submit && order_independent_alpha &&
                 the_config->experimental_order_independent_alpha_ssbo &&
                 modern_gl::instance_ssbo_bytes!=0;
             using buffered_alpha_key_type=decltype(alpha_batch_key(std::declval<pending_draw const &>()));
@@ -8099,7 +8197,8 @@ void main() {
                 }
             }
             if(gpu_group_draws && gpu_profiling && gpu_3do_present_serial%120U==0U)
-                LOG_INFO("PERF gpu_opaque_groups active=",gpu_groups_active,
+                LOG_INFO(compact_alpha_submit?"PERF gpu_alpha_groups active=":
+                     "PERF gpu_opaque_groups active=",gpu_groups_active,
                     " compaction=",opaque_group_compute.tiled()?"tiled256":"scan64",
                     " deferred_meshes=",gpu_deferred_meshes," planned_jobs=",gpu_jobs.size(),
                     " interleaved_jobs=",gpu_interleaved_jobs," fallback_slots=",gpu_fallback_slots," dispatches=",opaque_group_compute.dispatches,
@@ -8130,7 +8229,7 @@ void main() {
                     " plane_upload_bytes=",opaque_group_compute.plane_upload_bytes,
                     " plane_upload_skips=",opaque_group_compute.plane_upload_skips,
                     " NOTE=cumulative_GPU_counters;frame_plan;ordinary_range_triangle_counts_CPU_seed_only");
-            if((collect_model_batches || alpha_membership_texels!=0U) && !gpu_groups_active) {
+            if((submit_model_batches || alpha_membership_texels!=0U) && !gpu_groups_active) {
                 bool const ssbo=modern_gl::instance_ssbo_bytes!=0;
                 if(model_instance_max_texels<0 && ssbo)
                     model_instance_max_texels=GLint(modern_gl::instance_ssbo_bytes/16U);
@@ -8246,7 +8345,7 @@ void main() {
                     }
                 }
             }
-            if(gpu_profiling && collect_model_batches && modern_gl::instance_ssbo_bytes &&
+            if(gpu_profiling && submit_model_batches && modern_gl::instance_ssbo_bytes &&
                gpu_3do_present_serial%120U==0U)
                 LOG_INFO("PERF model_instance_ssbo uploads=",model_ssbo_uploads,
                     " bytes=",model_ssbo_bytes," upload_fallbacks=",model_ssbo_fallbacks,
@@ -8306,6 +8405,7 @@ void main() {
             uint64_t hud_draws=0,emission_draws=0;
             uint64_t alpha_instance_calls=0,alpha_instance_ranges=0;
             uint64_t alpha_buffer_calls=0,alpha_buffer_ranges=0;
+            uint64_t alpha_gpu_indirect_calls=0,alpha_gpu_seed_ranges=0,alpha_gpu_deferred_candidates=0;
             bool submitting_half_smoke=false;
             struct alpha_category_sample {
                 uint64_t calls=0,ranges=0,triangles=0,full_calls=0,
@@ -8610,7 +8710,7 @@ void main() {
                 // Materialize only the leading draw of the current shader
                 // chunk, taking matrices directly from compact membership.
                 auto draw=draws[draw_start];
-                auto const *compact_members=collect_model_batches &&
+                auto const *compact_members=submit_model_batches &&
                     draw.model_batch_group!=0U
                     ? &model_collector.range(draw.model_batch_group).members
                     : nullptr;
@@ -8789,7 +8889,7 @@ void main() {
                 // retains its painter order; the experimental same-mode
                 // multiply/additive path may already have grouped compatible
                 // ranges above. All existing instance-state guards remain.
-                if(!buffered_alpha_draw && transparent && !post_exempt && !decals_only &&
+                if(!compact_alpha_submit && !buffered_alpha_draw && transparent && !post_exempt && !decals_only &&
                    the_config->enable_gpu_instancing &&
                    !articulated_render_base(inst).is_sprite_quad && simple_eligible &&
                    (material.blend==material_blend_mode::normal ||
@@ -8873,7 +8973,7 @@ void main() {
                       draw_end<draws.size()) {
                     auto const &other=draws[draw_end];
                     if((buffered_model_batches && other.alpha_buffer_count>1U) ||
-                        (collect_model_batches && other.model_batch_group!=0U) ||
+                        (submit_model_batches && other.model_batch_group!=0U) ||
                        other.instance!=draw.instance ||
                        other.group->material!=group.material ||
                        other.group->cel!=group.cel ||
@@ -9062,7 +9162,8 @@ void main() {
                     // uses its own joint's combined EBO base, never the lead's.
                     while(draw_end<draws.size() && draw_end-draw_start<256U) {
                         auto const &next=draws[draw_end];
-                        if((buffered_model_batches && next.alpha_buffer_count>1U) ||
+                        if((submit_model_batches && next.model_batch_group!=0U) ||
+                            (buffered_model_batches && next.alpha_buffer_count>1U) ||
                             &articulated_render_base(*next.instance)!=&articulated_render_base(inst) ||
                             !joint_range_state_equal(draw,next))break;
                         uint32_t offset=0;
@@ -9512,7 +9613,9 @@ void main() {
                             auto const &b=articulated_render_base(other);
                             uint32_t offset=0;
                             std::array<uint32_t,11> state{};
-                            if(!joint_range_state_equal(draw,d) || !joint_range_offset(d,offset) ||
+                            if((submit_model_batches && d.model_batch_group!=0U) ||
+                                (buffered_model_batches && d.alpha_buffer_count>1U) ||
+                                !joint_range_state_equal(draw,d) || !joint_range_offset(d,offset) ||
                                b.articulated->source!=lead.articulated->source ||
                                !capture_model_state(other,d.context->reversed_winding,state) ||
                                state!=lead_state || b.thing_opacity!=lead.thing_opacity ||
@@ -9642,6 +9745,11 @@ void main() {
                             draw_end=end;
                         } else modern_gl::api.draw_elements_indirect(GL_TRIANGLES,gpu_mesh.raw_index_type(),offset);
                         opaque_group_compute.draws+=emitted_subranges;
+                        if(compact_alpha_submit && gpu_profiling) {
+                            ++alpha_gpu_indirect_calls;
+                            alpha_gpu_seed_ranges+=model_batch_count;
+                            alpha_gpu_deferred_candidates+=gpu_jobs[draw.gpu_job-1U].input[1];
+                        }
                     } else glDrawElementsInstanced(GL_TRIANGLES,
                             static_cast<GLsizei>(group.count),
                             gpu_mesh.raw_index_type(),
@@ -9820,6 +9928,7 @@ void main() {
                     if(compact_members) {
                         uint64_t const triangles=mdi_source_count?mdi_triangles:uint64_t(group.count/3U)*source_count;
                         profile_frame.gpu_draw_triangles+=triangles;
+                        if(compact_alpha_submit)profile_frame.gpu_alpha_model_ranges+=source_count;
                     } else for(size_t n=draw_start;n<draw_end;n++) {
                         auto const &item=draws[n];
                         uint64_t const triangles=item.group->count/3U;
@@ -9925,6 +10034,14 @@ void main() {
                          " emission_draws=",emission_draws,
                          " alpha_instance_calls=",alpha_instance_calls,
                          " alpha_instance_ranges=",alpha_instance_ranges);
+            if(compact_alpha_submit && sample_alpha)
+                LOG_INFO("PERF gpu_alpha_submission frame=",gpu_3do_present_serial,
+                    " active=",gpu_groups_active," anchors=",draws.size(),
+                    " indirect_calls=",alpha_gpu_indirect_calls,
+                    " cpu_seed_ranges=",alpha_gpu_seed_ranges,
+                    " deferred_candidates=",alpha_gpu_deferred_candidates,
+                    " fallback_slots=",gpu_fallback_slots,
+                    " NOTE=deferred_candidates_before_GPU_cull;no_readback;ordinary_range_counters_CPU_seed_only");
             if(buffered_alpha_requested && sample_alpha)
                 LOG_INFO("PERF alpha_instance_ssbo frame=",gpu_3do_present_serial,
                     " planned_batches=",alpha_buffer_planned,

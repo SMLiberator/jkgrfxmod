@@ -68,6 +68,15 @@ int main() {
         plan.clear();
         texels=gpu_3do_alpha_plan_buffered_runs(large,eligible,compatible,emit,2000);
         assert(texels==400 && plan.size()==1 && plan[0].second==1600);
+        auto compact_mode=[](item const &d){return d.key!=0?d.mode:0;};
+        std::vector<item> compact{{2,1,0},{2,2,1}};
+        assert(gpu_3do_alpha_single_commutative_run(compact,compact_mode));
+        compact.push_back({2,0,2});
+        assert(!gpu_3do_alpha_single_commutative_run(compact,compact_mode));
+        compact.back()={1,1,2};
+        assert(!gpu_3do_alpha_single_commutative_run(compact,compact_mode));
+        compact.back()={0,1,2};
+        assert(!gpu_3do_alpha_single_commutative_run(compact,compact_mode));
     }
     auto solid=choose_gpu_3do_alpha_mode(false,false,false,false,1.f);
     auto mixed=choose_gpu_3do_alpha_mode(false,true,false,false,1.f);
