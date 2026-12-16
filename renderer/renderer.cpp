@@ -14802,21 +14802,43 @@ void main() {
         // opaque shadow maps: water does not become an opaque sun caster.
         // Static geometry/projections reuse cached data; animation is entirely
         // in the opaque compositor sampling a once-generated mipmapped pattern.
-        void draw_sun_caustics()
+        struct sun_caustics_sample {
+            char const *reason="not_started";
+            size_t scanned_instances=0, eligible_instances=0;
+            size_t geometry_sources=0, source_hits=0, source_groups_examined=0;
+            size_t fluid_source_groups=0, model_spatial_tests=0;
+            size_t world_candidates=0, world_fluid_faces=0, model_fluid_faces=0;
+            size_t cascade_cache_hits=0, cascade_redraws=0;
+        };
+
+        void draw_sun_caustics(sun_caustics_sample &sample)
         {
-            if(!the_config->experimental_sun_caustics ||
-               !the_config->enable_sun || !the_config->enable_sun_shadows ||
-               !sun_shadow_ready || !sun_level_has_sky ||
-               !sun_shadow_target || !ogs->spotlight_shadow_depth_program)
+            if(!the_config->experimental_sun_caustics) {
+                sample.reason="config_disabled";
                 return;
+            }
+            if(!the_config->enable_sun || !the_config->enable_sun_shadows) {
+                sample.reason="sun_or_shadows_disabled";
+                return;
+            }
+            if(!sun_shadow_ready || !sun_level_has_sky ||
+               !sun_shadow_target || !ogs->spotlight_shadow_depth_program) {
+                sample.reason="shadow_or_sky_unavailable";
+                return;
+            }
             GLint max_fragment_units=0;
             glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS,&max_fragment_units);
-            if(max_fragment_units<20)return;
+            if(max_fragment_units<20) {
+                sample.reason="texture_units_unavailable";
+                return;
+            }
             uint32_t native_world=0;
             if(!engine_material_debug::read_object(
                    engine_material_debug::current_world_global,native_world) ||
-               !decal_native_address_ok(native_world))
+               !decal_native_address_ok(native_world)) {
+                sample.reason="native_world_unavailable";
                 return;
+            }
             decal_native_read const safe_read=[](
                 uintptr_t ptr,void *dst,size_t n)->bool {
                 if(n==0 || !engine_camera_detail::readable(ptr,n))return false;
@@ -14826,7 +14848,10 @@ void main() {
             if(!sun_caustic_target)
                 sun_caustic_target=std::make_unique<sun_caustics_gpu>(512U);
             auto &map=*sun_caustic_target;
-            if(!map.update_world(safe_read,native_world))return;
+            if(!map.update_world(safe_read,native_world)) {
+                sample.reason="world_update_failed";
+                return;
+            }
 
             struct fluid_world_draw {
                 spotlight_shadow_surface_range range;
@@ -14843,6 +14868,18 @@ void main() {
             std::array<std::vector<fluid_model_draw>,2> model_draws;
             std::array<uint64_t,2> signatures{};
             size_t total_faces=0;
+
+            // Classify source groups once per frame. Runtime MAT controls,
+            // cels and texture readiness can change between frames even
+            // when geometry identity is unchanged. unordered_map element
+            // references survive insertion and rehash.
+            struct fluid_source_group {
+                gpu_3do_group const *group;
+                gpu_3do_texture const *texture;
+            };
+            std::unordered_map<void const *,std::vector<fluid_source_group>>
+                fluid_source_memo;
+            auto const &model_instances=secondary_3do_instances();
 
             for(int cascade=0;cascade<2;++cascade) {
                 auto const &view=sun_shadow_views[cascade];
@@ -14877,6 +14914,7 @@ void main() {
                 std::vector<uint32_t> selected;
                 map.world.acceleration.query(map.world.receivers,
                     bounds.low,bounds.high,selected);
+                sample.world_candidates+=selected.size();
                 for(uint32_t index:selected) {
                     if(index>=map.world.receivers.size() ||
                        index>=map.mesh.surfaces.size())continue;
@@ -14906,13 +14944,15 @@ void main() {
                     float const coefficient=std::max(
                         0.0f,std::min(mat.fluid_thickness,8.0f));
                     world_draws[cascade].push_back({range,coefficient,mat});
+                    ++sample.world_fluid_faces;
                     hash_u32(face.surface_index);
                     hash_u32(uint32_t(face.material));
                     hash_u32(uint32_t(cel));
                     hash_float(coefficient);
                     hash_fluid_color(mat);
                 }
-                for(auto const &inst:secondary_3do_instances()) {
+                for(auto const &inst:model_instances) {
+                    ++sample.scanned_instances;
                     // SPR, projected decal, camera/HUD and ephemeral VFX
                     // must NEVER be caustic transmission surfaces.
                     if(!inst.geometry || inst.is_sprite_quad ||
@@ -14921,26 +14961,42 @@ void main() {
                        inst.world_lighting_exempt ||
                        inst.effective_geometry_mode<2U ||
                        inst.thing_opacity<=0.0f)continue;
-                    for(auto const &group:inst.geometry->groups) {
-                        if(group.count<3U || group.solid_color)continue;
+                    ++sample.eligible_instances;
+                    auto const inserted=fluid_source_memo.try_emplace(
+                        inst.geometry.get());
+                    auto &fluid_groups=inserted.first->second;
+                    if(inserted.second) {
+                        ++sample.geometry_sources;
+                        for(auto const &group:inst.geometry->groups) {
+                            ++sample.source_groups_examined;
+                            if(group.count<3U || group.solid_color)continue;
+                            uint64_t const key=(uint64_t(group.material)<<32)|
+                                                uint32_t(group.cel);
+                            auto found=gpu_frame_material_cache.find(key);
+                            if(found==gpu_frame_material_cache.end())
+                                found=gpu_frame_material_cache.emplace(key,
+                                    resolve_gpu_3do_material(group)).first;
+                            auto const &mat=found->second;
+                            if(mat.blend!=material_blend_mode::fluid ||
+                               !std::isfinite(mat.fluid_thickness) ||
+                               mat.opacity<=0.0f)continue;
+                            fluid_groups.push_back({&group,&mat});
+                            ++sample.fluid_source_groups;
+                        }
+                    } else ++sample.source_hits;
+                    for(auto const &entry:fluid_groups) {
+                        auto const &group=*entry.group;
+                        auto const &mat=*entry.texture;
+                        ++sample.model_spatial_tests;
                         auto const face_bounds=sun_shadow_transformed_aabb(
                             group.bounds_min,group.bounds_max,inst.transform);
                         if(!decal_aabbs_overlap(
                             face_bounds.low,face_bounds.high,
                             bounds.low,bounds.high))continue;
-                        uint64_t const key=(uint64_t(group.material)<<32)|
-                                            uint32_t(group.cel);
-                        auto found=gpu_frame_material_cache.find(key);
-                        if(found==gpu_frame_material_cache.end())
-                            found=gpu_frame_material_cache.emplace(key,
-                                resolve_gpu_3do_material(group)).first;
-                        auto const &mat=found->second;
-                        if(mat.blend!=material_blend_mode::fluid ||
-                           !std::isfinite(mat.fluid_thickness) ||
-                           mat.opacity<=0.0f)continue;
                         float const coefficient=std::max(
                             0.0f,std::min(mat.fluid_thickness,8.0f));
                         model_draws[cascade].push_back({&inst,&group,coefficient,mat});
+                        ++sample.model_fluid_faces;
                         hash_u32(uint32_t(inst.id));
                         hash_u32(uint32_t(inst.id>>32));
                         // Immutable cached geometry changes identity when
@@ -14970,6 +15026,7 @@ void main() {
             // A level without water never incurs a light-space draw.
             if(total_faces==0U) {
                 map.valid={{false,false}};
+                sample.reason="no_fluid_faces_in_cascades";
                 return;
             }
 
@@ -15034,8 +15091,11 @@ void main() {
                 auto const &view=sun_shadow_views[cascade];
                 if(map.valid[cascade] &&
                    map.signatures[cascade]==signatures[cascade] &&
-                   sun_shadow_same_projection(map.views[cascade],view))
+                   sun_shadow_same_projection(map.views[cascade],view)) {
+                    ++sample.cascade_cache_hits;
                     continue;
+                }
+                ++sample.cascade_redraws;
                 gl::bind_framebuffer(gl::framebuffer_bind_target::any,
                                      map.fbo[cascade]);
                 float const clear_zero[4]{0.0f,0.0f,0.0f,0.0f};
@@ -15111,6 +15171,7 @@ void main() {
             gl::set_active_texture_unit_raw(12);
             gl::bind_texture_raw(GL_TEXTURE_2D,GLuint(old_tex12));
             gl::set_active_texture_unit_raw(old_active-GL_TEXTURE0);
+            sample.reason=sample.cascade_redraws?"redrawn":"cache_hit";
         }
 
         void draw_game_opaque_composite(bool lighting_timing)
@@ -15425,6 +15486,7 @@ void main() {
                          " dynamic_tiles=",sun_dynamic_views.size(),
                          " sky_aperture=",sun_lit && sun_shadow_ready &&
                              sun_sky_aperture_ready()?1:0,
+                         " caustics_enabled=",the_config->experimental_sun_caustics,
                          " caustics=",sun_lit && sun_shadow_ready &&
                              the_config->experimental_sun_caustics &&
                              sun_caustic_target && sun_caustic_target->complete &&
@@ -19357,8 +19419,36 @@ void main() {
                     lighting_gpu_queries.timestamp(1U,false);
                     lighting_gpu_queries.timestamp(2U,true);
                 }
-                { profile_scope sub(the_config->profile_renderer,profile_frame.opaque_cpu_us[2]); draw_sun_caustics(); }
+                sun_caustics_sample caustics_sample{};
+                bool const log_caustics=profiling &&
+                    the_config->profile_renderer_verbose &&
+                    gpu_3do_present_serial%120U==0U;
+                auto const caustics_started=log_caustics
+                    ?profile_clock::now():profile_clock::time_point{};
+                { profile_scope sub(the_config->profile_renderer,profile_frame.opaque_cpu_us[2]);
+                  draw_sun_caustics(caustics_sample); }
+                auto const caustics_cpu_us=log_caustics
+                    ?elapsed_profile_ns(caustics_started,profile_clock::now())/1000U:0U;
                 if(lighting_timing)lighting_gpu_queries.timestamp(2U,false);
+                if(log_caustics) {
+                    LOG_INFO("PERF sun_caustics_scan frame=",gpu_3do_present_serial,
+                        " enabled=",the_config->experimental_sun_caustics,
+                        " reason=",caustics_sample.reason,
+                        " scanned_instances=",caustics_sample.scanned_instances,
+                        " eligible_instances=",caustics_sample.eligible_instances,
+                        " geometry_sources=",caustics_sample.geometry_sources,
+                        " source_hits=",caustics_sample.source_hits,
+                        " source_groups_examined=",caustics_sample.source_groups_examined,
+                        " fluid_source_groups=",caustics_sample.fluid_source_groups,
+                        " model_spatial_tests=",caustics_sample.model_spatial_tests,
+                        " world_candidates=",caustics_sample.world_candidates,
+                        " world_fluid_faces=",caustics_sample.world_fluid_faces,
+                        " model_fluid_faces=",caustics_sample.model_fluid_faces,
+                        " cascade_cache_hits=",caustics_sample.cascade_cache_hits,
+                        " cascade_redraws=",caustics_sample.cascade_redraws,
+                        " cpu_us=",caustics_cpu_us,
+                        " NOTE=sample_frame;counts_across_both_cascades;source_classification_once_per_frame");
+                }
                 // A 0x20 Thing is expected to receive no added sunlight
                 // and contribute no shadow depth, but must never disable
                 // the shadow map for unrelated objects. Trace *transitions*
