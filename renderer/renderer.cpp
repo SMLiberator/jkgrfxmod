@@ -2321,6 +2321,12 @@ void main() {
             sun_scroll_state_misses{},sun_scroll_mapping_misses{},
             sun_scroll_reused{},sun_scroll_dirty{},sun_scroll_models_rejected{},
             sun_scroll_groups_rejected{},sun_scroll_copy_us{},sun_scroll_draw_groups{};
+        struct sun_scroll_projection_stats {
+            uint64_t depth_retained=0,depth_refit=0,axes=0,quality=0,
+                fit=0,mapping_size=0,mapping_axes=0,mapping_depth=0,
+                mapping_alignment=0,mapping_overlap=0,mapping_zero=0;
+        };
+        std::array<sun_scroll_projection_stats,2> sun_scroll_projection_profile{};
         std::array<uint64_t,2> sun_shadow_static_revisions{};
         std::array<uintptr_t,2> sun_shadow_static_worlds{};
         std::array<sun_shadow_projection,2> sun_shadow_static_views{};
@@ -13998,6 +14004,47 @@ void main() {
                 : sun_shadow_effective_far_distance(
                       the_config->sun_shadow_far_distance,
                       the_config->sun_max_distance);
+            unsigned const cascade_resolution=cascade==0
+                ?map.resolution:map.far_resolution;
+            bool const scroll_enabled=the_config->experimental_sun_incremental_scroll &&
+                map.static_complete && cascade_resolution>=8U;
+            bool const profile_scroll=scroll_enabled && the_config->profile_renderer;
+            auto &scroll_stats=sun_scroll_projection_profile[cascade];
+            bool const old_available=sun_shadow_static_cached[cascade] &&
+                sun_shadow_static_worlds[cascade]==world &&
+                sun_shadow_static_revisions[cascade]==map.revision &&
+                sun_shadow_static_directions[cascade]==direction;
+            auto const &old=sun_shadow_static_views[cascade];
+            bool const axes_match=old_available && old.right==world_view.right &&
+                old.up==world_view.up && old.forward==world_view.forward;
+            // The atlas keeps the fresh global projection. Cascades may retain
+            // a separate depth interval, but only if it contains the ENTIRE
+            // freshly fitted (already padded) world + model receiver/caster
+            // interval. This includes moving and atlas-fallback geometry.
+            bool depth_retained=false;
+            if(scroll_enabled && std::isfinite(world_view.range) && world_view.range>0.0f) {
+                float const z=decal_dot(world_view.origin,world_view.forward);
+                float const old_z=decal_dot(old.origin,old.forward);
+                if(axes_match && std::isfinite(z) && std::isfinite(old_z) &&
+                   std::isfinite(old.range) && old.range>0.0f &&
+                   old.range<=world_view.range*1.25f &&
+                   z>=old_z && double(z)+world_view.range<=double(old_z)+old.range) {
+                    float const dz=old_z-z;
+                    for(int a=0;a<3;++a)view.origin[a]+=view.forward[a]*dz;
+                    view.range=old.range;
+                    depth_retained=true;
+                    if(profile_scroll)++scroll_stats.depth_retained;
+                } else {
+                    // Modest Z-only slack, never enlarge the light-space XY
+                    // footprint. Avoid reacting to millimetric pose changes.
+                    float const guard=world_view.range*0.05f;
+                    if(std::isfinite(guard) && std::isfinite(view.range+2.0f*guard)) {
+                        for(int a=0;a<3;++a)view.origin[a]-=view.forward[a]*guard;
+                        view.range+=2.0f*guard;
+                    }
+                    if(profile_scroll)++scroll_stats.depth_refit;
+                }
+            }
             if(!fit_sun_shadow_to_camera(view,camera.position,camera.right,
                     camera.up,camera.forward,horizontal,vertical,distance)) {
                 sun_failure("camera-local cascade projection invalid");
@@ -14007,11 +14054,8 @@ void main() {
                 }
                 continue;
             }
-            // Reuse an already rendered projection whenever the ACTUAL
-            // camera frustum still fits within its coverage. Rotation and
-            // translation no longer force redundant 4096px shadow redraws.
-            // Keep the same sunlight depth-axis origin/range too: an updated
-            // world AABB must never silently clip new casters in Z.
+            // Preserve the actual previous mapping (not a nearly equal
+            // reconstruction) whenever the frustum remains inside it.
             bool locked_view=false;
             if(sun_shadow_cascade_cached[cascade] &&
                sun_shadow_worlds[cascade]==world &&
@@ -14020,13 +14064,20 @@ void main() {
                 bool same_axes=true;
                 for(int axis=0;axis<3;++axis)
                     same_axes=same_axes &&
-                        std::fabs(previous.forward[axis]-world_view.forward[axis])<1.e-5f &&
-                        std::fabs(previous.right[axis]-world_view.right[axis])<1.e-5f &&
-                        std::fabs(previous.up[axis]-world_view.up[axis])<1.e-5f;
+                        std::fabs(previous.forward[axis]-view.forward[axis])<1.e-5f &&
+                        std::fabs(previous.right[axis]-view.right[axis])<1.e-5f &&
+                        std::fabs(previous.up[axis]-view.up[axis])<1.e-5f;
                 same_axes=same_axes &&
-                    std::fabs(previous.range-world_view.range)<1.e-4f &&
+                    std::fabs(previous.range-view.range)<1.e-4f &&
                     std::fabs(decal_dot(previous.origin,previous.forward)-
-                              decal_dot(world_view.origin,world_view.forward))<1.e-4f;
+                              decal_dot(view.origin,view.forward))<1.e-4f;
+                if(scroll_enabled)
+                    same_axes=axes_match && depth_retained &&
+                        previous.range==old.range &&
+                        previous.right==old.right && previous.up==old.up &&
+                        previous.forward==old.forward &&
+                        std::fabs(decal_dot(decal_sub(previous.origin,old.origin),
+                            old.forward))<1.e-4f;
                 if(same_axes && sun_shadow_projection_covers_camera(
                        previous,camera.position,camera.right,camera.up,
                        camera.forward,horizontal,vertical,distance)) {
@@ -14034,36 +14085,63 @@ void main() {
                     locked_view=true;
                 }
             }
-            unsigned const cascade_resolution=cascade==0
-                ?map.resolution:map.far_resolution;
-            bool const scroll_enabled=the_config->experimental_sun_incremental_scroll &&
-                map.static_complete && cascade_resolution>=8U;
             bool retained_size=false;
-            if(scroll_enabled && !locked_view && sun_shadow_static_cached[cascade] &&
-               sun_shadow_static_worlds[cascade]==world &&
-               sun_shadow_static_revisions[cascade]==map.revision) {
-                auto const &old=sun_shadow_static_views[cascade];
-                // Small size hysteresis, not omnidirectional coverage.
-                if(old.right==view.right && old.up==view.up && old.forward==view.forward &&
-                   old.range==view.range && old.width>0.0f && old.height>0.0f &&
-                   std::fabs(decal_dot(decal_sub(view.origin,old.origin),old.forward))<1.e-4f &&
-                   view.width<=old.width*1.02f && view.height<=old.height*1.02f &&
-                   view.width>=old.width*0.85f && view.height>=old.height*0.85f) {
-                    auto trial=old;
-                    auto const delta=decal_sub(view.origin,old.origin);
-                    float const tx=old.width/float(cascade_resolution);
-                    float const ty=old.height/float(cascade_resolution);
-                    // The shadow shader uses a 4x4 screen-space Bayer pattern.
-                    float const sx=4.0f*tx*std::round(
-                        (decal_dot(delta,old.right)+(view.width-old.width)*0.5f)/(4.0f*tx));
-                    float const sy=4.0f*ty*std::round(
-                        (decal_dot(delta,old.up)+(view.height-old.height)*0.5f)/(4.0f*ty));
-                    for(int a=0;a<3;++a)
-                        trial.origin[a]+=old.right[a]*sx+old.up[a]*sy;
-                    if(sun_shadow_projection_covers_camera(trial,camera.position,
-                        camera.right,camera.up,camera.forward,horizontal,vertical,distance)) {
-                        view=trial;retained_size=true;
-                        if(the_config->profile_renderer)++sun_scroll_sizes[cascade];
+            if(scroll_enabled && !locked_view && old_available) {
+                // Prefer the existing resolution in world units. Keep the
+                // former 15% shrink threshold to avoid persistent blur after
+                // a turn, but test the actual frustum instead of requiring
+                // its generously padded fitted rectangle to be smaller.
+                if(!axes_match) {
+                    if(profile_scroll)++scroll_stats.axes;
+                } else if(depth_retained) {
+                    if(!(old.width>0.0f && old.height>0.0f &&
+                         view.width>=old.width*0.85f &&
+                         view.height>=old.height*0.85f)) {
+                        if(profile_scroll)++scroll_stats.quality;
+                    } else {
+                        double lo_x=std::numeric_limits<double>::max(),lo_y=lo_x;
+                        double hi_x=-lo_x,hi_y=-lo_x;
+                        for(float d:{0.0f,distance})
+                            for(int x:{-1,1})for(int y:{-1,1}) {
+                                decal_vec3 point{};
+                                for(int a=0;a<3;++a)
+                                    point[a]=camera.position[a]+d*(camera.forward[a]+
+                                        x*horizontal*camera.right[a]+
+                                        y*vertical*camera.up[a]);
+                                auto const rel=decal_sub(point,old.origin);
+                                double const u=decal_dot(rel,old.right);
+                                double const v=decal_dot(rel,old.up);
+                                lo_x=(std::min)(lo_x,u);hi_x=(std::max)(hi_x,u);
+                                lo_y=(std::min)(lo_y,v);hi_y=(std::max)(hi_y,v);
+                            }
+                        // All legal origins on the previous four-texel grid.
+                        // Choose the centered one to maximize future coverage.
+                        auto aligned_shift=[&](double lo,double hi,double width,double &shift) {
+                            double const step=4.0*width/double(cascade_resolution);
+                            constexpr double margin=0.0301;
+                            double const first=std::ceil((hi-(1.0-margin)*width)/step);
+                            double const last=std::floor((lo-margin*width)/step);
+                            if(!std::isfinite(first)||!std::isfinite(last)||first>last)
+                                return false;
+                            double const center=std::round((lo+hi-width)/(2.0*step));
+                            shift=(std::max)(first,(std::min)(last,center))*step;
+                            return std::isfinite(shift);
+                        };
+                        double sx=0.0,sy=0.0;
+                        if(aligned_shift(lo_x,hi_x,old.width,sx) &&
+                           aligned_shift(lo_y,hi_y,old.height,sy)) {
+                            auto trial=old;
+                            for(int a=0;a<3;++a)
+                                trial.origin[a]+=float(old.right[a]*sx+old.up[a]*sy);
+                            if(sun_shadow_projection_covers_camera(trial,camera.position,
+                                camera.right,camera.up,camera.forward,horizontal,vertical,distance) &&
+                               std::fabs(decal_dot(decal_sub(trial.origin,old.origin),
+                                   old.forward))<1.e-4f) {
+                                view=trial;retained_size=true;
+                                if(profile_scroll)++sun_scroll_sizes[cascade];
+                            }
+                        }
+                        if(!retained_size && profile_scroll)++scroll_stats.fit;
                     }
                 }
             }
@@ -14761,10 +14839,17 @@ void main() {
                 } else {
                     auto const &old=sun_shadow_static_views[cascade];
                     auto const delta=decal_sub(view.origin,old.origin);
-                    if(view.width==old.width && view.height==old.height &&
-                       view.range==old.range && view.right==old.right &&
-                       view.up==old.up && view.forward==old.forward &&
-                       std::fabs(decal_dot(delta,view.forward))<1.e-4f) {
+                    bool const size_ok=view.width==old.width && view.height==old.height;
+                    bool const axes_ok=view.right==old.right && view.up==old.up &&
+                        view.forward==old.forward;
+                    bool const depth_ok=view.range==old.range &&
+                        std::fabs(decal_dot(delta,view.forward))<1.e-4f;
+                    if(profile_scroll) {
+                        if(!axes_ok)++scroll_stats.mapping_axes;
+                        else if(!depth_ok)++scroll_stats.mapping_depth;
+                        else if(!size_ok)++scroll_stats.mapping_size;
+                    }
+                    if(size_ok && axes_ok && depth_ok) {
                         double const fx=double(decal_dot(delta,view.right))*side/view.width;
                         double const fy=double(decal_dot(delta,view.up))*side/view.height;
                         if(std::isfinite(fx) && std::isfinite(fy) &&
@@ -14783,13 +14868,17 @@ void main() {
                                     dy>0?side-dy:0,copy_dst.w,std::abs(dy)};
                                 uint64_t const reuse=uint64_t(copy_dst.w)*copy_dst.h;
                                 scroll_update=reuse*2U>=uint64_t(side)*side;
+                                if(!scroll_update && profile_scroll)++scroll_stats.mapping_overlap;
                                 if(scroll_update && the_config->profile_renderer) {
                                     ++sun_scroll_updates[cascade];
                                     sun_scroll_reused[cascade]+=reuse;
                                     sun_scroll_dirty[cascade]+=uint64_t(side)*side-reuse;
                                 }
+                            } else if(profile_scroll) {
+                                if(!dx && !dy)++scroll_stats.mapping_zero;
+                                else ++scroll_stats.mapping_alignment;
                             }
-                        }
+                        } else if(profile_scroll)++scroll_stats.mapping_overlap;
                     }
                     if(!scroll_update && the_config->profile_renderer)
                         ++sun_scroll_mapping_misses[cascade];
@@ -15477,6 +15566,20 @@ void main() {
                         " copy_cpu_us_total=",sun_scroll_copy_us[c],
                         " strip_draw_groups=",sun_scroll_draw_groups[c],
                         " NOTE=window_totals;4_texel_Bayer_alignment;working_depth_scratch;world_set_guard");
+                    auto const &sp=sun_scroll_projection_profile[c];
+                    LOG_INFO("SUN scroll projection cascade=",c,
+                        " depth_retained=",sp.depth_retained,
+                        " depth_refit=",sp.depth_refit,
+                        " retention_axes=",sp.axes,
+                        " retention_quality=",sp.quality,
+                        " retention_fit=",sp.fit,
+                        " mapping_size=",sp.mapping_size,
+                        " mapping_axes=",sp.mapping_axes,
+                        " mapping_depth=",sp.mapping_depth,
+                        " mapping_alignment=",sp.mapping_alignment,
+                        " mapping_overlap=",sp.mapping_overlap,
+                        " mapping_zero=",sp.mapping_zero,
+                        " NOTE=window_totals;depth_fit_contains_all_receivers_and_casters;mapping_reasons_exclusive");
                     LOG_INFO("SUN whole model cascade=",c,
                         " accepted=",sun_profile_whole_accepted[c],
                         " rejected=",sun_profile_whole_rejected[c],
@@ -15593,6 +15696,7 @@ void main() {
                 sun_scroll_reused.fill(0);sun_scroll_dirty.fill(0);
                 sun_scroll_models_rejected.fill(0);sun_scroll_groups_rejected.fill(0);
                 sun_scroll_copy_us.fill(0);sun_scroll_draw_groups.fill(0);
+                sun_scroll_projection_profile={};
                 sun_profile_compact_hits=sun_profile_compact_builds=0;
                 sun_profile_compact_groups_skipped=sun_profile_compact_fallbacks=0;
                 sun_profile_compact_edge_groups=sun_profile_compact_draw_groups=0;
