@@ -350,6 +350,48 @@ inline bool fit_sun_shadow_to_camera(
            std::isfinite(projection.height);
 }
 
+// The smallest sphere centered on the forward axis that encloses the
+// apex and four far corners of the perspective frustum. Unlike its
+// projected AABB, the sphere diameter depends only on FOV and distance.
+// Its projected center follows the camera; its light-space axes do not.
+inline bool fit_sun_shadow_fixed_square(
+    sun_shadow_projection &projection,
+    std::array<float,3> const &position,
+    std::array<float,3> const &camera_forward,
+    float horizontal,float vertical,float distance,unsigned resolution)
+{
+    if(resolution<8U || !(std::isfinite(horizontal) && horizontal>0.0f &&
+        std::isfinite(vertical) && vertical>0.0f &&
+        std::isfinite(distance) && distance>0.0f))return false;
+    for(auto const &axis:{position,camera_forward})
+        for(float v:axis)if(!std::isfinite(v))return false;
+    double const slope2=double(horizontal)*horizontal+double(vertical)*vertical;
+    double const d=distance;
+    double const center=(std::min)(d,0.5*d*(1.0+slope2));
+    double const radius=(std::max)(center,
+        std::sqrt((d-center)*(d-center)+d*d*slope2));
+    double const diameter=2.0*radius;
+    // Same general margin policy as the AABB fitter. Reserve sufficient
+    // space for the 3% coverage guard and one initial texel of snapping.
+    double const side=(std::max)(diameter+2.0*(std::max)(2.0,0.05*diameter),
+        diameter/(0.94-2.0/double(resolution)));
+    if(!std::isfinite(side) || side<=0.0 ||
+       side>std::numeric_limits<float>::max())return false;
+    decal_vec3 sphere_center{};
+    for(int i=0;i<3;++i)
+        sphere_center[i]=float(double(position[i])+center*camera_forward[i]);
+    if(!decal_finite(sphere_center))return false;
+    float const width=float(side);
+    float const x=decal_dot(sphere_center,projection.right)-width*0.5f;
+    float const y=decal_dot(sphere_center,projection.up)-width*0.5f;
+    float const z=decal_dot(projection.origin,projection.forward);
+    for(int i=0;i<3;++i)
+        projection.origin[i]=projection.right[i]*x+projection.up[i]*y+
+            projection.forward[i]*z;
+    projection.width=projection.height=width;
+    return decal_finite(projection.origin);
+}
+
 // Keep a previously rendered directional map unchanged while the current
 // camera's complete near/far frustum remains safely inside its light-space
 // coverage. This saves costly depth clears/draws without imposing a fixed

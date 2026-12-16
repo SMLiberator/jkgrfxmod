@@ -2311,6 +2311,17 @@ void main() {
         // Same delayed, nonblocking timestamp ring as presentation profiling:
         // stage 0 = dynamic atlas, 1 = near cascade, 2 = far cascade.
         presentation_gpu_profile sun_gpu_queries;
+        // One event-only ring per cascade and update type. The final
+        // incremental timestamp closes the entire static update, including
+        // the two overlap blits; stage 0 isolates only those blits.
+        std::array<basic_presentation_gpu_profile<2>,2> sun_scroll_gpu_queries;
+        std::array<basic_presentation_gpu_profile<1>,2> sun_full_static_gpu_queries;
+        struct sun_static_gpu_stats {
+            uint64_t copy_ns=0,copy_peak_ns=0,scroll_ns=0,scroll_peak_ns=0,
+                full_ns=0,full_peak_ns=0,scroll_samples=0,full_samples=0,
+                scroll_busy=0,full_busy=0;
+        };
+        std::array<sun_static_gpu_stats,2> sun_static_gpu_profile{};
         std::array<uint64_t,presentation_gpu_profile::num_stages> sun_gpu_ns{};
         uint64_t sun_gpu_samples=0,sun_gpu_skipped=0;
         uint64_t sun_profile_atlas_mat_hits=0,sun_profile_atlas_mat_misses=0;
@@ -2324,7 +2335,8 @@ void main() {
         struct sun_scroll_projection_stats {
             uint64_t depth_retained=0,depth_refit=0,axes=0,quality=0,
                 fit=0,mapping_size=0,mapping_axes=0,mapping_depth=0,
-                mapping_alignment=0,mapping_overlap=0,mapping_zero=0;
+                mapping_alignment=0,mapping_overlap=0,mapping_zero=0,
+                square_fits=0,square_fallbacks=0;
         };
         std::array<sun_scroll_projection_stats,2> sun_scroll_projection_profile{};
         std::array<uint64_t,2> sun_shadow_static_revisions{};
@@ -3358,6 +3370,8 @@ void main() {
                 capture_gpu_queries.release();
                 shared_capture_gpu_queries.release();
                 sun_gpu_queries.release();
+                for(auto &q:sun_scroll_gpu_queries)q.release();
+                for(auto &q:sun_full_static_gpu_queries)q.release();
             }
         }
 
@@ -14045,7 +14059,28 @@ void main() {
                     if(profile_scroll)++scroll_stats.depth_refit;
                 }
             }
-            if(!fit_sun_shadow_to_camera(view,camera.position,camera.right,
+            bool square_active=false;
+            if(the_config->experimental_sun_fixed_square_projection) {
+                auto square=view;
+                // The sphere formula assumes an orthonormal camera. Test
+                // real frustum coverage after snapping before using it.
+                auto snapped=square;
+                if(fit_sun_shadow_fixed_square(square,camera.position,camera.forward,
+                        horizontal,vertical,distance,cascade_resolution)) {
+                    snapped=square;
+                    if(stabilize_sun_shadow_projection(snapped,cascade_resolution) &&
+                       sun_shadow_projection_covers_camera(snapped,camera.position,
+                           camera.right,camera.up,camera.forward,horizontal,vertical,distance)) {
+                        view=square;
+                        square_active=true;
+                    }
+                }
+                if(the_config->profile_renderer) {
+                    if(square_active)++scroll_stats.square_fits;
+                    else ++scroll_stats.square_fallbacks;
+                }
+            }
+            if(!square_active && !fit_sun_shadow_to_camera(view,camera.position,camera.right,
                     camera.up,camera.forward,horizontal,vertical,distance)) {
                 sun_failure("camera-local cascade projection invalid");
                 if(sun_gpu_timing) {
@@ -14078,6 +14113,9 @@ void main() {
                         previous.forward==old.forward &&
                         std::fabs(decal_dot(decal_sub(previous.origin,old.origin),
                             old.forward))<1.e-4f;
+                if(square_active)
+                    same_axes=same_axes && previous.width==view.width &&
+                        previous.height==view.height;
                 if(same_axes && sun_shadow_projection_covers_camera(
                        previous,camera.position,camera.right,camera.up,
                        camera.forward,horizontal,vertical,distance)) {
@@ -14096,7 +14134,9 @@ void main() {
                 } else if(depth_retained) {
                     if(!(old.width>0.0f && old.height>0.0f &&
                          view.width>=old.width*0.85f &&
-                         view.height>=old.height*0.85f)) {
+                         view.height>=old.height*0.85f &&
+                         (!square_active || (old.width==view.width &&
+                                             old.height==view.height)))) {
                         if(profile_scroll)++scroll_stats.quality;
                     } else {
                         double lo_x=std::numeric_limits<double>::max(),lo_y=lo_x;
@@ -14116,20 +14156,26 @@ void main() {
                             }
                         // All legal origins on the previous four-texel grid.
                         // Choose the centered one to maximize future coverage.
-                        auto aligned_shift=[&](double lo,double hi,double width,double &shift) {
+                        auto aligned_shift=[&](double lo,double hi,double width,
+                                               double ideal,double &shift) {
                             double const step=4.0*width/double(cascade_resolution);
                             constexpr double margin=0.0301;
                             double const first=std::ceil((hi-(1.0-margin)*width)/step);
                             double const last=std::floor((lo-margin*width)/step);
                             if(!std::isfinite(first)||!std::isfinite(last)||first>last)
                                 return false;
-                            double const center=std::round((lo+hi-width)/(2.0*step));
+                            double const center=std::round(ideal/step);
                             shift=(std::max)(first,(std::min)(last,center))*step;
                             return std::isfinite(shift);
                         };
                         double sx=0.0,sy=0.0;
-                        if(aligned_shift(lo_x,hi_x,old.width,sx) &&
-                           aligned_shift(lo_y,hi_y,old.height,sy)) {
+                        auto const desired=decal_sub(view.origin,old.origin);
+                        double const ideal_x=square_active?decal_dot(desired,old.right):
+                            (lo_x+hi_x-old.width)*0.5;
+                        double const ideal_y=square_active?decal_dot(desired,old.up):
+                            (lo_y+hi_y-old.height)*0.5;
+                        if(aligned_shift(lo_x,hi_x,old.width,ideal_x,sx) &&
+                           aligned_shift(lo_y,hi_y,old.height,ideal_y,sy)) {
                             auto trial=old;
                             for(int a=0;a<3;++a)
                                 trial.origin[a]+=float(old.right[a]*sx+old.up[a]*sy);
@@ -15006,6 +15052,35 @@ void main() {
             GLint prior_scissor_box[4]{};
             if(prior_scissor)glGetIntegerv(GL_SCISSOR_BOX,prior_scissor_box);
             glDisable(GL_SCISSOR_TEST);
+            bool scroll_gpu_timing=false,full_static_gpu_timing=false;
+            if(!static_same && the_config->profile_renderer) {
+                auto &p=sun_static_gpu_profile[cascade];
+                if(scroll_update) {
+                    basic_presentation_gpu_profile<2>::completed_sample sample{};
+                    auto &q=sun_scroll_gpu_queries[cascade];
+                    scroll_gpu_timing=q.begin(sample);
+                    if(sample.ready) {
+                        ++p.scroll_samples;
+                        p.copy_ns+=sample.nanoseconds[0];
+                        p.copy_peak_ns=(std::max)(p.copy_peak_ns,sample.nanoseconds[0]);
+                        p.scroll_ns+=sample.nanoseconds[1];
+                        p.scroll_peak_ns=(std::max)(p.scroll_peak_ns,sample.nanoseconds[1]);
+                    }
+                    if(sample.skipped)++p.scroll_busy;
+                    if(scroll_gpu_timing)q.timestamp(1U,true);
+                } else {
+                    basic_presentation_gpu_profile<1>::completed_sample sample{};
+                    auto &q=sun_full_static_gpu_queries[cascade];
+                    full_static_gpu_timing=q.begin(sample);
+                    if(sample.ready) {
+                        ++p.full_samples;
+                        p.full_ns+=sample.nanoseconds[0];
+                        p.full_peak_ns=(std::max)(p.full_peak_ns,sample.nanoseconds[0]);
+                    }
+                    if(sample.skipped)++p.full_busy;
+                    if(full_static_gpu_timing)q.timestamp(0U,true);
+                }
+            }
             if(!static_same) {
                 if(scroll_update) {
                     // Working depth is scratch until the final composite.
@@ -15014,6 +15089,7 @@ void main() {
                     auto rect_box=[](sun_scroll_rect const &r) {
                         return make_box(make_point(r.x,r.y),make_size(r.w,r.h));
                     };
+                    if(scroll_gpu_timing)sun_scroll_gpu_queries[cascade].timestamp(0U,true);
                     gl::bind_framebuffer(gl::framebuffer_bind_target::read,static_target);
                     gl::bind_framebuffer(gl::framebuffer_bind_target::draw,cascade_target);
                     gl::blit_framebuffer(rect_box(copy_src),rect_box(copy_dst),
@@ -15022,6 +15098,7 @@ void main() {
                     gl::bind_framebuffer(gl::framebuffer_bind_target::draw,static_target);
                     gl::blit_framebuffer(rect_box(copy_dst),rect_box(copy_dst),
                         {gl::framebuffer_blit_buffer::depth},gl::framebuffer_blit_filter::nearest);
+                    if(scroll_gpu_timing)sun_scroll_gpu_queries[cascade].timestamp(0U,false);
                     if(the_config->profile_renderer)
                         sun_scroll_copy_us[cascade]+=elapsed_profile_us(copy_begin,profile_clock::now());
                 }
@@ -15353,6 +15430,14 @@ void main() {
                     sun_profile_static_instanced_calls[cascade]+=static_instanced;
                     sun_profile_static_instanced_ranges[cascade]+=static_instanced_ranges;
                 }
+                if(scroll_gpu_timing) {
+                    auto &q=sun_scroll_gpu_queries[cascade];
+                    q.timestamp(1U,false);q.end();
+                }
+                if(full_static_gpu_timing) {
+                    auto &q=sun_full_static_gpu_queries[cascade];
+                    q.timestamp(0U,false);q.end();
+                }
                 if(map.static_complete) {
                     sun_shadow_static_cached[cascade]=true;
                     sun_shadow_static_worlds[cascade]=world;
@@ -15567,7 +15652,25 @@ void main() {
                         " strip_draw_groups=",sun_scroll_draw_groups[c],
                         " NOTE=window_totals;4_texel_Bayer_alignment;working_depth_scratch;world_set_guard");
                     auto const &sp=sun_scroll_projection_profile[c];
+                    auto const &sg=sun_static_gpu_profile[c];
+                    LOG_INFO("SUN static update GPU cascade=",c,
+                        " copy_us_avg/peak=",sg.scroll_samples?sg.copy_ns/sg.scroll_samples/1000U:0U,
+                        "/",sg.copy_peak_ns/1000U,
+                        " incremental_us_avg/peak=",sg.scroll_samples?sg.scroll_ns/sg.scroll_samples/1000U:0U,
+                        "/",sg.scroll_peak_ns/1000U,
+                        " full_us_avg/peak=",sg.full_samples?sg.full_ns/sg.full_samples/1000U:0U,
+                        "/",sg.full_peak_ns/1000U,
+                        " incremental_samples=",sg.scroll_samples,
+                        " full_samples=",sg.full_samples,
+                        " incremental_busy=",sg.scroll_busy,
+                        " full_busy=",sg.full_busy,
+                        " NOTE=delayed_event_only_ring;incremental_includes_copy;excludes_final_composite_and_movers");
                     LOG_INFO("SUN scroll projection cascade=",c,
+                        " fixed_square=",the_config->experimental_sun_fixed_square_projection,
+                        " square_fits=",sp.square_fits,
+                        " square_fallbacks=",sp.square_fallbacks,
+                        " width=",sun_shadow_views[c].width,
+                        " height=",sun_shadow_views[c].height,
                         " depth_retained=",sp.depth_retained,
                         " depth_refit=",sp.depth_refit,
                         " retention_axes=",sp.axes,
@@ -15697,6 +15800,7 @@ void main() {
                 sun_scroll_models_rejected.fill(0);sun_scroll_groups_rejected.fill(0);
                 sun_scroll_copy_us.fill(0);sun_scroll_draw_groups.fill(0);
                 sun_scroll_projection_profile={};
+                sun_static_gpu_profile={};
                 sun_profile_compact_hits=sun_profile_compact_builds=0;
                 sun_profile_compact_groups_skipped=sun_profile_compact_fallbacks=0;
                 sun_profile_compact_edge_groups=sun_profile_compact_draw_groups=0;
