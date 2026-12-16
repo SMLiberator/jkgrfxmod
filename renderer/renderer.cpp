@@ -2268,6 +2268,13 @@ void main() {
         // Nanosecond sampling, never a timestamp for every 3DO group.
         // Per-frame preparation is now shared by both cascades.
         std::array<uint64_t,2> sun_profile_prepared_reuses{};
+        std::array<uint64_t,2> sun_profile_deferred_draw_groups{},
+            sun_profile_draw_list_groups{},sun_profile_draw_list_us{},
+            sun_profile_draw_list_peak_bytes{};
+        uint64_t sun_profile_source_memo_hits=0,sun_profile_source_memo_builds=0,
+            sun_profile_source_memo_groups=0,sun_profile_source_memo_avoided=0,
+            sun_profile_source_memo_fallbacks=0,sun_profile_source_memo_us=0,
+            sun_profile_source_memo_peak_bytes=0,sun_profile_candidate_peak_bytes=0;
         uint64_t sun_profile_candidate_material_sample_ns=0;
         uint64_t sun_profile_candidate_bounds_sample_ns=0;
         uint64_t sun_profile_candidate_signature_sample_ns=0;
@@ -13237,6 +13244,40 @@ void main() {
             };
             size_t noncaster_bounds_skipped=0;
             uint64_t candidate_sample_index=0;
+            // Share live material classification across verified baked
+            // instances. Exact opacity and geometry mode participate in
+            // eligibility. No cross-frame MAT references are retained.
+            struct sun_source_group {
+                size_t index;
+                gpu_3do_texture const *texture;
+                bool cutout;
+            };
+            struct sun_source_descriptor {
+                std::vector<sun_source_group> eligible;
+                size_t material_rejected=0;
+            };
+            using sun_source_key=std::tuple<uintptr_t,int,float>;
+            std::map<sun_source_key,sun_source_descriptor> source_memo;
+            constexpr size_t source_group_budget=65536U;
+            constexpr size_t source_entry_budget=256U;
+            size_t source_groups_accounted=0;
+            auto classify_sun_group=[&](gpu_3do_group const &group,
+                    gpu_3do_instance const &instance,
+                    gpu_3do_texture const *&texture,bool &cutout) {
+                auto const &tex=sun_caster_material(group,instance);
+                texture=&tex;
+                cutout=instance.is_sprite_quad
+                    ?(tex.masked||tex.alpha||tex.dithered||tex.albedo_source==1)
+                    :(tex.albedo_source==1 &&
+                      (tex.masked||tex.alpha||tex.dithered));
+                return instance.is_sprite_quad
+                    ?sun_shadow_material_casts_depth(
+                        tex.albedo_source,tex.special,tex.emissive_only,
+                        tex.opacity,cutout)
+                    :sun_shadow_model_material_casts_depth(
+                        tex.albedo_source,tex.special,tex.emissive_only,
+                        tex.opacity,cutout,instance.thing_opacity);
+            };
             // Retain identity entries across one absent validation. Limit
             // the experiment's extra memory on the x86 renderer; exceeding
             // the budget recomputes that instance rather than dropping it.
@@ -13323,39 +13364,82 @@ void main() {
                     }
                 }
                 auto const &groups=instance.geometry->groups;
-                for(size_t group_idx=0;group_idx<groups.size();++group_idx) {
+                sun_source_descriptor const *source=nullptr;
+                if(instance_idx<independent_baked.size() &&
+                   !instance.dynamic_sun_caster && !instance.is_sprite_quad &&
+                   !instance.transient_procedural &&
+                   std::isfinite(instance.thing_opacity) &&
+                   instance.thing_opacity>0.0f) {
+                    auto const key=std::make_tuple(
+                        reinterpret_cast<uintptr_t>(instance.geometry.get()),
+                        int(instance.effective_geometry_mode),instance.thing_opacity);
+                    auto it=source_memo.find(key);
+                    if(it!=source_memo.end()) {
+                        source=&it->second;
+                        if(the_config->profile_renderer) {
+                            ++sun_profile_source_memo_hits;
+                            sun_profile_source_memo_avoided+=groups.size();
+                        }
+                    } else if(source_memo.size()<source_entry_budget &&
+                              source_groups_accounted<=source_group_budget &&
+                              groups.size()<=source_group_budget-source_groups_accounted) {
+                        auto const started=the_config->profile_renderer
+                            ?profile_clock::now():profile_clock::time_point{};
+                        auto &descriptor=source_memo.try_emplace(key).first->second;
+                        descriptor.eligible.reserve(groups.size());
+                        source_groups_accounted+=descriptor.eligible.capacity();
+                        for(size_t i=0;i<groups.size();++i) {
+                            auto const &group=groups[i];
+                            if(group.count<3U)continue;
+                            gpu_3do_texture const *texture=nullptr;
+                            bool cutout=false;
+                            if(classify_sun_group(group,instance,texture,cutout))
+                                descriptor.eligible.push_back({i,texture,cutout});
+                            else ++descriptor.material_rejected;
+                        }
+                        source=&descriptor;
+                        if(the_config->profile_renderer) {
+                            ++sun_profile_source_memo_builds;
+                            sun_profile_source_memo_groups+=groups.size();
+                            sun_profile_source_memo_us+=elapsed_profile_us(
+                                started,profile_clock::now());
+                            sun_profile_source_memo_peak_bytes=(std::max)(
+                                sun_profile_source_memo_peak_bytes,
+                                uint64_t(source_groups_accounted)*sizeof(sun_source_group)+
+                                uint64_t(source_memo.size())*(sizeof(sun_source_key)+
+                                    sizeof(sun_source_descriptor)));
+                        }
+                    } else if(the_config->profile_renderer)
+                        ++sun_profile_source_memo_fallbacks;
+                }
+                if(source)noncaster_bounds_skipped+=source->material_rejected;
+                size_t const group_count=source?source->eligible.size():groups.size();
+                for(size_t visit=0;visit<group_count;++visit) {
+                    size_t const group_idx=source?source->eligible[visit].index:visit;
                     auto const &group=groups[group_idx];
                     if(group.count<3U || instance.thing_opacity<=0.0f)continue;
-                    // One of every 64 eligible-for-testing groups is timed.
-                    // Avoid thousands of expensive clock calls per frame.
                     bool const sample=the_config->profile_renderer &&
                         ((candidate_sample_index++ & 63U)==0U);
-                    auto const mat_begin=sample
-                        ?profile_clock::now():profile_clock::time_point{};
-                    auto const &tex=sun_caster_material(group,instance);
-                    bool const cutout=instance.is_sprite_quad
-                        ?(tex.masked||tex.alpha||tex.dithered||
-                          tex.albedo_source==1)
-                        :(tex.albedo_source==1 &&
-                          (tex.masked||tex.alpha||tex.dithered));
-                    // Preserve the original SPR shadow policy; the new
-                    // partial coverage eligibility is for model Things.
-                    bool const eligible=instance.is_sprite_quad
-                        ?sun_shadow_material_casts_depth(
-                            tex.albedo_source,tex.special,tex.emissive_only,
-                            tex.opacity,cutout)
-                        :sun_shadow_model_material_casts_depth(
-                            tex.albedo_source,tex.special,tex.emissive_only,
-                            tex.opacity,cutout,instance.thing_opacity);
-                    if(sample) {
-                        sun_profile_candidate_material_sample_ns+=elapsed_profile_ns(
-                            mat_begin,profile_clock::now());
-                        ++sun_profile_candidate_material_samples;
+                    gpu_3do_texture const *texture=nullptr;
+                    bool cutout=false;
+                    if(source) {
+                        texture=source->eligible[visit].texture;
+                        cutout=source->eligible[visit].cutout;
+                    } else {
+                        auto const mat_begin=sample
+                            ?profile_clock::now():profile_clock::time_point{};
+                        bool const eligible=classify_sun_group(group,instance,texture,cutout);
+                        if(sample) {
+                            sun_profile_candidate_material_sample_ns+=elapsed_profile_ns(
+                                mat_begin,profile_clock::now());
+                            ++sun_profile_candidate_material_samples;
+                        }
+                        if(!eligible) {
+                            ++noncaster_bounds_skipped;
+                            continue;
+                        }
                     }
-                    if(!eligible) {
-                        ++noncaster_bounds_skipped;
-                        continue;
-                    }
+                    auto const &tex=*texture;
                     auto const bounds_begin=sample
                         ?profile_clock::now():profile_clock::time_point{};
                     auto *group_cache=cached?&cached->groups[group_idx]:nullptr;
@@ -13507,6 +13591,10 @@ void main() {
                 sun_profile_candidate_us+=elapsed_profile_us(
                     candidate_begin,profile_clock::now());
                 sun_profile_candidate_groups+=model_candidates.size();
+                sun_profile_candidate_peak_bytes=(std::max)(
+                    sun_profile_candidate_peak_bytes,
+                    uint64_t(model_candidates.capacity())*sizeof(sun_model_candidate)+
+                    uint64_t(model_bounds.capacity())*sizeof(decal_volume_aabb));
             }
             if(the_config->profile_renderer_verbose &&
                gpu_3do_present_serial%120U==0U)
@@ -13897,11 +13985,10 @@ void main() {
             // when this feature is on; model groups share their normal GPU
             // buffers with the visible renderer.
             auto const bounds=world_bounds;
-            struct sun_model_draw {gpu_3do_instance const *instance;
-                                   gpu_3do_group const *group;
-                                   gpu_3do_texture texture;bool cutout;
-                                   decal_volume_aabb bounds;};
-            std::vector<sun_model_draw> models,static_models;
+            // Count and hash groups without allocating draw records.
+            // On a miss, reuse the existing frame candidates by pointer.
+            using sun_model_draw=sun_model_candidate;
+            size_t moving_model_count=0,static_model_count=0;
             size_t dynamic_far_skipped=0,dynamic_near_distance_skipped=0;
             float const dynamic_near_depth=std::max(0.0f,
                 the_config->sun_shadow_near_distance);
@@ -13910,10 +13997,11 @@ void main() {
             // Representation-independent cascade eligibility: moving
             // Things use the dynamic atlas, or the near cascade fallback.
             auto cascade_eligible=[&](gpu_3do_instance const &instance,
-                                      decal_volume_aabb const &caster_bounds) {
+                                      decal_volume_aabb const &caster_bounds,
+                                      bool account=true) {
                 if(instance.dynamic_sun_caster) {
                     if(cascade!=0) {
-                        ++dynamic_far_skipped;
+                        if(account)++dynamic_far_skipped;
                         return false;
                     }
                     float closest_depth=0.0f;
@@ -13926,7 +14014,7 @@ void main() {
                     }
                     if(dynamic_near_depth<=0.0f ||
                        closest_depth>dynamic_near_depth) {
-                        ++dynamic_near_distance_skipped;
+                        if(account)++dynamic_near_distance_skipped;
                         return false;
                     }
                 }
@@ -13947,7 +14035,6 @@ void main() {
             };
             for(auto const &prepared:model_candidates) {
                 auto const &instance=*prepared.instance;
-                auto const &group=*prepared.group;
                 if(!cascade_eligible(instance,prepared.bounds))continue;
                 bool const in_cascade=decal_aabbs_overlap(
                     prepared.bounds.low,prepared.bounds.high,
@@ -13955,8 +14042,6 @@ void main() {
                 if(!in_cascade)continue;
                 // Eligibility and material values were evaluated once
                 // before the shared shadow projection was fitted.
-                auto const &tex=*prepared.texture;
-                bool const cutout=prepared.cutout;
                 if(the_config->profile_renderer)
                     ++sun_profile_prepared_reuses[cascade];
                 // Verified currently stationary SithThings may join the
@@ -13966,8 +14051,8 @@ void main() {
                 bool const stable=sun_shadow_cache_stationary_model(
                     instance.shadow_owner,instance.dynamic_sun_caster,
                     true,map.static_complete);
-                (stable?static_models:models).push_back(
-                    {&instance,&group,tex,cutout,prepared.bounds});
+                if(stable)++static_model_count;
+                else ++moving_model_count;
 
                 uint64_t const member=prepared.signature;
                 all_sum+=member;
@@ -14029,8 +14114,8 @@ void main() {
                gpu_3do_present_serial%120U==0U)
                 LOG_INFO("SUN shadow caster batches world=",
                          counts.size()+world_cutouts.size(),
-                         " 3do=",models.size()+static_models.size(),
-                         " static_3do=",static_models.size(),
+                         " 3do=",moving_model_count+static_model_count,
+                         " static_3do=",static_model_count,
                          " dynamic_far_skipped=",dynamic_far_skipped,
                          " dynamic_near_distance_skipped=",
                              dynamic_near_distance_skipped,
@@ -14109,6 +14194,8 @@ void main() {
             if(unchanged) {
                 if(the_config->profile_renderer) {
                     ++sun_profile_full_hits[cascade];
+                    sun_profile_deferred_draw_groups[cascade]+=
+                        moving_model_count+static_model_count;
                     sun_profile_prepare_us[cascade]+=elapsed_profile_us(
                         cascade_begin,profile_clock::now());
                 }
@@ -14167,6 +14254,34 @@ void main() {
                     if(!map.static_complete &&
                        sun_shadow_static_cached[cascade])++miss.cold;
                 }
+            }
+            auto const list_begin=the_config->profile_renderer
+                ?profile_clock::now():profile_clock::time_point{};
+            std::vector<sun_model_draw const *> models,static_models;
+            models.reserve(moving_model_count);
+            if(!static_same)static_models.reserve(static_model_count);
+            if(moving_model_count || (!static_same && static_model_count)) {
+                for(auto const &prepared:model_candidates) {
+                    auto const &instance=*prepared.instance;
+                    bool const stable=sun_shadow_cache_stationary_model(
+                        instance.shadow_owner,instance.dynamic_sun_caster,
+                        true,map.static_complete);
+                    if(stable && static_same)continue;
+                    if(!cascade_eligible(instance,prepared.bounds,false) ||
+                       !decal_aabbs_overlap(prepared.bounds.low,prepared.bounds.high,
+                                           bounds.low,bounds.high))continue;
+                    (stable?static_models:models).push_back(&prepared);
+                }
+            }
+            if(the_config->profile_renderer) {
+                if(static_same)sun_profile_deferred_draw_groups[cascade]+=static_model_count;
+                sun_profile_draw_list_groups[cascade]+=models.size()+static_models.size();
+                sun_profile_draw_list_us[cascade]+=elapsed_profile_us(
+                    list_begin,profile_clock::now());
+                sun_profile_draw_list_peak_bytes[cascade]=(std::max)(
+                    sun_profile_draw_list_peak_bytes[cascade],
+                    uint64_t(models.capacity()+static_models.capacity())*
+                        sizeof(sun_model_draw const *));
             }
             if(sun_gpu_timing)
                 sun_gpu_queries.timestamp(size_t(cascade)+1U,true);
@@ -14231,11 +14346,9 @@ void main() {
             // Draw the static non-world 3DOs into the SAME cached depth
             // target as SithWorld surfaces. Their signatures include pose,
             // material/cel, mesh instance and validated SithThing owner.
-            auto draw_models=[&](std::vector<sun_model_draw> const &draws) {
+            auto draw_models=[&](std::vector<sun_model_draw const *> &scheduled) {
                 size_t gl_calls=0,multi_calls=0;
-                std::vector<sun_model_draw const *> scheduled;
-                scheduled.reserve(draws.size());
-                for(auto const &draw:draws)scheduled.push_back(&draw);
+                // Sort the transient pointer list in place.
                 // Opaque and alpha-tested shadow casters only write DEPTH.
                 // Within each model instance their order is irrelevant, so
                 // cluster like depth states instead of breaking a batch every
@@ -14327,17 +14440,17 @@ void main() {
                             }
                             gl::bind_vertex_array(mesh->second->vao);
                             if(d.cutout)set_cutout(
-                                d.texture,false,d.instance->is_sprite_quad);
+                                *d.texture,false,d.instance->is_sprite_quad);
                             else prog.set_shadow_alpha(false,
                                 make_point(1.0f,1.0f),make_point(0.0f,0.0f),
                                 0.5f,1.0f,false,0.0f);
                             float const face_opacity=(g.face_type&0x2U)!=0U
                                 ?90.0f/255.0f:1.0f;
-                            bool const dither=d.cutout || d.texture.opacity<0.999f ||
+                            bool const dither=d.cutout || d.texture->opacity<0.999f ||
                                 face_opacity<1.0f;
                             prog.set_shadow_dither(dither,
-                                face_opacity*(d.cutout?1.0f:d.texture.opacity),
-                                d.texture.masked);
+                                face_opacity*(d.cutout?1.0f:d.texture->opacity),
+                                d.texture->masked);
                             std::array<std::array<float,12>,
                                 shaders::spotlight_shadow_depth_shader::
                                     max_shadow_instances> transforms{};
@@ -14381,7 +14494,7 @@ void main() {
                            other.cutout!=draw.cutout ||
                            shadow_no_cull(other)!=uncullable)break;
                         if(other.group->face_type!=group.face_type ||
-                           other.texture.opacity!=draw.texture.opacity)break;
+                           other.texture->opacity!=draw.texture->opacity)break;
                         if(draw.cutout &&
                            (other.group->material!=group.material ||
                             other.group->cel!=group.cel))break;
@@ -14410,7 +14523,7 @@ void main() {
                     }
                     gl::bind_vertex_array(it->second->vao);
                     if(draw.cutout)set_cutout(
-                        draw.texture,false,instance.is_sprite_quad);
+                        *draw.texture,false,instance.is_sprite_quad);
                     else prog.set_shadow_alpha(false,
                         make_point(1.0f,1.0f),make_point(0.0f,0.0f),
                         0.5f,1.0f,false,0.0f);
@@ -14418,11 +14531,11 @@ void main() {
                         ?90.0f/255.0f:1.0f;
                     bool const dither=draw.cutout ||
                         instance.thing_opacity<0.999f ||
-                        draw.texture.opacity<0.999f ||face_opacity<1.0f;
+                        draw.texture->opacity<0.999f ||face_opacity<1.0f;
                     prog.set_shadow_dither(dither,
                         instance.thing_opacity*face_opacity*
-                            (draw.cutout?1.0f:draw.texture.opacity),
-                        draw.texture.masked);
+                            (draw.cutout?1.0f:draw.texture->opacity),
+                        draw.texture->masked);
                     if(last==first+1) {
                         gl::draw_elements(gl::element_type::triangles,
                             group.count,it->second->gl_index_type(),
@@ -14665,7 +14778,11 @@ void main() {
                         " model_scan_us_total=",sun_profile_model_scan_us[c],
                         " cache_check_us_total=",sun_profile_cache_check_us[c],
                         " prepared_reuses=",sun_profile_prepared_reuses[c],
-                        " NOTE=prepared_candidate_material_and_hash_reused");
+                        " draw_groups_deferred=",sun_profile_deferred_draw_groups[c],
+                        " draw_groups_materialized=",sun_profile_draw_list_groups[c],
+                        " draw_list_us_total=",sun_profile_draw_list_us[c],
+                        " draw_list_peak_payload_bytes=",sun_profile_draw_list_peak_bytes[c],
+                        " NOTE=prepared_candidate_material_and_hash_reused;draw_lists_only_on_cache_miss");
                     sun_profile_full_misses[c]={};
                     sun_profile_static_misses[c]={};
                 }
@@ -14685,11 +14802,22 @@ void main() {
                     the_config->experimental_sun_identity_geometry_cache,
                     " retained_entries=",sun_identity_cache.size(),
                     " retained_groups=",sun_identity_groups,
+                    " retained_group_record_bytes=",uint64_t(sun_identity_groups)*
+                        sizeof(sun_cached_static_group),
                     " lookup_hits=",sun_profile_identity_hits,
                     " lookup_misses=",sun_profile_identity_misses,
                     " evicted=",sun_profile_identity_evicted,
                     " budget_fallbacks=",sun_profile_identity_budget,
                     " NOTE=lookup_hits_still_require_exact_pose_and_group_validation");
+                LOG_INFO("SUN baked source material memo hits=",sun_profile_source_memo_hits,
+                    " builds=",sun_profile_source_memo_builds,
+                    " groups_classified=",sun_profile_source_memo_groups,
+                    " group_classifications_avoided=",sun_profile_source_memo_avoided,
+                    " budget_fallbacks=",sun_profile_source_memo_fallbacks,
+                    " build_us_total=",sun_profile_source_memo_us,
+                    " peak_payload_bytes=",sun_profile_source_memo_peak_bytes,
+                    " candidate_and_bounds_peak_payload_bytes=",sun_profile_candidate_peak_bytes,
+                    " NOTE=validation_local;excludes_container_overhead;independent_baked_only");
                 LOG_INFO("SUN cache global CPU candidate_bounds_us_total=",
                     sun_profile_candidate_us,
                     " candidate_groups_total=",sun_profile_candidate_groups,
@@ -14735,6 +14863,14 @@ void main() {
                 sun_profile_model_scan_us.fill(0);
                 sun_profile_cache_check_us.fill(0);
                 sun_profile_prepared_reuses.fill(0);
+                sun_profile_deferred_draw_groups.fill(0);
+                sun_profile_draw_list_groups.fill(0);
+                sun_profile_draw_list_us.fill(0);
+                sun_profile_draw_list_peak_bytes.fill(0);
+                sun_profile_source_memo_hits=sun_profile_source_memo_builds=0;
+                sun_profile_source_memo_groups=sun_profile_source_memo_avoided=0;
+                sun_profile_source_memo_fallbacks=sun_profile_source_memo_us=0;
+                sun_profile_source_memo_peak_bytes=sun_profile_candidate_peak_bytes=0;
                 sun_profile_candidate_material_sample_ns=0;
                 sun_profile_candidate_bounds_sample_ns=0;
                 sun_profile_candidate_signature_sample_ns=0;
