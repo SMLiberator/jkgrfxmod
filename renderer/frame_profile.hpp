@@ -18,6 +18,8 @@ constexpr size_t profile_stage_count = static_cast<size_t>(profile_stage::count)
 inline size_t profile_idx(profile_stage s) { return static_cast<size_t>(s); }
 struct profile_sample {
   std::array<uint64_t, profile_stage_count> timings{};
+  // Opaque wall-time substeps; nested GPU preparation/detail are logged separately.
+  std::array<uint64_t,18> opaque_cpu_us{};
   uint64_t period_us=0, present_us=0, tris=0, trans_tris=0, draw_batches=0, binds=0;
   uint64_t sort_fallback_groups=0, sort_fallback_triangles=0, sort_fallback_frames=0;
   // Time outside the replacement renderer, measured at JK's Execute/Flip boundary.
@@ -119,6 +121,7 @@ struct profile_sample {
   std::array<uint64_t,2> gpu_preview_calls{};
   void add(profile_sample const &o) {
     for(size_t i=0;i<timings.size();++i) timings[i]+=o.timings[i];
+    for(size_t i=0;i<opaque_cpu_us.size();++i)opaque_cpu_us[i]+=o.opaque_cpu_us[i];
     period_us+=o.period_us; present_us+=o.present_us; tris+=o.tris;
     trans_tris+=o.trans_tris; draw_batches+=o.draw_batches; binds+=o.binds;
     sort_fallback_groups+=o.sort_fallback_groups;

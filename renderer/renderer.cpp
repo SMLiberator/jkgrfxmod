@@ -2636,6 +2636,20 @@ void main() {
                      " post_swap=", avg(profile_stage::present_swap),
                      " HUDupload=", avg(profile_stage::hud_upload),
                      " HUDdraw=", avg(profile_stage::hud_draw));
+            if(the_config->profile_renderer_verbose) {
+                auto cpu=[&](size_t i){return profile_window.opaque_cpu_us[i]/frames;};
+                LOG_INFO("PERF opaque_cpu_us spotlight_shadow=",cpu(0),
+                    " sun_shadow=",cpu(1)," caustics=",cpu(2),
+                    " world_prepare=",cpu(3)," world_upload=",cpu(4)," gbuffer_total=",cpu(5),
+                    " NOTE=CPU_wall_including_driver_stalls;captures_in_existing_capture_cpu_us");
+                LOG_INFO("PERF opaque_gbuffer_cpu_us begin=",cpu(6)," geometry=",cpu(7),
+                    " resolve=",cpu(8)," hiz_audit=",cpu(9)," ssao=",cpu(10)," composite=",cpu(11),
+                    " NOTE=substages_of_gbuffer_total");
+                LOG_INFO("PERF opaque_geometry_cpu_us native_world=",cpu(12),
+                    " gun=",cpu(13)," cached_models=",cpu(14)," queries=",cpu(15),
+                    " group_compute_run=",cpu(16)," half_sun=",cpu(17),
+                    " NOTE=group_compute_run_nested_in_cached_models;half_sun_nested_in_composite;wall_not_GPU");
+            }
             { if(the_config->profile_renderer_verbose) LOG_INFO("PERF HUD_dirty_regions bytes_uploaded_avg=",hud_bytes_uploaded_window/frames,
                      " gl_upload_calls_avg=",hud_upload_calls_window/frames,
                      " converted_pixels_avg=",hud_converted_pixels_window/frames,
@@ -8582,10 +8596,12 @@ void main() {
                     }
                     // The whole GPU-written range is allocated and fenced
                     // exactly as before, even though its bytes are not copied.
+                    { profile_scope sub(gpu_profiling && ordinary_pass && !transparent,
+                                          profile_frame.opaque_cpu_us[16]);
                     gpu_groups_active=destination==reserved_texels &&
                         group_compute.run(gpu_group_lease,gpu_candidates,gpu_planes,gpu_jobs,gpu_texels,
                             contexts.size(),3U,modern_gl::opaque_group_mdi,
-                            reserved_texels,sparse?&gpu_texel_spans:nullptr,cache_gpu_planes);
+                            reserved_texels,sparse?&gpu_texel_spans:nullptr,cache_gpu_planes); }
                     if(gpu_groups_active) {
                         buffered_model_batches=true;
                         if(gpu_profiling) {
@@ -10600,6 +10616,15 @@ void main() {
                                             bool posterize_lighting,
                                             bool geometry_timing)
         {
+            auto const profile=the_config->profile_renderer;
+            auto phase=profile?profile_clock::now():profile_clock::time_point{};
+            auto finish_phase=[&](size_t i) {
+                if(profile) {
+                    auto const now=profile_clock::now();
+                    profile_frame.opaque_cpu_us[i]+=elapsed_profile_us(phase,now);
+                    phase=now;
+                }
+            };
             // Draw batches
             gl::disable(gl::capability::blend);
             gl::enable(gl::capability::depth_test);
@@ -10657,6 +10682,7 @@ void main() {
             }
 
             draw_world_cache_preview();
+            finish_phase(12);
             if(geometry_timing) {
                 opaque_geometry_gpu_queries.timestamp(1U,false);
                 opaque_geometry_gpu_queries.timestamp(2U,true);
@@ -10711,8 +10737,10 @@ void main() {
                 opaque_geometry_gpu_queries.timestamp(2U,false);
                 opaque_geometry_gpu_queries.timestamp(3U,true);
             }
+            finish_phase(13);
             impostor_draw_jobs.clear();
             draw_gpu_3do_preview(false);
+            finish_phase(14);
             // Query only real opaque geometry when any impostors are queued.
             // Approximate billboard depth can extend beyond the actual
             // surface and create false negatives for other Things. Keep
@@ -10735,6 +10763,7 @@ void main() {
             // that depth test. The result is consumed asynchronously by a
             // future frame's planar capture, never by this draw itself.
             query_planar_receiver_visibility();
+            finish_phase(15);
         }
 
         // Secondary capture is rendered BEFORE the main opaque scene. The
@@ -13118,6 +13147,8 @@ void main() {
             bool const owner_diagnostics=the_config->profile_renderer &&
                 the_config->profile_renderer_verbose;
             std::unordered_set<uint64_t> submitted_shadow_owners;
+            std::vector<gpu_3do_instance> independent_baked;
+            std::vector<gpu_3do_instance const *> cascade_instances;
             if(sun_identity_world!=world) {
                 sun_static_geometry_cache.clear();
                 sun_identity_cache.clear();
@@ -13130,6 +13161,45 @@ void main() {
                 sun_previous_owners_ready.fill(false);
             }
             if(!skip_cascade_validation) {
+            auto const &main_instances=secondary_3do_instances();
+            std::unordered_set<uint64_t> acquired_owners;
+            if(the_config->experimental_sun_independent_baked_casters &&
+               the_config->use_gpu_cache && the_config->experimental_baked_3do &&
+               !the_config->experimental_impostors && !the_config->experimental_auto_3do_lod) {
+                auto const started=profile_clock::now();
+                planar_reflection_thing_scan scan{};
+                std::unordered_set<uint64_t> moving_owners,main_owners;
+                for(auto const &inst:main_instances) {
+                    if(!inst.shadow_owner)continue;
+                    main_owners.insert(inst.shadow_owner);
+                    if(inst.dynamic_sun_caster || inst.impostor_early_proxy)
+                        moving_owners.insert(inst.shadow_owner);
+                }
+                bool const scanned=collect_planar_reflection_things(safe_read,world,scan);
+                sun_baked_acquisition_stats stats{};
+                if(scanned)acquire_sun_baked_casters(scan.models,moving_owners,
+                                                    independent_baked,stats);
+                size_t offscreen=0;
+                for(auto const &inst:independent_baked) {
+                    acquired_owners.insert(inst.shadow_owner);
+                    if(!main_owners.count(inst.shadow_owner))++offscreen;
+                }
+                if(owner_diagnostics)
+                    LOG_INFO("SUN independent baked acquisition frame=",gpu_3do_present_serial,
+                        " scan_ok=",scanned," scan_error=",planar_reflection_thing_error_name(scan.error),
+                        " discovered=",scan.models.size()," considered=",stats.considered,
+                        " noncasters=",stats.noncasters," motion_or_animation=",stats.motion_or_animation,
+                        " unverified=",stats.unverified," source_misses=",stats.source_misses,
+                        " material_unready=",stats.material_unready," acquired=",stats.ready,
+                        " absent_from_main=",offscreen," cpu_us=",elapsed_profile_us(started,profile_clock::now()),
+                        " NOTE=verified_baked_only;main_fallback_for_other_casters");
+            }
+            cascade_instances.reserve(independent_baked.size()+main_instances.size());
+            for(auto const &inst:independent_baked)cascade_instances.push_back(&inst);
+            for(auto const &inst:main_instances)
+                if(!inst.shadow_owner || !acquired_owners.count(inst.shadow_owner) ||
+                   inst.is_projected_decal || inst.is_sprite_quad || inst.transient_procedural)
+                    cascade_instances.push_back(&inst);
             std::vector<decal_volume_aabb> model_bounds;
             auto const candidate_begin=the_config->profile_renderer
                 ?profile_clock::now():profile_clock::time_point{};
@@ -13184,11 +13254,11 @@ void main() {
                 }
             } else {
                 sun_identity_cache.clear();sun_identity_groups=0;
-                sun_static_geometry_cache.resize(secondary_3do_instances().size());
+                sun_static_geometry_cache.resize(cascade_instances.size());
             }
             for(size_t instance_idx=0;
-                instance_idx<secondary_3do_instances().size();++instance_idx) {
-                auto const &instance=secondary_3do_instances()[instance_idx];
+                instance_idx<cascade_instances.size();++instance_idx) {
+                auto const &instance=*cascade_instances[instance_idx];
                 if(owner_diagnostics && instance.shadow_owner)
                     submitted_shadow_owners.insert(instance.shadow_owner);
                 if(instance.impostor_early_proxy) {
@@ -15325,6 +15395,7 @@ void main() {
             // incidence, fog and spotlight exactly as before.
             if(lighting_timing)lighting_gpu_queries.timestamp(3U,true);
             if(half_sun_shader) {
+                profile_scope sub(the_config->profile_renderer,profile_frame.opaque_cpu_us[17]);
                 auto &buffer=*ogs->sun_half_visibility;
                 gl::bind_framebuffer(gl::framebuffer_bind_target::any,buffer.fbo);
                 gl::set_viewport(buffer.viewport);
@@ -15349,6 +15420,8 @@ void main() {
                 LOG_INFO("PERF lighting_path sun=",sun_lit && cam.valid?1:0,
                          " shadows=",sun_shadow_ready?1:0,
                          " half_sun=",half_sun_active?1:0,
+                         " skip_specular_shadows=",the_config->experimental_sun_skip_specular_shadows,
+                         " independent_baked_casters=",the_config->experimental_sun_independent_baked_casters,
                          " dynamic_tiles=",sun_dynamic_views.size(),
                          " sky_aperture=",sun_lit && sun_shadow_ready &&
                              sun_sky_aperture_ready()?1:0,
@@ -15607,18 +15680,17 @@ void main() {
             if(geometry_completed.skipped)++opaque_geometry_gpu_skipped;
             if(detail_timing)opaque_detail_gpu_queries.timestamp(0U,true);
             if(geometry_timing)opaque_geometry_gpu_queries.timestamp(0U,true);
-            frame_screen->begin_opaque_pass();
+            { profile_scope sub(the_config->profile_renderer,profile_frame.opaque_cpu_us[6]); frame_screen->begin_opaque_pass(); }
             if(geometry_timing) {
                 opaque_geometry_gpu_queries.timestamp(0U,false);
                 opaque_geometry_gpu_queries.timestamp(1U,true);
             }
-            draw_game_opaque_into_gbuffer(trimdl, posterize_lighting,
-                                          geometry_timing);
+            { profile_scope sub(the_config->profile_renderer,profile_frame.opaque_cpu_us[7]); draw_game_opaque_into_gbuffer(trimdl,posterize_lighting,geometry_timing); }
             if(geometry_timing) {
                 opaque_geometry_gpu_queries.timestamp(4U,false);
                 opaque_geometry_gpu_queries.timestamp(5U,true);
             }
-            frame_screen->end_opaque_pass();
+            { profile_scope sub(the_config->profile_renderer,profile_frame.opaque_cpu_us[8]); frame_screen->end_opaque_pass(); }
             if(geometry_timing) {
                 opaque_geometry_gpu_queries.timestamp(5U,false);
                 opaque_geometry_gpu_queries.end();
@@ -15628,6 +15700,8 @@ void main() {
             // This generation-only experiment samples hardware depth after
             // all opaque draws. No current or previous Hi-Z result is used
             // to reject Things; gun depth and temporal safety are future work.
+            {
+            profile_scope sub(the_config->profile_renderer,profile_frame.opaque_cpu_us[9]);
             bool main_hiz_built=false;
             if((the_config->experimental_hiz_mode&1) && hiz_depth.ready() &&
                (!use_hiz_thing_backend() || the_config->experimental_gpu_visibility_audit==2)) {
@@ -15664,17 +15738,20 @@ void main() {
                     the_config->profile_renderer);
             }
 
+            }
             if(detail_timing)opaque_detail_gpu_queries.timestamp(1U,true);
+            { profile_scope sub(the_config->profile_renderer,profile_frame.opaque_cpu_us[10]);
             frame_ao->update_ssao_texture(ogs.get(),
                                           frame_screen->get_resolved_normal_texture(),
-                                          frame_screen->get_resolved_depth_texture());
+                                          frame_screen->get_resolved_depth_texture()); }
             if(detail_timing)opaque_detail_gpu_queries.timestamp(1U,false);
 
             if(detail_timing)opaque_detail_gpu_queries.timestamp(2U,true);
+            { profile_scope sub(the_config->profile_renderer,profile_frame.opaque_cpu_us[11]);
             frame_screen->begin_compose_opaque_pass(
                 the_config->retain_hom_pixels && mode==renderer_mode::ingame);
             draw_game_opaque_composite(lighting_timing);
-            frame_screen->end_compose_opaque_pass();
+            frame_screen->end_compose_opaque_pass(); }
             if(detail_timing) {
                 opaque_detail_gpu_queries.timestamp(2U,false);
                 opaque_detail_gpu_queries.end();
@@ -19270,17 +19347,17 @@ void main() {
                 }
                 if(lighting_completed.skipped)++lighting_gpu_skipped;
                 if(lighting_timing)lighting_gpu_queries.timestamp(0U,true);
-                draw_spotlight_shadow_map();
+                { profile_scope sub(the_config->profile_renderer,profile_frame.opaque_cpu_us[0]); draw_spotlight_shadow_map(); }
                 if(lighting_timing) {
                     lighting_gpu_queries.timestamp(0U,false);
                     lighting_gpu_queries.timestamp(1U,true);
                 }
-                draw_sun_shadow_map();
+                { profile_scope sub(the_config->profile_renderer,profile_frame.opaque_cpu_us[1]); draw_sun_shadow_map(); }
                 if(lighting_timing) {
                     lighting_gpu_queries.timestamp(1U,false);
                     lighting_gpu_queries.timestamp(2U,true);
                 }
-                draw_sun_caustics();
+                { profile_scope sub(the_config->profile_renderer,profile_frame.opaque_cpu_us[2]); draw_sun_caustics(); }
                 if(lighting_timing)lighting_gpu_queries.timestamp(2U,false);
                 // A 0x20 Thing is expected to receive no added sunlight
                 // and contribute no shadow depth, but must never disable
@@ -19368,7 +19445,7 @@ void main() {
                         capture_cpu_ns_window[stage]+=
                             elapsed_profile_ns(started,profile_clock::now());
                 };
-                prepare_world_cache();
+                { profile_scope sub(profiling,profile_frame.opaque_cpu_us[3]);prepare_world_cache(); }
                 // Clear stale planar readiness even when capture is disabled.
                 profile_capture(0U,[&]{render_camera_to_mat_captures();});
                 profile_capture(1U,[&]{render_planar_capture();});
@@ -19377,8 +19454,9 @@ void main() {
                 profile_capture(2U,[&]{render_cube_capture();});
                 if(capture_timing)capture_gpu_queries.end();
                 if(scene_gpu_timing)scene_gpu_queries.timestamp(0U,true);
-                upload_world_attributes();
-                draw_game_gbuffer_pass(trimdl, posterize_lighting,lighting_timing);
+                { profile_scope sub(profiling,profile_frame.opaque_cpu_us[4]);upload_world_attributes(); }
+                { profile_scope sub(profiling,profile_frame.opaque_cpu_us[5]);
+                  draw_game_gbuffer_pass(trimdl, posterize_lighting,lighting_timing); }
                 if((the_config->experimental_hiz_mode || use_hiz_thing_backend()) && hiz_depth.ready() &&
                    profiling && gpu_3do_present_serial%120U==0U)
                     hiz_depth.log_profile();

@@ -5211,6 +5211,51 @@ namespace {
     // casters, omit reflection captures and projected decal receivers, and
     // still require original nodes for CameraToMat.
     // Reuse the same source key as the late whole-model collector.
+    // Shared by the primary baked path and independent sun acquisition.
+    // Validate current mesh headers/revisions and live hierarchy cuts before
+    // looking up the immutable combined source. Never sample a native pose here.
+    bool verified_whole_shadow_source_key(jkgm::direct_model_plan const &plan,
+        uint32_t const *cuts,uint32_t model,
+        jkgm::baked_model_pose_identity const *baked_pose,
+        std::vector<uint64_t> &key,uint32_t &final_mesh,uint64_t &nodes) {
+        using namespace jkgm;
+        key=whole_model_source_key(model,plan.geoset,baked_pose);
+        key.reserve(key.size()+size_t(plan.node_count)*2U);
+        final_mesh=0;nodes=0;
+        bool const complete=visit_direct_model_meshes(plan,cuts,
+            [&](direct_model_node const &node) {
+                final_mesh=node.mesh;
+                ++nodes;
+                auto const *mesh=reinterpret_cast<void const *>(uintptr_t(node.mesh));
+                native_mesh m{};
+                if(!direct_model_read(node.mesh,&m,sizeof(m)))return false;
+                if(m.num_vertices<=0 || m.num_faces<=0)return true;
+                if(m.geometry_mode!=4)return false;
+                auto const cached=gpu_mesh_cache.find(mesh);
+                if(cached==gpu_mesh_cache.end())return false;
+                auto &entry=cached->second;
+                if(!entry.geometry || !entry.id ||
+                   entry.source_checked_generation!=mesh_revision::source_current(uintptr_t(m.faces)) ||
+                   entry.material_checked_generation!=mesh_revision::material_current(uintptr_t(m.faces)) ||
+                   entry.vertices!=m.vertices || entry.faces!=m.faces ||
+                   entry.uvs!=m.uvs || entry.normals!=m.normals ||
+                   entry.vertex_lights!=m.vertex_lights ||
+                   entry.num_vertices!=m.num_vertices || entry.num_faces!=m.num_faces ||
+                   entry.num_uvs!=m.num_uvs || entry.lighting_mode!=m.lighting_mode)
+                    return false;
+                if(entry.rgb) {
+                    float const *rgb=nullptr;
+                    if(!direct_model_read_value(node.mesh+0x6cU,rgb) ||
+                       rgb!=entry.rgb)return false;
+                }
+                if(entry.geometry->groups.empty())return true;
+                entry.last_used_frame=gpu_frame_serial;
+                key.push_back(node.node);key.push_back(entry.id);
+                return true;
+            });
+        if(!complete || !whole_model_source_mesh_count(key))return false;
+        return true;
+    }
     template<class PrepareAux>
     bool try_early_whole_impostor(jkgm::direct_model_plan const &plan,
                                   uint32_t const *cuts,uint32_t model,
@@ -5261,42 +5306,11 @@ namespace {
         if(pending_gpu_expanded_count()>=16384U || pending_impostor_models.size()>=16384U)
             return blocked(block::capacity);
         if(!geometry_only && the_config->profile_renderer)++early_impostor_attempts;
-        auto key=whole_model_source_key(model,plan.geoset,baked_pose);
-        key.reserve(key.size()+size_t(plan.node_count)*2U);
+        std::vector<uint64_t> key;
         uint32_t final_mesh=0;
         uint64_t nodes=0;
-        bool const complete=visit_direct_model_meshes(plan,cuts,
-            [&](direct_model_node const &node) {
-                final_mesh=node.mesh;
-                ++nodes;
-                auto const *mesh=reinterpret_cast<void const *>(uintptr_t(node.mesh));
-                native_mesh m{};
-                if(!direct_model_read(node.mesh,&m,sizeof(m)))return false;
-                if(m.num_vertices<=0 || m.num_faces<=0)return true;
-                if(m.geometry_mode!=4)return false;
-                auto const cached=gpu_mesh_cache.find(mesh);
-                if(cached==gpu_mesh_cache.end())return false;
-                auto &entry=cached->second;
-                if(!entry.geometry || !entry.id ||
-                   entry.source_checked_generation!=mesh_revision::source_current(uintptr_t(m.faces)) ||
-                   entry.material_checked_generation!=mesh_revision::material_current(uintptr_t(m.faces)) ||
-                   entry.vertices!=m.vertices || entry.faces!=m.faces ||
-                   entry.uvs!=m.uvs || entry.normals!=m.normals ||
-                   entry.vertex_lights!=m.vertex_lights ||
-                   entry.num_vertices!=m.num_vertices || entry.num_faces!=m.num_faces ||
-                   entry.num_uvs!=m.num_uvs || entry.lighting_mode!=m.lighting_mode)
-                    return false;
-                if(entry.rgb) {
-                    float const *rgb=nullptr;
-                    if(!direct_model_read_value(node.mesh+0x6cU,rgb) ||
-                       rgb!=entry.rgb)return false;
-                }
-                if(entry.geometry->groups.empty())return true;
-                entry.last_used_frame=gpu_frame_serial;
-                key.push_back(node.node);key.push_back(entry.id);
-                return true;
-            });
-        if(!complete || !whole_model_source_mesh_count(key))return false;
+        if(!verified_whole_shadow_source_key(plan,cuts,model,baked_pose,
+                                             key,final_mesh,nodes))return false;
         if(source_rejection_hit(rejected_whole_sources,key)) {
             ++whole_reject_hits;
             // For baked sources, allow the ordinary articulated/per-mesh
@@ -8104,6 +8118,136 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
     out.stats.final_node_capacity=out.nodes.capacity();
     if(profiling)out.stats.acquire_ns=elapsed_native_ns(started);
     return out;
+}
+
+void jkgm::acquire_sun_baked_casters(
+    std::vector<planar_reflection_model_thing> const &candidates,
+    std::unordered_set<uint64_t> const &moving_owners,
+    std::vector<gpu_3do_instance> &out,sun_baked_acquisition_stats &stats)
+{
+    out.clear();stats={};
+    if(!the_config || !the_config->use_gpu_cache ||
+       !the_config->experimental_baked_3do ||
+       the_config->experimental_auto_3do_lod || the_config->experimental_impostors ||
+       !mesh_revision::active() || !mesh_revision::pose_tracking_ready() ||
+       !engine_material_debug::matches_tested_executable() ||
+       get_camera_to_mat_controls().has_requests())return;
+    direct_model_topologies.prepare(mesh_revision::topology_current(),gpu_frame_serial,
+                                     mesh_revision::active(),mesh_revision::topology_target);
+    auto const read=[](uintptr_t at,void *dst,size_t bytes)->bool {
+        return direct_model_read(at,dst,bytes);
+    };
+    auto const now=articulated_audit_ms();
+    // consume_gpu_3do_instances advanced the serial after the main snapshot.
+    uint64_t const stamp=gpu_frame_serial?gpu_frame_serial-1U:0U;
+    std::vector<uint64_t> key;
+    std::array<uint32_t,1024> cuts{};
+    for(auto const &thing:candidates) {
+        ++stats.considered;
+        if(!thing_casts_sun_shadows(thing.thing_flags) ||
+           thing.current_geometry_mode!=4U) {++stats.noncasters;continue;}
+        uint64_t const owner=(uint64_t(uint32_t(thing.thing))<<32)|thing.signature;
+        if(!owner || !thing.signature || moving_owners.count(owner)) {
+            ++stats.motion_or_animation;continue;
+        }
+        // Recheck embedded owner, live model and flags after discovery.
+        thing_node_native_input current{};
+        uint32_t signature=0,linked_model=0,linked_owner=0,flags=0,type=0;
+        uint32_t animation_class=0,puppet=0,rd_puppet=0,freeze=0;
+        int32_t geo=0;
+        if(!resolve_native_thing_node(read,thing.thing,0,current) ||
+           current.rd_thing!=thing.thing+0xc4U ||
+           !read(thing.thing+0x74U,&signature,4U) || signature!=thing.signature ||
+           !read(current.rd_thing+4U,&linked_model,4U) || linked_model!=thing.model ||
+           !read(current.rd_thing+0x44U,&linked_owner,4U) || linked_owner!=thing.thing ||
+           !read(thing.thing,&flags,4U) || (flags&(0x2U|0x10U|0x80000U)) ||
+           !thing_casts_sun_shadows(flags) ||
+           !read(thing.thing+0x0cU,&type,4U) || !type || reflection_excluded_thing_type(type) ||
+           !read(thing.thing+0xf8U,&geo,4U) || geo!=4 ||
+           !read(thing.thing+0x128U,&animation_class,4U) ||
+           !read(thing.thing+0x12cU,&puppet,4U) ||
+           !read(current.rd_thing+0x14U,&rd_puppet,4U) ||
+           !read(current.rd_thing+0x18U,&freeze,4U) ||
+           !gpu_3do_matrix_finite(current.world_placement)) {
+            ++stats.unverified;continue;
+        }
+        // Do not refresh animated, frozen, or procedural puppet poses in a
+        // second camera. They retain the main snapshot for this experiment.
+        if(animation_class || puppet || rd_puppet || freeze) {
+            ++stats.motion_or_animation;continue;
+        }
+        auto const fade=sample_3do_opacity(reinterpret_cast<void const *>(thing.thing));
+        if(!(fade.opacity>=0.999f)) {++stats.unverified;continue;}
+        // Same root-motion history as the main camera. A changed offscreen
+        // root is never silently treated as a stationary cached pose.
+        auto motion=native_shadow_poses.find(owner);
+        if(motion==native_shadow_poses.end()) {
+            if(native_shadow_poses.size()>=65536U) {++stats.unverified;continue;}
+            native_shadow_pose_state state{};
+            state.pose=current.world_placement;state.last_seen=stamp;
+            motion=native_shadow_poses.emplace(owner,std::move(state)).first;
+        } else {
+            bool changed=false;
+            for(size_t k=0;k<12U;++k)
+                if(std::fabs(motion->second.pose[k]-current.world_placement[k])>0.0001f) {
+                    changed=true;break;
+                }
+            motion->second.pose=current.world_placement;
+            motion->second.last_seen=stamp;
+            if(changed)motion->second.last_moved=stamp;
+        }
+        if(motion->second.last_moved && stamp>=motion->second.last_moved &&
+           stamp-motion->second.last_moved<=1U) {
+            ++stats.motion_or_animation;continue;
+        }
+        auto const *obs=observe_articulated_model(thing.model,now);
+        if(!obs || now<obs->last_change_ms || now-obs->last_change_ms<3000U) {
+            ++stats.unverified;continue;
+        }
+        baked_model_pose_identity const identity{
+            obs->pose_revision,obs->layout_revision,obs->targeted.revision,
+            mesh_revision::pose_uncertainty_epoch()};
+        bool hit=false;
+        auto const *plan=direct_model_topologies.get(
+            direct_model_read,current.rd_thing,hit,false,thing.model);
+        if(!plan || plan->node_count>cuts.size()) {++stats.unverified;continue;}
+        uint32_t cuts_ptr=0;
+        if(plan->node_count==1U)cuts[0]=0U;
+        else if(!direct_model_read_value(current.rd_thing+0x28U,cuts_ptr) ||
+                !direct_model_read(cuts_ptr,cuts.data(),size_t(plan->node_count)*4U)) {
+            ++stats.unverified;continue;
+        }
+        uint32_t final_mesh=0;uint64_t nodes=0;
+        if(!verified_whole_shadow_source_key(*plan,cuts.data(),thing.model,&identity,
+                                            key,final_mesh,nodes)) {
+            ++stats.source_misses;continue;
+        }
+        auto source=whole_impostor_sources.find(key);
+        if(source==whole_impostor_sources.end() || !source->second.geometry ||
+           !source->second.id) {++stats.source_misses;continue;}
+        auto &cached=source->second;
+        auto const upload=native_mat_upload_generation.load(std::memory_order_relaxed);
+        if(gpu_mat_mesh_needs_recheck(cached.ready_frame,cached.ready_upload,gpu_frame_serial,upload)) {
+            cached.materials_ready=gpu_mesh_materials_ready(*cached.geometry);
+            cached.ready_frame=gpu_frame_serial;cached.ready_upload=upload;
+        }
+        if(!cached.materials_ready) {++stats.material_unready;continue;}
+        gpu_3do_instance instance{};
+        instance.id=cached.id;instance.geometry=cached.geometry;
+        instance.transform=current.world_placement;
+        if(cached.single_mesh)
+            instance.transform=gpu_3do_native_modelview(instance.transform,cached.single_mesh_local);
+        if(!gpu_3do_matrix_finite(instance.transform)) {++stats.unverified;continue;}
+        instance.shadow_owner=owner;
+        instance.owning_thing_world_position=thing.position;
+        instance.owning_thing_world_position_valid=true;
+        instance.thing_opacity=fade.opacity;instance.thing_dither=fade.dither;
+        instance.effective_geometry_mode=4U;
+        instance.casts_sun_shadows=true;instance.dynamic_sun_caster=false;
+        instance.shadow_only=true;
+        cached.last_used=gpu_frame_serial;
+        out.emplace_back(std::move(instance));++stats.ready;
+    }
 }
 
 jkgm::gpu_3do_native_stats jkgm::consume_gpu_3do_native_stats()

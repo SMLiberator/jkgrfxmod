@@ -78,6 +78,17 @@ namespace jkgm {
             recycle_reflection_vector(nodes,pool);
         }
     };
+    struct sun_baked_acquisition_stats {
+        size_t considered=0,noncasters=0,motion_or_animation=0,
+               unverified=0,source_misses=0,material_unready=0,ready=0;
+    };
+    // Only independently verified stationary baked geometry. No pose
+    // refresh, no draw callback, no retention of stale Thing submissions.
+    void acquire_sun_baked_casters(
+        std::vector<planar_reflection_model_thing> const &candidates,
+        std::unordered_set<uint64_t> const &moving_owners,
+        std::vector<gpu_3do_instance> &out,sun_baked_acquisition_stats &stats);
+
     // The caller supplies the eligible Thing count. Realtime captures pass
     // all portal/frustum-visible Things, never an arbitrary nearest-N budget.
     // Diagnostics may still intentionally request a smaller work sample.
