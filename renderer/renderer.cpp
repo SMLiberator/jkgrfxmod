@@ -2271,6 +2271,11 @@ void main() {
         std::array<uint64_t,2> sun_profile_deferred_draw_groups{},
             sun_profile_draw_list_groups{},sun_profile_draw_list_us{},
             sun_profile_draw_list_peak_bytes{};
+        std::array<uint64_t,2> sun_profile_whole_accepted{},
+            sun_profile_whole_rejected{},sun_profile_whole_edge{},
+            sun_profile_whole_groups_avoided{},sun_profile_whole_edge_groups{},
+            sun_profile_whole_audits{},sun_profile_whole_audit_failures{};
+        uint64_t sun_profile_whole_range_peak_bytes=0;
         uint64_t sun_profile_source_memo_hits=0,sun_profile_source_memo_builds=0,
             sun_profile_source_memo_groups=0,sun_profile_source_memo_avoided=0,
             sun_profile_source_memo_fallbacks=0,sun_profile_source_memo_us=0,
@@ -13148,6 +13153,15 @@ void main() {
                 uint64_t signature;
             };
             std::vector<sun_model_candidate> model_candidates;
+            // One transient aggregate per prepared instance. Preserve the
+            // original group bounds for projection fitting and edge tests.
+            struct sun_model_range {
+                size_t first=0,end=0;
+                decal_volume_aabb bounds{};
+                uint64_t sum=0,squared=0;
+                bool whole=false;
+            };
+            std::vector<sun_model_range> model_ranges;
             std::vector<impostor_sun_caster> impostor_casters;
             size_t skipped_skybox_instances=0;
             bool const identity_cache=the_config->experimental_sun_identity_geometry_cache;
@@ -13414,6 +13428,11 @@ void main() {
                 }
                 if(source)noncaster_bounds_skipped+=source->material_rejected;
                 size_t const group_count=source?source->eligible.size():groups.size();
+                sun_model_range model_range{};
+                model_range.first=model_candidates.size();
+                model_range.whole=instance_idx<independent_baked.size() &&
+                    instance.shadow_owner!=0 && !instance.dynamic_sun_caster &&
+                    !instance.is_sprite_quad && !instance.transient_procedural;
                 for(size_t visit=0;visit<group_count;++visit) {
                     size_t const group_idx=source?source->eligible[visit].index:visit;
                     auto const &group=groups[group_idx];
@@ -13582,15 +13601,36 @@ void main() {
                             ++sun_profile_candidate_signature_samples;
                         }
                         model_bounds.push_back(bounds);
+                        if(model_range.whole) {
+                            if(model_candidates.size()==model_range.first)
+                                model_range.bounds=bounds;
+                            else for(int axis=0;axis<3;++axis) {
+                                model_range.bounds.low[axis]=(std::min)(
+                                    model_range.bounds.low[axis],bounds.low[axis]);
+                                model_range.bounds.high[axis]=(std::max)(
+                                    model_range.bounds.high[axis],bounds.high[axis]);
+                            }
+                            for(int axis=0;axis<3;++axis)
+                                if(bounds.low[axis]>bounds.high[axis])
+                                    model_range.whole=false;
+                            model_range.sum+=member;
+                            model_range.squared+=member*member;
+                        }
                         model_candidates.push_back(
                             {&instance,&group,bounds,&tex,cutout,member});
                     }
                 }
+                model_range.end=model_candidates.size();
+                if(model_range.end>model_range.first)
+                    model_ranges.push_back(model_range);
             }
             if(the_config->profile_renderer) {
                 sun_profile_candidate_us+=elapsed_profile_us(
                     candidate_begin,profile_clock::now());
                 sun_profile_candidate_groups+=model_candidates.size();
+                sun_profile_whole_range_peak_bytes=(std::max)(
+                    sun_profile_whole_range_peak_bytes,
+                    uint64_t(model_ranges.capacity())*sizeof(sun_model_range));
                 sun_profile_candidate_peak_bytes=(std::max)(
                     sun_profile_candidate_peak_bytes,
                     uint64_t(model_candidates.capacity())*sizeof(sun_model_candidate)+
@@ -14033,36 +14073,104 @@ void main() {
                 }
                 diagnostic_owner->add(member);
             };
-            for(auto const &prepared:model_candidates) {
-                auto const &instance=*prepared.instance;
-                if(!cascade_eligible(instance,prepared.bounds))continue;
-                bool const in_cascade=decal_aabbs_overlap(
-                    prepared.bounds.low,prepared.bounds.high,
-                    bounds.low,bounds.high);
-                if(!in_cascade)continue;
-                // Eligibility and material values were evaluated once
-                // before the shared shadow projection was fitted.
-                if(the_config->profile_renderer)
-                    ++sun_profile_prepared_reuses[cascade];
-                // Verified currently stationary SithThings may join the
-                // cached static layer. Unknown owners remain dynamic.
-                // Movement type alone is not decisive: a parked Thing can
-                // become static until motion or animation is observed again.
+            // Exact membership parity: the union of the eligible group
+            // AABBs can prove all groups inside/outside the legacy cascade
+            // AABB. Large/edge-crossing models retain group-level culling.
+            // Moving/unknown casters and non-baked paths retain old tests.
+            bool audited_accept=false,audited_reject=false;
+            bool whole_audit_failed=false;
+            for(auto const &range:model_ranges) {
+                auto const &instance=*model_candidates[range.first].instance;
+                size_t const count=range.end-range.first;
+                bool outside=false,inside=false;
+                if(range.whole && !whole_audit_failed &&
+                   decal_finite(bounds.low) && decal_finite(bounds.high) &&
+                   bounds.low[0]<=bounds.high[0] && bounds.low[1]<=bounds.high[1] &&
+                   bounds.low[2]<=bounds.high[2]) {
+                    outside=!decal_aabbs_overlap(range.bounds.low,range.bounds.high,
+                                                 bounds.low,bounds.high);
+                    inside=!outside;
+                    for(int axis=0;axis<3;++axis)
+                        inside=inside && range.bounds.low[axis]>=bounds.low[axis] &&
+                            range.bounds.high[axis]<=bounds.high[axis];
+                    if(owner_diagnostics && (inside||outside)) {
+                        bool &audited=inside?audited_accept:audited_reject;
+                        if(!audited) {
+                            audited=true;
+                            ++sun_profile_whole_audits[cascade];
+                            uint64_t sum=0,squared=0;
+                            bool valid=true;
+                            for(size_t i=range.first;i<range.end;++i) {
+                                auto const &p=model_candidates[i];
+                                if(decal_aabbs_overlap(p.bounds.low,p.bounds.high,
+                                                      bounds.low,bounds.high)!=inside)
+                                    valid=false;
+                                sum+=p.signature;squared+=p.signature*p.signature;
+                            }
+                            if(sum!=range.sum || squared!=range.squared)valid=false;
+                            if(!valid) {
+                                ++sun_profile_whole_audit_failures[cascade];
+                                whole_audit_failed=true;
+                                inside=outside=false;
+                                LOG_WARNING("SUN whole model range parity failure; group fallback");
+                            }
+                        }
+                    }
+                }
+                if(outside) {
+                    if(the_config->profile_renderer) {
+                        ++sun_profile_whole_rejected[cascade];
+                        sun_profile_whole_groups_avoided[cascade]+=count;
+                    }
+                    continue;
+                }
                 bool const stable=sun_shadow_cache_stationary_model(
                     instance.shadow_owner,instance.dynamic_sun_caster,
                     true,map.static_complete);
-                if(stable)++static_model_count;
-                else ++moving_model_count;
-
-                uint64_t const member=prepared.signature;
-                all_sum+=member;
-                all_sum_sq+=member*member;
-                ++all_count;
-                if(stable) {
-                    static_sum+=member;
-                    static_sum_sq+=member*member;
-                    ++static_count;
-                    note_owner(instance,member);
+                if(inside) {
+                    if(the_config->profile_renderer) {
+                        ++sun_profile_whole_accepted[cascade];
+                        sun_profile_whole_groups_avoided[cascade]+=count;
+                    }
+                    if(!cascade_eligible(instance,range.bounds))continue;
+                    all_count+=count;all_sum+=range.sum;all_sum_sq+=range.squared;
+                    if(the_config->profile_renderer)
+                        sun_profile_prepared_reuses[cascade]+=count;
+                    if(stable) {
+                        static_model_count+=count;static_count+=count;
+                        static_sum+=range.sum;static_sum_sq+=range.squared;
+                        if(owner_diagnostics && instance.shadow_owner) {
+                            if(last_diagnostic_instance!=&instance) {
+                                last_diagnostic_instance=&instance;
+                                diagnostic_owner=&current_owners[instance.shadow_owner];
+                                diagnostic_owner->add_instance(instance.id,instance.transform);
+                            }
+                            diagnostic_owner->count+=count;
+                            diagnostic_owner->sum+=range.sum;
+                            diagnostic_owner->squared+=range.squared;
+                        }
+                    } else moving_model_count+=count;
+                    continue;
+                }
+                if(range.whole && the_config->profile_renderer) {
+                    ++sun_profile_whole_edge[cascade];
+                    sun_profile_whole_edge_groups[cascade]+=count;
+                }
+                for(size_t i=range.first;i<range.end;++i) {
+                    auto const &prepared=model_candidates[i];
+                    if(!cascade_eligible(instance,prepared.bounds) ||
+                       !decal_aabbs_overlap(prepared.bounds.low,prepared.bounds.high,
+                                           bounds.low,bounds.high))continue;
+                    if(the_config->profile_renderer)
+                        ++sun_profile_prepared_reuses[cascade];
+                    if(stable)++static_model_count;
+                    else ++moving_model_count;
+                    uint64_t const member=prepared.signature;
+                    all_sum+=member;all_sum_sq+=member*member;++all_count;
+                    if(stable) {
+                        static_sum+=member;static_sum_sq+=member*member;++static_count;
+                        note_owner(instance,member);
+                    }
                 }
             }
             std::vector<impostor_sun_caster const *> cascade_impostors,static_impostors;
@@ -14783,6 +14891,16 @@ void main() {
                         " draw_list_us_total=",sun_profile_draw_list_us[c],
                         " draw_list_peak_payload_bytes=",sun_profile_draw_list_peak_bytes[c],
                         " NOTE=prepared_candidate_material_and_hash_reused;draw_lists_only_on_cache_miss");
+                    LOG_INFO("SUN whole model cascade=",c,
+                        " accepted=",sun_profile_whole_accepted[c],
+                        " rejected=",sun_profile_whole_rejected[c],
+                        " edge_fallbacks=",sun_profile_whole_edge[c],
+                        " group_tests_avoided=",sun_profile_whole_groups_avoided[c],
+                        " edge_groups_tested=",sun_profile_whole_edge_groups[c],
+                        " sampled_audits=",sun_profile_whole_audits[c],
+                        " audit_failures=",sun_profile_whole_audit_failures[c],
+                        " range_peak_payload_bytes=",sun_profile_whole_range_peak_bytes,
+                        " NOTE=independent_baked_only;exact_group_membership;window_totals;shared_range_storage;legacy_redraw_selection");
                     sun_profile_full_misses[c]={};
                     sun_profile_static_misses[c]={};
                 }
@@ -14863,6 +14981,14 @@ void main() {
                 sun_profile_model_scan_us.fill(0);
                 sun_profile_cache_check_us.fill(0);
                 sun_profile_prepared_reuses.fill(0);
+                sun_profile_whole_accepted.fill(0);
+                sun_profile_whole_rejected.fill(0);
+                sun_profile_whole_edge.fill(0);
+                sun_profile_whole_groups_avoided.fill(0);
+                sun_profile_whole_edge_groups.fill(0);
+                sun_profile_whole_audits.fill(0);
+                sun_profile_whole_audit_failures.fill(0);
+                sun_profile_whole_range_peak_bytes=0;
                 sun_profile_deferred_draw_groups.fill(0);
                 sun_profile_draw_list_groups.fill(0);
                 sun_profile_draw_list_us.fill(0);
