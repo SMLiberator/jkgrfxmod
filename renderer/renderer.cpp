@@ -2315,6 +2315,12 @@ void main() {
         uint64_t sun_gpu_samples=0,sun_gpu_skipped=0;
         uint64_t sun_profile_atlas_mat_hits=0,sun_profile_atlas_mat_misses=0;
         std::array<uint64_t,2> sun_shadow_static_signatures{};
+        std::array<uint64_t,2> sun_scroll_proof_saved{};
+        std::array<bool,2> sun_scroll_proof_valid{};
+        std::array<uint64_t,2> sun_scroll_sizes{},sun_scroll_updates{},
+            sun_scroll_state_misses{},sun_scroll_mapping_misses{},
+            sun_scroll_reused{},sun_scroll_dirty{},sun_scroll_models_rejected{},
+            sun_scroll_groups_rejected{},sun_scroll_copy_us{},sun_scroll_draw_groups{};
         std::array<uint64_t,2> sun_shadow_static_revisions{};
         std::array<uintptr_t,2> sun_shadow_static_worlds{};
         std::array<sun_shadow_projection,2> sun_shadow_static_views{};
@@ -3451,6 +3457,7 @@ void main() {
                 sun_shadow_cascade_ready={{false,false}};
                 sun_shadow_cascade_cached={{false,false}};
                 sun_shadow_static_cached={{false,false}};
+                sun_scroll_proof_valid.fill(false);
                 sun_shadow_validated_world_view_ready=false;
                 sun_shadow_last_validation={};
                 // Sky projection cache cannot survive a level/mode reset.
@@ -13512,7 +13519,14 @@ void main() {
                                 for(float v:group.bounds_max)hash_real(h,v);
                                 hash_word(h,cutout?1U:0U);
                                 hash_real(h,texture->opacity);
+                                hash_word(h,group.nonplanar?1U:0U);
+                                hash_word(h,texture->masked?1U:0U);
                                 if(cutout) {
+                                    hash_word(h,texture->dithered?1U:0U);
+                                    hash_word(h,uint32_t(texture->texture.value()));
+                                    hash_word(h,uint32_t(texture->texture2.value()));
+                                    hash_word(h,uint32_t(texture->albedo_source2));
+                                    hash_real(h,texture->width);hash_real(h,texture->height);
                                     hash_real(h,texture->alpha_cutoff);
                                     hash_real(h,get<x>(texture->albedo_scroll));
                                     hash_real(h,get<y>(texture->albedo_scroll));
@@ -14022,7 +14036,38 @@ void main() {
             }
             unsigned const cascade_resolution=cascade==0
                 ?map.resolution:map.far_resolution;
-            if(!locked_view &&
+            bool const scroll_enabled=the_config->experimental_sun_incremental_scroll &&
+                map.static_complete && cascade_resolution>=8U;
+            bool retained_size=false;
+            if(scroll_enabled && !locked_view && sun_shadow_static_cached[cascade] &&
+               sun_shadow_static_worlds[cascade]==world &&
+               sun_shadow_static_revisions[cascade]==map.revision) {
+                auto const &old=sun_shadow_static_views[cascade];
+                // Small size hysteresis, not omnidirectional coverage.
+                if(old.right==view.right && old.up==view.up && old.forward==view.forward &&
+                   old.range==view.range && old.width>0.0f && old.height>0.0f &&
+                   std::fabs(decal_dot(decal_sub(view.origin,old.origin),old.forward))<1.e-4f &&
+                   view.width<=old.width*1.02f && view.height<=old.height*1.02f &&
+                   view.width>=old.width*0.85f && view.height>=old.height*0.85f) {
+                    auto trial=old;
+                    auto const delta=decal_sub(view.origin,old.origin);
+                    float const tx=old.width/float(cascade_resolution);
+                    float const ty=old.height/float(cascade_resolution);
+                    // The shadow shader uses a 4x4 screen-space Bayer pattern.
+                    float const sx=4.0f*tx*std::round(
+                        (decal_dot(delta,old.right)+(view.width-old.width)*0.5f)/(4.0f*tx));
+                    float const sy=4.0f*ty*std::round(
+                        (decal_dot(delta,old.up)+(view.height-old.height)*0.5f)/(4.0f*ty));
+                    for(int a=0;a<3;++a)
+                        trial.origin[a]+=old.right[a]*sx+old.up[a]*sy;
+                    if(sun_shadow_projection_covers_camera(trial,camera.position,
+                        camera.right,camera.up,camera.forward,horizontal,vertical,distance)) {
+                        view=trial;retained_size=true;
+                        if(the_config->profile_renderer)++sun_scroll_sizes[cascade];
+                    }
+                }
+            }
+            if(!locked_view && !retained_size &&
                !stabilize_sun_shadow_projection(view,cascade_resolution)) {
                 sun_failure("camera-local cascade stabilization failed");
                 if(sun_gpu_timing) {
@@ -14179,6 +14224,19 @@ void main() {
                         key,resolve_gpu_3do_material(group)).first;
                 auto const &tex=found->second;
                 bool const cutout=tex.masked||tex.alpha||tex.dithered;
+                if(scroll_enabled) {
+                    hash_u32(uint32_t(surface.material));hash_u32(uint32_t(cel));
+                    hash_u32(uint32_t(tex.albedo_source));
+                    hash_u32(tex.special?1U:0U);hash_u32(tex.emissive_only?1U:0U);
+                    hash_u32(cutout?1U:0U);hash_u32(tex.masked?1U:0U);
+                    hash_float(tex.opacity);
+                    if(cutout) {
+                        hash_u32(uint32_t(tex.texture.value()));
+                        hash_u32(uint32_t(tex.texture2.value()));
+                        hash_u32(uint32_t(tex.albedo_source2));
+                        hash_float(tex.width);hash_float(tex.height);
+                    }
+                }
                 // Keep cutout MAT silhouettes using their shadow UVs.
                 if(tex.albedo_source==0 || tex.special || tex.emissive_only || tex.opacity<0.999f ||
                    (cutout && (tex.albedo_source!=1 || !surface.has_shadow_uv)) ||
@@ -14220,6 +14278,9 @@ void main() {
             // Keep the stable world state and add stationary 3DOs, but
             // NEVER include moving/unknown Thing geometry in this key.
             uint64_t static_signature=caster_signature;
+            uint64_t scroll_proof=static_signature;
+            bool scroll_proof_ready=scroll_enabled && !sky_prune_ready &&
+                impostor_casters.empty();
             // Shadow-map depth is independent of the order of model draws.
             // Native JK/COG can resubmit the same Things in a different
             // order across frames. Never invalidate a depth cache merely
@@ -14241,6 +14302,36 @@ void main() {
                 }
             };
 
+            if(scroll_proof_ready) {
+                // Noncompact static sources may be main-camera dependent.
+                // Do not reuse depth if the complete static set is uncertain.
+                for(auto const &p:model_candidates) {
+                    auto const &inst=*p.instance;
+                    if(inst.shadow_owner && !inst.dynamic_sun_caster &&
+                       sun_shadow_caster_in_static_cascades(inst.shadow_owner,
+                           sun_dynamic_atlas_owners)) {
+                        scroll_proof_ready=false;break;
+                    }
+                }
+                uint64_t n=0,sum=0,squared=0;
+                if(scroll_proof_ready)for(auto const &range:compact_ranges) {
+                    auto const &inst=*range.instance;
+                    if(!sun_shadow_caster_in_static_cascades(inst.shadow_owner,
+                        sun_dynamic_atlas_owners))continue;
+                    auto const &e=*range.entry;
+                    uint64_t h=14695981039346656037ULL;
+                    for(uint64_t v:{uint64_t(inst.id),uint64_t(inst.shadow_owner),
+                                    uint64_t(reinterpret_cast<uintptr_t>(inst.geometry.get())),
+                                    e.source_signature,e.sum,e.squared,uint64_t(e.count)}) {
+                        hash_word(h,uint32_t(v));hash_word(h,uint32_t(v>>32));
+                    }
+                    h=mix_model_signature(h);++n;sum+=h;squared+=h*h;
+                }
+                append_model_set(scroll_proof,n,sum,squared);
+                hash_real(scroll_proof,the_config->sun_shadow_caster_bias_scale);
+                hash_word(scroll_proof,the_config->sun_shadow_cull_back_faces?1U:0U);
+                hash_word(scroll_proof,the_config->sun_shadow_cull_front_faces?1U:0U);
+            }
             // Include submitted 3DO transforms. The native hook is enabled
             // when this feature is on; model groups share their normal GPU
             // buffers with the visible renderer.
@@ -14652,6 +14743,89 @@ void main() {
                        sun_shadow_static_cached[cascade])++miss.cold;
                 }
             }
+            struct sun_scroll_rect { int x=0,y=0,w=0,h=0; };
+            std::array<sun_scroll_rect,2> dirty_strips{};
+            size_t strip_count=0;
+            sun_scroll_rect copy_src{},copy_dst{};
+            bool scroll_update=false;
+            int const side=int(cascade_resolution);
+            if(scroll_enabled && !static_same) {
+                bool const state_ok=scroll_proof_ready && sun_scroll_proof_valid[cascade] &&
+                    sun_scroll_proof_saved[cascade]==scroll_proof &&
+                    sun_shadow_static_cached[cascade] &&
+                    sun_shadow_static_worlds[cascade]==world &&
+                    sun_shadow_static_revisions[cascade]==map.revision &&
+                    sun_shadow_static_directions[cascade]==direction;
+                if(!state_ok) {
+                    if(the_config->profile_renderer)++sun_scroll_state_misses[cascade];
+                } else {
+                    auto const &old=sun_shadow_static_views[cascade];
+                    auto const delta=decal_sub(view.origin,old.origin);
+                    if(view.width==old.width && view.height==old.height &&
+                       view.range==old.range && view.right==old.right &&
+                       view.up==old.up && view.forward==old.forward &&
+                       std::fabs(decal_dot(delta,view.forward))<1.e-4f) {
+                        double const fx=double(decal_dot(delta,view.right))*side/view.width;
+                        double const fy=double(decal_dot(delta,view.up))*side/view.height;
+                        if(std::isfinite(fx) && std::isfinite(fy) &&
+                           std::fabs(fx)<side && std::fabs(fy)<side) {
+                            int const dx=int(std::round(fx)),dy=int(std::round(fy));
+                            if((dx||dy) && dx%4==0 && dy%4==0 &&
+                               std::fabs(fx-dx)<0.01 && std::fabs(fy-dy)<0.01 &&
+                               std::abs(dx)<side && std::abs(dy)<side) {
+                                copy_src={(std::max)(0,dx),(std::max)(0,dy),
+                                    side-std::abs(dx),side-std::abs(dy)};
+                                copy_dst={(std::max)(0,-dx),(std::max)(0,-dy),
+                                    copy_src.w,copy_src.h};
+                                if(dx)dirty_strips[strip_count++]={
+                                    dx>0?side-dx:0,0,std::abs(dx),side};
+                                if(dy)dirty_strips[strip_count++]={copy_dst.x,
+                                    dy>0?side-dy:0,copy_dst.w,std::abs(dy)};
+                                uint64_t const reuse=uint64_t(copy_dst.w)*copy_dst.h;
+                                scroll_update=reuse*2U>=uint64_t(side)*side;
+                                if(scroll_update && the_config->profile_renderer) {
+                                    ++sun_scroll_updates[cascade];
+                                    sun_scroll_reused[cascade]+=reuse;
+                                    sun_scroll_dirty[cascade]+=uint64_t(side)*side-reuse;
+                                }
+                            }
+                        }
+                    }
+                    if(!scroll_update && the_config->profile_renderer)
+                        ++sun_scroll_mapping_misses[cascade];
+                }
+            }
+            // Project an AABB conservatively onto light-space XY. Culling
+            // includes the entire light depth range, not only receivers.
+            auto strip_intersects=[&](decal_volume_aabb const &a,
+                                      sun_scroll_rect const &strip) {
+                if(!decal_finite(a.low) || !decal_finite(a.high))return true;
+                decal_vec3 center{},extent{};
+                for(int k=0;k<3;++k) {
+                    center[k]=(a.low[k]+a.high[k])*0.5f;
+                    extent[k]=(a.high[k]-a.low[k])*0.5f;
+                    if(extent[k]<0.0f)return true;
+                }
+                auto const rel=decal_sub(center,view.origin);
+                float const x=decal_dot(rel,view.right)*side/view.width;
+                float const y=decal_dot(rel,view.up)*side/view.height;
+                float rx=0.0f,ry=0.0f;
+                for(int k=0;k<3;++k) {
+                    rx+=std::fabs(view.right[k])*extent[k];
+                    ry+=std::fabs(view.up[k])*extent[k];
+                }
+                rx*=side/view.width;ry*=side/view.height;
+                if(!std::isfinite(x)||!std::isfinite(y)||
+                   !std::isfinite(rx)||!std::isfinite(ry))return true;
+                return x+rx>=strip.x-1 && x-rx<=strip.x+strip.w+1 &&
+                       y+ry>=strip.y-1 && y-ry<=strip.y+strip.h+1;
+            };
+            auto intersects_dirty=[&](decal_volume_aabb const &a) {
+                if(!scroll_update)return true;
+                for(size_t i=0;i<strip_count;++i)
+                    if(strip_intersects(a,dirty_strips[i]))return true;
+                return false;
+            };
             auto const list_begin=the_config->profile_renderer
                 ?profile_clock::now():profile_clock::time_point{};
             std::vector<sun_model_draw const *> models,static_models;
@@ -14659,7 +14833,7 @@ void main() {
             // candidates first, then take addresses after growth ends.
             std::vector<sun_model_draw> compact_draw_candidates;
             models.reserve(moving_model_count);
-            if(!static_same)static_models.reserve(static_model_count);
+            if(!static_same && !scroll_update)static_models.reserve(static_model_count);
             if(moving_model_count || (!static_same && static_model_count)) {
                 for(auto const &prepared:model_candidates) {
                     auto const &instance=*prepared.instance;
@@ -14670,12 +14844,13 @@ void main() {
                     if(!cascade_eligible(instance,prepared.bounds,false) ||
                        !decal_aabbs_overlap(prepared.bounds.low,prepared.bounds.high,
                                            bounds.low,bounds.high))continue;
+                    if(stable && !intersects_dirty(prepared.bounds))continue;
                     (stable?static_models:models).push_back(&prepared);
                 }
                 size_t const expected_draws=moving_model_count+
                     (static_same?0U:static_model_count);
                 size_t const existing_draws=models.size()+static_models.size();
-                if(!compact_ranges.empty() && expected_draws>existing_draws)
+                if(!scroll_update && !compact_ranges.empty() && expected_draws>existing_draws)
                     compact_draw_candidates.reserve(expected_draws-existing_draws);
                 for(auto const &range:compact_ranges) {
                     auto const &instance=*range.instance;
@@ -14688,12 +14863,20 @@ void main() {
                        bounds.low[2]<=bounds.high[2] &&
                        !decal_aabbs_overlap(entry.bounds.low,entry.bounds.high,
                                             bounds.low,bounds.high))continue;
+                    if(stable && !intersects_dirty(entry.bounds)) {
+                        if(the_config->profile_renderer)++sun_scroll_models_rejected[cascade];
+                        continue;
+                    }
                     for(auto const &item:range.source->eligible) {
                         sun_model_candidate p{};
                         if(!make_compact_candidate(instance,item,p,false) ||
                            !cascade_eligible(instance,p.bounds,false) ||
                            !decal_aabbs_overlap(p.bounds.low,p.bounds.high,
                                                bounds.low,bounds.high))continue;
+                        if(stable && !intersects_dirty(p.bounds)) {
+                            if(the_config->profile_renderer)++sun_scroll_groups_rejected[cascade];
+                            continue;
+                        }
                         compact_draw_candidates.push_back(p);
                     }
                 }
@@ -14730,10 +14913,32 @@ void main() {
             gl::enable(gl::capability::depth_test);
             gl::set_depth_mask(true);
             gl::set_depth_function(gl::comparison_function::less);
+            GLboolean const prior_scissor=glIsEnabled(GL_SCISSOR_TEST);
+            GLint prior_scissor_box[4]{};
+            if(prior_scissor)glGetIntegerv(GL_SCISSOR_BOX,prior_scissor_box);
+            glDisable(GL_SCISSOR_TEST);
             if(!static_same) {
+                if(scroll_update) {
+                    // Working depth is scratch until the final composite.
+                    auto const copy_begin=the_config->profile_renderer
+                        ?profile_clock::now():profile_clock::time_point{};
+                    auto rect_box=[](sun_scroll_rect const &r) {
+                        return make_box(make_point(r.x,r.y),make_size(r.w,r.h));
+                    };
+                    gl::bind_framebuffer(gl::framebuffer_bind_target::read,static_target);
+                    gl::bind_framebuffer(gl::framebuffer_bind_target::draw,cascade_target);
+                    gl::blit_framebuffer(rect_box(copy_src),rect_box(copy_dst),
+                        {gl::framebuffer_blit_buffer::depth},gl::framebuffer_blit_filter::nearest);
+                    gl::bind_framebuffer(gl::framebuffer_bind_target::read,cascade_target);
+                    gl::bind_framebuffer(gl::framebuffer_bind_target::draw,static_target);
+                    gl::blit_framebuffer(rect_box(copy_dst),rect_box(copy_dst),
+                        {gl::framebuffer_blit_buffer::depth},gl::framebuffer_blit_filter::nearest);
+                    if(the_config->profile_renderer)
+                        sun_scroll_copy_us[cascade]+=elapsed_profile_us(copy_begin,profile_clock::now());
+                }
                 gl::bind_framebuffer(gl::framebuffer_bind_target::any,
                     map.static_complete ? static_target : cascade_target);
-                gl::clear_buffer_depth(1.0f);
+                if(!scroll_update)gl::clear_buffer_depth(1.0f);
             }
             glEnable(GL_POLYGON_OFFSET_FILL);
             glPolygonOffset(1.25f*the_config->sun_shadow_caster_bias_scale,
@@ -14766,7 +14971,14 @@ void main() {
                     gl::bind_texture(gl::texture_bind_target::texture_2d,tex.texture2);
                 }
             };
-            if(!static_same) {
+            auto draw_static_world=[&]() {
+                prog.use_program();
+                prog.set_model(make_point(1.0f,0.0f,0.0f),make_point(0.0f,1.0f,0.0f),
+                               make_point(0.0f,0.0f,1.0f),make_point(0.0f,0.0f,0.0f));
+                prog.set_shadow_alpha(false,make_point(1.0f,1.0f),make_point(0.0f,0.0f),
+                                      0.5f,1.0f,false,0.0f);
+                prog.set_shadow_dither(false,1.0f,false);
+                gl::disable(gl::capability::cull_face);
                 gl::bind_vertex_array(map.vao);
                 if(!counts.empty())glMultiDrawElements(GL_TRIANGLES,counts.data(),
                     GL_UNSIGNED_INT,offsets.data(),static_cast<GLsizei>(counts.size()));
@@ -14777,7 +14989,7 @@ void main() {
                         gl::index_type::uint32,static_cast<ptrdiff_t>(
                             draw.range.first_index*sizeof(uint32_t)));
                 }
-            }
+            };
             // Draw the static non-world 3DOs into the SAME cached depth
             // target as SithWorld surfaces. Their signatures include pose,
             // material/cel, mesh instance and validated SithThing owner.
@@ -15013,17 +15225,44 @@ void main() {
                     map.static_complete ? static_target : cascade_target);
                 auto const static_begin=the_config->profile_renderer
                     ?profile_clock::now():profile_clock::time_point{};
-                auto const submitted=draw_models(static_models);
-                draw_impostor_sun_casters(static_impostors,view);
-                if(!static_impostors.empty())prog.use_program();
+                size_t static_calls=0,static_multi=0,static_instanced=0,
+                    static_instanced_ranges=0,static_groups=0;
+                auto submit_static=[&](std::vector<sun_model_draw const *> &draws) {
+                    draw_static_world();
+                    auto const s=draw_models(draws);
+                    static_calls+=std::get<0>(s);static_multi+=std::get<1>(s);
+                    static_instanced+=std::get<2>(s);
+                    static_instanced_ranges+=std::get<3>(s);
+                    static_groups+=draws.size();
+                };
+                if(scroll_update) {
+                    std::vector<sun_model_draw const *> strip_draws;
+                    for(size_t i=0;i<strip_count;++i) {
+                        auto const &strip=dirty_strips[i];
+                        glEnable(GL_SCISSOR_TEST);
+                        glScissor(strip.x,strip.y,strip.w,strip.h);
+                        gl::clear_buffer_depth(1.0f);
+                        strip_draws.clear();
+                        for(auto const *p:static_models)
+                            if(strip_intersects(p->bounds,strip))strip_draws.push_back(p);
+                        submit_static(strip_draws);
+                    }
+                    glDisable(GL_SCISSOR_TEST);
+                    if(the_config->profile_renderer)
+                        sun_scroll_draw_groups[cascade]+=static_groups;
+                } else {
+                    submit_static(static_models);
+                    draw_impostor_sun_casters(static_impostors,view);
+                    if(!static_impostors.empty())prog.use_program();
+                }
                 if(the_config->profile_renderer) {
                     sun_profile_static_submit_us[cascade]+=elapsed_profile_us(
                         static_begin,profile_clock::now());
-                    sun_profile_static_submitted[cascade]+=static_models.size();
-                    sun_profile_static_gl_calls[cascade]+=std::get<0>(submitted);
-                    sun_profile_static_multi_calls[cascade]+=std::get<1>(submitted);
-                    sun_profile_static_instanced_calls[cascade]+=std::get<2>(submitted);
-                    sun_profile_static_instanced_ranges[cascade]+=std::get<3>(submitted);
+                    sun_profile_static_submitted[cascade]+=static_groups;
+                    sun_profile_static_gl_calls[cascade]+=static_calls;
+                    sun_profile_static_multi_calls[cascade]+=static_multi;
+                    sun_profile_static_instanced_calls[cascade]+=static_instanced;
+                    sun_profile_static_instanced_ranges[cascade]+=static_instanced_ranges;
                 }
                 if(map.static_complete) {
                     sun_shadow_static_cached[cascade]=true;
@@ -15032,6 +15271,8 @@ void main() {
                     sun_shadow_static_signatures[cascade]=static_signature;
                     sun_shadow_static_views[cascade]=view;
                     sun_shadow_static_directions[cascade]=direction;
+                    sun_scroll_proof_saved[cascade]=scroll_proof;
+                    sun_scroll_proof_valid[cascade]=scroll_proof_ready;
                 }
             }
             if(map.static_complete) {
@@ -15061,6 +15302,11 @@ void main() {
                 sun_profile_moving_instanced_ranges[cascade]+=std::get<3>(submitted);
             }
             glDisable(GL_POLYGON_OFFSET_FILL);
+            if(prior_scissor) {
+                glScissor(prior_scissor_box[0],prior_scissor_box[1],
+                          prior_scissor_box[2],prior_scissor_box[3]);
+                glEnable(GL_SCISSOR_TEST);
+            }
             gl::disable(gl::capability::cull_face);
             gl::set_face_cull_mode(gl::face_mode::back);
             gl::set_active_texture_unit(0);
@@ -15218,6 +15464,19 @@ void main() {
                         " draw_list_us_total=",sun_profile_draw_list_us[c],
                         " draw_list_peak_payload_bytes=",sun_profile_draw_list_peak_bytes[c],
                         " NOTE=prepared_candidate_material_and_hash_reused;draw_lists_only_on_cache_miss");
+                    LOG_INFO("SUN incremental scroll cascade=",c,
+                        " enabled=",the_config->experimental_sun_incremental_scroll,
+                        " retained_size=",sun_scroll_sizes[c],
+                        " updates=",sun_scroll_updates[c],
+                        " rejected_state=",sun_scroll_state_misses[c],
+                        " rejected_mapping=",sun_scroll_mapping_misses[c],
+                        " reused_pixels=",sun_scroll_reused[c],
+                        " dirty_pixels=",sun_scroll_dirty[c],
+                        " model_rejects=",sun_scroll_models_rejected[c],
+                        " group_rejects=",sun_scroll_groups_rejected[c],
+                        " copy_cpu_us_total=",sun_scroll_copy_us[c],
+                        " strip_draw_groups=",sun_scroll_draw_groups[c],
+                        " NOTE=window_totals;4_texel_Bayer_alignment;working_depth_scratch;world_set_guard");
                     LOG_INFO("SUN whole model cascade=",c,
                         " accepted=",sun_profile_whole_accepted[c],
                         " rejected=",sun_profile_whole_rejected[c],
@@ -15329,6 +15588,11 @@ void main() {
                 sun_profile_whole_audits.fill(0);
                 sun_profile_whole_audit_failures.fill(0);
                 sun_profile_whole_range_peak_bytes=0;
+                sun_scroll_sizes.fill(0);sun_scroll_updates.fill(0);
+                sun_scroll_state_misses.fill(0);sun_scroll_mapping_misses.fill(0);
+                sun_scroll_reused.fill(0);sun_scroll_dirty.fill(0);
+                sun_scroll_models_rejected.fill(0);sun_scroll_groups_rejected.fill(0);
+                sun_scroll_copy_us.fill(0);sun_scroll_draw_groups.fill(0);
                 sun_profile_compact_hits=sun_profile_compact_builds=0;
                 sun_profile_compact_groups_skipped=sun_profile_compact_fallbacks=0;
                 sun_profile_compact_edge_groups=sun_profile_compact_draw_groups=0;
