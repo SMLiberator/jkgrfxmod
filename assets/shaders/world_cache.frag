@@ -630,7 +630,6 @@ void main() {
             float fog_depth=length(cached_world_position-camera_world_origin)*32.0;
             fog=(1.0-exp2(-fog_depth*fog_params.w))*fog_params.z;
         }
-        vec3 lit=mix(lit_diffuse,fog_color,fog);
         // MatCap adds authored color but no dynamically evaluated
         // specular highlight; forward fog attenuates the artistic layer.
         vec3 specular=layered_specular*(1.0-fog);
@@ -721,10 +720,9 @@ void main() {
         } else
 #endif
         if(blend_mode==2) {
-            // (DST_COLOR, ZERO) needs a neutral multiplier at alpha zero.
-            out_color=vec4(mix(vec3(1.0),
-                clamp(lit+emission+specular*coverage,0.0,1.0),
-                coverage),0.0);
+            // Fog is already in the destination. Fade the multiplier to white.
+            vec3 tint=clamp(lit_diffuse+emission+layered_specular*coverage,0.0,1.0);
+            out_color=vec4(mix(vec3(1.0),tint,coverage*(1.0-fog)),0.0);
         } else {
             // Native D3DTLVERTEX diffuse RGB premultiplies the *vertex*
             // opacity BEFORE gamma-1.8 linearization. The native bridge

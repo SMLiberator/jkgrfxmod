@@ -455,8 +455,8 @@ void main()
     else if(blend_mode == 2) {
         // Multiply with alpha: result = dst * mix(1, tint, opacity).
         // A fully transparent pixel is neutral white, NOT black.
-        // Use the material-lit pigment without the fog term: a dark decal
-        // should not brighten the framebuffer by mixing fog into its tint.
+        // Fade the entire multiplier toward white as fog hides the surface.
+        // The destination already contains the fog color.
         // JK's vertex RGB is already premultiplied by vertex alpha.
         // Recover the actual pigment for a multiply factor, otherwise a
         // white semi-transparent texel would incorrectly darken the scene.
@@ -465,9 +465,9 @@ void main()
         vec3 pigment = albedo_map_sample.rgb * albedo_factor.rgb *
                        unpremultiplied_vertex;
         vec3 tint = clamp(pigment * (1.0 - metalness) + emissive +
-                          (reflection + sun_specular) * (1.0 - fog_amount), 0.0, 1.0);
+                          (reflection + sun_specular), 0.0, 1.0);
         float opacity = clamp(albedo.a, 0.0, 1.0);
-        out_color = vec4(mix(vec3(1.0), tint, opacity), 0.0);
+        out_color = vec4(mix(vec3(1.0), tint, opacity * (1.0 - fog_amount)), 0.0);
     }
     else if(blend_mode == 3) {
         // Fluid: progressively replace the underlying terrain with the

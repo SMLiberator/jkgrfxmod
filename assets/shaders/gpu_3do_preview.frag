@@ -1296,11 +1296,14 @@ void main() {
             albedo.rgb,uv,true,coat_local_normal,
             coat_values.y,coat_values.x);
 #endif
-    specular*=(1.0-fog)*(1.0-fullbright);
+    // Multiply fades the entire multiplier toward white once, below.
+    bool multiply_pass=transparent_pass!=0 && blend_mode==2;
+    float specular_visibility=multiply_pass ? 1.0 : (1.0-fog);
+    specular*=specular_visibility*(1.0-fullbright);
 #ifdef JKGM_MATCAP_LAYER
     // The artistically unlit portion bypasses deferred surface shadows
     // and AO. It does not create physically emitted light or a GGX lobe.
-    specular+=matcap_unlit*(1.0-fog)*base_diffuse_trans;
+    specular+=matcap_unlit*specular_visibility*base_diffuse_trans;
 #endif
     projected_light*=1.0-fullbright;
     // The opaque pass composites this separate emissive attachment after
@@ -1326,7 +1329,7 @@ void main() {
                        projected_light,opacity);
     } else
 #endif
-    if(transparent_pass!=0 && blend_mode==2) {
+    if(multiply_pass) {
         // With (DST_COLOR, ZERO) the RGB output is a multiplier, not
         // premultiplied color. Alpha zero must multiply by WHITE (identity).
         // Match the native triangle path: emission biases the multiplier
@@ -1334,7 +1337,7 @@ void main() {
         vec3 tint=clamp(albedo.rgb*jk_fragment_lit*base_diffuse_trans+
                         emission+specular*albedo.a,
                         0.0,1.0);
-        out_color=vec4(mix(vec3(1.0),tint,albedo.a),0.0);
+        out_color=vec4(mix(vec3(1.0),tint,albedo.a*(1.0-fog)),0.0);
     } else {
         // Additive and normal pass use premultiplied pigment; alpha for the
         // additive framebuffer itself is preserved by glBlendFuncSeparate.
