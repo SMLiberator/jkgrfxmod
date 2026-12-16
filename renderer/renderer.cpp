@@ -2179,6 +2179,28 @@ void main() {
             uint64_t last_seen=0;
         };
         std::map<sun_shadow_static_cache_key,sun_identity_cache_entry> sun_identity_cache;
+        // Compact persistent records for verified baked instances only.
+        // Weak geometry ownership prevents address recycling from reusing
+        // an unrelated source and does not extend mesh cache lifetimes.
+        struct sun_compact_caster {
+            std::weak_ptr<gpu_3do_geometry const> geometry;
+            std::array<float,12> transform{};
+            std::array<float,3> direction{};
+            uint64_t source_signature=0,last_seen=0;
+            float opacity=0.0f;
+            int geometry_mode=0;
+            size_t count=0;
+            uint64_t sum=0,squared=0;
+            decal_volume_aabb bounds{};
+            std::array<decal_vec3,6> extrema{};
+            bool valid=false;
+        };
+        std::map<sun_shadow_static_cache_key,sun_compact_caster> sun_compact_cache;
+        uint64_t sun_profile_compact_hits=0,sun_profile_compact_builds=0,
+            sun_profile_compact_groups_skipped=0,sun_profile_compact_fallbacks=0,
+            sun_profile_compact_edge_groups=0,sun_profile_compact_draw_groups=0,
+            sun_profile_compact_audits=0,sun_profile_compact_audit_failures=0,
+            sun_profile_compact_draw_peak_bytes=0,sun_profile_compact_projection_us=0;
         uint64_t sun_identity_validation=0;
         size_t sun_identity_groups=0;
         uint32_t sun_identity_world=0;
@@ -3443,6 +3465,7 @@ void main() {
                 sun_level_sky_last_audit_frame=0;
                 sun_static_geometry_cache.clear();
                 sun_identity_cache.clear();
+                sun_compact_cache.clear();
                 sun_identity_groups=0;sun_identity_validation=0;sun_identity_world=0;
                 for(auto &owners:sun_previous_owners)owners.clear();
                 sun_previous_owners_ready.fill(false);
@@ -13162,6 +13185,128 @@ void main() {
                 bool whole=false;
             };
             std::vector<sun_model_range> model_ranges;
+            struct sun_source_group {
+                size_t index;
+                gpu_3do_texture const *texture;
+                bool cutout;
+            };
+            struct sun_source_descriptor {
+                std::vector<sun_source_group> eligible;
+                size_t material_rejected=0;
+                uint64_t signature=14695981039346656037ULL;
+            };
+            using sun_source_key=std::tuple<uintptr_t,int,float>;
+            std::map<sun_source_key,sun_source_descriptor> source_memo;
+            struct sun_compact_range {
+                gpu_3do_instance const *instance;
+                sun_source_descriptor const *source;
+                sun_compact_caster const *entry;
+            };
+            std::vector<sun_compact_range> compact_ranges;
+            auto mix_model_signature=[](uint64_t h) {
+                h^=h>>30;h*=0xbf58476d1ce4e5b9ULL;
+                h^=h>>27;h*=0x94d049bb133111ebULL;
+                return h^(h>>31);
+            };
+            auto hash_word=[](uint64_t &h,uint32_t v) {
+                for(int b=0;b<4;++b) {
+                    h^=uint64_t((v>>(b*8))&255U);
+                    h*=1099511628211ULL;
+                }
+            };
+            auto hash_real=[&](uint64_t &h,float v) {
+                uint32_t bits=0;std::memcpy(&bits,&v,sizeof(bits));
+                hash_word(h,bits);
+            };
+            auto make_compact_candidate=[&](gpu_3do_instance const &instance,
+                    sun_source_group const &item,sun_model_candidate &out) {
+                auto const &group=instance.geometry->groups[item.index];
+                auto const &tex=*item.texture;
+                auto const bounds=sun_shadow_transformed_aabb(
+                    group.bounds_min,group.bounds_max,instance.transform);
+                if(!decal_finite(bounds.low) || !decal_finite(bounds.high))
+                    return false;
+                uint64_t member=14695981039346656037ULL;
+                hash_word(member,uint32_t(instance.id));
+                hash_word(member,uint32_t(instance.id>>32));
+                hash_word(member,group.offset);hash_word(member,group.count);
+                hash_word(member,uint32_t(instance.shadow_owner));
+                hash_word(member,uint32_t(instance.shadow_owner>>32));
+                hash_word(member,uint32_t(group.material));
+                hash_word(member,uint32_t(group.cel));hash_word(member,group.face_type);
+                hash_real(member,instance.thing_opacity);hash_real(member,tex.opacity);
+                if(item.cutout) {
+                    hash_real(member,tex.alpha_cutoff);hash_real(member,tex.opacity);
+                    hash_real(member,get<x>(tex.albedo_scroll));
+                    hash_real(member,get<y>(tex.albedo_scroll));
+                    hash_real(member,tex.albedo_transition);
+                }
+                for(float v:instance.transform)hash_real(member,v);
+                out={&instance,&group,bounds,&tex,item.cutout,mix_model_signature(member)};
+                return true;
+            };
+            // Match make_sun_shadow_projection's basis exactly (including
+            // its second normalization of the incoming direction).
+            auto const projection_sun=normalized_sun_direction(direction);
+            decal_vec3 const projection_forward{{-projection_sun[0],
+                -projection_sun[1],-projection_sun[2]}};
+            decal_vec3 const projection_reference_up=std::fabs(projection_forward[2])>0.95f
+                ?decal_vec3{{0.0f,1.0f,0.0f}}:decal_vec3{{0.0f,0.0f,1.0f}};
+            auto projection_right=sun_shadow_cross(projection_reference_up,projection_forward);
+            float const projection_right_len=std::sqrt(decal_dot(projection_right,projection_right));
+            bool const compact_projection_valid=std::isfinite(projection_right_len) &&
+                projection_right_len>1.0e-6f;
+            if(compact_projection_valid)
+                for(float &v:projection_right)v/=projection_right_len;
+            auto const projection_up=sun_shadow_cross(projection_forward,projection_right);
+            std::array<decal_vec3,3> const projection_axes{{
+                projection_right,projection_up,projection_forward}};
+            auto build_compact=[&](gpu_3do_instance const &instance,
+                    sun_source_descriptor const &source,sun_compact_caster &entry) {
+                entry={};
+                entry.geometry=instance.geometry;
+                entry.transform=instance.transform;
+                entry.direction=direction;
+                entry.source_signature=source.signature;
+                entry.opacity=instance.thing_opacity;
+                entry.geometry_mode=int(instance.effective_geometry_mode);
+                entry.last_seen=sun_identity_validation;
+                std::array<float,6> extremes{};
+                bool first_point=true;
+                for(auto const &item:source.eligible) {
+                    sun_model_candidate p{};
+                    if(!make_compact_candidate(instance,item,p))continue;
+                    for(int a=0;a<3;++a)
+                        if(p.bounds.low[a]>p.bounds.high[a])return false;
+                    if(!entry.count)entry.bounds=p.bounds;
+                    else for(int a=0;a<3;++a) {
+                        entry.bounds.low[a]=(std::min)(entry.bounds.low[a],p.bounds.low[a]);
+                        entry.bounds.high[a]=(std::max)(entry.bounds.high[a],p.bounds.high[a]);
+                    }
+                    ++entry.count;entry.sum+=p.signature;
+                    entry.squared+=p.signature*p.signature;
+                    // Remember actual extremizing corners, not a union
+                    // AABB: the latter would expand the rotated light view.
+                    for(int corner=0;corner<8;++corner) {
+                        decal_vec3 point{{(corner&1)?p.bounds.high[0]:p.bounds.low[0],
+                            (corner&2)?p.bounds.high[1]:p.bounds.low[1],
+                            (corner&4)?p.bounds.high[2]:p.bounds.low[2]}};
+                        for(int a=0;a<3;++a) {
+                            float const v=decal_dot(point,projection_axes[a]);
+                            if(!std::isfinite(v))return false;
+                            if(first_point || v<extremes[2*a]) {
+                                extremes[2*a]=v;entry.extrema[2*a]=point;
+                            }
+                            if(first_point || v>extremes[2*a+1]) {
+                                extremes[2*a+1]=v;entry.extrema[2*a+1]=point;
+                            }
+                        }
+                        first_point=false;
+                    }
+                }
+                entry.valid=true;
+                return true;
+            };
             std::vector<impostor_sun_caster> impostor_casters;
             size_t skipped_skybox_instances=0;
             bool const identity_cache=the_config->experimental_sun_identity_geometry_cache;
@@ -13173,6 +13318,7 @@ void main() {
             if(sun_identity_world!=world) {
                 sun_static_geometry_cache.clear();
                 sun_identity_cache.clear();
+                sun_compact_cache.clear();
                 sun_identity_groups=0;sun_identity_validation=0;sun_identity_world=world;
                 for(auto &owners:sun_previous_owners)owners.clear();
                 sun_previous_owners_ready.fill(false);
@@ -13248,30 +13394,8 @@ void main() {
                 }
                 return found->second;
             };
-            // The group hash is independent of cascade projection and
-            // membership. Compute it once per frame instead of again for
-            // near and far; keep the exact original hash inputs and mixing.
-            auto mix_model_signature=[](uint64_t h) {
-                h^=h>>30;h*=0xbf58476d1ce4e5b9ULL;
-                h^=h>>27;h*=0x94d049bb133111ebULL;
-                return h^(h>>31);
-            };
             size_t noncaster_bounds_skipped=0;
             uint64_t candidate_sample_index=0;
-            // Share live material classification across verified baked
-            // instances. Exact opacity and geometry mode participate in
-            // eligibility. No cross-frame MAT references are retained.
-            struct sun_source_group {
-                size_t index;
-                gpu_3do_texture const *texture;
-                bool cutout;
-            };
-            struct sun_source_descriptor {
-                std::vector<sun_source_group> eligible;
-                size_t material_rejected=0;
-            };
-            using sun_source_key=std::tuple<uintptr_t,int,float>;
-            std::map<sun_source_key,sun_source_descriptor> source_memo;
             constexpr size_t source_group_budget=65536U;
             constexpr size_t source_entry_budget=256U;
             size_t source_groups_accounted=0;
@@ -13299,6 +13423,12 @@ void main() {
             constexpr size_t max_identity_entries=8192U;
             ++sun_identity_validation;
             if(identity_cache) {
+                for(auto it=sun_compact_cache.begin();it!=sun_compact_cache.end();) {
+                    if(sun_identity_validation-it->second.last_seen>2U ||
+                       it->second.geometry.expired())
+                        it=sun_compact_cache.erase(it);
+                    else ++it;
+                }
                 sun_static_geometry_cache.clear();
                 for(auto it=sun_identity_cache.begin();it!=sun_identity_cache.end();) {
                     if(sun_identity_validation-it->second.last_seen>2U) {
@@ -13309,6 +13439,7 @@ void main() {
                 }
             } else {
                 sun_identity_cache.clear();sun_identity_groups=0;
+                sun_compact_cache.clear();
                 sun_static_geometry_cache.resize(cascade_instances.size());
             }
             for(size_t instance_idx=0;
@@ -13333,6 +13464,134 @@ void main() {
                 }
                 if(!instance.geometry || instance.is_projected_decal)continue;
                 auto const &m=instance.transform;
+                auto const &groups=instance.geometry->groups;
+                sun_source_descriptor const *source=nullptr;
+                if(instance_idx<independent_baked.size() &&
+                   !instance.dynamic_sun_caster && !instance.is_sprite_quad &&
+                   !instance.transient_procedural &&
+                   std::isfinite(instance.thing_opacity) &&
+                   instance.thing_opacity>0.0f) {
+                    auto const key=std::make_tuple(
+                        reinterpret_cast<uintptr_t>(instance.geometry.get()),
+                        int(instance.effective_geometry_mode),instance.thing_opacity);
+                    auto it=source_memo.find(key);
+                    if(it!=source_memo.end()) {
+                        source=&it->second;
+                        if(the_config->profile_renderer) {
+                            ++sun_profile_source_memo_hits;
+                            sun_profile_source_memo_avoided+=groups.size();
+                        }
+                    } else if(source_memo.size()<source_entry_budget &&
+                              source_groups_accounted<=source_group_budget &&
+                              groups.size()<=source_group_budget-source_groups_accounted) {
+                        auto const started=the_config->profile_renderer
+                            ?profile_clock::now():profile_clock::time_point{};
+                        auto &descriptor=source_memo.try_emplace(key).first->second;
+                        descriptor.eligible.reserve(groups.size());
+                        source_groups_accounted+=descriptor.eligible.capacity();
+                        for(size_t i=0;i<groups.size();++i) {
+                            auto const &group=groups[i];
+                            if(group.count<3U)continue;
+                            gpu_3do_texture const *texture=nullptr;
+                            bool cutout=false;
+                            if(classify_sun_group(group,instance,texture,cutout)) {
+                                descriptor.eligible.push_back({i,texture,cutout});
+                                // Audit live geometry descriptors and shadow
+                                // material inputs once per shared source.
+                                auto &h=descriptor.signature;
+                                hash_word(h,uint32_t(i));
+                                hash_word(h,group.offset);hash_word(h,group.count);
+                                hash_word(h,uint32_t(group.material));
+                                hash_word(h,uint32_t(group.cel));hash_word(h,group.face_type);
+                                for(float v:group.bounds_min)hash_real(h,v);
+                                for(float v:group.bounds_max)hash_real(h,v);
+                                hash_word(h,cutout?1U:0U);
+                                hash_real(h,texture->opacity);
+                                if(cutout) {
+                                    hash_real(h,texture->alpha_cutoff);
+                                    hash_real(h,get<x>(texture->albedo_scroll));
+                                    hash_real(h,get<y>(texture->albedo_scroll));
+                                    hash_real(h,texture->albedo_transition);
+                                }
+                            } else ++descriptor.material_rejected;
+                        }
+                        source=&descriptor;
+                        if(the_config->profile_renderer) {
+                            ++sun_profile_source_memo_builds;
+                            sun_profile_source_memo_groups+=groups.size();
+                            sun_profile_source_memo_us+=elapsed_profile_us(
+                                started,profile_clock::now());
+                            sun_profile_source_memo_peak_bytes=(std::max)(
+                                sun_profile_source_memo_peak_bytes,
+                                uint64_t(source_groups_accounted)*sizeof(sun_source_group)+
+                                uint64_t(source_memo.size())*(sizeof(sun_source_key)+
+                                    sizeof(sun_source_descriptor)));
+                        }
+                    } else if(the_config->profile_renderer)
+                        ++sun_profile_source_memo_fallbacks;
+                }
+                if(source)noncaster_bounds_skipped+=source->material_rejected;
+                if(identity_cache && source && compact_projection_valid &&
+                   instance.shadow_owner && !instance.dynamic_sun_caster) {
+                    auto const key=sun_shadow_static_cache_key{
+                        instance.shadow_owner,instance.id,
+                        reinterpret_cast<uintptr_t>(instance.geometry.get())};
+                    auto it=sun_compact_cache.find(key);
+                    bool const existing=it!=sun_compact_cache.end();
+                    if(existing || sun_compact_cache.size()<max_identity_entries) {
+                        if(!existing)it=sun_compact_cache.try_emplace(key).first;
+                        auto &entry=it->second;
+                        auto const geometry=entry.geometry.lock();
+                        bool hit=entry.valid && geometry &&
+                            geometry.get()==instance.geometry.get() &&
+                            entry.source_signature==source->signature &&
+                            entry.direction==direction &&
+                            entry.geometry_mode==int(instance.effective_geometry_mode) &&
+                            std::memcmp(entry.transform.data(),m.data(),sizeof(m))==0 &&
+                            std::memcmp(&entry.opacity,&instance.thing_opacity,
+                                        sizeof(float))==0;
+                        // Bounded independent rebuild checks the complete
+                        // cached aggregate and exact extrema.
+                        if(hit && owner_diagnostics && compact_ranges.empty()) {
+                            ++sun_profile_compact_audits;
+                            sun_compact_caster audit{};
+                            if(!build_compact(instance,*source,audit) ||
+                               audit.count!=entry.count || audit.sum!=entry.sum ||
+                               audit.squared!=entry.squared ||
+                               audit.bounds.low!=entry.bounds.low ||
+                               audit.bounds.high!=entry.bounds.high ||
+                               audit.extrema!=entry.extrema) {
+                                ++sun_profile_compact_audit_failures;
+                                hit=false;
+                                LOG_WARNING("SUN compact caster audit mismatch; rebuilding");
+                            }
+                        }
+                        if(hit || build_compact(instance,*source,entry)) {
+                            entry.last_seen=sun_identity_validation;
+                            auto const old=sun_identity_cache.find(key);
+                            if(old!=sun_identity_cache.end()) {
+                                sun_identity_groups-=old->second.slot.groups.size();
+                                sun_identity_cache.erase(old);
+                            }
+                            if(entry.count) {
+                                compact_ranges.push_back({&instance,source,&entry});
+                                // Degenerate AABBs reproduce the exact
+                                // extrema in the existing projection helper.
+                                for(auto const &p:entry.extrema)
+                                    model_bounds.push_back({p,p});
+                            }
+                            if(the_config->profile_renderer) {
+                                if(hit) {
+                                    ++sun_profile_compact_hits;
+                                    sun_profile_compact_groups_skipped+=entry.count;
+                                } else ++sun_profile_compact_builds;
+                            }
+                            continue;
+                        }
+                        sun_compact_cache.erase(it);
+                    }
+                    if(the_config->profile_renderer)++sun_profile_compact_fallbacks;
+                }
                 auto *cached=static_cast<sun_cached_static_instance *>(nullptr);
                 // Dynamic/unknown objects and camera-dependent sprite poses
                 // keep the original recomputation behavior.
@@ -13377,56 +13636,7 @@ void main() {
                     cached=&slot;
                     }
                 }
-                auto const &groups=instance.geometry->groups;
-                sun_source_descriptor const *source=nullptr;
-                if(instance_idx<independent_baked.size() &&
-                   !instance.dynamic_sun_caster && !instance.is_sprite_quad &&
-                   !instance.transient_procedural &&
-                   std::isfinite(instance.thing_opacity) &&
-                   instance.thing_opacity>0.0f) {
-                    auto const key=std::make_tuple(
-                        reinterpret_cast<uintptr_t>(instance.geometry.get()),
-                        int(instance.effective_geometry_mode),instance.thing_opacity);
-                    auto it=source_memo.find(key);
-                    if(it!=source_memo.end()) {
-                        source=&it->second;
-                        if(the_config->profile_renderer) {
-                            ++sun_profile_source_memo_hits;
-                            sun_profile_source_memo_avoided+=groups.size();
-                        }
-                    } else if(source_memo.size()<source_entry_budget &&
-                              source_groups_accounted<=source_group_budget &&
-                              groups.size()<=source_group_budget-source_groups_accounted) {
-                        auto const started=the_config->profile_renderer
-                            ?profile_clock::now():profile_clock::time_point{};
-                        auto &descriptor=source_memo.try_emplace(key).first->second;
-                        descriptor.eligible.reserve(groups.size());
-                        source_groups_accounted+=descriptor.eligible.capacity();
-                        for(size_t i=0;i<groups.size();++i) {
-                            auto const &group=groups[i];
-                            if(group.count<3U)continue;
-                            gpu_3do_texture const *texture=nullptr;
-                            bool cutout=false;
-                            if(classify_sun_group(group,instance,texture,cutout))
-                                descriptor.eligible.push_back({i,texture,cutout});
-                            else ++descriptor.material_rejected;
-                        }
-                        source=&descriptor;
-                        if(the_config->profile_renderer) {
-                            ++sun_profile_source_memo_builds;
-                            sun_profile_source_memo_groups+=groups.size();
-                            sun_profile_source_memo_us+=elapsed_profile_us(
-                                started,profile_clock::now());
-                            sun_profile_source_memo_peak_bytes=(std::max)(
-                                sun_profile_source_memo_peak_bytes,
-                                uint64_t(source_groups_accounted)*sizeof(sun_source_group)+
-                                uint64_t(source_memo.size())*(sizeof(sun_source_key)+
-                                    sizeof(sun_source_descriptor)));
-                        }
-                    } else if(the_config->profile_renderer)
-                        ++sun_profile_source_memo_fallbacks;
-                }
-                if(source)noncaster_bounds_skipped+=source->material_rejected;
+
                 size_t const group_count=source?source->eligible.size():groups.size();
                 sun_model_range model_range{};
                 model_range.first=model_candidates.size();
@@ -13643,10 +13853,15 @@ void main() {
                          " noncaster_material_groups_skipped=",
                          noncaster_bounds_skipped);
             world_view={};
+            auto const projection_started=the_config->profile_renderer
+                ?profile_clock::now():profile_clock::time_point{};
             if(!make_sun_shadow_projection(map.world,direction,world_view,model_bounds)) {
                 sun_failure("no valid sun projection (world + casting 3DO bounds)");
                 return;
             }
+            if(the_config->profile_renderer)
+                sun_profile_compact_projection_us+=elapsed_profile_us(
+                    projection_started,profile_clock::now());
             if(the_config->profile_renderer_verbose &&
                gpu_3do_present_serial%120U==0U) {
                 std::ostringstream diag;
@@ -14173,6 +14388,75 @@ void main() {
                     }
                 }
             }
+            // Compact instances never need to build group candidates on
+            // whole-model hits. Edge cases reconstruct only that instance.
+            for(auto const &range:compact_ranges) {
+                auto const &instance=*range.instance;
+                auto const &entry=*range.entry;
+                bool const valid_bounds=decal_finite(bounds.low) && decal_finite(bounds.high) &&
+                    bounds.low[0]<=bounds.high[0] && bounds.low[1]<=bounds.high[1] &&
+                    bounds.low[2]<=bounds.high[2];
+                bool const outside=valid_bounds &&
+                    !decal_aabbs_overlap(entry.bounds.low,entry.bounds.high,bounds.low,bounds.high);
+                if(outside) {
+                    if(the_config->profile_renderer) {
+                        ++sun_profile_whole_rejected[cascade];
+                        sun_profile_whole_groups_avoided[cascade]+=entry.count;
+                    }
+                    continue;
+                }
+                bool inside=valid_bounds;
+                for(int a=0;a<3;++a)
+                    inside=inside && entry.bounds.low[a]>=bounds.low[a] &&
+                        entry.bounds.high[a]<=bounds.high[a];
+                bool const stable=sun_shadow_cache_stationary_model(
+                    instance.shadow_owner,instance.dynamic_sun_caster,true,map.static_complete);
+                if(inside) {
+                    if(the_config->profile_renderer) {
+                        ++sun_profile_whole_accepted[cascade];
+                        sun_profile_whole_groups_avoided[cascade]+=entry.count;
+                    }
+                    if(!cascade_eligible(instance,entry.bounds))continue;
+                    all_count+=entry.count;all_sum+=entry.sum;all_sum_sq+=entry.squared;
+                    if(the_config->profile_renderer)
+                        sun_profile_prepared_reuses[cascade]+=entry.count;
+                    if(stable) {
+                        static_model_count+=entry.count;static_count+=entry.count;
+                        static_sum+=entry.sum;static_sum_sq+=entry.squared;
+                        if(owner_diagnostics && instance.shadow_owner) {
+                            if(last_diagnostic_instance!=&instance) {
+                                last_diagnostic_instance=&instance;
+                                diagnostic_owner=&current_owners[instance.shadow_owner];
+                                diagnostic_owner->add_instance(instance.id,instance.transform);
+                            }
+                            diagnostic_owner->count+=entry.count;
+                            diagnostic_owner->sum+=entry.sum;
+                            diagnostic_owner->squared+=entry.squared;
+                        }
+                    } else moving_model_count+=entry.count;
+                    continue;
+                }
+                if(the_config->profile_renderer) {
+                    ++sun_profile_whole_edge[cascade];
+                    sun_profile_whole_edge_groups[cascade]+=entry.count;
+                    sun_profile_compact_edge_groups+=range.source->eligible.size();
+                }
+                for(auto const &item:range.source->eligible) {
+                    sun_model_candidate p{};
+                    if(!make_compact_candidate(instance,item,p) ||
+                       !cascade_eligible(instance,p.bounds) ||
+                       !decal_aabbs_overlap(p.bounds.low,p.bounds.high,bounds.low,bounds.high))
+                        continue;
+                    if(the_config->profile_renderer)++sun_profile_prepared_reuses[cascade];
+                    if(stable)++static_model_count;else ++moving_model_count;
+                    uint64_t const member=p.signature;
+                    ++all_count;all_sum+=member;all_sum_sq+=member*member;
+                    if(stable) {
+                        ++static_count;static_sum+=member;static_sum_sq+=member*member;
+                        note_owner(instance,member);
+                    }
+                }
+            }
             std::vector<impostor_sun_caster const *> cascade_impostors,static_impostors;
             for(auto const &caster:impostor_casters) {
                 auto const &instance=*caster.instance;
@@ -14366,6 +14650,9 @@ void main() {
             auto const list_begin=the_config->profile_renderer
                 ?profile_clock::now():profile_clock::time_point{};
             std::vector<sun_model_draw const *> models,static_models;
+            // Storage exists only on a redraw; build selected compact
+            // candidates first, then take addresses after growth ends.
+            std::vector<sun_model_draw> compact_draw_candidates;
             models.reserve(moving_model_count);
             if(!static_same)static_models.reserve(static_model_count);
             if(moving_model_count || (!static_same && static_model_count)) {
@@ -14380,8 +14667,35 @@ void main() {
                                            bounds.low,bounds.high))continue;
                     (stable?static_models:models).push_back(&prepared);
                 }
+                for(auto const &range:compact_ranges) {
+                    auto const &instance=*range.instance;
+                    auto const &entry=*range.entry;
+                    bool const stable=sun_shadow_cache_stationary_model(
+                        instance.shadow_owner,instance.dynamic_sun_caster,true,map.static_complete);
+                    if(stable && static_same)continue;
+                    if(!decal_aabbs_overlap(entry.bounds.low,entry.bounds.high,
+                                            bounds.low,bounds.high))continue;
+                    for(auto const &item:range.source->eligible) {
+                        sun_model_candidate p{};
+                        if(!make_compact_candidate(instance,item,p) ||
+                           !cascade_eligible(instance,p.bounds,false) ||
+                           !decal_aabbs_overlap(p.bounds.low,p.bounds.high,
+                                               bounds.low,bounds.high))continue;
+                        compact_draw_candidates.push_back(p);
+                    }
+                }
+                for(auto const &p:compact_draw_candidates) {
+                    auto const &instance=*p.instance;
+                    bool const stable=sun_shadow_cache_stationary_model(
+                        instance.shadow_owner,instance.dynamic_sun_caster,true,map.static_complete);
+                    (stable?static_models:models).push_back(&p);
+                }
             }
             if(the_config->profile_renderer) {
+                sun_profile_compact_draw_groups+=compact_draw_candidates.size();
+                sun_profile_compact_draw_peak_bytes=(std::max)(
+                    sun_profile_compact_draw_peak_bytes,
+                    uint64_t(compact_draw_candidates.capacity())*sizeof(sun_model_draw));
                 if(static_same)sun_profile_deferred_draw_groups[cascade]+=static_model_count;
                 sun_profile_draw_list_groups[cascade]+=models.size()+static_models.size();
                 sun_profile_draw_list_us[cascade]+=elapsed_profile_us(
@@ -14927,6 +15241,19 @@ void main() {
                     " evicted=",sun_profile_identity_evicted,
                     " budget_fallbacks=",sun_profile_identity_budget,
                     " NOTE=lookup_hits_still_require_exact_pose_and_group_validation");
+                LOG_INFO("SUN compact baked cache entries=",sun_compact_cache.size(),
+                    " retained_record_bytes=",uint64_t(sun_compact_cache.size())*
+                        (sizeof(sun_shadow_static_cache_key)+sizeof(sun_compact_caster)),
+                    " hits=",sun_profile_compact_hits," builds=",sun_profile_compact_builds,
+                    " groups_preparation_avoided=",sun_profile_compact_groups_skipped,
+                    " fallbacks=",sun_profile_compact_fallbacks,
+                    " edge_groups_reconstructed=",sun_profile_compact_edge_groups,
+                    " draw_groups_reconstructed=",sun_profile_compact_draw_groups,
+                    " draw_peak_payload_bytes=",sun_profile_compact_draw_peak_bytes,
+                    " audits=",sun_profile_compact_audits,
+                    " audit_failures=",sun_profile_compact_audit_failures,
+                    " global_projection_us_total=",sun_profile_compact_projection_us,
+                    " NOTE=weak_geometry;exact_light_extrema;legacy_group_cache_replaced_for_compact;payload_excludes_allocator");
                 LOG_INFO("SUN baked source material memo hits=",sun_profile_source_memo_hits,
                     " builds=",sun_profile_source_memo_builds,
                     " groups_classified=",sun_profile_source_memo_groups,
@@ -14989,6 +15316,11 @@ void main() {
                 sun_profile_whole_audits.fill(0);
                 sun_profile_whole_audit_failures.fill(0);
                 sun_profile_whole_range_peak_bytes=0;
+                sun_profile_compact_hits=sun_profile_compact_builds=0;
+                sun_profile_compact_groups_skipped=sun_profile_compact_fallbacks=0;
+                sun_profile_compact_edge_groups=sun_profile_compact_draw_groups=0;
+                sun_profile_compact_audits=sun_profile_compact_audit_failures=0;
+                sun_profile_compact_draw_peak_bytes=sun_profile_compact_projection_us=0;
                 sun_profile_deferred_draw_groups.fill(0);
                 sun_profile_draw_list_groups.fill(0);
                 sun_profile_draw_list_us.fill(0);
