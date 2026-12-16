@@ -708,6 +708,20 @@ ivec2 opaque_scene_pixel()
     ivec2 p=ivec2(gl_FragCoord.xy)*(smoke_half_resolution!=0?2:1);
     return min(p,textureSize(scene_depth,0)-ivec2(1));
 }
+#ifdef JKGM_DUAL_MULTIPLY
+uniform int multiply_receiver;
+// All reorderable layers at this pixel must use the same F. Reconstruct
+// radial distance from the opaque composite's forward depth and camera ray.
+float receiver_fog()
+{
+    ivec2 p=opaque_scene_pixel();
+    float z=texelFetch(scene_depth,p,0).r;
+    if(!(z>0.0 && z<65500.0))return -1.0;
+    vec2 ndc=(vec2(p)+0.5)*2.0/vec2(textureSize(scene_depth,0))-1.0;
+    vec2 ray=ndc*vec2(projection.x,projection.x/projection.y);
+    return (1.0-exp2(-z*length(vec3(ray,1.0))*fog_params.w))*fog_params.z;
+}
+#endif
 bool depth_clip_rejected(float fragment_depth)
 {
     float opaque_depth=texelFetch(scene_depth,opaque_scene_pixel(),0).r;
@@ -915,11 +929,16 @@ vec3 illuminate_translucent_sun(vec3 baked,vec3 pigment,float opacity,
 
 
 
-layout(location=0) out vec4 out_color;
+#include "multiply_fog.glsl"
+#ifdef JKGM_DUAL_MULTIPLY
+// The shared material code also assigns these G-buffer values.
+vec4 out_emissive,out_normal,out_depth,out_pigment;
+#else
 layout(location=1) out vec4 out_emissive;
 layout(location=2) out vec4 out_normal;
 layout(location=3) out vec4 out_depth;
 layout(location=4) out vec4 out_pigment; // only attached for packed deferred lighting
+#endif
 // 4x4 Bayer ordered screen-door coverage. Kept samples become fully
 // opaque and write ordinary depth/SSAO; no blend or per-face sort needed.
 float dither_threshold()
@@ -1296,7 +1315,7 @@ void main() {
             albedo.rgb,uv,true,coat_local_normal,
             coat_values.y,coat_values.x);
 #endif
-    // Multiply fades the entire multiplier toward white once, below.
+    // Multiply handles fog once, after computing the complete tint.
     bool multiply_pass=transparent_pass!=0 && blend_mode==2;
     float specular_visibility=multiply_pass ? 1.0 : (1.0-fog);
     specular*=specular_visibility*(1.0-fullbright);
@@ -1337,7 +1356,19 @@ void main() {
         vec3 tint=clamp(albedo.rgb*jk_fragment_lit*base_diffuse_trans+
                         emission+specular*albedo.a,
                         0.0,1.0);
+#ifdef JKGM_DUAL_MULTIPLY
+        float amount=multiply_receiver!=0 ? receiver_fog() : fog;
+        if(amount>=0.0) {
+            multiply_fog(tint,albedo.a,amount,fog_color);
+        } else {
+            // No opaque receiver (sky or void). Retain the commutative
+            // visibility fade without adding fog to uncovered pixels.
+            out_color=vec4(0.0);
+            out_multiplier=vec4(mix(vec3(1.0),tint,albedo.a*(1.0-fog)),0.0);
+        }
+#else
         out_color=vec4(mix(vec3(1.0),tint,albedo.a*(1.0-fog)),0.0);
+#endif
     } else {
         // Additive and normal pass use premultiplied pigment; alpha for the
         // additive framebuffer itself is preserved by glBlendFuncSeparate.

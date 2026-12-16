@@ -162,6 +162,9 @@ namespace jkgm {
 
         shaders::game_opaque_pass_shader game_opaque_pass_program;
         std::unique_ptr<shaders::gpu_3do_preview_shader> gpu_3do_preview_program;
+        std::unique_ptr<shaders::gpu_3do_preview_shader> multiply_program;
+        std::unique_ptr<shaders::gpu_3do_preview_shader> multiply_diffuse_program;
+        std::unique_ptr<shaders::world_cache_preview_shader> multiply_world_program;
         std::unique_ptr<shaders::gpu_3do_preview_shader> gpu_3do_simple_opaque_program;
         std::unique_ptr<shaders::gpu_3do_preview_shader> gpu_3do_simple_alpha_program;
         std::unique_ptr<shaders::gpu_3do_preview_shader> gpu_3do_simple_flare_program;

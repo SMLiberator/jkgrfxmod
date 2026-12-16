@@ -450,11 +450,16 @@ float world_fluid_absorption(float fragment_depth)
                               fluid_thickness);
 }
 
-layout(location=0) out vec4 out_color;
+#include "multiply_fog.glsl"
+#ifdef JKGM_DUAL_MULTIPLY
+// The shared material code also assigns these G-buffer values.
+vec4 out_emissive,out_normal,out_depth,out_pigment;
+#else
 layout(location=1) out vec4 out_emissive;
 layout(location=2) out vec4 out_normal;
 layout(location=3) out vec4 out_depth;
 layout(location=4) out vec4 out_pigment; // only attached for packed deferred lighting
+#endif
 void main() {
     // World alpha coverage is split with the same rules as cached 3DOs.
     // Sample the MAT once and discard *before* writing any attachment.
@@ -720,9 +725,12 @@ void main() {
         } else
 #endif
         if(blend_mode==2) {
-            // Fog is already in the destination. Fade the multiplier to white.
             vec3 tint=clamp(lit_diffuse+emission+layered_specular*coverage,0.0,1.0);
+#ifdef JKGM_DUAL_MULTIPLY
+            multiply_fog(tint,coverage,fog,fog_color);
+#else
             out_color=vec4(mix(vec3(1.0),tint,coverage*(1.0-fog)),0.0);
+#endif
         } else {
             // Native D3DTLVERTEX diffuse RGB premultiplies the *vertex*
             // opacity BEFORE gamma-1.8 linearization. The native bridge

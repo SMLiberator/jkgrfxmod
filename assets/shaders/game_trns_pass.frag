@@ -30,7 +30,10 @@ in vec4 vp_color;
 in vec3 vp_normal;
 in float vp_z;
 
-layout(location = 0) out vec4 out_color;
+#include "multiply_fog.glsl"
+#ifdef JKGM_DUAL_MULTIPLY
+uniform int world_multiply_fog;
+#endif
 
 #include "fluid_absorption.glsl"
 
@@ -467,7 +470,12 @@ void main()
         vec3 tint = clamp(pigment * (1.0 - metalness) + emissive +
                           (reflection + sun_specular), 0.0, 1.0);
         float opacity = clamp(albedo.a, 0.0, 1.0);
-        out_color = vec4(mix(vec3(1.0), tint, opacity * (1.0 - fog_amount)), 0.0);
+#ifdef JKGM_DUAL_MULTIPLY
+        if(world_multiply_fog!=0)
+            multiply_fog(tint,opacity,fog_amount,fog_color);
+        else
+#endif
+            out_color = vec4(mix(vec3(1.0), tint, opacity * (1.0 - fog_amount)), 0.0);
     }
     else if(blend_mode == 3) {
         // Fluid: progressively replace the underlying terrain with the

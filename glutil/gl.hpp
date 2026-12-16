@@ -10,6 +10,7 @@ namespace jkgm::gl {
         zero = 0x0,
         one = 0x1,
         destination_color = 0x0306,
+        source1_color = 0x88F9, // GL_SRC1_COLOR
         one_minus_source_alpha = 0x0303
     };
 

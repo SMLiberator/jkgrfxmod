@@ -5043,6 +5043,16 @@ void main() {
                    mat->blend_mode==material_blend_mode::normal;
         }
 
+        static void set_multiply_blend(bool dual)
+        {
+            // Preserve destination alpha in both modes. The dual-source
+            // fragment provides fog compensation and the RGB multiplier.
+            gl::set_blend_function_separate(
+                dual?gl::blend_function::one:gl::blend_function::destination_color,
+                dual?gl::blend_function::source1_color:gl::blend_function::zero,
+                gl::blend_function::zero,gl::blend_function::one);
+        }
+
         void bind_material(shaders::game_pass_shader *prog,
                            material_instance_id id,
                            bool force_opaque,
@@ -5071,9 +5081,7 @@ void main() {
                         gl::blend_function::zero, gl::blend_function::one);
                     break;
                 case material_blend_mode::multiply:
-                    gl::set_blend_function_separate(
-                        gl::blend_function::destination_color, gl::blend_function::zero,
-                        gl::blend_function::zero, gl::blend_function::one);
+                    set_multiply_blend(prog->uses_world_multiply_fog());
                     break;
                 default:
                     gl::set_blend_function(
@@ -6689,6 +6697,10 @@ void main() {
             auto *emission_program=transparent && !post_exempt && !decals_only
                 ?ogs->gpu_3do_emission_only_program.get():nullptr;
             bool hud_program_initialized=false,emission_program_initialized=false;
+            bool const multiply_fog=transparent && !post_exempt && have_perspective_frustum &&
+                ogs->multiply_program && get_fog_settings().info.value()[2]>0.0f;
+            bool multiply_initialized=false,multiply_diffuse_initialized=false;
+            uint64_t multiply_receiver_draws=0,multiply_fragment_draws=0;
             bool const crossing_buffer_ready=
                 the_config->enable_sector_crossing_lighting &&
                 !post_exempt && !decals_only &&
@@ -6988,7 +7000,8 @@ void main() {
             }
             // Ordering and shared draw-state eligibility are independent.
             // Only ordinary map-free rigid ranges have been audited here:
-            // their source RGB is independent of the changing destination.
+            // Fogged Multiply must also use one common opaque receiver fog
+            // value per pixel for every member, including unanchored draws.
             // Per-Thing light uniforms do not change the blend equation.
             auto alpha_blend_order_mode=[&](pending_draw const &d) -> int {
                 auto const &m=*d.texture;
@@ -9298,6 +9311,19 @@ void main() {
                 auto *selected_program=unlit_hud?hud_program:
                     unlit_emission?emission_program:
                     simple?candidate_program:ogs->gpu_3do_preview_program.get();
+                if(multiply_fog && material.blend==material_blend_mode::multiply &&
+                   !articulated_render_base(inst).is_sprite_flare &&
+                   !articulated_render_base(inst).camera_hud) {
+                    bool const fast=selected_program==diffuse_program &&
+                        ogs->multiply_diffuse_program;
+                    selected_program=fast?ogs->multiply_diffuse_program.get():
+                        ogs->multiply_program.get();
+                    bool &initialized=fast?multiply_diffuse_initialized:multiply_initialized;
+                    if(!initialized) {
+                        initialize_preview_program(*selected_program);
+                        initialized=true;
+                    }
+                }
                 if(active_preview_program!=selected_program) {
                     // Initialize auxiliary programs only on first use in
                     // this pass, not every frame in scenes without VFX.
@@ -9347,7 +9373,8 @@ void main() {
                         ++simple_draw_calls;
                         if(selected_program==simple_flare_program)++simple_flare_draws;
                         if(selected_program==simple_fluid_program)++simple_fluid_draws;
-                        if(selected_program==diffuse_program)++diffuse_draws;
+                        if(selected_program==diffuse_program ||
+                           selected_program==ogs->multiply_diffuse_program.get())++diffuse_draws;
                         if(selected_program==ggx_program)++single_sector_ggx_draws;
                     } else ++full_draw_calls;
                 }
@@ -9844,10 +9871,17 @@ void main() {
                             gl::blend_function::zero,gl::blend_function::one);
                         break;
                     case material_blend_mode::multiply:
-                        gl::set_blend_function_separate(
-                            gl::blend_function::destination_color,
-                            gl::blend_function::zero,
-                            gl::blend_function::zero,gl::blend_function::one);
+                        if(prog.supports_dual_multiply()) {
+                            // Use the same eligibility as the reordering proof,
+                            // independently of which CPU or GPU batch won.
+                            bool const receiver=decals_only || alpha_blend_order_mode(draw)==2;
+                            prog.set_multiply_receiver(receiver);
+                            if(gpu_profiling) {
+                                if(receiver)++multiply_receiver_draws;
+                                else ++multiply_fragment_draws;
+                            }
+                        }
+                        set_multiply_blend(prog.supports_dual_multiply());
                         break;
                     default:
                         gl::set_blend_function(gl::blend_function::one,
@@ -10534,6 +10568,8 @@ void main() {
                          " decals=",decals_only?1:0,
                          " hud_draws=",hud_draws,
                          " emission_draws=",emission_draws,
+                         " multiply_receiver_draws=",multiply_receiver_draws,
+                         " multiply_fragment_draws=",multiply_fragment_draws,
                          " alpha_instance_calls=",alpha_instance_calls,
                          " alpha_instance_ranges=",alpha_instance_ranges);
             if(compact_alpha_submit && sample_alpha)
@@ -18476,6 +18512,9 @@ void main() {
                 });
             auto &shader=*ogs->world_cache_preview_program;
             auto *simple_world=ogs->world_cache_simple_alpha_program.get();
+            auto *multiply_world=get_fog_settings().info.value()[2]>0.0f
+                ?ogs->multiply_world_program.get():nullptr;
+            bool multiply_world_initialized=false;
             auto *active_world=&shader;
             size_t simple_world_draws=0,world_shader_switches=0;
             // Alpha-only worlds must initialize these independently of
@@ -18595,6 +18634,13 @@ void main() {
                 auto const policy=draw.policy;
                 auto *selected=simple_world && world_cache_simple_material(material)
                     ?simple_world:&shader;
+                if(multiply_world && material.blend==material_blend_mode::multiply) {
+                    selected=multiply_world;
+                    if(!multiply_world_initialized) {
+                        initialize_world_alpha(*selected);
+                        multiply_world_initialized=true;
+                    }
+                }
                 if(selected!=active_world) {
                     selected->use_program();
                     active_world=selected;
@@ -18615,10 +18661,7 @@ void main() {
                         gl::blend_function::zero,gl::blend_function::one);
                     break;
                 case material_blend_mode::multiply:
-                    gl::set_blend_function_separate(
-                        gl::blend_function::destination_color,
-                        gl::blend_function::zero,
-                        gl::blend_function::zero,gl::blend_function::one);
+                    set_multiply_blend(selected->supports_dual_multiply());
                     break;
                 default:
                     gl::set_blend_function(gl::blend_function::one,
@@ -18735,6 +18778,8 @@ void main() {
                 auto const &fog = get_fog_settings();
                 auto const current_color = fog.color.value();
                 auto const current_info = fog.info.value();
+                ogs->game_transparency_pass_program.set_world_multiply_fog(
+                    the_config->enable_fog && current_info[2]>0.0f);
                 ogs->game_transparency_pass_program.set_fog(
                     make_point(current_info[0],
                                current_info[1],
@@ -18778,6 +18823,8 @@ void main() {
                            batch_blend_filter::special);
             }
 
+            // Flares, gun and overlay keep their original blend semantics.
+            ogs->game_transparency_pass_program.set_world_multiply_fog(false);
             // SPR type 4 flare quads use center-only occlusion against the
             // resolved opaque depth texture. Never write or test ordinary
             // per-fragment depth: the sprite's EDGES may cover world geometry.

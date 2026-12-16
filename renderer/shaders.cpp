@@ -182,12 +182,14 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
             return output;
         }
 
+        struct dual_multiply_unavailable {};
+
         gl::shader compile_shader_from_file(fs::path const &filename,
                                             gl::shader_type type,
                                             material_shader_variant variant=material_shader_variant::full,
                                             bool fused_ssao=false,int grain_style=0,
                                             bool instance_ssbo=false,bool opaque_mdi=false,
-                                            std::string const &fragment_defines={})
+                                            std::string const &fragment_defines={},bool dual=false)
         {
             diagnostic_context dc(filename.generic_string());
             gl::shader rv(type);
@@ -337,10 +339,16 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
             }
             if(type==gl::shader_type::fragment && !fragment_defines.empty())
                 source.insert(source.find('\n')+1U,fragment_defines);
+            if(dual)
+                source.insert(source.find('\n')+1U,"#define JKGM_DUAL_MULTIPLY 1\n");
             gl::shader_source(rv,make_string_span(""),make_span(source));
             gl::compile_shader(rv);
             if(!gl::get_shader_compile_status(rv)) {
                 auto err_str=gl::get_shader_info_log(rv);
+                if(dual) {
+                    LOG_WARNING("Optional Multiply shader failed: ",err_str);
+                    throw dual_multiply_unavailable{};
+                }
                 report_fatal_message(str(fmt(
                     "JkGfxMod failed to compile an essential shader. This may have "
                     "happened because your graphics device does not support "
@@ -397,7 +405,7 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
                                      fs::path const &fg,
                                      fs::path const &geom,
                                      material_shader_variant variant,bool fused_ssao,
-                                     int grain_style,std::string const &fragment_defines)
+                                     int grain_style,std::string const &fragment_defines,bool dual=false)
         {
             bool const instance_ssbo=modern_gl::instance_ssbo_bytes!=0 &&
                 (name=="gpu_3do_preview" || name=="planar_capture");
@@ -407,7 +415,7 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
                 variant,false,0,instance_ssbo,opaque_mdi);
             auto fg_shader = compile_shader_from_file(
                 fg,gl::shader_type::fragment,variant,fused_ssao,grain_style,instance_ssbo,opaque_mdi,
-                fragment_defines);
+                fragment_defines,dual);
 
             gl::attach_shader(prog, vx_shader);
             gl::attach_shader(prog, fg_shader);
@@ -421,6 +429,10 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
 
             if(!gl::get_program_link_status(prog)) {
                 auto err_str = gl::get_program_info_log(prog);
+                if(dual) {
+                    LOG_WARNING("Optional Multiply link failed: ",err_str);
+                    throw dual_multiply_unavailable{};
+                }
                 report_fatal_message(str(fmt("JkGfxMod failed to link an essential shader. This "
                                              "may have happened because your "
                                              "graphics device does not support OpenGL 3.3, "
@@ -431,6 +443,9 @@ void jkgm::shaders::translucent_sun_uniforms::set_map(
                                              "\n",
                                              err_str)));
             }
+            // Reject mismatched older shader packs before enabling SRC1_COLOR.
+            if(dual && glGetFragDataIndex(*prog,"out_multiplier")!=1)
+                throw dual_multiply_unavailable{};
             initialize_registered_samplers(name,prog);
         }
     }
@@ -441,8 +456,25 @@ jkgm::opengl_shader::opengl_shader(std::string const &name,
                                    fs::path const &fragment_part,
                                    fs::path const &geometry_part,
                                    material_shader_variant variant,bool fused_ssao,
-                                   int grain_style,std::string const &fragment_defines)
+                                   int grain_style,std::string const &fragment_defines,
+                                   bool try_dual_multiply)
 {
+    if(try_dual_multiply) {
+        GLint buffers=0;
+        glGetIntegerv(GL_MAX_DUAL_SOURCE_DRAW_BUFFERS,&buffers);
+        if(buffers>0 && glGetFragDataIndex) {
+            try {
+                link_program_from_files(name,the_program,vertex_part,fragment_part,
+                    geometry_part,variant,fused_ssao,grain_style,fragment_defines,true);
+                dual_multiply=true;
+                return;
+            }
+            catch(dual_multiply_unavailable const &) {
+                LOG_WARNING("Using single-source Multiply fallback for ",name);
+                the_program=gl::program();
+            }
+        }
+    }
     link_program_from_files(
         name,the_program,vertex_part,fragment_part,geometry_part,variant,fused_ssao,grain_style,
         fragment_defines);
@@ -494,10 +526,11 @@ void jkgm::shaders::authored_albedo_uniforms::set(
 }
 
 jkgm::shaders::world_cache_preview_shader::world_cache_preview_shader(
-    fs::path const &root,material_shader_variant variant)
+    fs::path const &root,material_shader_variant variant,bool try_dual_multiply)
     : opengl_shader("world_cache_preview",
                     root/"shaders/world_cache.vert",
-                    root/"shaders/world_cache.frag",fs::path(),variant)
+                    root/"shaders/world_cache.frag",fs::path(),variant,
+                    false,0,{},try_dual_multiply)
     , view_right(gl::get_uniform_location(the_program,"view_right"))
     , view_forward(gl::get_uniform_location(the_program,"view_forward"))
     , view_up(gl::get_uniform_location(the_program,"view_up"))
@@ -876,10 +909,12 @@ void jkgm::shaders::world_cache_preview_shader::set_lights(
 jkgm::shaders::game_pass_shader::game_pass_shader(std::string const &name,
                                                   fs::path const &vertex_part,
                                                   fs::path const &fragment_part)
-    : opengl_shader(name,vertex_part,fragment_part)
+    : opengl_shader(name,vertex_part,fragment_part,fs::path(),
+                    material_shader_variant::full,false,0,{},name=="game_transparency_pass")
     , screen_resolution(gl::get_uniform_location(the_program, "screen_resolution"))
     , features(gl::get_uniform_location(the_program, "features"))
     , blend_mode(gl::get_uniform_location(the_program, "blend_mode"))
+    , world_multiply_fog(gl::get_uniform_location(the_program,"world_multiply_fog"))
     , flare_mode(gl::get_uniform_location(the_program, "flare_mode"))
     , scene_depth(gl::get_uniform_location(the_program, "scene_depth"))
     , fluid_thickness(gl::get_uniform_location(the_program, "fluid_thickness"))
@@ -989,9 +1024,10 @@ void jkgm::shaders::game_pass_shader::set_translucent_spotlight(
 }
 
 jkgm::shaders::gpu_3do_preview_shader::gpu_3do_preview_shader(
-    fs::path const &root,material_shader_variant variant)
+    fs::path const &root,material_shader_variant variant,bool try_dual_multiply)
     : opengl_shader("gpu_3do_preview",root/"shaders/gpu_3do_preview.vert",
-                   root/"shaders/gpu_3do_preview.frag",fs::path(),variant)
+                   root/"shaders/gpu_3do_preview.frag",fs::path(),variant,
+                    false,0,{},try_dual_multiply)
     , view_right(gl::get_uniform_location(the_program,"view_right"))
     , view_forward(gl::get_uniform_location(the_program,"view_forward"))
     , view_up(gl::get_uniform_location(the_program,"view_up"))
@@ -1055,6 +1091,7 @@ jkgm::shaders::gpu_3do_preview_shader::gpu_3do_preview_shader(
     , albedo_transition_info(gl::get_uniform_location(the_program,"albedo_transition"))
     , authored_albedo(the_program)
     , scene_depth_sampler(gl::get_uniform_location(the_program,"scene_depth"))
+    , multiply_receiver(gl::get_uniform_location(the_program,"multiply_receiver"))
     , advanced_material_params(gl::get_uniform_location(the_program,"advanced_material_params"))
     , smoke_half_resolution(gl::get_uniform_location(the_program,"smoke_half_resolution"))
     , post_exempt_pass(gl::get_uniform_location(the_program,"post_exempt_pass"))

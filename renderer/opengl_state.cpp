@@ -568,6 +568,28 @@ jkgm::opengl_state::opengl_state::opengl_state(size<2, int> screen_res,
                 std::make_unique<shaders::gpu_3do_preview_shader>(
                     data_root,material_shader_variant::simple_decal);
     }
+    // Dual-source blending has a single color target. Never use these
+    // programs for the G-buffer, captures or HUD. Preserve the specialized
+    // diffuse path for large batches of rigid contact shadows.
+    if(the_config->enable_fog && (the_config->use_gpu_cache || the_config->enable_decals)) {
+        multiply_program=std::make_unique<shaders::gpu_3do_preview_shader>(
+            data_root,material_shader_variant::full,true);
+        if(!multiply_program->supports_dual_multiply())multiply_program.reset();
+        if(multiply_program && the_config->use_gpu_cache) {
+            multiply_diffuse_program=std::make_unique<shaders::gpu_3do_preview_shader>(
+                data_root,material_shader_variant::diffuse_alpha,true);
+            if(!multiply_diffuse_program->supports_dual_multiply())multiply_diffuse_program.reset();
+        }
+        if(the_config->use_gpu_cache) {
+            multiply_world_program=std::make_unique<shaders::world_cache_preview_shader>(
+                data_root,material_shader_variant::full,true);
+            if(!multiply_world_program->supports_dual_multiply())multiply_world_program.reset();
+        }
+        LOG_INFO("GL dual-source Multiply fog 3do=",bool(multiply_program),
+                 " diffuse=",bool(multiply_diffuse_program),
+                 " world=",bool(multiply_world_program),
+                 " native=",game_transparency_pass_program.supports_dual_multiply());
+    }
     // Build the GPU world shader whenever unified caching is enabled.
     if(the_config->use_gpu_cache)
         world_cache_preview_program =

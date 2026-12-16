@@ -27,6 +27,7 @@ namespace jkgm {
     class opengl_shader {
     protected:
         gl::program the_program;
+        bool dual_multiply=false;
 
         opengl_shader(std::string const &name,
                       fs::path const &vertex_part,
@@ -34,9 +35,10 @@ namespace jkgm {
                       fs::path const &geometry_part = fs::path(),
                       material_shader_variant variant = material_shader_variant::full,
                       bool fused_ssao=false,int grain_style=0,
-                      std::string const &fragment_defines={});
+                      std::string const &fragment_defines={},bool try_dual_multiply=false);
 
     public:
+        bool supports_dual_multiply() const { return dual_multiply; }
         opengl_shader(opengl_shader const &) = delete;
         opengl_shader(opengl_shader &&) = delete;
 
@@ -151,7 +153,8 @@ namespace jkgm {
         public:
             translucent_sun_uniforms translucent_sun;
             explicit world_cache_preview_shader(fs::path const &data_root,
-                material_shader_variant variant=material_shader_variant::full);
+                material_shader_variant variant=material_shader_variant::full,
+                bool try_dual_multiply=false);
             void set_surface_descriptors(int mode);
             void set_view_matrix(point<4,float> right,point<4,float> forward,
                                  point<4,float> up,point<4,float> origin);
@@ -225,6 +228,8 @@ namespace jkgm {
 
             gl::uniform_location_id features;
             gl::uniform_location_id blend_mode;
+            gl::uniform_location_id world_multiply_fog;
+            bool world_multiply_active=false;
             gl::uniform_location_id flare_mode;
             gl::uniform_location_id scene_depth;
             gl::uniform_location_id fluid_thickness;
@@ -297,6 +302,12 @@ namespace jkgm {
             void set_features(point<4, float> value);
             // 0 normal, 1 additive, 2 multiply, 3 fluid. Absent in opaque.
             void set_blend_mode(int mode);
+            void set_world_multiply_fog(bool enabled) {
+                world_multiply_active=enabled && supports_dual_multiply();
+                if(supports_dual_multiply())
+                    gl::set_uniform_integer(world_multiply_fog,world_multiply_active?1:0);
+            }
+            bool uses_world_multiply_fog() const { return world_multiply_active; }
             void set_fluid_thickness(float absorption);
             void set_flare_mode(bool enabled);
             void set_scene_depth_sampler(int sampler);
@@ -389,7 +400,7 @@ namespace jkgm {
             gl::uniform_location_id specular_environment2_sampler;
             gl::uniform_location_id albedo2_sampler,albedo_transition_info;
             authored_albedo_uniforms authored_albedo;
-            gl::uniform_location_id scene_depth_sampler,advanced_material_params;
+            gl::uniform_location_id scene_depth_sampler,multiply_receiver,advanced_material_params;
             gl::uniform_location_id smoke_half_resolution;
             gl::uniform_location_id post_exempt_pass;
             gl::uniform_location_id camera_hud_thing;
@@ -439,7 +450,11 @@ namespace jkgm {
         public:
             static constexpr size_t max_sprite_instances=32;
             explicit gpu_3do_preview_shader(fs::path const &data_root,
-                                           material_shader_variant variant=material_shader_variant::full);
+                material_shader_variant variant=material_shader_variant::full,
+                bool try_dual_multiply=false);
+            void set_multiply_receiver(bool enabled) {
+                gl::set_uniform_integer(multiply_receiver,enabled?1:0);
+            }
             void set_view_matrix(point<4,float> right,point<4,float> forward,
                                  point<4,float> up,point<4,float> origin);
             // Zero count restores the normal draw path.
