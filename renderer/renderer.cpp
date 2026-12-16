@@ -2328,6 +2328,21 @@ void main() {
         std::array<uint64_t,2> sun_shadow_static_signatures{};
         std::array<uint64_t,2> sun_scroll_proof_saved{};
         std::array<bool,2> sun_scroll_proof_valid{};
+        // Store only drawn native-world ranges and their depth-affecting
+        // state, not polygons or material objects. Geometry is revision guarded.
+        struct sun_scroll_world_record {
+            uint32_t source=0;
+            uint64_t signature=0;
+        };
+        static constexpr size_t sun_scroll_world_limit=32768U;
+        std::array<std::vector<sun_scroll_world_record>,2> sun_scroll_world_saved;
+        struct sun_scroll_state_stats {
+            uint64_t current_unready=0,previous_unready=0,cache_identity=0,
+                model_state=0,world_overlap=0,world_accepted_changes=0,
+                world_read_failure=0,world_budget=0,noncompact=0,
+                sky_prune=0,impostors=0,world_peak_bytes=0;
+        };
+        std::array<sun_scroll_state_stats,2> sun_scroll_state_profile{};
         std::array<uint64_t,2> sun_scroll_sizes{},sun_scroll_updates{},
             sun_scroll_state_misses{},sun_scroll_mapping_misses{},
             sun_scroll_reused{},sun_scroll_dirty{},sun_scroll_models_rejected{},
@@ -3478,6 +3493,7 @@ void main() {
                 sun_shadow_cascade_cached={{false,false}};
                 sun_shadow_static_cached={{false,false}};
                 sun_scroll_proof_valid.fill(false);
+                for(auto &records:sun_scroll_world_saved)records={};
                 sun_shadow_validated_world_view_ready=false;
                 sun_shadow_last_validation={};
                 // Sky projection cache cannot survive a level/mode reset.
@@ -14319,11 +14335,23 @@ void main() {
                 }
                 return engine_material_debug::read_object(address,out);
             };
+            auto &state_stats=sun_scroll_state_profile[cascade];
+            bool scroll_world_ready=scroll_enabled && !sky_prune_ready &&
+                map.selected.size()<=sun_scroll_world_limit;
+            if(profile_scroll && map.selected.size()>sun_scroll_world_limit)
+                ++state_stats.world_budget;
+            std::vector<sun_scroll_world_record> scroll_world_records;
+            if(scroll_world_ready)scroll_world_records.reserve(map.selected.size());
             for(auto const &range:map.selected) {
-                if(range.source_index>=map.world.receivers.size())continue;
+                if(range.source_index>=map.world.receivers.size()) {
+                    scroll_world_ready=false;continue;
+                }
                 auto const &surface=map.world.receivers[range.source_index];
                 uint32_t geomode=0;
-                read_surface_field(surface.surface_index,0x1cU,geomode);
+                if(!read_surface_field(surface.surface_index,0x1cU,geomode)) {
+                    scroll_world_ready=false;
+                    if(profile_scroll)++state_stats.world_read_failure;
+                }
                 hash_u32(surface.surface_index);hash_u32(geomode);
                 if(geomode<2U || !decal_finite(surface.normal)) {
                     ++world_hidden;
@@ -14339,7 +14367,10 @@ void main() {
                 gpu_3do_group group{};group.material=surface.material;
                 group.cel=surface.cel;
                 int32_t cel=group.cel;
-                read_surface_field(surface.surface_index,0x38U,cel);
+                if(!read_surface_field(surface.surface_index,0x38U,cel)) {
+                    scroll_world_ready=false;
+                    if(profile_scroll)++state_stats.world_read_failure;
+                }
                 group.cel=cel;
                 uint64_t const key=(uint64_t(surface.material)<<32)|uint32_t(cel);
                 auto found=gpu_frame_material_cache.find(key);
@@ -14353,6 +14384,7 @@ void main() {
                     hash_u32(uint32_t(tex.albedo_source));
                     hash_u32(tex.special?1U:0U);hash_u32(tex.emissive_only?1U:0U);
                     hash_u32(cutout?1U:0U);hash_u32(tex.masked?1U:0U);
+                    hash_u32(tex.dithered?1U:0U);
                     hash_float(tex.opacity);
                     if(cutout) {
                         hash_u32(uint32_t(tex.texture.value()));
@@ -14367,6 +14399,25 @@ void main() {
                    range.count>uint32_t(std::numeric_limits<GLsizei>::max())) {
                     ++world_material_skipped;
                     continue;
+                }
+                if(scroll_world_ready) {
+                    uint64_t sig=14695981039346656037ULL;
+                    hash_word(sig,range.first_index);hash_word(sig,range.count);
+                    hash_word(sig,surface.material);hash_word(sig,uint32_t(cel));
+                    hash_word(sig,cutout?1U:0U);
+                    if(cutout) {
+                        hash_word(sig,tex.masked?1U:0U);
+                        hash_word(sig,tex.dithered?1U:0U);
+                        hash_word(sig,uint32_t(tex.texture.value()));
+                        hash_word(sig,uint32_t(tex.texture2.value()));
+                        hash_word(sig,uint32_t(tex.albedo_source2));
+                        hash_real(sig,tex.width);hash_real(sig,tex.height);
+                        hash_real(sig,tex.alpha_cutoff);hash_real(sig,tex.opacity);
+                        hash_real(sig,get<x>(tex.albedo_scroll));
+                        hash_real(sig,get<y>(tex.albedo_scroll));
+                        hash_real(sig,tex.albedo_transition);
+                    }
+                    scroll_world_records.push_back({range.source_index,sig});
                 }
                 if(cutout)world_cutouts.push_back({range,tex});
                 else {
@@ -14402,9 +14453,27 @@ void main() {
             // Keep the stable world state and add stationary 3DOs, but
             // NEVER include moving/unknown Thing geometry in this key.
             uint64_t static_signature=caster_signature;
-            uint64_t scroll_proof=static_signature;
-            bool scroll_proof_ready=scroll_enabled && !sky_prune_ready &&
-                impostor_casters.empty();
+            // World membership is checked separately in the actual copied
+            // rectangle. The model proof must be independent of camera selection.
+            uint64_t scroll_proof=14695981039346656037ULL;
+            bool scroll_proof_ready=scroll_world_ready && impostor_casters.empty();
+            if(profile_scroll) {
+                if(sky_prune_ready)++state_stats.sky_prune;
+                if(!impostor_casters.empty())++state_stats.impostors;
+            }
+            if(scroll_proof_ready) {
+                std::sort(scroll_world_records.begin(),scroll_world_records.end(),
+                    [](sun_scroll_world_record const &a,sun_scroll_world_record const &b) {
+                        return a.source<b.source;
+                    });
+                for(size_t i=1;i<scroll_world_records.size();++i)
+                    if(scroll_world_records[i-1].source==scroll_world_records[i].source)
+                        scroll_proof_ready=false;
+            }
+            if(profile_scroll)state_stats.world_peak_bytes=(std::max)(
+                state_stats.world_peak_bytes,
+                uint64_t(scroll_world_records.capacity()+sun_scroll_world_saved[cascade].capacity())*
+                    sizeof(sun_scroll_world_record));
             // Shadow-map depth is independent of the order of model draws.
             // Native JK/COG can resubmit the same Things in a different
             // order across frames. Never invalidate a depth cache merely
@@ -14434,7 +14503,9 @@ void main() {
                     if(inst.shadow_owner && !inst.dynamic_sun_caster &&
                        sun_shadow_caster_in_static_cascades(inst.shadow_owner,
                            sun_dynamic_atlas_owners)) {
-                        scroll_proof_ready=false;break;
+                        scroll_proof_ready=false;
+                        if(profile_scroll)++state_stats.noncompact;
+                        break;
                     }
                 }
                 uint64_t n=0,sum=0,squared=0;
@@ -14873,15 +14944,72 @@ void main() {
             sun_scroll_rect copy_src{},copy_dst{};
             bool scroll_update=false;
             int const side=int(cascade_resolution);
+            // Merge the sorted drawn-surface sets. A changed, added or
+            // removed range is harmless only when its immutable polygon
+            // cannot touch the copied rectangle in the NEW light mapping.
+            // Compare complete polygon XY extents (not the camera AABB);
+            // uncertain geometry fails closed. The map revision guards
+            // polygon identity and UV/vertex payload.
+            auto world_overlap_unchanged=[&](sun_scroll_rect const &overlap) {
+                auto const &previous=sun_scroll_world_saved[cascade];
+                size_t a=0,b=0,changes=0;
+                auto outside_overlap=[&](uint32_t source) {
+                    if(source>=map.world.receivers.size())return false;
+                    auto const &polygon=map.world.receivers[source].polygon;
+                    if(polygon.empty())return false;
+                    double min_x=std::numeric_limits<double>::max(),min_y=min_x;
+                    double max_x=-min_x,max_y=-min_y;
+                    for(auto const &p:polygon) {
+                        if(!decal_finite(p))return false;
+                        auto const rel=decal_sub(p,view.origin);
+                        double const x=double(decal_dot(rel,view.right))*side/view.width;
+                        double const y=double(decal_dot(rel,view.up))*side/view.height;
+                        if(!std::isfinite(x)||!std::isfinite(y))return false;
+                        min_x=(std::min)(min_x,x);max_x=(std::max)(max_x,x);
+                        min_y=(std::min)(min_y,y);max_y=(std::max)(max_y,y);
+                    }
+                    // A one-texel guard accounts for conservative numerical
+                    // boundaries and avoids accepting uncertain edge changes.
+                    return max_x<overlap.x-1 || min_x>overlap.x+overlap.w+1 ||
+                           max_y<overlap.y-1 || min_y>overlap.y+overlap.h+1;
+                };
+                while(a<previous.size() || b<scroll_world_records.size()) {
+                    uint32_t source=0;
+                    if(b==scroll_world_records.size() ||
+                       (a<previous.size() && previous[a].source<scroll_world_records[b].source))
+                        source=previous[a++].source;
+                    else if(a==previous.size() ||
+                            scroll_world_records[b].source<previous[a].source)
+                        source=scroll_world_records[b++].source;
+                    else {
+                        auto const &old_record=previous[a++];
+                        auto const &new_record=scroll_world_records[b++];
+                        if(old_record.signature==new_record.signature)continue;
+                        source=new_record.source;
+                    }
+                    if(!outside_overlap(source))return false;
+                    ++changes;
+                }
+                if(profile_scroll)state_stats.world_accepted_changes+=changes;
+                return true;
+            };
             if(scroll_enabled && !static_same) {
-                bool const state_ok=scroll_proof_ready && sun_scroll_proof_valid[cascade] &&
-                    sun_scroll_proof_saved[cascade]==scroll_proof &&
-                    sun_shadow_static_cached[cascade] &&
+                bool const identity_ok=sun_shadow_static_cached[cascade] &&
                     sun_shadow_static_worlds[cascade]==world &&
                     sun_shadow_static_revisions[cascade]==map.revision &&
                     sun_shadow_static_directions[cascade]==direction;
+                bool const state_ok=identity_ok && scroll_proof_ready &&
+                    sun_scroll_proof_valid[cascade] &&
+                    sun_scroll_proof_saved[cascade]==scroll_proof;
+                bool world_rejected=false;
                 if(!state_ok) {
-                    if(the_config->profile_renderer)++sun_scroll_state_misses[cascade];
+                    if(profile_scroll) {
+                        ++sun_scroll_state_misses[cascade];
+                        if(!identity_ok)++state_stats.cache_identity;
+                        else if(!scroll_proof_ready)++state_stats.current_unready;
+                        else if(!sun_scroll_proof_valid[cascade])++state_stats.previous_unready;
+                        else ++state_stats.model_state;
+                    }
                 } else {
                     auto const &old=sun_shadow_static_views[cascade];
                     auto const delta=decal_sub(view.origin,old.origin);
@@ -14915,6 +15043,13 @@ void main() {
                                 uint64_t const reuse=uint64_t(copy_dst.w)*copy_dst.h;
                                 scroll_update=reuse*2U>=uint64_t(side)*side;
                                 if(!scroll_update && profile_scroll)++scroll_stats.mapping_overlap;
+                                if(scroll_update && !world_overlap_unchanged(copy_dst)) {
+                                    scroll_update=false;world_rejected=true;
+                                    if(profile_scroll) {
+                                        ++sun_scroll_state_misses[cascade];
+                                        ++state_stats.world_overlap;
+                                    }
+                                }
                                 if(scroll_update && the_config->profile_renderer) {
                                     ++sun_scroll_updates[cascade];
                                     sun_scroll_reused[cascade]+=reuse;
@@ -14926,7 +15061,7 @@ void main() {
                             }
                         } else if(profile_scroll)++scroll_stats.mapping_overlap;
                     }
-                    if(!scroll_update && the_config->profile_renderer)
+                    if(!scroll_update && !world_rejected && the_config->profile_renderer)
                         ++sun_scroll_mapping_misses[cascade];
                 }
             }
@@ -15447,6 +15582,10 @@ void main() {
                     sun_shadow_static_directions[cascade]=direction;
                     sun_scroll_proof_saved[cascade]=scroll_proof;
                     sun_scroll_proof_valid[cascade]=scroll_proof_ready;
+                    if(scroll_proof_ready)
+                        sun_scroll_world_saved[cascade]=std::move(scroll_world_records);
+                    else
+                        sun_scroll_world_saved[cascade]={};
                 }
             }
             if(map.static_complete) {
@@ -15650,7 +15789,22 @@ void main() {
                         " group_rejects=",sun_scroll_groups_rejected[c],
                         " copy_cpu_us_total=",sun_scroll_copy_us[c],
                         " strip_draw_groups=",sun_scroll_draw_groups[c],
-                        " NOTE=window_totals;4_texel_Bayer_alignment;working_depth_scratch;world_set_guard");
+                        " NOTE=window_totals;4_texel_Bayer_alignment;working_depth_scratch;world_overlap_guard");
+                    auto const &st=sun_scroll_state_profile[c];
+                    LOG_INFO("SUN scroll state cascade=",c,
+                        " cache_identity=",st.cache_identity,
+                        " current_unready=",st.current_unready,
+                        " previous_unready=",st.previous_unready,
+                        " model_state=",st.model_state,
+                        " world_overlap=",st.world_overlap,
+                        " world_accepted_changes=",st.world_accepted_changes,
+                        " noncompact=",st.noncompact,
+                        " sky_prune=",st.sky_prune,
+                        " impostors=",st.impostors,
+                        " world_read_failure=",st.world_read_failure,
+                        " world_budget=",st.world_budget,
+                        " world_peak_payload_bytes=",st.world_peak_bytes,
+                        " NOTE=exclusive_rejection_causes;unready_details_per_validation;world_changes_outside_overlap_allowed");
                     auto const &sp=sun_scroll_projection_profile[c];
                     auto const &sg=sun_static_gpu_profile[c];
                     LOG_INFO("SUN static update GPU cascade=",c,
@@ -15800,6 +15954,7 @@ void main() {
                 sun_scroll_models_rejected.fill(0);sun_scroll_groups_rejected.fill(0);
                 sun_scroll_copy_us.fill(0);sun_scroll_draw_groups.fill(0);
                 sun_scroll_projection_profile={};
+                sun_scroll_state_profile={};
                 sun_static_gpu_profile={};
                 sun_profile_compact_hits=sun_profile_compact_builds=0;
                 sun_profile_compact_groups_skipped=sun_profile_compact_fallbacks=0;
