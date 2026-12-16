@@ -13219,13 +13219,18 @@ void main() {
                 hash_word(h,bits);
             };
             auto make_compact_candidate=[&](gpu_3do_instance const &instance,
-                    sun_source_group const &item,sun_model_candidate &out) {
+                    sun_source_group const &item,sun_model_candidate &out,
+                    bool hash_signature=true) {
                 auto const &group=instance.geometry->groups[item.index];
                 auto const &tex=*item.texture;
                 auto const bounds=sun_shadow_transformed_aabb(
                     group.bounds_min,group.bounds_max,instance.transform);
                 if(!decal_finite(bounds.low) || !decal_finite(bounds.high))
                     return false;
+                if(!hash_signature) {
+                    out={&instance,&group,bounds,&tex,item.cutout,0};
+                    return true;
+                }
                 uint64_t member=14695981039346656037ULL;
                 hash_word(member,uint32_t(instance.id));
                 hash_word(member,uint32_t(instance.id>>32));
@@ -14667,17 +14672,25 @@ void main() {
                                            bounds.low,bounds.high))continue;
                     (stable?static_models:models).push_back(&prepared);
                 }
+                size_t const expected_draws=moving_model_count+
+                    (static_same?0U:static_model_count);
+                size_t const existing_draws=models.size()+static_models.size();
+                if(!compact_ranges.empty() && expected_draws>existing_draws)
+                    compact_draw_candidates.reserve(expected_draws-existing_draws);
                 for(auto const &range:compact_ranges) {
                     auto const &instance=*range.instance;
                     auto const &entry=*range.entry;
                     bool const stable=sun_shadow_cache_stationary_model(
                         instance.shadow_owner,instance.dynamic_sun_caster,true,map.static_complete);
                     if(stable && static_same)continue;
-                    if(!decal_aabbs_overlap(entry.bounds.low,entry.bounds.high,
+                    if(decal_finite(bounds.low) && decal_finite(bounds.high) &&
+                       bounds.low[0]<=bounds.high[0] && bounds.low[1]<=bounds.high[1] &&
+                       bounds.low[2]<=bounds.high[2] &&
+                       !decal_aabbs_overlap(entry.bounds.low,entry.bounds.high,
                                             bounds.low,bounds.high))continue;
                     for(auto const &item:range.source->eligible) {
                         sun_model_candidate p{};
-                        if(!make_compact_candidate(instance,item,p) ||
+                        if(!make_compact_candidate(instance,item,p,false) ||
                            !cascade_eligible(instance,p.bounds,false) ||
                            !decal_aabbs_overlap(p.bounds.low,p.bounds.high,
                                                bounds.low,bounds.high))continue;
