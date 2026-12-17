@@ -2729,6 +2729,15 @@ void main() {
                      " changed_pixels_avg=",hud_changed_pixels_window/frames,
                      " full_uploads=",hud_full_uploads_window,
                      " skipped_frames=",hud_skipped_frames_window); }
+            if(the_config->profile_renderer_verbose) LOG_INFO("PERF HUD_sparse_rows enabled=",
+                     the_config->experimental_hud_sparse_rows?1:0,
+                     " sparse_frames=",hud_sparse_frames_window,"/",frames,
+                     " active_rows_avg=",hud_sparse_frames_window?hud_active_rows_window/hud_sparse_frames_window:0,
+                     " cleared_rows_avg=",hud_cleared_rows_window/frames,
+                     " detect_us_avg=",hud_detect_us_window/frames,
+                     " clear_us_avg=",hud_clear_us_window/frames);
+            hud_sparse_frames_window=hud_active_rows_window=hud_cleared_rows_window=0;
+            hud_detect_us_window=hud_clear_us_window=0;
             hud_bytes_uploaded_window=hud_upload_calls_window=0;
             hud_converted_pixels_window=hud_changed_pixels_window=0;
             hud_full_uploads_window=hud_skipped_frames_window=0;
@@ -3404,6 +3413,7 @@ void main() {
                 frame_has_exempt_gpu=false;
                 // A new game scene must not reuse an old HUD texture snapshot.
                 hud_previous_source.clear();
+                hud_previous_active_rows.clear();
                 planar_capture_ready=false;
                 planar_last_completed_plane.reset();
                 planar_last_capture_revision=0U;
@@ -3473,6 +3483,8 @@ void main() {
                     hud_bytes_uploaded_window=hud_upload_calls_window=0;
                     hud_converted_pixels_window=hud_changed_pixels_window=0;
                     hud_full_uploads_window=hud_skipped_frames_window=0;
+                    hud_sparse_frames_window=hud_active_rows_window=hud_cleared_rows_window=0;
+                    hud_detect_us_window=hud_clear_us_window=0;
                     last_profile_frame = {};
                     profile_window_start = {};
                     profile_window = {};
@@ -4791,11 +4803,15 @@ void main() {
 
         // Live DirectDraw HUD with adaptive dirty rectangles.
         std::vector<uint16_t> hud_previous_source;
+        std::vector<uint8_t> hud_current_active_rows, hud_previous_active_rows;
+        int hud_previous_width=0, hud_previous_height=0;
         uint16_t hud_previous_color_key=0;
         std::vector<color_rgba8> hud_region_scratch;
         uint64_t hud_bytes_uploaded_window=0, hud_upload_calls_window=0;
         uint64_t hud_converted_pixels_window=0, hud_changed_pixels_window=0;
         uint64_t hud_full_uploads_window=0, hud_skipped_frames_window=0;
+        uint64_t hud_sparse_frames_window=0, hud_active_rows_window=0, hud_cleared_rows_window=0;
+        uint64_t hud_detect_us_window=0, hud_clear_us_window=0;
         void update_hud_texture_live()
         {
             auto &source=ddraw1_backbuffer_surface.buffer;
@@ -4804,13 +4820,27 @@ void main() {
             int const height=get<y>(internal_scr_res);
             uint16_t const key=ddraw1_backbuffer_surface.color_key;
             bool const force_full=hud_previous_source.size()!=source.size() ||
-                hud_previous_color_key!=key;
+                hud_previous_color_key!=key || hud_previous_width!=width ||
+                hud_previous_height!=height;
             if(hud_previous_source.size()!=source.size())
                 hud_previous_source.resize(source.size());
+
+            // Only use the sparse clear for a tightly packed complete surface.
+            // Inspect actual pixels rather than depending on Lock/Blt tracking.
+            bool const sparse=the_config->experimental_hud_sparse_rows &&
+                width>0 && height>0 && source.size()==size_t(width)*size_t(height);
+            bool const profile=the_config->profile_renderer;
+            auto const detect_begin=profile?profile_clock::now():profile_clock::time_point{};
+            size_t const active=sparse?find_hud_active_rows(source.data(),width,height,key,
+                hud_current_active_rows):0;
             auto const dirty=find_hud_dirty_regions(
                 source.data(),
                 !force_full?hud_previous_source.data():nullptr,
-                width,height,force_full);
+                width,height,force_full,
+                sparse?hud_current_active_rows.data():nullptr,
+                sparse && !force_full && hud_previous_active_rows.size()==size_t(height)
+                    ?hud_previous_active_rows.data():nullptr);
+            if(profile)hud_detect_us_window+=elapsed_profile_us(detect_begin,profile_clock::now());
 
             if(!dirty.rects.empty()) {
                 // Both live modes write the texture currently displayed.
@@ -4847,7 +4877,9 @@ void main() {
                 }
             }
             hud_previous_color_key=key;
-            if(the_config->profile_renderer) {
+            hud_previous_width=width;
+            hud_previous_height=height;
+            if(profile) {
                 hud_bytes_uploaded_window+=dirty.upload_pixels*sizeof(color_rgba8);
                 hud_upload_calls_window+=dirty.rects.size();
                 hud_converted_pixels_window+=dirty.upload_pixels;
@@ -4855,9 +4887,27 @@ void main() {
                 if(dirty.full_upload)++hud_full_uploads_window;
                 if(dirty.rects.empty())++hud_skipped_frames_window;
             }
-            // Source is an ephemeral alpha/keyed overlay. Clear EVERY live
-            // frame so removed HUD elements cannot persist on the next frame.
-            std::fill(source.begin(),source.end(),key);
+            // The ephemeral overlay must still be entirely keyed after every
+            // live frame. Blank rows already satisfy that invariant.
+            auto const clear_begin=profile?profile_clock::now():profile_clock::time_point{};
+            if(sparse) {
+                clear_hud_active_rows(source.data(),width,height,key,hud_current_active_rows);
+                // The mirror now exactly represents the uploaded source,
+                // not the cleared buffer used to begin the next frame.
+                hud_previous_active_rows.swap(hud_current_active_rows);
+            }
+            else {
+                std::fill(source.begin(),source.end(),key);
+                hud_previous_active_rows.clear();
+            }
+            if(profile) {
+                hud_clear_us_window+=elapsed_profile_us(clear_begin,profile_clock::now());
+                if(sparse) {
+                    ++hud_sparse_frames_window;
+                    hud_active_rows_window+=active;
+                }
+                hud_cleared_rows_window+=sparse?active:size_t(std::max(0,height));
+            }
         }
 
         void draw_hud()

@@ -6,6 +6,11 @@
 #include <cstring>
 #include <vector>
 
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define JKGM_HUD_SSE2 1
+#endif
+
 namespace jkgm {
     struct hud_dirty_rect {
         int left=0;
@@ -21,12 +26,63 @@ namespace jkgm {
         bool full_upload=false;
     };
 
+    // The DirectDraw Lock exposes raw memory, so no write notifications are
+    // assumed. Test every row of the actual RGB565 source against the key.
+    inline bool hud_row_has_content(std::uint16_t const *row,int width,std::uint16_t key)
+    {
+        int x=0;
+#if defined(JKGM_HUD_SSE2)
+        auto const k=_mm_set1_epi16(static_cast<short>(key));
+        for(;x<=width-32;x+=32) {
+            auto const a=_mm_cmpeq_epi16(_mm_loadu_si128(reinterpret_cast<__m128i const *>(row+x)),k);
+            auto const b=_mm_cmpeq_epi16(_mm_loadu_si128(reinterpret_cast<__m128i const *>(row+x+8)),k);
+            auto const c=_mm_cmpeq_epi16(_mm_loadu_si128(reinterpret_cast<__m128i const *>(row+x+16)),k);
+            auto const d=_mm_cmpeq_epi16(_mm_loadu_si128(reinterpret_cast<__m128i const *>(row+x+24)),k);
+            if(_mm_movemask_epi8(_mm_and_si128(_mm_and_si128(a,b),_mm_and_si128(c,d)))!=0xffff)
+                return true;
+        }
+        for(;x<=width-8;x+=8) {
+            auto const a=_mm_cmpeq_epi16(_mm_loadu_si128(reinterpret_cast<__m128i const *>(row+x)),k);
+            if(_mm_movemask_epi8(a)!=0xffff)return true;
+        }
+#endif
+        for(;x<width;++x)
+            if(row[x]!=key)return true;
+        return false;
+    }
+
+    // Masks describe the current source and the exact raw mirror respectively.
+    // Keep their storage across frames; a non-zero entry means at least one
+    // non-key pixel. Unaligned rows and scalar-width tails are supported.
+    inline std::size_t find_hud_active_rows(std::uint16_t const *source,
+        int width,int height,std::uint16_t key,std::vector<std::uint8_t> &rows)
+    {
+        rows.resize(std::size_t(height));
+        std::size_t active=0;
+        for(int y=0;y<height;++y) {
+            rows[y]=hud_row_has_content(source+std::size_t(y)*width,width,key)?1:0;
+            active+=rows[y];
+        }
+        return active;
+    }
+
+    inline void clear_hud_active_rows(std::uint16_t *source,int width,int height,
+        std::uint16_t key,std::vector<std::uint8_t> const &rows)
+    {
+        for(int y=0;y<height;++y) {
+            if(!rows[y])continue;
+            auto *row=source+std::size_t(y)*width;
+            std::fill_n(row,width,key);
+        }
+    }
+
     // Find changed RGB565 rows before conversion. Full-width memcmp quickly
     // rejects unchanged rows, while 32-row bands limit GL upload call count.
     // Unknown/direct Lock writes are covered: no dirty notifications needed.
     inline hud_dirty_regions find_hud_dirty_regions(
         std::uint16_t const *source,std::uint16_t const *previous,
-        int width,int height,bool force_full)
+        int width,int height,bool force_full,
+        std::uint8_t const *source_rows=nullptr,std::uint8_t const *previous_rows=nullptr)
     {
         hud_dirty_regions out;
         if(!source || width<=0 || height<=0)return out;
@@ -47,6 +103,10 @@ namespace jkgm {
             int const stop=std::min(height,start+rows_per_band);
             int left=width,right=0,top=height,bottom=0;
             for(int y=start;y<stop;++y) {
+                // Both rows are known to consist entirely of the same key.
+                // Still compare a previously active row if content vanished.
+                if(source_rows && previous_rows && !source_rows[y] && !previous_rows[y])
+                    continue;
                 auto const offset=std::size_t(y)*std::size_t(width);
                 auto const *a=source+offset;
                 auto const *b=previous+offset;
@@ -79,3 +139,7 @@ namespace jkgm {
         return out;
     }
 }
+
+#if defined(JKGM_HUD_SSE2)
+#undef JKGM_HUD_SSE2
+#endif

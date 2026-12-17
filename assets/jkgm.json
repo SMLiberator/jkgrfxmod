@@ -134,6 +134,7 @@
     "enable_saber_trails": true,
     "saber_trail_delay": 0.06,
     "enable_gpu_camera_hud": true,
+    "experimental_hud_sparse_rows": true,
     "camera_hud_depth_sort": true,
     "enable_native_fallback": true,
     "experimental_native_world_draw_bypass": false,

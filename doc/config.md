@@ -192,6 +192,8 @@ required.
 
 GPU mesh mutation tracking and adaptive HUD dirty-rectangle updates operate automatically. GPU caching, Camera HUD, sprite instancing, MAT warmup and native fallback remain individually configurable.
 
+`experimental_hud_sparse_rows` (boolean, default `true`) accelerates the legacy DirectDraw RGB565 HUD overlay, not the 3D Camera-Thing HUD. Every live frame still inspects the raw source pixels (including direct Lock writes). Rows known to contain only color-key pixels in both the source and uploaded mirror need no dirty comparison; only non-key source rows need clearing. Dirty rectangles, removed content, color-key changes and first-frame full uploads retain their original behavior. Set `false` for an exact baseline comparison with the previous full-row comparison and full-surface clear. Verbose `PERF HUD_sparse_rows` reports sparse frame counts, average active and cleared rows, and CPU detection/clear times (microseconds, included in `HUDupload`). Active rows are measured only in sparse mode.
+
 
 With verbose renderer profiling, `SUN static caster delta` reports per-cascade owner membership and aggregate signature differences versus the preceding validation, including removals absent from the current submitted snapshot, changes in group/instance count, geometry IDs, transforms and remaining signature inputs. These are diagnostic aggregates, not a definitive cause attribution or new validity rule. `SUN identity geometry cache` reports lookup hits, misses, retained groups, evictions and capacity fallbacks; lookup hits still require exact pose and group validation. Neither experiment changes acquisition of casters or static cascade signature policy.
 

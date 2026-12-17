@@ -203,6 +203,7 @@ namespace jkgm {
         bool enable_saber_trails = true; // GPU-cached saber fan during marker 4/5 collision windows
         float saber_trail_delay = 0.06f; // seconds of delayed blade direction (0.005..0.25)
         bool enable_gpu_camera_hud = true; // Camera-type 3DOs: false forces native diagnostic (HUD then receives postFX)
+        bool experimental_hud_sparse_rows = true; // DirectDraw RGB565 overlay: skip keyed rows and sparse clear
         bool camera_hud_depth_sort = true; // diagnostic: false preserves authored draw order for translucent Camera HUDs
         bool experimental_native_world_draw_bypass = false; // no-fallback diagnostic only
         bool enable_native_fallback = true; // false: suppress mixed native world batches for cache gap diagnostics

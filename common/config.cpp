@@ -846,6 +846,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("enable_gpu_camera_hud")) {
             j.at("enable_gpu_camera_hud").get_to(rv->enable_gpu_camera_hud);
         }
+        if(j.contains("experimental_hud_sparse_rows")) {
+            j.at("experimental_hud_sparse_rows").get_to(rv->experimental_hud_sparse_rows);
+        }
         if(j.contains("camera_hud_depth_sort")) {
             j.at("camera_hud_depth_sort").get_to(rv->camera_hud_depth_sort);
         }
