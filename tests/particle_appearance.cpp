@@ -84,7 +84,7 @@ int main() {
     assert(near(uv[0].u,16.f) && near(uv[0].v,64.f));
     // Flag values leave native 0..0x40 unchanged and range overrides are
     // independently inherited, including an explicitly authored zero.
-    static_assert(particle_extension_mask==0x780U);
+    static_assert(particle_extension_mask==0x1f80U);
     assert((particle_extension_mask&0x7fU)==0U);
     particle_parameters params{};
     auto vflags=particle_flag_variation(particle_random_size|particle_random_roll,params);
@@ -228,5 +228,71 @@ int main() {
     shape={};
     assert(!apply_particle_velocity_shape(shape,.5f,true,particle_velocity_axis,motion,
         {{std::numeric_limits<float>::infinity(),0}}));
+
+    // All four authored head edges face +travel, preserve UV winding,
+    // and have identical trailing extents for equivalent transposed CELs.
+    assert(motion.set(particle_parameter::stretch,1.f));
+    d.textured=true;d.radius=.5f;d.view_position={{0,5,0}};
+    for(unsigned mode=0;mode<4;++mode) {
+        bool const vertical=(mode&1U)!=0, inverted=(mode&2U)!=0;
+        uint32_t const flags=particle_velocity_axis|
+            (vertical?particle_vertical_axis:0U)|(inverted?particle_invert_axis:0U);
+        d.width=vertical?32:128;d.height=vertical?128:32;
+        shape=sample_particle_shape(d.width,d.height,true,{},42,0);
+        assert(apply_particle_velocity_shape(shape,d.radius,true,flags,motion,{{3,0}}));
+        assert(shape.vertical_axis==vertical && shape.inverted_axis==inverted);
+        assert(near(vertical?shape.height_scale:shape.width_scale,3.f));
+        assert(near(vertical?shape.width_scale:shape.height_scale,.25f));
+        assert(near(shape.center_shift,-1.375f));
+        d.shape=shape;g=make_gpu_particle_cloud({d});
+        assert(g && near(g->groups[0].bounds_min[0],-2.875f));
+        assert(near(g->groups[0].bounds_max[0],.125f));
+        assert(near(g->groups[0].bounds_min[2],-.125f));
+        assert(near(g->groups[0].bounds_max[2],.125f));
+        assert(near(g->groups[0].centroid[0],-1.375f));
+        for(auto const &v:g->vertices) {
+            float const head_uv=vertical?v.v:v.u;
+            // Texture top is V=.5, bottom is V=height-.5.
+            float const expected_head=vertical?(inverted?127.5f:.5f):
+                (inverted?.5f:127.5f);
+            assert(near(v.x,near(head_uv,expected_head)?.125f:-2.875f));
+        }
+        auto const &a0=g->vertices[0],&a1=g->vertices[1],&a2=g->vertices[2];
+        assert((a1.x-a0.x)*(a2.z-a0.z)-(a1.z-a0.z)*(a2.x-a0.x)>0.f);
+        // Oblique velocity must rotate the entire trail, not just the head.
+        shape=sample_particle_shape(d.width,d.height,true,{},42,0);
+        assert(apply_particle_velocity_shape(shape,d.radius,true,flags,motion,{{0,-3}}));
+        d.shape=shape;g=make_gpu_particle_cloud({d});
+        assert(g && near(g->groups[0].bounds_min[2],-.125f));
+        assert(near(g->groups[0].bounds_max[2],2.875f));
+        assert(near(g->groups[0].centroid[2],1.375f));
+        // Stationary, no minimum-length flag: skip.
+        shape=sample_particle_shape(d.width,d.height,true,{},42,0);
+        assert(apply_particle_velocity_shape(shape,d.radius,true,flags,motion,{{0,0}}));
+        assert(!shape.visible);
+        // Minimum-length flag protects the selected (not necessarily longest) axis.
+        shape=sample_particle_shape(128,32,true,{},42,0);
+        assert(apply_particle_velocity_shape(shape,d.radius,true,
+            flags|particle_minimum_length,motion,{{0,0}}));
+        assert(shape.visible && near(shape.width_scale,1.f) && near(shape.height_scale,.25f));
+    }
+    // Modifiers do nothing without velocity orientation.
+    shape={};
+    assert(apply_particle_velocity_shape(shape,.5f,true,
+        particle_vertical_axis|particle_invert_axis,motion,{{3,0}}));
+    assert(!shape.velocity_aligned && !shape.vertical_axis && !shape.inverted_axis);
+    // A vertical stretched diamond retains its native wider transverse extent.
+    shape={};
+    assert(apply_particle_velocity_shape(shape,.5f,false,
+        particle_velocity_axis|particle_vertical_axis,motion,{{3,0}}));
+    assert(near(shape.width_scale,1.f) && near(shape.height_scale,3.f));
+    assert(near(shape.center_shift,(std::sqrt(2.f)-3.f)*.5f));
+    // Pure vertical+inverted orientation doesn't resize or move the pivot.
+    assert(motion.set(particle_parameter::stretch,0.f));
+    shape=sample_particle_shape(32,128,true,{},42,0);
+    assert(apply_particle_velocity_shape(shape,.5f,true,
+        particle_velocity_axis|particle_vertical_axis|particle_invert_axis,motion,{{1,0}}));
+    assert(near(shape.width_scale,.25f) && near(shape.height_scale,1.f) &&
+           shape.center_shift==0.f);
 
 }

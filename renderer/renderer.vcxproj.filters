@@ -719,6 +719,9 @@
     <ClInclude Include="sun.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="sun_baked_registry.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="sun_dynamic_shadow_gpu.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>

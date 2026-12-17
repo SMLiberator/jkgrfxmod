@@ -54,7 +54,9 @@ constexpr uint32_t particle_random_size=0x80U;
 constexpr uint32_t particle_random_roll=0x100U;
 constexpr uint32_t particle_velocity_axis=0x200U;
 constexpr uint32_t particle_minimum_length=0x400U;
-constexpr uint32_t particle_extension_mask=0x780U;
+constexpr uint32_t particle_vertical_axis=0x800U; // top instead of right
+constexpr uint32_t particle_invert_axis=0x1000U; // opposite authored edge
+constexpr uint32_t particle_extension_mask=0x1f80U;
 enum class particle_parameter : unsigned { size,roll,stretch,limit };
 struct particle_parameters {
     float size_range=.2f,roll_range=360.f,stretch=0.f,stretch_limit=8.f;
@@ -162,6 +164,7 @@ struct particle_shape {
     float width_scale=1.f,height_scale=1.f,roll=0.f;
     float axis_x=1.f,axis_z=0.f,center_shift=0.f;
     bool velocity_aligned=false,visible=true;
+    bool vertical_axis=false,inverted_axis=false;
 };
 inline particle_shape sample_particle_shape(unsigned width,unsigned height,
     bool aspect,particle_variation const &v,uint32_t signature,uint32_t slot)
@@ -261,21 +264,28 @@ inline bool apply_particle_velocity_direction(particle_shape &s,float radius,
     if(!direction.valid)return false;
     s.velocity_aligned=true;s.roll=0.f;
     s.axis_x=direction.x;s.axis_z=direction.z;
-    // Pure orientation keeps the original center and width intact.
+    s.vertical_axis=(flags&particle_vertical_axis)!=0U;
+    s.inverted_axis=(flags&particle_invert_axis)!=0U;
+    // Pure orientation keeps the original center and dimensions intact.
     if(p.stretch==0.f)return true;
     double const factor=textured?1.0:1.4142135623730951;
-    double const base=2.0*radius*s.width_scale*factor;
+    double const width=2.0*radius*s.width_scale*factor;
     double const height=2.0*radius*s.height_scale;
-    if(!(base>0.0) || !(height>0.0))return false;
+    double const base=s.vertical_axis?height:width;
+    double const cross=s.vertical_axis?width:height;
+    if(!(base>0.0) || !(cross>0.0))return false;
     double length=std::min(base*double(p.stretch_limit),direction.speed*double(p.stretch));
     if(flags&particle_minimum_length)length=std::max(length,base);
     // A collapsed element must not fall through to native rendering.
     if(length<=1.e-8) {s.visible=false;return true;}
-    s.width_scale=float(length/(2.0*radius*factor));
+    if(s.vertical_axis)s.height_scale=float(length/(2.0*radius));
+    else s.width_scale=float(length/(2.0*radius*factor));
     // Front edge stays half a head diameter ahead of the physical point;
-    // circles and shorter-than-wide particles remain centered.
-    s.center_shift=float(.5*(std::min(length,height)-length));
-    return std::isfinite(s.width_scale) && std::isfinite(s.center_shift);
+    // the remaining longitudinal extent trails behind, regardless of the
+    // authored texture edge. center_shift is always along actual velocity.
+    s.center_shift=float(.5*(std::min(length,cross)-length));
+    return std::isfinite(s.width_scale) && std::isfinite(s.height_scale) &&
+           std::isfinite(s.center_shift);
 }
 inline bool apply_particle_velocity_shape(particle_shape &s,float radius,
     bool textured,uint32_t flags,particle_parameters const &p,
@@ -315,7 +325,8 @@ inline std::shared_ptr<gpu_3do_geometry const> make_gpu_particle_cloud(
            !std::isfinite(shape.roll) || !std::isfinite(shape.center_shift) ||
            !std::isfinite(shape.axis_x) || !std::isfinite(shape.axis_z) ||
            !shape.visible || shape.width_scale<=0.f || shape.height_scale<=0.f ||
-           shape.width_scale>(shape.velocity_aligned?512.f:8.f) || shape.height_scale>8.f)
+           shape.width_scale>((shape.velocity_aligned && !shape.vertical_axis)?512.f:8.f) ||
+           shape.height_scale>((shape.velocity_aligned && shape.vertical_axis)?512.f:8.f))
             return {};
         float const hw=dot.radius*shape.width_scale,hh=dot.radius*shape.height_scale;
         float const wide=hw*1.4142135623730951f;
@@ -324,12 +335,25 @@ inline std::shared_ptr<gpu_3do_geometry const> make_gpu_particle_cloud(
                 {{-hw,-hh}},{{hw,-hh}},{{hw,hh}},{{-hw,hh}}}}
             :std::array<std::array<float,2>,4>{{
                 {{-wide,0}},{{0,-hh}},{{wide,0}},{{0,hh}}}};
-        if(shape.velocity_aligned || shape.roll!=0.f) {
-            float const rad=shape.roll*0.01745329251994329577f;
-            float const c=shape.velocity_aligned?shape.axis_x:std::cos(rad);
-            float const sn=shape.velocity_aligned?shape.axis_z:std::sin(rad);
+        if(shape.velocity_aligned) {
+            float const c=shape.axis_x,sn=shape.axis_z;
             for(auto &p:point) {
-                float const x=p[0]+shape.center_shift,z=p[1];
+                // Map the selected authored edge to +travel by a proper
+                // rotation (not a mirror). Shift along actual travel after
+                // the edge mapping, so inversion never moves the tail ahead.
+                float longitudinal=shape.vertical_axis?p[1]:p[0];
+                float transverse=shape.vertical_axis?-p[0]:p[1];
+                if(shape.inverted_axis) {
+                    longitudinal=-longitudinal;transverse=-transverse;
+                }
+                longitudinal+=shape.center_shift;
+                p={{longitudinal*c-transverse*sn,longitudinal*sn+transverse*c}};
+            }
+        } else if(shape.roll!=0.f) {
+            float const rad=shape.roll*0.01745329251994329577f;
+            float const c=std::cos(rad),sn=std::sin(rad);
+            for(auto &p:point) {
+                float const x=p[0],z=p[1];
                 p={{x*c-z*sn,x*sn+z*c}};
             }
         }

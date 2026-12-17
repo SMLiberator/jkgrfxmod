@@ -289,6 +289,7 @@
     <ClInclude Include="sprite_type_registry.hpp" />
     <ClInclude Include="sprite_variants.hpp" />
     <ClInclude Include="sun.hpp" />
+    <ClInclude Include="sun_baked_registry.hpp" />
     <ClInclude Include="sun_dynamic_shadow_gpu.hpp" />
     <ClInclude Include="sun_dynamic_shadow_layout.hpp" />
     <ClInclude Include="sun_shadow.hpp" />
