@@ -8123,7 +8123,8 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
 void jkgm::acquire_sun_baked_casters(
     std::vector<planar_reflection_model_thing> const &candidates,
     std::unordered_set<uint64_t> const &moving_owners,
-    std::vector<gpu_3do_instance> &out,sun_baked_acquisition_stats &stats)
+    std::vector<gpu_3do_instance> &out,sun_baked_acquisition_stats &stats,
+    sun_baked_registry *registry)
 {
     out.clear();stats={};
     if(!the_config || !the_config->use_gpu_cache ||
@@ -8142,6 +8143,7 @@ void jkgm::acquire_sun_baked_casters(
     uint64_t const stamp=gpu_frame_serial?gpu_frame_serial-1U:0U;
     std::vector<uint64_t> key;
     std::array<uint32_t,1024> cuts{};
+    sun_baked_source_pass<whole_impostor_source> sources;
     for(auto const &thing:candidates) {
         ++stats.considered;
         if(!thing_casts_sun_shadows(thing.thing_flags) ||
@@ -8200,32 +8202,57 @@ void jkgm::acquire_sun_baked_casters(
            stamp-motion->second.last_moved<=1U) {
             ++stats.motion_or_animation;continue;
         }
-        auto const *obs=observe_articulated_model(thing.model,now);
-        if(!obs || now<obs->last_change_ms || now-obs->last_change_ms<3000U) {
-            ++stats.unverified;continue;
+        auto read_cuts=[&](uint32_t count) {
+            if(count==1U) {cuts[0]=0U;return true;}
+            uint32_t ptr=0;
+            return count && count<=cuts.size() &&
+                direct_model_read_value(current.rd_thing+0x28U,ptr) &&
+                direct_model_read(ptr,cuts.data(),size_t(count)*4U);
+        };
+        auto verify=[&](uint32_t &count)->whole_impostor_source * {
+            auto const *obs=observe_articulated_model(thing.model,now);
+            if(!obs || now<obs->last_change_ms || now-obs->last_change_ms<3000U) {
+                ++stats.unverified;return nullptr;
+            }
+            baked_model_pose_identity const identity{
+                obs->pose_revision,obs->layout_revision,obs->targeted.revision,
+                mesh_revision::pose_uncertainty_epoch()};
+            bool hit=false;
+            auto const *plan=direct_model_topologies.get(
+                direct_model_read,current.rd_thing,hit,false,thing.model);
+            if(!plan || !read_cuts(plan->node_count)) {
+                ++stats.unverified;return nullptr;
+            }
+            count=plan->node_count;
+            uint32_t final_mesh=0;uint64_t nodes=0;
+            if(!verified_whole_shadow_source_key(*plan,cuts.data(),thing.model,&identity,
+                                                key,final_mesh,nodes)) {
+                ++stats.source_misses;return nullptr;
+            }
+            auto source=whole_impostor_sources.find(key);
+            if(source==whole_impostor_sources.end() || !source->second.geometry ||
+               !source->second.id) {++stats.source_misses;return nullptr;}
+            return &source->second;
+        };
+        // All mutable per-Thing checks above and material checks below are
+        // common to both paths. Never share an animated or moving pose.
+        sun_baked_owner input{};
+        whole_impostor_source *resolved=nullptr;
+        bool const track=registry &&
+            direct_model_read_value(current.rd_thing+0x30U,input.geoset);
+        if(track) {
+            input.owner=owner;input.model=thing.model;input.flags=flags;
+            input.placement=current.world_placement;
+            resolved=sources.resolve(registry->previous(thing.index,input),input,
+                cuts.data(),read_cuts,verify,the_config->experimental_sun_baked_registry_audit,
+                stats.registry);
+        } else {
+            if(registry)++stats.registry.full_checks;
+            uint32_t count=0;
+            resolved=verify(count);
         }
-        baked_model_pose_identity const identity{
-            obs->pose_revision,obs->layout_revision,obs->targeted.revision,
-            mesh_revision::pose_uncertainty_epoch()};
-        bool hit=false;
-        auto const *plan=direct_model_topologies.get(
-            direct_model_read,current.rd_thing,hit,false,thing.model);
-        if(!plan || plan->node_count>cuts.size()) {++stats.unverified;continue;}
-        uint32_t cuts_ptr=0;
-        if(plan->node_count==1U)cuts[0]=0U;
-        else if(!direct_model_read_value(current.rd_thing+0x28U,cuts_ptr) ||
-                !direct_model_read(cuts_ptr,cuts.data(),size_t(plan->node_count)*4U)) {
-            ++stats.unverified;continue;
-        }
-        uint32_t final_mesh=0;uint64_t nodes=0;
-        if(!verified_whole_shadow_source_key(*plan,cuts.data(),thing.model,&identity,
-                                            key,final_mesh,nodes)) {
-            ++stats.source_misses;continue;
-        }
-        auto source=whole_impostor_sources.find(key);
-        if(source==whole_impostor_sources.end() || !source->second.geometry ||
-           !source->second.id) {++stats.source_misses;continue;}
-        auto &cached=source->second;
+        if(!resolved)continue;
+        auto &cached=*resolved;
         auto const upload=native_mat_upload_generation.load(std::memory_order_relaxed);
         if(gpu_mat_mesh_needs_recheck(cached.ready_frame,cached.ready_upload,gpu_frame_serial,upload)) {
             cached.materials_ready=gpu_mesh_materials_ready(*cached.geometry);
@@ -8246,6 +8273,7 @@ void jkgm::acquire_sun_baked_casters(
         instance.casts_sun_shadows=true;instance.dynamic_sun_caster=false;
         instance.shadow_only=true;
         cached.last_used=gpu_frame_serial;
+        if(track)registry->remember(thing.index,input,cached.id);
         out.emplace_back(std::move(instance));++stats.ready;
     }
 }

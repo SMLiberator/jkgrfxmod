@@ -2179,6 +2179,7 @@ void main() {
             uint64_t last_seen=0;
         };
         std::map<sun_shadow_static_cache_key,sun_identity_cache_entry> sun_identity_cache;
+        sun_baked_registry sun_registry;
         // Compact persistent records for verified baked instances only.
         // Weak geometry ownership prevents address recycling from reusing
         // an unrelated source and does not extend mesh cache lifetimes.
@@ -3494,6 +3495,7 @@ void main() {
                 sun_scroll_proof_valid.fill(false);
                 for(auto &records:sun_scroll_world_saved)records={};
                 sun_validation={};
+                sun_registry={};
                 // Sky projection cache cannot survive a level/mode reset.
                 sun_sky_aperture_target.reset();
                 sun_caustic_target.reset();
@@ -13372,6 +13374,7 @@ void main() {
             std::vector<gpu_3do_instance> independent_baked;
             std::vector<gpu_3do_instance const *> cascade_instances;
             if(sun_identity_world!=world) {
+                sun_registry={};
                 sun_static_geometry_cache.clear();
                 sun_identity_cache.clear();
                 sun_compact_cache.clear();
@@ -13398,16 +13401,28 @@ void main() {
                     if(inst.dynamic_sun_caster || inst.impostor_early_proxy)
                         moving_owners.insert(inst.shadow_owner);
                 }
+                auto const scan_begin=owner_diagnostics?profile_clock::now():started;
                 bool const scanned=collect_planar_reflection_things(safe_read,world,scan);
+                auto const resolve_begin=owner_diagnostics?profile_clock::now():started;
                 sun_baked_acquisition_stats stats{};
+                bool const use_registry=scanned && the_config->experimental_sun_baked_registry;
+                if(use_registry)sun_registry.begin();
+                else sun_registry={};
                 if(scanned)acquire_sun_baked_casters(scan.models,moving_owners,
-                                                    independent_baked,stats);
+                    independent_baked,stats,use_registry?&sun_registry:nullptr);
+                auto const resolve_end=owner_diagnostics?profile_clock::now():started;
+                if(stats.registry.mismatches) {
+                    LOG_WARNING("SUN baked registry audit mismatches=",stats.registry.mismatches,
+                                " frame=",gpu_3do_present_serial," using verified sources");
+                    sun_registry={};
+                }
                 size_t offscreen=0;
                 for(auto const &inst:independent_baked) {
                     acquired_owners.insert(inst.shadow_owner);
                     if(!main_owners.count(inst.shadow_owner))++offscreen;
                 }
-                if(owner_diagnostics)
+                if(owner_diagnostics) {
+                    auto const total_us=elapsed_profile_us(started,profile_clock::now());
                     LOG_INFO("SUN independent baked acquisition frame=",gpu_3do_present_serial,
                         " near_check=",int(validation.check[0])," far_check=",int(validation.check[1]),
                         " scan_ok=",scanned," scan_error=",planar_reflection_thing_error_name(scan.error),
@@ -13415,9 +13430,20 @@ void main() {
                         " noncasters=",stats.noncasters," motion_or_animation=",stats.motion_or_animation,
                         " unverified=",stats.unverified," source_misses=",stats.source_misses,
                         " material_unready=",stats.material_unready," acquired=",stats.ready,
-                        " absent_from_main=",offscreen," cpu_us=",elapsed_profile_us(started,profile_clock::now()),
+                        " absent_from_main=",offscreen," cpu_us=",total_us,
+                        " discovery_us=",elapsed_profile_us(scan_begin,resolve_begin),
+                        " resolve_us=",elapsed_profile_us(resolve_begin,resolve_end),
                         " NOTE=verified_baked_only;main_fallback_for_other_casters");
-            }
+                    if(use_registry) {
+                        auto const &r=stats.registry;
+                        LOG_INFO("SUN baked registry frame=",gpu_3do_present_serial,
+                            " previous_matches=",r.candidates," hits=",r.hits,
+                            " full_checks=",r.full_checks," cut_misses=",r.cut_misses,
+                            " budget_skips=",r.budget_skips," audits=",r.audits,
+                            " mismatches=",r.mismatches," retained_bytes=",sun_registry.bytes());
+                    }
+                }
+            } else sun_registry={};
             cascade_instances.reserve(independent_baked.size()+main_instances.size());
             for(auto const &inst:independent_baked)cascade_instances.push_back(&inst);
             for(auto const &inst:main_instances)

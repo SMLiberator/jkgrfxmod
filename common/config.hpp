@@ -225,6 +225,8 @@ namespace jkgm {
         bool experimental_sun_incremental_scroll = false;
         bool experimental_sun_fixed_square_projection = false;
         bool experimental_sun_independent_baked_casters = true;
+        bool experimental_sun_baked_registry = false;
+        bool experimental_sun_baked_registry_audit = false;
         bool experimental_sun_skip_specular_shadows = false; // diagnostic only
         double sun_shadow_update_interval = 0.0; // seconds between full CSM checks; 0=every frame
         bool enable_sprite_shadows = false; // opt-in sun shadow casting for cached SPRs; reception unaffected

@@ -1,4 +1,5 @@
 #include "renderer/sun_shadow.hpp"
+#include "renderer/sun_baked_registry.hpp"
 #include "renderer/sun_sky_caster_mask.hpp"
 #include "renderer/sun_sky_surface.hpp"
 #include "renderer/sun_skybox_thing.hpp"
@@ -12,8 +13,85 @@
 
 using namespace jkgm;
 
+static void test_sun_baked_registry()
+{
+    sun_baked_registry registry;
+    sun_baked_owner car{};
+    car.owner=0x123400000001ULL;car.model=100;car.geoset=-1;
+    car.placement[0]=car.placement[4]=car.placement[8]=1.0f;
+    registry.begin();
+    assert(!registry.previous(3,car));
+    registry.remember(3,car,42);
+    registry.begin();
+    assert(registry.previous(3,car)==42 && !registry.previous(4,car));
+    auto changed=car;
+    ++changed.owner; // same slot and address, new native signature
+    assert(!registry.previous(3,changed));
+    changed=car;changed.model++;
+    assert(!registry.previous(3,changed));
+    changed=car;changed.flags^=0x10U;
+    assert(!registry.previous(3,changed));
+    changed=car;changed.geoset=0;
+    assert(!registry.previous(3,changed));
+    changed=car;changed.placement[9]=0.00001f;
+    assert(!registry.previous(3,changed));
+    changed=car;changed.placement[4]=-1.0f;
+    assert(!registry.previous(3,changed));
+    registry.begin(); // hidden, missing, moving or no longer eligible
+    assert(!registry.previous(3,car));
+
+    struct source {uint64_t id;};
+    source original{42},replacement{43};
+    source *live=&original;
+    uint32_t cuts[3]{};
+    uint32_t cut=0;
+    bool readable=true;
+    auto read=[&](uint32_t count) {
+        cuts[1]=cut;
+        return readable && count==3;
+    };
+    auto verify=[&](uint32_t &count)->source * {
+        count=3;
+        return read(count)?live:nullptr;
+    };
+    sun_baked_registry_stats stats{};
+    sun_baked_source_pass<source> pass;
+    auto resolve=[&](sun_baked_owner const &input,bool audit=false) {
+        return pass.resolve(42,input,cuts,read,verify,audit,stats);
+    };
+    assert(resolve(car)==live && stats.full_checks==1);
+    auto clone=car;
+    ++clone.owner;
+    assert(resolve(clone)==live && stats.hits==1 && stats.full_checks==1);
+    // A shared geometry ID alone cannot prove model or GeoSet identity.
+    changed=clone;changed.model++;
+    assert(resolve(changed)==live && stats.full_checks==2);
+    changed=clone;changed.geoset=1;
+    assert(resolve(changed)==live && stats.full_checks==3);
+    cut=1;live=&replacement;
+    assert(resolve(clone)==live && stats.cut_misses==1);
+    readable=false;
+    assert(!resolve(clone) && stats.cut_misses==2);
+    readable=true;cut=0;live=&original;
+    assert(resolve(clone,true)==live && stats.audits==1 && !stats.mismatches);
+    live=nullptr;
+    assert(!resolve(clone,true) && stats.mismatches==1);
+    assert(!resolve(clone)); // disagreement shuts off reuse
+    // A new validation must refresh mesh, pose and material revisions
+    // even with an unchanged owner and a previous source ID.
+    sun_baked_source_pass<source> next;
+    sun_baked_registry_stats fresh{};
+    live=&replacement;
+    assert(next.resolve(42,car,cuts,read,verify,false,fresh)==live);
+    assert(next.resolve(42,clone,cuts,read,verify,false,fresh)==live);
+    assert(fresh.full_checks==2 && !fresh.hits);
+    assert(next.resolve(43,clone,cuts,read,verify,false,fresh)==live);
+    assert(fresh.hits==1);
+}
+
 int main()
 {
+    test_sun_baked_registry();
     {
         // Identity lookup is unaffected by submission order; different
         // owners and geometry snapshots remain distinct.

@@ -4,6 +4,7 @@
 // alongside the existing validated rdMesh snapshot and revision cache.
 // No native draw callback is invoked; no rdCamera state is changed.
 #include "gpu_3do_preview.hpp"
+#include "sun_baked_registry.hpp"
 #include "planar_reflection_things.hpp"
 #include "planar_reflection_culling.hpp"
 #include <cstddef>
@@ -79,6 +80,7 @@ namespace jkgm {
         }
     };
     struct sun_baked_acquisition_stats {
+        sun_baked_registry_stats registry{};
         size_t considered=0,noncasters=0,motion_or_animation=0,
                unverified=0,source_misses=0,material_unready=0,ready=0;
     };
@@ -87,7 +89,8 @@ namespace jkgm {
     void acquire_sun_baked_casters(
         std::vector<planar_reflection_model_thing> const &candidates,
         std::unordered_set<uint64_t> const &moving_owners,
-        std::vector<gpu_3do_instance> &out,sun_baked_acquisition_stats &stats);
+        std::vector<gpu_3do_instance> &out,sun_baked_acquisition_stats &stats,
+        sun_baked_registry *registry);
 
     // The caller supplies the eligible Thing count. Realtime captures pass
     // all portal/frustum-visible Things, never an arbitrary nearest-N budget.

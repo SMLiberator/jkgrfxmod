@@ -929,6 +929,10 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         }
         if(j.contains("experimental_sun_independent_baked_casters"))
             j.at("experimental_sun_independent_baked_casters").get_to(rv->experimental_sun_independent_baked_casters);
+        if(j.contains("experimental_sun_baked_registry"))
+            j.at("experimental_sun_baked_registry").get_to(rv->experimental_sun_baked_registry);
+        if(j.contains("experimental_sun_baked_registry_audit"))
+            j.at("experimental_sun_baked_registry_audit").get_to(rv->experimental_sun_baked_registry_audit);
         if(j.contains("experimental_sun_fixed_square_projection"))
             j.at("experimental_sun_fixed_square_projection").get_to(rv->experimental_sun_fixed_square_projection);
         if(j.contains("experimental_sun_incremental_scroll"))
