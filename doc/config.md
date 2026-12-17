@@ -2,10 +2,6 @@
 
 This page covers configuration options added or changed by **JkGRfxMod** relative to JkGfxMod. For unchanged display and window settings, use the original JkGfxMod configuration reference. Defaults here are taken from `common/config.hpp`; not every option appears in the sample `jkgm.json`.
 
-## Particle Things
-
-`particle_texture_aspect_ratio` (boolean, default `true`) uses the actual selected MAT CEL aspect ratio for textured native `type=particle` Things while preserving the longest native side. Set to `false` for the earlier square rendering. This does not change .PAR geometry on non-particle Things. See [native particle appearance](native_gameplay_extensions.md#native-particle-appearance) for per-particle COG controls and native fallback limitations.
-
 ## 3DO preparation
 
 `experimental_articulated_3do_persistent_palette` (boolean, default `true`) retains model-space joint palettes for validated idle, frozen and FPS-limited pose bypasses in a separate bounded GPU buffer. The main preview shader composes current camera/Thing placement with the cached joint matrix. Unchanged palettes need no joint-buffer upload. Validated anchors retain packed local palettes and active masks; unchanged placement reuses the compact world pose. The native-indexed world scratch array is only materialized for fallback or static receiver capture. Compact world matrices remain available for collection, culling, lighting and secondary cameras. `PERF articulated_prepared_pose` reports window totals for prepared pose reuse, scratch restoration and CPU timings. Local-palette MDI uses separate Thing-to-view transforms in a reserved transient tail of the palette buffer, indexed by the indirect command; local and camera-space palettes remain separate ordered runs. `PERF articulated_local_draw` distinguishes actual local-palette draws and MDI commands from cache hits. `PERF articulated_persistent_palette` reports reuse, uploads, capacity fallback and retained bytes. Requires the articulated SSBO path.

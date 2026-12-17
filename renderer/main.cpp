@@ -10254,7 +10254,7 @@ namespace {
         bool const textured=(tex_type&2U)!=0U;
         uint32_t signature=0;
         uintptr_t const owner=particle_thing_owner(rdthing,signature);
-        bool const aspect=owner && textured && the_config->particle_texture_aspect_ratio;
+        bool const aspect=owner && textured;
         auto const variation=owner?particle_variations.get(owner,signature):
                                    jkgm::particle_variation{};
         bool const varied=!jkgm::default_particle_variation(variation);
@@ -10373,8 +10373,7 @@ namespace {
                     if((type&2U)!=0U && num_cels>0U && num_cels<=16U) {
                         particle_draw_active={mat,true,false,nullptr,0U,{}};
                         uint32_t signature=0;
-                        if(the_config && the_config->particle_texture_aspect_ratio &&
-                           particle_thing_owner(rdthing,signature)) {
+                        if(particle_thing_owner(rdthing,signature)) {
                             // Native clip has no reliable dot/CEL identity.
                             // Only change its shape if every CEL agrees in aspect.
                             unsigned w=0,h=0;

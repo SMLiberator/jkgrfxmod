@@ -124,7 +124,6 @@ namespace jkgm {
         bool profile_renderer_verbose = false; // opt-in detailed renderer diagnostics
         bool profile_audio = false; // read-only A3D/DirectSound DLL diagnostics
         bool use_gpu_cache = true; // unified GPU 3DO, sprite, and SithWorld rendering
-        bool particle_texture_aspect_ratio = true; // type=particle, preserve longest side
         bool experimental_baked_3do = false; // stable non-animated whole-model preparation bypass
         bool debug_3do_preparation = false; // main-view model preparation path outlines
         bool experimental_impostors = false;

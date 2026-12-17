@@ -12,7 +12,7 @@ Extended sprite types preserve selected orientation axes; compatible bits includ
 
 ## Native particle appearance
 
-The generated native `type=particle` Thing can render its individual particle points as textured billboards. This is not a new .PAR file format. The per-CEL aspect ratio is respected by default (`particle_texture_aspect_ratio`); a 32x128 CEL becomes a 1:4 billboard, preserving the longer side at the native element size. Square and solid-color particles are unchanged by aspect correction. Existing non-particle Things that draw a PAR retain their earlier geometry.
+The generated native `type=particle` Thing can render its individual particle points as textured billboards. This is not a new .PAR file format. The per-CEL aspect ratio is always respected; a 32x128 CEL becomes a 1:4 billboard, preserving the longer side at the native element size. Square and solid-color particles are unchanged by aspect correction. Existing non-particle Things that draw a PAR retain their earlier geometry.
 
 `SetParticleVariation(thing, minSizeScale, maxSizeScale, minRollDegrees, maxRollDegrees)` sets per-particle visual variation on a spawned particle Thing. Size is a dimensionless multiplier of the native element size; roll is in camera-plane degrees. Bounds must be finite, ordered and within 0.01..8 for size and -36000..36000 for roll. Equal bounds apply one fixed value. Pass (1, 1, 0, 0) to restore defaults.
 

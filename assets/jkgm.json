@@ -59,7 +59,6 @@
     "experimental_cog_thing_in_view_fast": false,
     "profile_audio": false,
     "use_gpu_cache": true,
-    "particle_texture_aspect_ratio": true,
     "fast_sector_mode": 1,
     "experimental_world_surface_descriptors": 2,
     "experimental_baked_3do": false,
