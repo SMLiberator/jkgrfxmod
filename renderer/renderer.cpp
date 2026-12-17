@@ -5756,6 +5756,74 @@ void main() {
             return fragment_units>=28;
         }
 
+        // Share native mip selection with the real material resolver. No GL
+        // queries or texture loading are necessary to read image dimensions.
+        static engine_material_debug::native_surface const *gpu_resident_mat_surface(
+            engine_material_debug::native_texture const &tex,unsigned &mip)
+        {
+            using namespace engine_material_debug;
+            auto const valid_surface=[](native_surface const &sf) {
+                return sf.texture_loaded!=0 && sf.texture_handle>0 &&
+                       sf.width>0 && sf.height>0 &&
+                       sf.width<=8192 && sf.height<=8192;
+            };
+            for(unsigned i=0;i<std::min(tex.header[6],4U);i++) {
+                auto const &alpha=tex.alpha_mips[i];
+                auto const &opaque=tex.opaque_mips[i];
+                native_surface const *chosen=nullptr;
+                if((tex.header[0]&1U)!=0 && valid_surface(alpha)) chosen=&alpha;
+                else if(valid_surface(opaque)) chosen=&opaque;
+                else if(valid_surface(alpha)) chosen=&alpha;
+                if(chosen) {mip=i;return chosen;}
+            }
+            return nullptr;
+        }
+
+        bool particle_albedo_dimensions(uintptr_t material,int32_t cel,
+            unsigned &width,unsigned &height) override
+        {
+            using namespace engine_material_debug;
+            if(!texture_cache || !matches_tested_executable())return false;
+            native_material mat{};
+            if(!read_object(material,mat) || !(mat.tex_type&2U) ||
+               !mat.num_texinfo || mat.num_texinfo>16U)return false;
+            cel=cel<0?static_cast<int32_t>(mat.current_cel):cel;
+            cel=std::max(0,std::min(cel,static_cast<int32_t>(mat.num_texinfo)-1));
+            native_texinfo info{};
+            native_texture tex{};
+            if(!read_object(mat.texinfo[cel],info) || !info.texture ||
+               !read_object(info.texture,tex))return false;
+            unsigned mip=0;
+            auto const *chosen=gpu_resident_mat_surface(tex,mip);
+            if(!chosen)return false;
+            auto const id=static_cast<size_t>(chosen->texture_handle);
+            if(!id || id>vidmem_texture_surfaces.size())return false;
+            auto const &surface=vidmem_texture_surfaces[id-1];
+            if(!surface)return false;
+            uint32_t native_id=mat.id;
+            auto const handle=runtime_mat_by_handle.find(id);
+            if(handle!=runtime_mat_by_handle.end() &&
+               handle->second.surface==surface.get() &&
+               handle->second.generation==surface->texture_generation)
+                native_id=handle->second.mat_id;
+            // Live camera images are not texture-cache albedos; fall back to
+            // authored dimensions. During fades choose the dominant image.
+            if(camera_to_mat_albedo(native_id))return false;
+            auto from=surface->albedo_map,to=from;
+            float weight=0.f;
+            auto const ctl=runtime_controls.per_mat.find(native_id);
+            if(ctl!=runtime_controls.per_mat.end() && ctl->second.albedo)
+                resolve_runtime_transition(*ctl->second.albedo,surface->albedo_map,
+                                           from,to,weight);
+            auto const albedo=weight>=.5f?to:from;
+            if(!albedo)return false;
+            auto const dims=texture_cache->get_srgb_texture_dimensions(*albedo);
+            auto const w=get<x>(dims),h=get<y>(dims);
+            if(w<=0 || h<=0)return false;
+            width=static_cast<unsigned>(w);height=static_cast<unsigned>(h);
+            return true;
+        }
+
         gpu_3do_texture resolve_gpu_3do_material(gpu_3do_group const &group)
         {
             gpu_3do_texture out;
@@ -5788,21 +5856,8 @@ void main() {
             // Original MAT alpha bits do not tell us whether a replacement
             // PNG has translucent texels; sample uploaded image metadata.
             out.alpha=false;
-            auto const valid_surface=[](native_surface const &sf) {
-                return sf.texture_loaded!=0 && sf.texture_handle>0 &&
-                       sf.width>0 && sf.height>0 &&
-                       sf.width<=8192 && sf.height<=8192;
-            };
-            native_surface const *chosen=nullptr;
             unsigned mip=0;
-            for(unsigned i=0;i<std::min(tex.header[6],4U);i++) {
-                auto const &alpha=tex.alpha_mips[i];
-                auto const &opaque=tex.opaque_mips[i];
-                if((tex.header[0]&1U)!=0 && valid_surface(alpha)) chosen=&alpha;
-                else if(valid_surface(opaque)) chosen=&opaque;
-                else if(valid_surface(alpha)) chosen=&alpha;
-                if(chosen) { mip=i; break; }
-            }
+            auto const *chosen=gpu_resident_mat_surface(tex,mip);
             if(!chosen) {
                 // Missing native MAT cels must not require a visible native
                 // fallback draw. Ask the tick-bound uploader to warm them.

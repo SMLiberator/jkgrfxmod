@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <cstdlib>
 #include <memory>
 #include <utility>
@@ -56,7 +57,8 @@ constexpr uint32_t particle_velocity_axis=0x200U;
 constexpr uint32_t particle_minimum_length=0x400U;
 constexpr uint32_t particle_vertical_axis=0x800U; // top instead of right
 constexpr uint32_t particle_invert_axis=0x1000U; // opposite authored edge
-constexpr uint32_t particle_extension_mask=0x1f80U;
+constexpr uint32_t particle_uniform_volume=0x2000U;
+constexpr uint32_t particle_extension_mask=0x3f80U;
 enum class particle_parameter : unsigned { size,roll,stretch,limit };
 struct particle_parameters {
     float size_range=.2f,roll_range=360.f,stretch=0.f,stretch_limit=8.f;
@@ -160,9 +162,38 @@ inline float particle_random_fraction(uint32_t signature,uint32_t slot,uint32_t 
     x^=x>>16U;x*=0x7feb352dU;x^=x>>15U;x*=0x846ca68bU;x^=x>>16U;
     return float(x>>8U)*(1.0f/16777216.0f);
 }
+// Convert native uniform-radius samples to uniform-volume samples, without
+// changing the native RNG stream, CEL choices, or restricted angular ranges.
+inline bool redistribute_particle_point(std::array<float,3> &point,float min_radius,
+    float max_radius,bool full_sphere,uint32_t signature,uint32_t slot)
+{
+    if(!std::isfinite(min_radius) || !std::isfinite(max_radius) ||
+       min_radius<0.f || max_radius<min_radius)return false;
+    for(float v:point)if(!std::isfinite(v))return false;
+    double const radius=std::hypot(double(point[0]),double(point[1]),double(point[2]));
+    double const lo=min_radius,hi=max_radius;
+    double const t=hi>lo?std::clamp((radius-lo)/(hi-lo),0.,1.):0.;
+    double const r=std::cbrt(lo*lo*lo+t*(hi*hi*hi-lo*lo*lo));
+    if(full_sphere) {
+        // Hash the original random samples too: signatures need not yet be
+        // unique during native initialization.
+        uint32_t bits=0;
+        for(float v:point) {
+            uint32_t b=0;std::memcpy(&b,&v,sizeof(b));
+            bits=(bits*16777619U)^b;
+        }
+        double const z=2.*particle_random_fraction(signature^bits,slot,0x20c1d9d3U)-1.;
+        double const azimuth=6.283185307179586*particle_random_fraction(signature^bits,slot,0x64b1e277U);
+        double const horizontal=std::sqrt(std::max(0.,1.-z*z));
+        point={{float(r*horizontal*std::cos(azimuth)),float(r*horizontal*std::sin(azimuth)),float(r*z)}};
+    } else if(radius>0.) {
+        for(float &v:point)v=float(double(v)*r/radius);
+    }
+    return true;
+}
 struct particle_shape {
     float width_scale=1.f,height_scale=1.f,roll=0.f;
-    float axis_x=1.f,axis_z=0.f,center_shift=0.f;
+    float axis_x=1.f,axis_y=0.f,axis_z=0.f,center_shift=0.f;
     bool velocity_aligned=false,visible=true;
     bool vertical_axis=false,inverted_axis=false;
 };
@@ -216,41 +247,45 @@ bool read_particle_native_motion(Read const &read,uintptr_t owner,
 // Translation and radial expansion share the same camera-space basis.
 // local is the native unexpanded point; modelview has the current scaled
 // basis. No translation or subtraction of large world positions is needed.
-inline std::array<float,2> particle_project_thing_velocity(
+inline std::array<float,3> particle_project_thing_velocity(
     std::array<float,12> const &view,std::array<float,3> const &velocity)
 {
     return {{view[0]*velocity[0]+view[3]*velocity[1]+view[6]*velocity[2],
+             view[1]*velocity[0]+view[4]*velocity[1]+view[7]*velocity[2],
              view[2]*velocity[0]+view[5]*velocity[1]+view[8]*velocity[2]}};
 }
-inline std::array<float,2> particle_projected_velocity(
-    std::array<float,2> const &translation,std::array<float,12> const &modelview,
+inline std::array<float,3> particle_projected_velocity(
+    std::array<float,3> const &translation,std::array<float,12> const &modelview,
     std::array<float,3> const &local,float expansion_per_scale)
 {
     auto result=translation;
     if(expansion_per_scale!=0.f) {
         result[0]+=expansion_per_scale*(modelview[0]*local[0]+
                    modelview[3]*local[1]+modelview[6]*local[2]);
-        result[1]+=expansion_per_scale*(modelview[2]*local[0]+
+        result[1]+=expansion_per_scale*(modelview[1]*local[0]+
+                   modelview[4]*local[1]+modelview[7]*local[2]);
+        result[2]+=expansion_per_scale*(modelview[2]*local[0]+
                    modelview[5]*local[1]+modelview[8]*local[2]);
     }
     return result;
 }
 struct particle_velocity_direction {
     double speed=0.0;
-    float x=1.f,z=0.f;
+    float x=1.f,y=0.f,z=0.f;
     bool valid=true;
 };
 inline particle_velocity_direction particle_resolve_velocity(
-    std::array<float,2> const &velocity)
+    std::array<float,3> const &velocity)
 {
     particle_velocity_direction result{};
-    if(!std::isfinite(velocity[0]) || !std::isfinite(velocity[1])) {
+    if(!std::isfinite(velocity[0]) || !std::isfinite(velocity[1]) || !std::isfinite(velocity[2])) {
         result.valid=false;return result;
     }
-    result.speed=std::hypot(double(velocity[0]),double(velocity[1]));
+    result.speed=std::hypot(double(velocity[0]),double(velocity[1]),double(velocity[2]));
     if(result.speed>1.e-8) {
         result.x=float(double(velocity[0])/result.speed);
-        result.z=float(double(velocity[1])/result.speed);
+        result.y=float(double(velocity[1])/result.speed);
+        result.z=float(double(velocity[2])/result.speed);
     }
     return result;
 }
@@ -263,7 +298,7 @@ inline bool apply_particle_velocity_direction(particle_shape &s,float radius,
     if(!(flags&particle_velocity_axis))return true;
     if(!direction.valid)return false;
     s.velocity_aligned=true;s.roll=0.f;
-    s.axis_x=direction.x;s.axis_z=direction.z;
+    s.axis_x=direction.x;s.axis_y=direction.y;s.axis_z=direction.z;
     s.vertical_axis=(flags&particle_vertical_axis)!=0U;
     s.inverted_axis=(flags&particle_invert_axis)!=0U;
     // Pure orientation keeps the original center and dimensions intact.
@@ -292,7 +327,7 @@ inline bool apply_particle_velocity_shape(particle_shape &s,float radius,
     std::array<float,2> const &velocity)
 {
     return apply_particle_velocity_direction(s,radius,textured,flags,p,
-        particle_resolve_velocity(velocity));
+        particle_resolve_velocity({{velocity[0],0.f,velocity[1]}}));
 }
 struct gpu_particle_dot {
     std::array<float,3> view_position{};
@@ -323,7 +358,7 @@ inline std::shared_ptr<gpu_3do_geometry const> make_gpu_particle_cloud(
         auto const &shape=dot.shape;
         if(!std::isfinite(shape.width_scale) || !std::isfinite(shape.height_scale) ||
            !std::isfinite(shape.roll) || !std::isfinite(shape.center_shift) ||
-           !std::isfinite(shape.axis_x) || !std::isfinite(shape.axis_z) ||
+           !std::isfinite(shape.axis_x) || !std::isfinite(shape.axis_y) || !std::isfinite(shape.axis_z) ||
            !shape.visible || shape.width_scale<=0.f || shape.height_scale<=0.f ||
            shape.width_scale>((shape.velocity_aligned && !shape.vertical_axis)?512.f:8.f) ||
            shape.height_scale>((shape.velocity_aligned && shape.vertical_axis)?512.f:8.f))
@@ -335,27 +370,57 @@ inline std::shared_ptr<gpu_3do_geometry const> make_gpu_particle_cloud(
                 {{-hw,-hh}},{{hw,-hh}},{{hw,hh}},{{-hw,hh}}}}
             :std::array<std::array<float,2>,4>{{
                 {{-wide,0}},{{0,-hh}},{{wide,0}},{{0,hh}}}};
+        std::array<std::array<float,3>,4> offsets{};
+        std::array<float,3> normal{{0.f,-1.f,0.f}};
         if(shape.velocity_aligned) {
-            float const c=shape.axis_x,sn=shape.axis_z;
-            for(auto &p:point) {
-                // Map the selected authored edge to +travel by a proper
-                // rotation (not a mirror). Shift along actual travel after
-                // the edge mapping, so inversion never moves the tail ahead.
+            // The longitudinal axis is actual 3D travel. Rotate only about
+            // that axis to face the eye, so it foreshortens naturally.
+            std::array<float,3> const axis{{shape.axis_x,shape.axis_y,shape.axis_z}};
+            auto const cross=[](auto const &a,auto const &b) {
+                return std::array<float,3>{{a[1]*b[2]-a[2]*b[1],
+                    a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]}};
+            };
+            auto const length=[](auto const &a) {
+                return std::sqrt(a[0]*a[0]+a[1]*a[1]+a[2]*a[2]);
+            };
+            std::array<float,3> eye{{-dot.view_position[0],-dot.view_position[1],-dot.view_position[2]}};
+            float const distance=length(eye);
+            if(distance>1.e-8f)for(float &v:eye)v/=distance;
+            else eye={{0.f,-1.f,0.f}};
+            auto transverse_axis=cross(eye,axis);
+            float transverse_length=length(transverse_axis);
+            if(transverse_length<1.e-5f) {
+                // Looking along the axis: any transverse direction is valid.
+                std::array<float,3> const fallback=std::abs(axis[2])<.9f?
+                    std::array<float,3>{{0,0,1}}:std::array<float,3>{{1,0,0}};
+                transverse_axis=cross(fallback,axis);
+                transverse_length=length(transverse_axis);
+            }
+            if(!(transverse_length>0.f) || !std::isfinite(transverse_length))return {};
+            for(float &v:transverse_axis)v/=transverse_length;
+            normal=cross(axis,transverse_axis);
+            for(size_t k=0;k<point.size();++k) {
+                auto const &p=point[k];
                 float longitudinal=shape.vertical_axis?p[1]:p[0];
                 float transverse=shape.vertical_axis?-p[0]:p[1];
                 if(shape.inverted_axis) {
                     longitudinal=-longitudinal;transverse=-transverse;
                 }
                 longitudinal+=shape.center_shift;
-                p={{longitudinal*c-transverse*sn,longitudinal*sn+transverse*c}};
+                for(unsigned j=0;j<3;++j)
+                    offsets[k][j]=longitudinal*axis[j]+transverse*transverse_axis[j];
             }
-        } else if(shape.roll!=0.f) {
-            float const rad=shape.roll*0.01745329251994329577f;
-            float const c=std::cos(rad),sn=std::sin(rad);
-            for(auto &p:point) {
-                float const x=p[0],z=p[1];
-                p={{x*c-z*sn,x*sn+z*c}};
+        } else {
+            if(shape.roll!=0.f) {
+                float const rad=shape.roll*0.01745329251994329577f;
+                float const c=std::cos(rad),sn=std::sin(rad);
+                for(auto &p:point) {
+                    float const x=p[0],z=p[1];
+                    p={{x*c-z*sn,x*sn+z*c}};
+                }
             }
+            for(size_t k=0;k<point.size();++k)
+                offsets[k]={{point[k][0],0.f,point[k][1]}};
         }
         float const u0=0.5f, v0=0.5f;
         float const u1=float(dot.width)-0.5f;
@@ -373,11 +438,11 @@ inline std::shared_ptr<gpu_3do_geometry const> make_gpu_particle_cloud(
         uint32_t const first=static_cast<uint32_t>(geometry->vertices.size());
         for(int k=0;k<4;++k) {
             gpu_3do_vertex v{};
-            v.x=dot.view_position[0]+point[k][0];
-            v.y=dot.view_position[1];
-            v.z=dot.view_position[2]+point[k][1];
+            v.x=dot.view_position[0]+offsets[k][0];
+            v.y=dot.view_position[1]+offsets[k][1];
+            v.z=dot.view_position[2]+offsets[k][2];
             v.u=uv[k][0];v.v=uv[k][1];
-            v.ny=v.lny=-1.0f;
+            v.nx=v.lnx=normal[0];v.ny=v.lny=normal[1];v.nz=v.lnz=normal[2];
             v.fax=dot.view_position[0];
             v.fay=dot.view_position[1];
             v.faz=dot.view_position[2];
@@ -390,13 +455,16 @@ inline std::shared_ptr<gpu_3do_geometry const> make_gpu_particle_cloud(
         for(uint32_t k=1;k<4;++k) {
             auto const &v=geometry->vertices[first+k];
             group.bounds_min[0]=std::min(group.bounds_min[0],v.x);
+            group.bounds_min[1]=std::min(group.bounds_min[1],v.y);
             group.bounds_min[2]=std::min(group.bounds_min[2],v.z);
             group.bounds_max[0]=std::max(group.bounds_max[0],v.x);
+            group.bounds_max[1]=std::max(group.bounds_max[1],v.y);
             group.bounds_max[2]=std::max(group.bounds_max[2],v.z);
         }
         group.centroid=dot.view_position;
         if(shape.velocity_aligned) {
             group.centroid[0]+=shape.center_shift*shape.axis_x;
+            group.centroid[1]+=shape.center_shift*shape.axis_y;
             group.centroid[2]+=shape.center_shift*shape.axis_z;
         }
         geometry->indices.insert(geometry->indices.end(),

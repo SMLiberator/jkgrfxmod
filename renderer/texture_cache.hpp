@@ -48,6 +48,7 @@ namespace jkgm {
 
         virtual gl::texture_view get_texture_handle(srgb_texture_id id) const = 0;
         virtual bool has_nonopaque_alpha(srgb_texture_id id) const = 0;
+        virtual size<2,int> get_srgb_texture_dimensions(srgb_texture_id id) const = 0;
         virtual gl::texture_view get_texture_handle(linear_texture_id id) const = 0;
     };
 

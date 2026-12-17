@@ -10260,6 +10260,62 @@ namespace {
         reinterpret_cast<native_particle_clip_fn>(particle_clip_addr);
     bool native_particle_hook_active=false;
     bool particle_owns_addproc_hook=false;
+    constexpr uintptr_t particle_init_addr=0x004f2010U;
+    using native_particle_init_fn=void (__cdecl *)(void *);
+    native_particle_init_fn RealNativeParticleInit=
+        reinterpret_cast<native_particle_init_fn>(particle_init_addr);
+    bool native_particle_init_hook_active=false;
+
+    void __cdecl HookedNativeParticleInit(void *thing)
+    {
+        auto *owner=static_cast<uint8_t *>(thing);
+        uint32_t type=0,rd_type=0,flags=0;
+        if(owner && gpu_span_readable(owner,0x15cU)) {
+            std::memcpy(&type,owner+0x0cU,4);
+            std::memcpy(&rd_type,owner+0xc4U,4);
+            std::memcpy(&flags,owner+0x130U,4);
+        }
+        // rdType==5 here is the authored PAR duplication path, not a
+        // generated cloud. Leave it entirely alone.
+        bool const redistribute=type==11U && rd_type!=5U &&
+            (flags&jkgm::particle_uniform_volume)!=0U;
+        RealNativeParticleInit(thing);
+        if(!redistribute)return;
+        uint32_t cloud=0,signature=0;
+        std::memcpy(&rd_type,owner+0xc4U,4);
+        std::memcpy(&cloud,owner+0xc8U,4);
+        std::memcpy(&signature,owner+0x74U,4);
+        if(rd_type!=5U || !gpu_span_readable(
+                reinterpret_cast<void const *>(uintptr_t(cloud)),0x40U))return;
+        auto const *p=reinterpret_cast<uint8_t const *>(uintptr_t(cloud));
+        uint32_t count=0,positions=0;
+        std::memcpy(&count,p+0x24U,4);
+        std::memcpy(&positions,p+0x28U,4);
+        if(!count || count>256U || positions<0x10000U)return;
+        auto *destination=reinterpret_cast<void *>(uintptr_t(positions));
+        size_t const bytes=size_t(count)*12U;
+        MEMORY_BASIC_INFORMATION region{};
+        if(!VirtualQuery(destination,&region,sizeof(region)) ||
+           region.State!=MEM_COMMIT || (region.Protect&PAGE_GUARD) ||
+           ((region.Protect&0xffU)!=PAGE_READWRITE &&
+            (region.Protect&0xffU)!=PAGE_WRITECOPY &&
+            (region.Protect&0xffU)!=PAGE_EXECUTE_READWRITE &&
+            (region.Protect&0xffU)!=PAGE_EXECUTE_WRITECOPY) ||
+           uintptr_t(positions)+bytes>reinterpret_cast<uintptr_t>(region.BaseAddress)+region.RegionSize)
+            return;
+        float lo=0,hi=0,pitch=0,yaw=0;
+        std::memcpy(&lo,owner+0x144U,4);std::memcpy(&hi,owner+0x148U,4);
+        std::memcpy(&pitch,owner+0x14cU,4);std::memcpy(&yaw,owner+0x150U,4);
+        if(!std::isfinite(pitch) || !std::isfinite(yaw))return;
+        bool const full_sphere=(pitch==0.f || std::abs(pitch)>=180.f) &&
+                               (yaw==0.f || std::abs(yaw)>=180.f);
+        std::array<std::array<float,3>,256> points{};
+        std::memcpy(points.data(),destination,bytes);
+        for(uint32_t i=0;i<count;++i)
+            if(!jkgm::redistribute_particle_point(points[i],lo,hi,full_sphere,signature,i))
+                return;
+        std::memcpy(destination,points.data(),bytes);
+    }
 
     struct particle_draw_context {
         uint32_t material=0;
@@ -10345,7 +10401,7 @@ namespace {
         if(owner && native_particle_layout_verified)
             read(owner+0x130U,&flags,4U);
         jkgm::particle_parameters const parameters=
-            (flags&jkgm::particle_extension_mask)?
+            (flags&(jkgm::particle_extension_mask&~jkgm::particle_uniform_volume))?
                 particle_parameters_for(owner,signature):jkgm::particle_parameters{};
         auto variation=jkgm::particle_flag_variation(flags,parameters);
         auto const cog_variation=owner?particle_variations.get(owner,signature):
@@ -10364,7 +10420,7 @@ namespace {
         if(!jkgm::gpu_3do_matrix_finite(placement))return false;
         auto const modelview=jkgm::gpu_3do_native_modelview(view,placement);
         auto const translation=align?jkgm::particle_project_thing_velocity(
-            view,motion.velocity):std::array<float,2>{};
+            view,motion.velocity):std::array<float,3>{};
         // Particles with translation only share direction/length input, so
         // project and normalize once per cloud, not per element.
         auto const cloud_direction=align && motion.expansion_per_scale==0.f?
@@ -10375,7 +10431,8 @@ namespace {
         dots.reserve(count);
         // Many particles share the same CEL. Read native MAT dimensions
         // once per distinct cel rather than VirtualQuery per billboard.
-        std::unordered_map<int32_t,std::pair<unsigned,unsigned>> cel_dimensions;
+        struct particle_cel_dimensions {unsigned width,height,aspect_width,aspect_height;};
+        std::unordered_map<int32_t,particle_cel_dimensions> cel_dimensions;
         for(uint32_t i=0;i<count;++i) {
             jkgm::gpu_particle_dot dot{};
             std::array<float,3> local{};
@@ -10398,15 +10455,21 @@ namespace {
                     if(!particle_texture_dimensions(
                            mat,static_cast<uint32_t>(cel),width,height))
                         return false;
-                    found=cel_dimensions.emplace(
-                        cel,std::make_pair(width,height)).first;
+                    particle_cel_dimensions dims{width,height,width,height};
+                    if(aspect && the_renderer)
+                        the_renderer->particle_albedo_dimensions(mat,cel,
+                            dims.aspect_width,dims.aspect_height);
+                    found=cel_dimensions.emplace(cel,dims).first;
                 }
-                dot.width=found->second.first;
-                dot.height=found->second.second;
-            }
-            if(aspect || varied)
+                dot.width=found->second.width;
+                dot.height=found->second.height;
+                if(aspect || varied)
+                    dot.shape=jkgm::sample_particle_shape(
+                        found->second.aspect_width,found->second.aspect_height,
+                        aspect,variation,signature,i);
+            } else if(varied)
                 dot.shape=jkgm::sample_particle_shape(
-                    dot.width,dot.height,aspect,variation,signature,i);
+                    dot.width,dot.height,false,variation,signature,i);
             if(align) {
                 auto const direction=motion.expansion_per_scale==0.f?cloud_direction:
                     jkgm::particle_resolve_velocity(jkgm::particle_projected_velocity(
@@ -10501,10 +10564,14 @@ namespace {
                             // Only change its shape if every CEL agrees in aspect.
                             unsigned w=0,h=0;
                             bool uniform=particle_texture_dimensions(mat,0U,w,h);
+                            if(uniform && the_renderer)
+                                the_renderer->particle_albedo_dimensions(mat,0,w,h);
                             for(unsigned c=1U;uniform && c<num_cels;++c) {
                                 unsigned cw=0,ch=0;
-                                uniform=particle_texture_dimensions(mat,c,cw,ch) &&
-                                    w*ch==h*cw;
+                                uniform=particle_texture_dimensions(mat,c,cw,ch);
+                                if(uniform && the_renderer)
+                                    the_renderer->particle_albedo_dimensions(mat,static_cast<int32_t>(c),cw,ch);
+                                uniform=uniform && uint64_t(w)*ch==uint64_t(h)*cw;
                             }
                             if(uniform) {
                                 auto const shape=jkgm::sample_particle_shape(
@@ -12941,7 +13008,7 @@ namespace {
             return false;
         }
         particle_owns_addproc_hook=need_proc;
-        // No additional detours: verify the instructions that establish the
+        // Verify the instructions that establish the
         // precise particle/velocity layout before reading any new offsets.
         auto const matches=[](uintptr_t a,auto const &bytes) {
             auto const *p=reinterpret_cast<void const *>(a);
@@ -12971,7 +13038,24 @@ namespace {
             matches(0x5051b4U,set_flags);
         if(!native_particle_layout_verified)
             LOG_WARNING("Extended particle flags disabled: native motion layout mismatch");
-        else LOG_INFO("Extended particle typeflags and template parameters enabled");
+        else {
+            LOG_INFO("Extended particle typeflags and template parameters enabled");
+            constexpr uint8_t init_entry[]={0x83,0xec,0x20,0xb9,0x02,0x00,0x00,0x00,
+                0x53,0x55,0x56,0x8b,0x74,0x24,0x30,0x57,
+                0x8b,0x86,0xc4,0x00,0x00,0x00};
+            constexpr uint8_t distribution_range[]={0xd9,0x86,0x48,0x01,0x00,0x00,
+                0xd8,0xa6,0x44,0x01,0x00,0x00};
+            constexpr uint8_t distribution_data[]={0x8b,0x96,0xc8,0x00,0x00,0x00,
+                0x33,0xed,0x8b,0x42,0x24};
+            if(matches(particle_init_addr,init_entry) &&
+               matches(0x4f2104U,distribution_range) &&
+               matches(0x4f2129U,distribution_data)) {
+                LONG const err=DetourAttach(&(PVOID &)RealNativeParticleInit,HookedNativeParticleInit);
+                native_particle_init_hook_active=err==NO_ERROR;
+                if(err!=NO_ERROR)LOG_WARNING("Uniform particle distribution hook failed: ",err);
+                else LOG_INFO("Uniform particle distribution enabled (0x2000)");
+            } else LOG_WARNING("Uniform particle distribution disabled: native init mismatch");
+        }
         LOG_INFO("Textured particle MAT billboards enabled (solid MATs unchanged)");
         return true;
     }
@@ -17929,6 +18013,7 @@ bool attach_hooks()
         thing_light_clone_hook_active=false;
         native_save_template_hook_active=false;
         particle_owns_addproc_hook=false;
+        native_particle_init_hook_active=false;
         native_particle_layout_verified=false;
         pending_sprite_flare_spans.clear();
         flare_draw_trace_count=flare_face_trace_count=flare_alpha_trace_count=
@@ -18033,6 +18118,10 @@ bool detach_hooks()
     }
     // A particle may share the sprite AddProcFace detour. Detach only the
     // native particle callbacks first; the owner removes AddProcFace below.
+    if(native_particle_init_hook_active) {
+        DetourDetach(&(PVOID &)RealNativeParticleInit,HookedNativeParticleInit);
+        native_particle_init_hook_active=false;
+    }
     if(native_particle_hook_active) {
         DetourDetach(&(PVOID &)RealNativeParticleClip,HookedNativeParticleClip);
         DetourDetach(&(PVOID &)RealNativeParticleDraw,HookedNativeParticleDraw);

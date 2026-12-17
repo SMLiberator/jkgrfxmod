@@ -43,6 +43,8 @@ namespace jkgm {
         // A D3D texture upload can invalidate native MAT-to-handle associations
         // even when JK's pause screen doesn't change renderer mode.
         virtual void notify_texture_uploaded() = 0;
+        // Resident image metadata only; keep original MAT dimensions for UVs.
+        virtual bool particle_albedo_dimensions(uintptr_t,int32_t,unsigned &,unsigned &) {return false;}
 
         virtual void initialize(HINSTANCE hInstance, HWND parentWnd) = 0;
 

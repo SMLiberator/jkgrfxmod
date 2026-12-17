@@ -84,7 +84,7 @@ int main() {
     assert(near(uv[0].u,16.f) && near(uv[0].v,64.f));
     // Flag values leave native 0..0x40 unchanged and range overrides are
     // independently inherited, including an explicitly authored zero.
-    static_assert(particle_extension_mask==0x1f80U);
+    static_assert(particle_extension_mask==0x3f80U);
     assert((particle_extension_mask&0x7fU)==0U);
     particle_parameters params{};
     auto vflags=particle_flag_variation(particle_random_size|particle_random_roll,params);
@@ -156,9 +156,9 @@ int main() {
     std::array<float,12> modelview{{0,-2,0, 2,0,0, 0,0,2, 100,200,300}};
     auto const translation=particle_project_thing_velocity(view,{{4,5,6}});
     auto vel=particle_projected_velocity(translation,modelview,{{1,2,3}},.5f);
-    assert(near(vel[0],7.f) && near(vel[1],9.f));
+    assert(near(vel[0],7.f) && near(vel[1],-5.f) && near(vel[2],9.f));
     vel=particle_projected_velocity(translation,modelview,{{1,2,3}},0.f);
-    assert(near(vel[0],5.f) && near(vel[1],6.f));
+    assert(near(vel[0],5.f) && near(vel[1],-4.f) && near(vel[2],6.f));
     // The shape is made from the real width/height before velocity is applied.
     // Unit radius 0.5, base dimensions 1x1, travel +X at 3u/s.
     particle_parameters motion{};
@@ -295,4 +295,58 @@ int main() {
     assert(near(shape.width_scale,.25f) && near(shape.height_scale,1.f) &&
            shape.center_shift==0.f);
 
+
+    // The 3D axis changes view depth and foreshortens naturally, rather
+    // than using a projected speed and drawing an eye-facing plane.
+    assert(motion.set(particle_parameter::stretch,1.f));
+    shape={};
+    auto const dir=particle_resolve_velocity({{0,3,4}});
+    assert(near(float(dir.speed),5.f) && near(dir.y,.6f) && near(dir.z,.8f));
+    assert(apply_particle_velocity_direction(shape,.5f,true,
+        particle_velocity_axis,motion,dir));
+    assert(near(shape.width_scale,5.f));
+    d.width=d.height=64;d.shape=shape;d.view_position={{0,10,0}};
+    g=make_gpu_particle_cloud({d});
+    assert(g && near(g->groups[0].bounds_min[1],7.3f));
+    assert(near(g->groups[0].bounds_max[1],10.3f));
+    assert(near(g->groups[0].bounds_min[2],-3.6f));
+    assert(near(g->groups[0].bounds_max[2],.4f));
+    assert(near(g->groups[0].centroid[1],8.8f));
+    auto const &p0=g->vertices[0],&p1=g->vertices[1],&p3=g->vertices[3];
+    assert(near(p1.y-p0.y,3.f) && near(p1.z-p0.z,4.f));
+    assert(near(std::hypot(p3.x-p0.x,p3.y-p0.y,p3.z-p0.z),1.f));
+    assert(near(p0.ny*.6f+p0.nz*.8f,0.f));
+    // Exactly on-axis: finite edge-on geometry, not a full-size billboard.
+    shape={};
+    assert(apply_particle_velocity_direction(shape,.5f,true,
+        particle_velocity_axis,motion,particle_resolve_velocity({{0,3,0}})));
+    d.shape=shape;g=make_gpu_particle_cloud({d});
+    assert(g && near(g->groups[0].bounds_max[1]-g->groups[0].bounds_min[1],3.f));
+    // Uniform-volume CDF, preserving restricted direction and inner radius.
+    std::array<float,3> point{{.5f,0,0}};
+    assert(redistribute_particle_point(point,0,1,false,123,0));
+    assert(near(point[0],std::cbrt(.5f)) && point[1]==0.f && point[2]==0.f);
+    point={{0,1.5f,0}};
+    assert(redistribute_particle_point(point,1,2,false,123,0));
+    assert(near(point[1],std::cbrt(4.5f)));
+    point={{0,0,1}};
+    assert(redistribute_particle_point(point,1,1,true,123,0));
+    assert(near(std::hypot(point[0],point[1],point[2]),1.f));
+    assert(!redistribute_particle_point(point,2,1,false,123,0));
+    unsigned inner=0;double mean_z=0.;
+    for(unsigned i=0;i<8192;++i) {
+        float const radius=(float(i)+.5f)/8192.f;
+        point={{radius,0,0}};
+        assert(redistribute_particle_point(point,0,1,true,123,i));
+        float const r=std::hypot(point[0],point[1],point[2]);
+        if(r<.5f)++inner;
+        mean_z+=point[2]/r;
+    }
+    assert(inner==1024U && std::abs(mean_z/8192.)<.035);
+    // Replacement aspect is independent of original MAT UV normalization.
+    d.width=d.height=32;d.shape=sample_particle_shape(256,64,true,{},42,0);
+    g=make_gpu_particle_cloud({d});
+    assert(g && near(g->groups[0].bounds_max[0]-g->groups[0].bounds_min[0],1.f));
+    assert(near(g->groups[0].bounds_max[2]-g->groups[0].bounds_min[2],.25f));
+    assert(near(g->vertices[1].u,31.5f) && near(g->vertices[1].v,31.5f));
 }

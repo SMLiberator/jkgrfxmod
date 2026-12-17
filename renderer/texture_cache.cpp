@@ -615,6 +615,10 @@ namespace jkgm {
             {
                 return at(srgb_textures, id).handle;
             }
+            size<2,int> get_srgb_texture_dimensions(srgb_texture_id id) const override
+            {
+                return at(srgb_textures,id).dims;
+            }
             bool has_nonopaque_alpha(srgb_texture_id id) const override
             {
                 return at(srgb_textures, id).nonopaque_alpha;
