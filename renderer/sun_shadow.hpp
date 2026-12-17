@@ -5,6 +5,7 @@
 #include "sun.hpp"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -16,8 +17,6 @@
 
 namespace jkgm {
 
-// Only atlas-rendered owners leave the broad cascades. Unknown owners
-// and overflowing/unrendered Things retain their low-res shadow fallback.
 // Schedule expensive near/far caster validation in real time, never by
 // frame count. Invalid caches override the interval immediately.
 inline bool sun_shadow_cascade_validation_due(
@@ -29,6 +28,45 @@ inline bool sun_shadow_cascade_validation_due(
            seconds_since_last_check>=interval;
 }
 
+struct sun_shadow_validation_plan {
+    std::array<bool,2> check{};
+    std::array<bool,2> timer_due{};
+
+    bool any() const { return check[0] || check[1]; }
+};
+
+// The dynamic atlas shares a validated world projection, but each static
+// cascade has its own deadline. Camera movement can force just one check.
+struct sun_shadow_validation_schedule {
+    using clock=std::chrono::steady_clock;
+    std::array<clock::time_point,2> last{};
+    bool valid=false;
+
+    sun_shadow_validation_plan plan(clock::time_point now,double interval,
+                                    std::array<bool,2> const &usable) const
+    {
+        sun_shadow_validation_plan result;
+        for(int c=0;c<2;++c) {
+            double const age=std::chrono::duration<double>(now-last[c]).count();
+            result.timer_due[c]=sun_shadow_cascade_validation_due(age,interval,true);
+            result.check[c]=!valid || !usable[c] || result.timer_due[c];
+        }
+        return result;
+    }
+
+    void finish(clock::time_point now,sun_shadow_validation_plan const &work,
+                bool complete)
+    {
+        // An incomplete pair must retry before either map can be retained.
+        valid=complete;
+        if(!complete)return;
+        for(int c=0;c<2;++c)
+            if(work.check[c])last[c]=now;
+    }
+};
+
+// Only atlas-rendered owners leave the broad cascades. Unknown owners
+// and overflowing/unrendered Things retain their low-res shadow fallback.
 inline bool sun_shadow_caster_in_static_cascades(
     uint64_t owner,std::unordered_set<uint64_t> const &atlas_owners)
 {

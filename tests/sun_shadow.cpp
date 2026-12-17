@@ -98,6 +98,42 @@ int main()
     assert(sun_shadow_cascade_validation_due(
         std::numeric_limits<double>::infinity(),0.1,true));
     assert(sun_shadow_cascade_validation_due(-1.0,0.1,true));
+    {
+        sun_shadow_validation_schedule schedule;
+        using clock=sun_shadow_validation_schedule::clock;
+        auto at=[](int ms) { return clock::time_point{}+std::chrono::milliseconds(ms); };
+        std::array<bool,2> const covered{{true,true}};
+        auto work=schedule.plan(at(0),1.0,covered);
+        assert(work.check[0] && work.check[1]);
+        schedule.finish(at(0),work,true);
+        assert(!schedule.plan(at(100),1.0,covered).any());
+
+        // Repeated far-only coverage misses must never postpone near checks.
+        for(int ms:{200,500,800}) {
+            work=schedule.plan(at(ms),1.0,{{true,false}});
+            assert(!work.check[0] && work.check[1] && !work.timer_due[1]);
+            schedule.finish(at(ms),work,true);
+        }
+        work=schedule.plan(at(1000),1.0,covered);
+        assert(work.check[0] && work.timer_due[0] && !work.check[1]);
+        schedule.finish(at(1000),work,true);
+        work=schedule.plan(at(1200),1.0,{{false,true}});
+        assert(work.check[0] && !work.check[1]);
+        schedule.finish(at(1200),work,true);
+        assert(!schedule.plan(at(1799),1.0,covered).any());
+        work=schedule.plan(at(1800),1.0,covered);
+        assert(!work.check[0] && work.check[1] && work.timer_due[1]);
+        auto const mixed=schedule.plan(at(1800),1.0,{{false,true}});
+        assert(mixed.check[0] && mixed.check[1] && !mixed.timer_due[0]);
+        schedule.finish(at(1800),work,false);
+        work=schedule.plan(at(1801),1.0,covered);
+        assert(work.check[0] && work.check[1]);
+        schedule.finish(at(1801),work,true);
+        work=schedule.plan(at(1802),1.0,{{false,false}});
+        assert(work.check[0] && work.check[1]);
+        work=schedule.plan(at(1802),0.0,covered);
+        assert(work.check[0] && work.check[1]);
+    }
     // Optional sun range: zero keeps the old unlimited behaviour; a positive
     // range clamps the far cascade and fades added sun out completely.
     assert(thing_casts_sun_shadows(0U));

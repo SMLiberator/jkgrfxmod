@@ -2220,10 +2220,10 @@ void main() {
         // Last fully validated global sun projection. The dynamic atlas
         // continues rendering every frame while cascade checks are throttled.
         sun_shadow_projection sun_shadow_validated_world_view{};
-        std::chrono::steady_clock::time_point sun_shadow_last_validation{};
-        bool sun_shadow_validated_world_view_ready=false;
-        uint64_t sun_profile_throttle_skipped=0;
-        uint64_t sun_profile_throttle_checked=0;
+        sun_shadow_validation_schedule sun_validation{};
+        // Index by the checked cascade mask (near=1, far=2).
+        std::array<uint64_t,4> sun_profile_validation_frames{};
+        std::array<uint64_t,4> sun_profile_validation_us{};
         uint64_t sun_profile_throttle_forced_early=0;
         // Forced-check causes are sampled independently; near/far camera
         // coverage failures can overlap in a single frame.
@@ -2234,7 +2234,6 @@ void main() {
         std::array<uint64_t,2> sun_profile_forced_coverage{};
         uint64_t sun_profile_checked_pass_us=0;
         uint64_t sun_profile_checked_pass_count=0;
-        uint64_t sun_profile_skipped_pass_us=0;
         uint64_t sun_profile_checked_pass_peak_us=0;
         uint64_t sun_profile_skipped_pass_peak_us=0;
         bool sun_shadow_ready=false;
@@ -3494,8 +3493,7 @@ void main() {
                 sun_shadow_static_cached={{false,false}};
                 sun_scroll_proof_valid.fill(false);
                 for(auto &records:sun_scroll_world_saved)records={};
-                sun_shadow_validated_world_view_ready=false;
-                sun_shadow_last_validation={};
+                sun_validation={};
                 // Sky projection cache cannot survive a level/mode reset.
                 sun_sky_aperture_target.reset();
                 sun_caustic_target.reset();
@@ -11929,7 +11927,7 @@ void main() {
                          identity!=sun_level_sky_identity)) {
                 sun_sky_aperture_target.reset();
                 sun_shadow_cascade_cached={{false,false}};
-                sun_shadow_validated_world_view_ready=false;
+                sun_validation={};
             }
             sun_level_has_sky=present;
             sun_level_sky_known=known;
@@ -13170,70 +13168,44 @@ void main() {
                 float(get<x>(conf_scr_res));
             auto const validation_now=std::chrono::steady_clock::now();
             double const interval=the_config->sun_shadow_update_interval;
-            bool cached_usable=sun_shadow_validated_world_view_ready;
-            for(int cascade=0;cascade<2 && cached_usable;++cascade) {
-                cached_usable=sun_shadow_cascade_cached[cascade] &&
-                    sun_shadow_worlds[cascade]==world &&
-                    sun_shadow_revisions[cascade]==map.revision;
-                for(int axis=0;axis<3 && cached_usable;++axis)
-                    cached_usable=std::fabs(direction[axis]-
-                        sun_shadow_directions[cascade][axis])<1.0e-5f;
-                if(!cached_usable)break;
-                float const distance=cascade==0
+            std::array<bool,2> usable{};
+            std::array<bool,2> world_ok{},sun_ok{};
+            for(int c=0;c<2 && sun_validation.valid;++c) {
+                world_ok[c]=sun_shadow_cascade_cached[c] &&
+                    sun_shadow_worlds[c]==world &&
+                    sun_shadow_revisions[c]==map.revision;
+                if(!world_ok[c])continue;
+                sun_ok[c]=true;
+                for(int axis=0;axis<3 && sun_ok[c];++axis)
+                    sun_ok[c]=std::fabs(direction[axis]-
+                        sun_shadow_directions[c][axis])<1.0e-5f;
+                if(!sun_ok[c])continue;
+                float const distance=c==0
                     ?the_config->sun_shadow_near_distance
                     :sun_shadow_effective_far_distance(
                          the_config->sun_shadow_far_distance,
                          the_config->sun_max_distance);
-                cached_usable=sun_shadow_projection_covers_camera(
-                    sun_shadow_views[cascade],camera.position,camera.right,
+                usable[c]=sun_shadow_projection_covers_camera(
+                    sun_shadow_views[c],camera.position,camera.right,
                     camera.up,camera.forward,horizontal,vertical,distance);
             }
-            double const since_validation=
-                sun_shadow_last_validation==
-                    std::chrono::steady_clock::time_point{}
-                    ?std::numeric_limits<double>::infinity()
-                    :std::chrono::duration<double>(
-                        validation_now-sun_shadow_last_validation).count();
-            bool const skip_cascade_validation=
-                !sun_shadow_cascade_validation_due(
-                    since_validation,interval,cached_usable);
-            if(the_config->profile_renderer) {
-                if(skip_cascade_validation)++sun_profile_throttle_skipped;
-                else if(interval>0.0) {
-                    ++sun_profile_throttle_checked;
-                    if(since_validation>=interval)
+            auto const validation=sun_validation.plan(validation_now,interval,usable);
+            bool const skip_cascade_validation=!validation.any();
+            if(the_config->profile_renderer && validation.any() && interval>0.0) {
+                if(!sun_validation.valid) {
+                    ++sun_profile_forced_unready;
+                    ++sun_profile_throttle_forced_early;
+                } else {
+                    // Count each frame once, including when a timer on one
+                    // cascade coincides with a coverage miss on the other.
+                    if(validation.timer_due[0] || validation.timer_due[1])
                         ++sun_profile_throttle_due_timer;
-                    else if(since_validation>=0.0) {
-                        ++sun_profile_throttle_forced_early;
-                        if(!sun_shadow_validated_world_view_ready)
-                            ++sun_profile_forced_unready;
-                        else for(int c=0;c<2;++c) {
-                            if(!sun_shadow_cascade_cached[c] ||
-                               sun_shadow_worlds[c]!=world ||
-                               sun_shadow_revisions[c]!=map.revision) {
-                                ++sun_profile_forced_world;
-                                continue;
-                            }
-                            bool direction_changed=false;
-                            for(int axis=0;axis<3;++axis)
-                                direction_changed=direction_changed ||
-                                    std::fabs(direction[axis]-
-                                        sun_shadow_directions[c][axis])>=1.0e-5f;
-                            if(direction_changed) {
-                                ++sun_profile_forced_sun;
-                                continue;
-                            }
-                            float const distance=c==0
-                                ?the_config->sun_shadow_near_distance
-                                :sun_shadow_effective_far_distance(
-                                     the_config->sun_shadow_far_distance,
-                                     the_config->sun_max_distance);
-                            if(!sun_shadow_projection_covers_camera(
-                                    sun_shadow_views[c],camera.position,
-                                    camera.right,camera.up,camera.forward,
-                                    horizontal,vertical,distance))
-                                ++sun_profile_forced_coverage[c];
-                        }
+                    else ++sun_profile_throttle_forced_early;
+                    for(int c=0;c<2;++c) {
+                        if(!validation.check[c] || validation.timer_due[c])continue;
+                        if(!world_ok[c])++sun_profile_forced_world;
+                        else if(!sun_ok[c])++sun_profile_forced_sun;
+                        else ++sun_profile_forced_coverage[c];
                     }
                 }
             }
@@ -13437,6 +13409,7 @@ void main() {
                 }
                 if(owner_diagnostics)
                     LOG_INFO("SUN independent baked acquisition frame=",gpu_3do_present_serial,
+                        " near_check=",int(validation.check[0])," far_check=",int(validation.check[1]),
                         " scan_ok=",scanned," scan_error=",planar_reflection_thing_error_name(scan.error),
                         " discovered=",scan.models.size()," considered=",stats.considered,
                         " noncasters=",stats.noncasters," motion_or_animation=",stats.motion_or_animation,
@@ -13947,6 +13920,7 @@ void main() {
             auto const projection_started=the_config->profile_renderer
                 ?profile_clock::now():profile_clock::time_point{};
             if(!make_sun_shadow_projection(map.world,direction,world_view,model_bounds)) {
+                sun_validation={};
                 sun_failure("no valid sun projection (world + casting 3DO bounds)");
                 return;
             }
@@ -14060,8 +14034,17 @@ void main() {
                          " unknown_owner_parts=",unknown_owner_parts,
                          " atlas_owners=",sun_dynamic_atlas_owners.size());
             }
-            if(!skip_cascade_validation) {
             for(int cascade=0;cascade<2;++cascade) {
+            if(!validation.check[cascade]) {
+                // Retain depth and its exact projection as a pair. Keep the
+                // atlas/near/far query slots ordered even for a single skip.
+                sun_shadow_cascade_ready[cascade]=true;
+                if(sun_gpu_timing) {
+                    sun_gpu_queries.timestamp(size_t(cascade)+1U,true);
+                    sun_gpu_queries.timestamp(size_t(cascade)+1U,false);
+                }
+                continue;
+            }
             auto const cascade_begin=the_config->profile_renderer
                 ?profile_clock::now():profile_clock::time_point{};
             sun_shadow_projection view=world_view;
@@ -15682,36 +15665,23 @@ void main() {
             sun_shadow_caster_signatures[cascade]=caster_signature;
             sun_shadow_cascade_ready[cascade]=true;
             } // cascade
-            } else {
-                // Depth textures and their matching projection matrices are
-                // retained. Do not skip the dynamic atlas above.
-                sun_shadow_cascade_ready={{true,true}};
-                if(sun_gpu_timing) {
-                    for(size_t cascade=1;cascade<=2;++cascade) {
-                        sun_gpu_queries.timestamp(cascade,true);
-                        sun_gpu_queries.timestamp(cascade,false);
-                    }
-                }
-            }
             if(sun_gpu_timing)sun_gpu_queries.end();
             sun_shadow_ready=sun_shadow_cascade_ready[0] &&
                              sun_shadow_cascade_ready[1];
             if(!sun_shadow_ready && !sun_shadow_frame_failure)
                 sun_shadow_frame_failure="one or both cascades incomplete";
             if(!skip_cascade_validation) {
-                // Do not establish a new throttle window after a failed or
-                // incomplete validation; retry on the next frame instead.
-                sun_shadow_validated_world_view_ready=sun_shadow_ready;
-                if(sun_shadow_ready) {
-                    sun_shadow_validated_world_view=world_view;
-                    sun_shadow_last_validation=validation_now;
-                }
+                sun_validation.finish(validation_now,validation,sun_shadow_ready);
+                if(sun_shadow_ready)sun_shadow_validated_world_view=world_view;
             }
             if(the_config->profile_renderer) {
                 auto const pass_us=elapsed_profile_us(
                     sun_pass_started,profile_clock::now());
+                unsigned const mask=(validation.check[0]?1U:0U) |
+                                    (validation.check[1]?2U:0U);
+                ++sun_profile_validation_frames[mask];
+                sun_profile_validation_us[mask]+=pass_us;
                 if(skip_cascade_validation) {
-                    sun_profile_skipped_pass_us+=pass_us;
                     sun_profile_skipped_pass_peak_us=std::max(
                         sun_profile_skipped_pass_peak_us,pass_us);
                 } else {
@@ -15734,10 +15704,23 @@ void main() {
                     sun_profile_static_redraws[1],"/",
                     sun_profile_working_redraws[1],
                     " NOTE=full_hits_skip_all_shadow_draws; static_hits_still_blit_static_and_render_movers");
+                auto const &scope_frames=sun_profile_validation_frames;
+                auto scope_avg=[&](unsigned mask) {
+                    return sun_profile_validation_us[mask]/
+                        std::max<uint64_t>(1,scope_frames[mask]);
+                };
+                LOG_INFO("SUN validation scope near_only=",scope_frames[1],
+                    " far_only=",scope_frames[2]," both=",scope_frames[3],
+                    " neither=",scope_frames[0],
+                    " near_only_us_avg=",scope_avg(1),
+                    " far_only_us_avg=",scope_avg(2),
+                    " both_us_avg=",scope_avg(3),
+                    " neither_us_avg=",scope_avg(0),
+                    " NOTE=whole_sun_pass_CPU_including_atlas");
                 LOG_INFO("SUN cascade validation throttle interval_s=",
                     std::to_string(interval),
-                    " skipped_frames=",sun_profile_throttle_skipped,
-                    " checked_frames=",sun_profile_throttle_checked,
+                    " skipped_frames=",scope_frames[0],
+                    " checked_frames=",sun_profile_checked_pass_count,
                     " forced_early_checks=",sun_profile_throttle_forced_early,
                     " NOTE=dynamic_atlas_updated_each_frame");
                 LOG_INFO("SUN validation early reasons timer_due=",
@@ -15753,8 +15736,7 @@ void main() {
                         std::max<uint64_t>(1,sun_profile_checked_pass_count),
                     "/",sun_profile_checked_pass_peak_us,
                     " skipped_us_avg/peak=",
-                    sun_profile_skipped_pass_us/
-                        std::max<uint64_t>(1,sun_profile_throttle_skipped),
+                    scope_avg(0),
                     "/",sun_profile_skipped_pass_peak_us,
                     " NOTE=includes_dynamic_atlas_CPU_not_GPU");
                 // Orthogonal miss reasons: totals can exceed the miss count.
@@ -15779,9 +15761,8 @@ void main() {
                     };
                     log_misses("full",sun_profile_full_misses[c]);
                     log_misses("static",sun_profile_static_misses[c]);
-                    auto const checks=sun_profile_full_hits[c]+
-                        sun_profile_working_redraws[c];
-                    auto const frames=checks+sun_profile_throttle_skipped;
+                    auto const checks=scope_frames[1U<<c]+scope_frames[3];
+                    auto const frames=sun_profile_checked_pass_count+scope_frames[0];
                     LOG_INFO("SUN cache CPU cascade=",c,
                         " preparation_us_total=",sun_profile_prepare_us[c],
                         " preparation_us_per_frame=",
@@ -15956,8 +15937,8 @@ void main() {
                     " ring_busy_skips=",sun_gpu_skipped,
                     " supported=",sun_gpu_queries.is_supported(),
                     " NOTE=delayed_nonblocking_timestamps_cascade_zero_if_cached");
-                sun_profile_throttle_skipped=0;
-                sun_profile_throttle_checked=0;
+                sun_profile_validation_frames.fill(0);
+                sun_profile_validation_us.fill(0);
                 sun_profile_throttle_forced_early=0;
                 sun_profile_throttle_due_timer=0;
                 sun_profile_forced_unready=0;
@@ -15966,7 +15947,6 @@ void main() {
                 sun_profile_forced_coverage.fill(0);
                 sun_profile_checked_pass_us=0;
                 sun_profile_checked_pass_count=0;
-                sun_profile_skipped_pass_us=0;
                 sun_profile_checked_pass_peak_us=0;
                 sun_profile_skipped_pass_peak_us=0;
                 sun_profile_prepare_us.fill(0);
