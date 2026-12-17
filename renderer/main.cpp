@@ -202,6 +202,7 @@ namespace {
     // Defined beside the native SPR registry; only samples Thing state.
     jkgm::thing_opacity_state sample_3do_opacity(void const *thing);
     void clear_thing_opacity();
+    jkgm::particle_variation_registry particle_variations;
     thread_local uint64_t active_native_shadow_owner=0;
     thread_local float active_native_lod_bias=1.0f;
     thread_local uint64_t active_native_spotlight_family=0;
@@ -8485,6 +8486,7 @@ void jkgm::reset_gpu_3do_instances()
     std::vector<jkgm::articulated_3do_joint>().swap(articulated_local_rebuilt);
     direct_pose_profile={};
     clear_thing_opacity(); // levels may recycle Thing pointers/signatures
+    particle_variations.clear();
     gpu_mesh_cache_peak=0;
     gpu_mesh_cache_last_trim_frame=0;
     gpu_sprite_quads.clear();
@@ -10179,6 +10181,7 @@ namespace {
         void const *clipped_vertices=nullptr;
         unsigned clipped_count=0;
         jkgm::particle_clip_bounds quad{};
+        float width_scale=1.f,height_scale=1.f;
     };
     thread_local particle_draw_context particle_draw_active{};
 
@@ -10186,6 +10189,30 @@ namespace {
     // needs the same genuine per-CEL MAT dimensions.
     bool particle_texture_dimensions(uint32_t material,uint32_t wall_cel,
                                      unsigned &width,unsigned &height);
+    // Use the same audited rdThing owner link as the ordinary sprite route.
+    // rdParticle can also belong to static PAR geometry: require Sith type 11
+    // and the exact embedded renderData address before extending its appearance.
+    bool particle_thing_identity(void const *thing,uint32_t &signature)
+    {
+        if(!thing || !gpu_span_readable(thing,0xc8U))return false;
+        auto const *p=static_cast<uint8_t const *>(thing);
+        uint32_t type=0,rd_type=0;
+        std::memcpy(&type,p+0x0cU,4U);
+        std::memcpy(&rd_type,p+0xc4U,4U);
+        if(type!=11U || rd_type!=5U)return false;
+        std::memcpy(&signature,p+0x74U,4U);
+        return true;
+    }
+    uintptr_t particle_thing_owner(void const *rdthing,uint32_t &signature)
+    {
+        if(!rdthing || !gpu_span_readable(rdthing,0x48U))return 0U;
+        uint32_t owner=0;
+        std::memcpy(&owner,static_cast<uint8_t const *>(rdthing)+0x44U,4U);
+        if(owner<0x10000U || uintptr_t(owner)+0xc4U!=uintptr_t(rdthing) ||
+           !particle_thing_identity(reinterpret_cast<void const *>(uintptr_t(owner)),signature))
+            return 0U;
+        return uintptr_t(owner);
+    }
     unsigned gpu_particle_logs=0,gpu_particle_reject_logs=0;
     bool submit_gpu_particle_cloud(void *rdthing,void *orientation)
     {
@@ -10225,6 +10252,12 @@ namespace {
         uint32_t tex_type=0;
         if(!read(uintptr_t(mat),&tex_type,4))return false;
         bool const textured=(tex_type&2U)!=0U;
+        uint32_t signature=0;
+        uintptr_t const owner=particle_thing_owner(rdthing,signature);
+        bool const aspect=owner && textured && the_config->particle_texture_aspect_ratio;
+        auto const variation=owner?particle_variations.get(owner,signature):
+                                   jkgm::particle_variation{};
+        bool const varied=!jkgm::default_particle_variation(variation);
         jkgm::gpu_3do_matrix34 view{},inverse{},placement{};
         if(!jkgm::read_active_rd_camera_view(view) ||
            !jkgm::gpu_polyline_inverse_view(view,inverse))
@@ -10267,6 +10300,9 @@ namespace {
                 dot.width=found->second.first;
                 dot.height=found->second.second;
             }
+            if(aspect || varied)
+                dot.shape=jkgm::sample_particle_shape(
+                    dot.width,dot.height,aspect,variation,signature,i);
             dots.push_back(dot);
         }
         auto geometry=jkgm::make_gpu_particle_cloud(dots);
@@ -10302,7 +10338,9 @@ namespace {
         pending_gpu_instances.emplace_back(std::move(inst));
         if(the_config->profile_renderer && gpu_particle_logs++<8U)
             LOG_INFO("GPU PARTICLE cloud submitted count=",count,
-                     " textured=",textured?1:0," radius=",radius);
+                     " textured=",textured?1:0," radius=",radius,
+                     " generated_thing=",owner?1:0," aspect=",aspect?1:0,
+                     " varied=",varied?1:0);
         return true;
     }
 
@@ -10332,8 +10370,28 @@ namespace {
                         uintptr_t(mat)),4);
                     std::memcpy(&num_cels,reinterpret_cast<void const *>(
                         uintptr_t(mat)+0x64U),4);
-                    if((type&2U)!=0U && num_cels>0U && num_cels<=16U)
+                    if((type&2U)!=0U && num_cels>0U && num_cels<=16U) {
                         particle_draw_active={mat,true,false,nullptr,0U,{}};
+                        uint32_t signature=0;
+                        if(the_config && the_config->particle_texture_aspect_ratio &&
+                           particle_thing_owner(rdthing,signature)) {
+                            // Native clip has no reliable dot/CEL identity.
+                            // Only change its shape if every CEL agrees in aspect.
+                            unsigned w=0,h=0;
+                            bool uniform=particle_texture_dimensions(mat,0U,w,h);
+                            for(unsigned c=1U;uniform && c<num_cels;++c) {
+                                unsigned cw=0,ch=0;
+                                uniform=particle_texture_dimensions(mat,c,cw,ch) &&
+                                    w*ch==h*cw;
+                            }
+                            if(uniform) {
+                                auto const shape=jkgm::sample_particle_shape(
+                                    w,h,true,{},0U,0U);
+                                particle_draw_active.width_scale=shape.width_scale;
+                                particle_draw_active.height_scale=shape.height_scale;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -10354,7 +10412,8 @@ namespace {
         // Modify only this particle's camera-space vertices before the native
         // clipper runs. Solid-color particles remain completely untouched.
         bool const valid=candidate && jkgm::particle_make_textured_square(
-            static_cast<jkgm::particle_clip_vertex *>(vertices),4,bounds);
+            static_cast<jkgm::particle_clip_vertex *>(vertices),4,bounds,
+            state.width_scale,state.height_scale);
         state.has_clipped_face=false;
         int const result=RealNativeParticleClip(frustum,vertices,count);
         if(valid && result>=3 && result<=16 &&
@@ -15497,6 +15556,23 @@ namespace {
         return true;
     }
 
+    // SetParticleVariation(thing, minSizeScale, maxSizeScale,
+    //                      minRollDegrees, maxRollDegrees)
+    // Samples are attached to native array slots, not render traversal order.
+    void __cdecl cog_set_particle_variation(void *ctx)
+    {
+        float const max_roll=cog_pop_float(ctx);
+        float const min_roll=cog_pop_float(ctx);
+        float const max_size=cog_pop_float(ctx);
+        float const min_size=cog_pop_float(ctx);
+        void *thing=cog_pop_thing(ctx);
+        uint32_t signature=0;
+        if(!particle_thing_identity(thing,signature))return;
+        if(!particle_variations.set(reinterpret_cast<uintptr_t>(thing),signature,
+                {min_size,max_size,min_roll,max_roll}))
+            LOG_WARNING("SetParticleVariation: invalid size/roll range or registry full");
+    }
+
     void __cdecl cog_set_sprite_info(void *ctx)
     {
         float const seconds=cog_pop_float(ctx);
@@ -17049,6 +17125,7 @@ namespace {
         cog_verb_entry{"resetmatclearcoat", cog_reset_mat_clearcoat},
         cog_verb_entry{"setthingopacity", cog_set_thing_opacity},
         cog_verb_entry{"getthingopacity", cog_get_thing_opacity},
+        cog_verb_entry{"setparticlevariation", cog_set_particle_variation},
         cog_verb_entry{"setspriteinfo", cog_set_sprite_info},
         cog_verb_entry{"getspriteinfo", cog_get_sprite_info},
         cog_verb_entry{"setspriteroll", cog_set_sprite_roll},
@@ -17803,6 +17880,7 @@ bool detach_hooks()
         DetourDetach(&(PVOID &)RealNativeParticleDraw,HookedNativeParticleDraw);
         native_particle_hook_active=false;
         particle_draw_active={};
+        particle_variations.clear();
     }
     if(particle_owns_addproc_hook) {
         DetourDetach(&(PVOID &)RealSpriteAddProc,HookedSpriteAddProc);

@@ -495,6 +495,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("use_gpu_cache")) {
             j.at("use_gpu_cache").get_to(rv->use_gpu_cache);
         }
+        if(j.contains("particle_texture_aspect_ratio")) {
+            j.at("particle_texture_aspect_ratio").get_to(rv->particle_texture_aspect_ratio);
+        }
         if(j.contains("experimental_3do_occlusion_culling")) {
             j.at("experimental_3do_occlusion_culling").get_to(
                 rv->experimental_3do_occlusion_culling);

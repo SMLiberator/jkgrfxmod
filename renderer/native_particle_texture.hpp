@@ -38,9 +38,14 @@ inline bool particle_find_quad_bounds(particle_clip_vertex const* vertices,
 // Native solid-color particle faces never call this helper.
 inline bool particle_make_textured_square(particle_clip_vertex *vertices,
                                            size_t count,
-                                           particle_clip_bounds &out)
+                                           particle_clip_bounds &out,
+                                           float width_scale=1.f,
+                                           float height_scale=1.f)
 {
-    if(!particle_find_quad_bounds(vertices,count,out))return false;
+    if(!std::isfinite(width_scale) || !std::isfinite(height_scale) ||
+       width_scale<=0.f || height_scale<=0.f ||
+       width_scale>1.f || height_scale>1.f ||
+       !particle_find_quad_bounds(vertices,count,out))return false;
     float const depth=vertices[0].y;
     // The native camera-facing particle has constant depth. Reject unexpected
     // non-coplanar data rather than flatten an unrelated primitive.
@@ -55,7 +60,8 @@ inline bool particle_make_textured_square(particle_clip_vertex *vertices,
                                       out.max_z-out.min_z);
     float const cx=0.5f*(out.min_x+out.max_x);
     float const cz=0.5f*(out.min_z+out.max_z);
-    out={cx-halfside,cx+halfside,cz-halfside,cz+halfside};
+    float const hw=halfside*width_scale,hh=halfside*height_scale;
+    out={cx-hw,cx+hw,cz-hh,cz+hh};
     // Same vertex order as the native particle, preserving triangle winding.
     vertices[0]={out.min_x,depth,out.min_z};
     vertices[1]={out.max_x,depth,out.min_z};

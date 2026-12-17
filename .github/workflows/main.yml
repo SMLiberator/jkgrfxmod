@@ -408,6 +408,8 @@ jobs:
         native_sprite_cel_test.exe || exit /b 1
         cl.exe /nologo /EHsc /std:c++17 /I. tests\sprite_instance_info.cpp /Fe:sprite_instance_info_test.exe || exit /b 1
         sprite_instance_info_test.exe || exit /b 1
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\particle_appearance.cpp /Fe:particle_appearance_test.exe || exit /b 1
+        particle_appearance_test.exe || exit /b 1
         cl.exe /nologo /EHsc /std:c++17 /I. tests\sun_dynamic_shadow_layout.cpp /Fe:sun_dynamic_shadow_layout_test.exe || exit /b 1
         sun_dynamic_shadow_layout_test.exe || exit /b 1
 
