@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -48,13 +49,120 @@ public:
     }
     void clear() {entries.clear();}
 };
+// Preserve the entire stock low seven bits (including 0x40).
+constexpr uint32_t particle_random_size=0x80U;
+constexpr uint32_t particle_random_roll=0x100U;
+constexpr uint32_t particle_velocity_axis=0x200U;
+constexpr uint32_t particle_minimum_length=0x400U;
+constexpr uint32_t particle_extension_mask=0x780U;
+enum class particle_parameter : unsigned { size,roll,stretch,limit };
+struct particle_parameters {
+    float size_range=.2f,roll_range=360.f,stretch=0.f,stretch_limit=8.f;
+    unsigned authored=0U;
+    static constexpr unsigned all=15U;
+    bool set(particle_parameter key,float value) {
+        if(!std::isfinite(value))return false;
+        switch(key) {
+        case particle_parameter::size:
+            if(value<0.f || value>.99f)return false;
+            size_range=value;break;
+        case particle_parameter::roll:
+            if(value<0.f || value>36000.f)return false;
+            roll_range=value;break;
+        case particle_parameter::stretch:
+            if(value<0.f || value>3600.f)return false;
+            stretch=value;break;
+        case particle_parameter::limit:
+            if(value<1.f || value>64.f)return false;
+            stretch_limit=value;break;
+        default:return false;
+        }
+        authored|=1U<<unsigned(key);
+        return true;
+    }
+    void inherit_missing(particle_parameters const &parent) {
+        if(!(authored&1U) && (parent.authored&1U))size_range=parent.size_range;
+        if(!(authored&2U) && (parent.authored&2U))roll_range=parent.roll_range;
+        if(!(authored&4U) && (parent.authored&4U))stretch=parent.stretch;
+        if(!(authored&8U) && (parent.authored&8U))stretch_limit=parent.stretch_limit;
+        authored|=parent.authored;
+    }
+};
+inline bool parse_particle_parameter(char const *value,particle_parameter key,
+    particle_parameters &parameters)
+{
+    if(!value)return false;
+    char *end=nullptr;
+    float const v=std::strtof(value,&end);
+    if(end==value)return false;
+    while(*end==' ' || *end=='\t' || *end=='\r' || *end=='\n')++end;
+    return !*end && parameters.set(key,v);
+}
+// Like Thing LOD bias, template parameters live outside native structs.
+// Static templates survive local-world replacement. Live entries match the
+// engine signature; template records are refreshed by the native parser.
+class particle_parameter_registry {
+    struct entry {
+        uint32_t signature=0;
+        particle_parameters parameters{};
+        bool is_template=false,static_template=false;
+    };
+    std::unordered_map<uintptr_t,entry> entries;
+    uintptr_t world_=0,static_world_=0;
+public:
+    bool empty() const {return entries.empty();}
+    void clear() {entries.clear();world_=static_world_=0;}
+    void prepare_world(uintptr_t world,bool is_static=false) {
+        if(!world)return;
+        if(is_static) {
+            if(static_world_!=world) {clear();static_world_=world;}
+        } else if(world_!=world) {
+            for(auto it=entries.begin();it!=entries.end();) {
+                if(it->second.static_template)++it;
+                else it=entries.erase(it);
+            }
+            world_=world;
+        }
+    }
+    bool get(uintptr_t thing,uint32_t signature,particle_parameters &out) const {
+        auto const i=entries.find(thing);
+        if(i==entries.end() ||
+            (!i->second.is_template && i->second.signature!=signature))return false;
+        out=i->second.parameters;
+        return true;
+    }
+    bool set(uintptr_t thing,uint32_t signature,particle_parameters const &p,
+             bool is_template=false,bool is_static=false) {
+        if(!thing)return false;
+        if(!p.authored) {entries.erase(thing);return true;}
+        if(entries.size()>=65536U && entries.find(thing)==entries.end())return false;
+        entries[thing]={signature,p,is_template,is_template&&is_static};
+        return true;
+    }
+};
+inline particle_variation particle_flag_variation(uint32_t flags,
+    particle_parameters const &p)
+{
+    particle_variation v{};
+    if(flags&particle_random_size) {
+        v.min_size=1.f-p.size_range;v.max_size=1.f+p.size_range;
+    }
+    if((flags&particle_random_roll) && !(flags&particle_velocity_axis)) {
+        v.min_roll=-.5f*p.roll_range;v.max_roll=.5f*p.roll_range;
+    }
+    return v;
+}
 inline float particle_random_fraction(uint32_t signature,uint32_t slot,uint32_t salt) {
     // Stateless independent samples, stable across camera passes and frames.
     uint32_t x=signature ^ ((slot+1U)*0x9e3779b9U) ^ salt;
     x^=x>>16U;x*=0x7feb352dU;x^=x>>15U;x*=0x846ca68bU;x^=x>>16U;
     return float(x>>8U)*(1.0f/16777216.0f);
 }
-struct particle_shape { float width_scale=1.f,height_scale=1.f,roll=0.f; };
+struct particle_shape {
+    float width_scale=1.f,height_scale=1.f,roll=0.f;
+    float axis_x=1.f,axis_z=0.f,center_shift=0.f;
+    bool velocity_aligned=false,visible=true;
+};
 inline particle_shape sample_particle_shape(unsigned width,unsigned height,
     bool aspect,particle_variation const &v,uint32_t signature,uint32_t slot)
 {
@@ -70,6 +178,111 @@ inline particle_shape sample_particle_shape(unsigned width,unsigned height,
     r.roll=v.min_roll==v.max_roll?v.min_roll:
         v.min_roll+(v.max_roll-v.min_roll)*particle_random_fraction(signature,slot,0xc8013ea4U);
     return r;
+}
+// Native offsets verified directly against the owner's jkgm(5).exe:
+// parser writes flags at +130; update uses +140 growth/+158 scale.
+// GetThingVel at 5033F0 distinguishes physics (1) from path (2).
+struct particle_native_motion {
+    std::array<float,3> velocity{};
+    float expansion_per_scale=0.f;
+};
+template<class Read>
+bool read_particle_native_motion(Read const &read,uintptr_t owner,
+    uint32_t flags,particle_native_motion &motion)
+{
+    uint32_t move_type=0;
+    if(!read(owner+0x10U,&move_type,4U))return false;
+    if(move_type==1U) {
+        if(!read(owner+0x1d4U,motion.velocity.data(),12U))return false;
+    } else if(move_type==2U) {
+        float speed=0.f;
+        if(!read(owner+0x1e0U,motion.velocity.data(),12U) ||
+           !read(owner+0x1f0U,&speed,4U) || !std::isfinite(speed))return false;
+        for(float &v:motion.velocity)v*=speed;
+    }
+    for(float v:motion.velocity)if(!std::isfinite(v))return false;
+    if(flags&1U) {
+        float rate=0.f,scale=0.f;
+        if(!read(owner+0x140U,&rate,4U) || !read(owner+0x158U,&scale,4U) ||
+           !std::isfinite(rate) || !std::isfinite(scale))return false;
+        // The native update clamps a cloud below .01 before expanding.
+        if(scale>=.01f)motion.expansion_per_scale=rate/scale;
+    }
+    return std::isfinite(motion.expansion_per_scale);
+}
+// Translation and radial expansion share the same camera-space basis.
+// local is the native unexpanded point; modelview has the current scaled
+// basis. No translation or subtraction of large world positions is needed.
+inline std::array<float,2> particle_project_thing_velocity(
+    std::array<float,12> const &view,std::array<float,3> const &velocity)
+{
+    return {{view[0]*velocity[0]+view[3]*velocity[1]+view[6]*velocity[2],
+             view[2]*velocity[0]+view[5]*velocity[1]+view[8]*velocity[2]}};
+}
+inline std::array<float,2> particle_projected_velocity(
+    std::array<float,2> const &translation,std::array<float,12> const &modelview,
+    std::array<float,3> const &local,float expansion_per_scale)
+{
+    auto result=translation;
+    if(expansion_per_scale!=0.f) {
+        result[0]+=expansion_per_scale*(modelview[0]*local[0]+
+                   modelview[3]*local[1]+modelview[6]*local[2]);
+        result[1]+=expansion_per_scale*(modelview[2]*local[0]+
+                   modelview[5]*local[1]+modelview[8]*local[2]);
+    }
+    return result;
+}
+struct particle_velocity_direction {
+    double speed=0.0;
+    float x=1.f,z=0.f;
+    bool valid=true;
+};
+inline particle_velocity_direction particle_resolve_velocity(
+    std::array<float,2> const &velocity)
+{
+    particle_velocity_direction result{};
+    if(!std::isfinite(velocity[0]) || !std::isfinite(velocity[1])) {
+        result.valid=false;return result;
+    }
+    result.speed=std::hypot(double(velocity[0]),double(velocity[1]));
+    if(result.speed>1.e-8) {
+        result.x=float(double(velocity[0])/result.speed);
+        result.z=float(double(velocity[1])/result.speed);
+    }
+    return result;
+}
+// Native solid dots are diamonds widened by sqrt(2); measure their actual
+// longitudinal extent too so the no-shortening flag preserves their size.
+inline bool apply_particle_velocity_direction(particle_shape &s,float radius,
+    bool textured,uint32_t flags,particle_parameters const &p,
+    particle_velocity_direction const &direction)
+{
+    if(!(flags&particle_velocity_axis))return true;
+    if(!direction.valid)return false;
+    s.velocity_aligned=true;s.roll=0.f;
+    s.axis_x=direction.x;s.axis_z=direction.z;
+    // Pure orientation keeps the original center and width intact.
+    if(p.stretch==0.f)return true;
+    double const factor=textured?1.0:1.4142135623730951;
+    double const base=2.0*radius*s.width_scale*factor;
+    double const height=2.0*radius*s.height_scale;
+    if(!(base>0.0) || !(height>0.0))return false;
+    double length=std::min(base*double(p.stretch_limit),direction.speed*double(p.stretch));
+    if(flags&particle_minimum_length)length=std::max(length,base);
+    // A collapsed element must not fall through to native rendering.
+    if(length<=1.e-8) {s.visible=false;return true;}
+    s.width_scale=float(length/(2.0*radius*factor));
+    // Front edge stays half a head diameter ahead of the physical point;
+    // circles and shorter-than-wide particles remain centered.
+    s.center_shift=float(.5*(std::min(length,height)-length));
+    return std::isfinite(s.width_scale) && std::isfinite(s.center_shift);
+}
+inline bool apply_particle_velocity_shape(particle_shape &s,float radius,
+    bool textured,uint32_t flags,particle_parameters const &p,
+    std::array<float,2> const &velocity)
+{
+    return apply_particle_velocity_direction(s,radius,textured,flags,p,
+        particle_resolve_velocity(velocity));
 }
 struct gpu_particle_dot {
     std::array<float,3> view_position{};
@@ -99,8 +312,10 @@ inline std::shared_ptr<gpu_3do_geometry const> make_gpu_particle_cloud(
         for(float v:dot.view_position)if(!std::isfinite(v))return {};
         auto const &shape=dot.shape;
         if(!std::isfinite(shape.width_scale) || !std::isfinite(shape.height_scale) ||
-           !std::isfinite(shape.roll) || shape.width_scale<=0.f ||
-           shape.height_scale<=0.f || shape.width_scale>8.f || shape.height_scale>8.f)
+           !std::isfinite(shape.roll) || !std::isfinite(shape.center_shift) ||
+           !std::isfinite(shape.axis_x) || !std::isfinite(shape.axis_z) ||
+           !shape.visible || shape.width_scale<=0.f || shape.height_scale<=0.f ||
+           shape.width_scale>(shape.velocity_aligned?512.f:8.f) || shape.height_scale>8.f)
             return {};
         float const hw=dot.radius*shape.width_scale,hh=dot.radius*shape.height_scale;
         float const wide=hw*1.4142135623730951f;
@@ -109,11 +324,12 @@ inline std::shared_ptr<gpu_3do_geometry const> make_gpu_particle_cloud(
                 {{-hw,-hh}},{{hw,-hh}},{{hw,hh}},{{-hw,hh}}}}
             :std::array<std::array<float,2>,4>{{
                 {{-wide,0}},{{0,-hh}},{{wide,0}},{{0,hh}}}};
-        if(shape.roll!=0.f) {
+        if(shape.velocity_aligned || shape.roll!=0.f) {
             float const rad=shape.roll*0.01745329251994329577f;
-            float const c=std::cos(rad),sn=std::sin(rad);
+            float const c=shape.velocity_aligned?shape.axis_x:std::cos(rad);
+            float const sn=shape.velocity_aligned?shape.axis_z:std::sin(rad);
             for(auto &p:point) {
-                float const x=p[0],z=p[1];
+                float const x=p[0]+shape.center_shift,z=p[1];
                 p={{x*c-z*sn,x*sn+z*c}};
             }
         }
@@ -155,6 +371,10 @@ inline std::shared_ptr<gpu_3do_geometry const> make_gpu_particle_cloud(
             group.bounds_max[2]=std::max(group.bounds_max[2],v.z);
         }
         group.centroid=dot.view_position;
+        if(shape.velocity_aligned) {
+            group.centroid[0]+=shape.center_shift*shape.axis_x;
+            group.centroid[2]+=shape.center_shift*shape.axis_z;
+        }
         geometry->indices.insert(geometry->indices.end(),
                                   {first,first+1,first+2,
                                    first,first+2,first+3});

@@ -203,6 +203,8 @@ namespace {
     jkgm::thing_opacity_state sample_3do_opacity(void const *thing);
     void clear_thing_opacity();
     jkgm::particle_variation_registry particle_variations;
+    jkgm::particle_parameter_registry particle_parameters_registry;
+    bool native_particle_layout_verified=false;
     thread_local uint64_t active_native_shadow_owner=0;
     thread_local float active_native_lod_bias=1.0f;
     thread_local uint64_t active_native_spotlight_family=0;
@@ -9085,6 +9087,7 @@ namespace {
         bool explicit_color=false;
         bool explicit_lod_bias=false;
         float lod_bias=1.0f;
+        jkgm::particle_parameters particle{};
         jkgm::thing_light_rgb::rgb color=jkgm::thing_light_rgb::white;
     };
     thread_local pending_template_color active_light_rgb_template{};
@@ -9172,8 +9175,81 @@ namespace {
         }
         return false;
     }
+    // Resolve sparse authored overrides in nearest-parent order. The native
+    // pTemplate field is already used by the LightRGB/LOD parser and clone
+    // bridge. A renderer reset must NOT discard template parameters.
+    jkgm::particle_parameters particle_parameters_for(uintptr_t thing,
+        uint32_t signature,bool include_self=true)
+    {
+        jkgm::particle_parameters result{};
+        if(particle_parameters_registry.empty())return result;
+        if(include_self)
+            particle_parameters_registry.get(thing,signature,result);
+        uintptr_t cursor=thing;
+        for(unsigned depth=0;depth<32U &&
+                result.authored!=jkgm::particle_parameters::all;++depth) {
+            if(cursor<0x10000U ||
+               !gpu_span_readable(reinterpret_cast<void const *>(cursor),0x7cU))break;
+            uint32_t parent=0U;
+            std::memcpy(&parent,reinterpret_cast<void const *>(cursor+0x78U),4);
+            if(parent<0x10000U || uintptr_t(parent)==cursor)break;
+            jkgm::particle_parameters inherited{};
+            if(particle_parameters_registry.get(parent,light_rgb_thing_signature(
+                    reinterpret_cast<void const *>(uintptr_t(parent))),inherited))
+                result.inherit_missing(inherited);
+            cursor=parent;
+        }
+        return result;
+    }
+    bool particle_parameter_key(char const *key,jkgm::particle_parameter &field)
+    {
+        if(!key)return false;
+        auto const match=[&](char const *name,size_t n) {
+            return gpu_span_readable(key,n) && _strnicmp(key,name,n)==0;
+        };
+        if(match("sizerange",10U))field=jkgm::particle_parameter::size;
+        else if(match("rollrange",10U))field=jkgm::particle_parameter::roll;
+        else if(match("stretch",8U))field=jkgm::particle_parameter::stretch;
+        else if(match("stretchlimit",13U))field=jkgm::particle_parameter::limit;
+        else return false;
+        return true;
+    }
+    bool particle_parse_parameter_value(char const *value,jkgm::particle_parameter key,
+        jkgm::particle_parameters &parameters)
+    {
+        if(!value)return false;
+        char buffer[64]{};
+        for(size_t i=0;i<sizeof(buffer);++i) {
+            if(!gpu_span_readable(value+i,1U))return false;
+            buffer[i]=value[i];
+            if(!buffer[i])return jkgm::parse_particle_parameter(buffer,key,parameters);
+        }
+        return false;
+    }
     int __cdecl HookedThingParseArg(native_thing_parameter *arg,void *thing)
     {
+        jkgm::particle_parameter particle_key{};
+        if(native_particle_layout_verified && arg && thing &&
+           gpu_span_readable(arg,sizeof(*arg)) &&
+           particle_parameter_key(arg->key,particle_key)) {
+            auto const address=reinterpret_cast<uintptr_t>(thing);
+            uint32_t const signature=light_rgb_thing_signature(thing);
+            auto parameters=active_light_rgb_template.active?
+                active_light_rgb_template.particle:jkgm::particle_parameters{};
+            if(!active_light_rgb_template.active)
+                particle_parameters_registry.get(address,signature,parameters);
+            if(!particle_parse_parameter_value(arg->value,particle_key,parameters)) {
+                LOG_WARNING("JKGM particle parameter rejected: ",arg->key);
+                return 0;
+            }
+            if(active_light_rgb_template.active)
+                active_light_rgb_template.particle=parameters;
+            else if(!particle_parameters_registry.set(address,signature,parameters)) {
+                LOG_WARNING("JKGM particle parameter registry full");
+                return 0;
+            }
+            return 1;
+        }
         if(arg && thing && gpu_span_readable(arg,sizeof(*arg)) &&
            arg->key && gpu_span_readable(arg->key,8U) &&
            _stricmp(arg->key,"lodbias")==0) {
@@ -9248,6 +9324,16 @@ namespace {
         else registry.prepare_world(reinterpret_cast<uintptr_t>(world));
         auto &lod_registry=jkgm::get_thing_lod_bias_registry();
         lod_registry.prepare_world(reinterpret_cast<uintptr_t>(world),static_template);
+        if(native_particle_layout_verified) {
+            particle_parameters_registry.prepare_world(
+                reinterpret_cast<uintptr_t>(world),static_template);
+            auto parameters=pending.particle;
+            parameters.inherit_missing(particle_parameters_for(
+                reinterpret_cast<uintptr_t>(result),0U,false));
+            if(!particle_parameters_registry.set(reinterpret_cast<uintptr_t>(result),
+                    0U,parameters,true,static_template))
+                LOG_WARNING("JKGM particle template parameter registry full");
+        }
         float bias=pending.lod_bias;
         if(pending.explicit_lod_bias ||
            lod_bias_template_ancestor(reinterpret_cast<uintptr_t>(result),bias))
@@ -10255,9 +10341,21 @@ namespace {
         uint32_t signature=0;
         uintptr_t const owner=particle_thing_owner(rdthing,signature);
         bool const aspect=owner && textured;
-        auto const variation=owner?particle_variations.get(owner,signature):
+        uint32_t flags=0U;
+        if(owner && native_particle_layout_verified)
+            read(owner+0x130U,&flags,4U);
+        jkgm::particle_parameters const parameters=
+            (flags&jkgm::particle_extension_mask)?
+                particle_parameters_for(owner,signature):jkgm::particle_parameters{};
+        auto variation=jkgm::particle_flag_variation(flags,parameters);
+        auto const cog_variation=owner?particle_variations.get(owner,signature):
                                    jkgm::particle_variation{};
+        // Non-default explicit COG appearance overrides both template ranges.
+        if(!jkgm::default_particle_variation(cog_variation))variation=cog_variation;
         bool const varied=!jkgm::default_particle_variation(variation);
+        jkgm::particle_native_motion motion{};
+        bool const align=(flags&jkgm::particle_velocity_axis)!=0U &&
+            jkgm::read_particle_native_motion(read,owner,flags,motion);
         jkgm::gpu_3do_matrix34 view{},inverse{},placement{};
         if(!jkgm::read_active_rd_camera_view(view) ||
            !jkgm::gpu_polyline_inverse_view(view,inverse))
@@ -10265,6 +10363,12 @@ namespace {
         std::memcpy(placement.data(),orientation,sizeof(placement));
         if(!jkgm::gpu_3do_matrix_finite(placement))return false;
         auto const modelview=jkgm::gpu_3do_native_modelview(view,placement);
+        auto const translation=align?jkgm::particle_project_thing_velocity(
+            view,motion.velocity):std::array<float,2>{};
+        // Particles with translation only share direction/length input, so
+        // project and normalize once per cloud, not per element.
+        auto const cloud_direction=align && motion.expansion_per_scale==0.f?
+            jkgm::particle_resolve_velocity(translation):jkgm::particle_velocity_direction{};
         // JK Particle_Draw transforms every local particle point by exactly
         // this camera*Thing matrix, then makes a view-plane-facing quad.
         std::vector<jkgm::gpu_particle_dot> dots;
@@ -10303,7 +10407,24 @@ namespace {
             if(aspect || varied)
                 dot.shape=jkgm::sample_particle_shape(
                     dot.width,dot.height,aspect,variation,signature,i);
+            if(align) {
+                auto const direction=motion.expansion_per_scale==0.f?cloud_direction:
+                    jkgm::particle_resolve_velocity(jkgm::particle_projected_velocity(
+                        translation,modelview,local,motion.expansion_per_scale));
+                auto shape=dot.shape;
+                if(jkgm::apply_particle_velocity_direction(
+                    shape,radius,textured,flags,parameters,direction))
+                    dot.shape=shape;
+                if(!dot.shape.visible)continue;
+            }
             dots.push_back(dot);
+        }
+        // Entire velocity-stretched cloud collapsed; do not invoke the native
+        // fallback just because there is no geometry to submit.
+        if(dots.empty()) {
+            if(the_config->profile_renderer && gpu_particle_logs++<8U)
+                LOG_INFO("GPU PARTICLE collapsed count=",count," flags=",flags);
+            return true;
         }
         auto geometry=jkgm::make_gpu_particle_cloud(dots);
         if(!geometry)return false;
@@ -10340,7 +10461,9 @@ namespace {
             LOG_INFO("GPU PARTICLE cloud submitted count=",count,
                      " textured=",textured?1:0," radius=",radius,
                      " generated_thing=",owner?1:0," aspect=",aspect?1:0,
-                     " varied=",varied?1:0);
+                     " varied=",varied?1:0," flags=",flags,
+                     " velocity_aligned=",align?1:0," stretch=",parameters.stretch,
+                     " visible=",dots.size());
         return true;
     }
 
@@ -12818,6 +12941,37 @@ namespace {
             return false;
         }
         particle_owns_addproc_hook=need_proc;
+        // No additional detours: verify the instructions that establish the
+        // precise particle/velocity layout before reading any new offsets.
+        auto const matches=[](uintptr_t a,auto const &bytes) {
+            auto const *p=reinterpret_cast<void const *>(a);
+            return gpu_span_readable(p,sizeof(bytes)) &&
+                   std::memcmp(p,bytes,sizeof(bytes))==0;
+        };
+        constexpr uint8_t parse_flags[]={
+            0x81,0xc2,0x30,0x01,0x00,0x00,0x8b,0x48,0x04,0x52,0x68,0xcc,0xc5,0x54,0x00,0x51};
+        constexpr uint8_t expansion[]={
+            0xf6,0x83,0x30,0x01,0x00,0x00,0x01,0x0f,0x84,0x97,0x00,0x00,0x00,
+            0xd9,0x83,0x40,0x01,0x00,0x00,0xd9,0x83,0x58,0x01,0x00,0x00};
+        constexpr uint8_t expansion_basis[]={
+            0x8d,0x93,0x88,0x00,0x00,0x00,0x51,0x52,0xe8,0x4e,0xf7,0xf4,0xff};
+        constexpr uint8_t move_type[]={0x8b,0x48,0x10,0x49,0x74,0x35,0x49,0x75,0x4b};
+        constexpr uint8_t path_velocity[]={
+            0xd9,0x80,0xe0,0x01,0x00,0x00,0xd8,0x88,0xf0,0x01,0x00,0x00,0xd9,0x5c,0x24,0x04,
+            0xd9,0x80,0xe4,0x01,0x00,0x00,0xd8,0x88,0xf0,0x01,0x00,0x00,0xd9,0x5c,0x24,0x08,
+            0xd9,0x80,0xe8,0x01,0x00,0x00,0xd8,0x88,0xf0,0x01,0x00,0x00,0xd9,0x5c,0x24,0x0c};
+        constexpr uint8_t phys_velocity[]={
+            0x05,0xd4,0x01,0x00,0x00,0x8b,0x08,0x89,0x4c,0x24,0x04,0x8b,0x50,0x04,
+            0x89,0x54,0x24,0x08,0x8b,0x40,0x08};
+        constexpr uint8_t set_flags[]={0x09,0xb0,0x30,0x01,0x00,0x00};
+        native_particle_layout_verified=
+            matches(0x4f1cf7U,parse_flags) && matches(0x4f1f61U,expansion) &&
+            matches(0x4f1fe5U,expansion_basis) && matches(0x503435U,move_type) &&
+            matches(0x50343eU,path_velocity) && matches(0x503470U,phys_velocity) &&
+            matches(0x5051b4U,set_flags);
+        if(!native_particle_layout_verified)
+            LOG_WARNING("Extended particle flags disabled: native motion layout mismatch");
+        else LOG_INFO("Extended particle typeflags and template parameters enabled");
         LOG_INFO("Textured particle MAT billboards enabled (solid MATs unchanged)");
         return true;
     }
@@ -17775,6 +17929,7 @@ bool attach_hooks()
         thing_light_clone_hook_active=false;
         native_save_template_hook_active=false;
         particle_owns_addproc_hook=false;
+        native_particle_layout_verified=false;
         pending_sprite_flare_spans.clear();
         flare_draw_trace_count=flare_face_trace_count=flare_alpha_trace_count=
             flare_flush_trace_count=flare_bad_face_trace_count=0U;
@@ -17793,6 +17948,8 @@ bool attach_hooks()
         LOG_INFO("JK SAVE RESTORE: Static.jkl template index fix enabled");
     }
     if(error==NO_ERROR) native_particle_hook_active=particle_hooks_requested;
+    if(error==NO_ERROR && native_particle_layout_verified && !thing_rgb_hooks_requested)
+        LOG_WARNING("Particle template parameter bridge unavailable; native flags use defaults");
     if(error==NO_ERROR) native_polyline_hook_active=polyline_hooks_requested;
     if(error==NO_ERROR && screenshot_hook_requested) {
         native_screenshot_hook_active=true;
@@ -17859,6 +18016,8 @@ bool detach_hooks()
     }
     jkgm::thing_light_rgb::get_registry().clear();
     jkgm::get_thing_lod_bias_registry().clear();
+    particle_parameters_registry.clear();
+    native_particle_layout_verified=false;
     if(native_screenshot_hook_active) {
         DetourDetach(&(PVOID &)RealJkGameScreenshot,
                      HookedJkGameScreenshot);

@@ -12,20 +12,41 @@ Extended sprite types preserve selected orientation axes; compatible bits includ
 
 ## Native particle appearance
 
-The generated native `type=particle` Thing can render its individual particle points as textured billboards. This is not a new .PAR file format. The per-CEL aspect ratio is always respected; a 32x128 CEL becomes a 1:4 billboard, preserving the longer side at the native element size. Square and solid-color particles are unchanged by aspect correction. Existing non-particle Things that draw a PAR retain their earlier geometry.
+The generated native `type=particle` Thing renders textured billboards with the selected MAT CEL's aspect ratio, preserving its longest side at the native element size. This does not change .PAR geometry on other Thing types. No renderer configuration switch is needed.
 
-`SetParticleVariation(thing, minSizeScale, maxSizeScale, minRollDegrees, maxRollDegrees)` sets per-particle visual variation on a spawned particle Thing. Size is a dimensionless multiplier of the native element size; roll is in camera-plane degrees. Bounds must be finite, ordered and within 0.01..8 for size and -36000..36000 for roll. Equal bounds apply one fixed value. Pass (1, 1, 0, 0) to restore defaults.
+### Extended particle typeflags
 
-Example COG:
+| Flag | Meaning | Parameter |
+| --- | --- | --- |
+| 0x80 | Stable random element size | `sizerange` (default 0.2; allowed 0..0.99) |
+| 0x100 | Stable random element roll | `rollrange` (default 360; allowed 0..36000 degrees, total symmetric span) |
+| 0x200 | Orient positive texture U/right edge along velocity; stretch width if stretch is positive | `stretch` (default 0; allowed 0..3600 seconds), `stretchlimit` (default 8; allowed 1..64, maximum length / original length) |
+| 0x400 | Prevent velocity-based stretch from shortening the original element (only with 0x200) | — |
 
-```cog
-cloud = CreateThing(particleTemplate, player);
-SetParticleVariation(cloud, 0.65, 1.0, -180, 180);
+Native flags 0x1 through 0x40 are preserved. New bits are read directly from the native Thing's 32-bit type flags, so regular `SetParticleFlags` / `ClearParticleFlags` also work. These parameters inherit individually from parent templates, including Static.jkl, and can be overridden on placed Things. Parameters are renderer sidecars, not native save fields. Templates are not cleared on renderer resets; runtime COG variation is cleared.
+
+Examples (additional fields for ordinary `type=particle` templates):
+
+```ini
+# Randomized smoke
+typeflags=0x180 sizerange=0.3 rollrange=360
+# Ember trails, disappear when stationary
+typeflags=0x280 sizerange=0.2 stretch=0.05 stretchlimit=8
+# Circular sparks with original length as minimum
+typeflags=0x680 sizerange=0.2 stretch=0.05
 ```
 
-Each native array slot is sampled deterministically using the Thing signature and slot, not an RNG called every frame. Appearance is stable across camera views and frame updates; native tail-removal does not change surviving slots. Reordering or recycling slots by other code would also reorder or reuse their variation. This is a renderer-only change: no new physics, lifetimes, individual velocities, or opacity curves. The override is scoped to the Thing's current signature and is cleared on renderer/level reset. Template inheritance is not implemented yet.
+With size randomization the multiplier is uniform over [1-sizerange, 1+sizerange]. Roll samples are uniform over [-rollrange/2, rollrange/2]; native slot index and Thing signature provide deterministic independent samples across frames and camera passes. Velocity alignment overrides roll. Native tail-removal leaves surviving slots unchanged.
 
-The GPU particle path renders variation, with ordinary material/alpha handling. The native fallback preserves aspect if all CELs share the same ratio; for mixed-aspect CELs it uses the prior square fallback. Native fallback does not apply size or roll variation. Native Thing-level visibility bounds are unchanged, so particles enlarged beyond their original cloud can still be culled at the cloud's existing boundary.
+The element's velocity is the native `GetThingVel` equivalent plus the native outward expansion derivative: (growthSpeed/currentScale) times its current offset from the cloud center when 0x1 is set. The renderer projects it onto the view plane. Path motion is direction times move speed; physics motion uses the native velocity vector. Camera motion and independent angular motion are not included. `stretch=0` aligns without changing size or pivot. For positive stretch, longitudinal length is projected speed times stretch, limited to stretchlimit times the randomized original length. Flag 0x400 also clamps the length at or above that original length. Zero-length elements are not submitted. The non-stretched height remains unchanged; the right edge is min(length,height)/2 ahead of the physical point, with the remaining length trailing behind it. Author an ember head toward the right edge and the tail toward the left. At zero projected velocity a visible aligned element uses camera-right as its deterministic axis.
+
+`SetParticleVariation(thing, minSizeScale, maxSizeScale, minRollDegrees, maxRollDegrees)` remains available for runtime explicit variation. Non-default ranges override the template's size/roll ranges, including on Things without the variation flags, but velocity alignment takes precedence over roll. Bounds must be finite, ordered and within 0.01..8 for size and -36000..36000 for roll. Pass (1, 1, 0, 0) to remove the COG override and restore authored behaviour.
+
+### Native compatibility and limits
+
+The additional native reads are guarded by byte signatures directly audited in the supplied patched JKGM executable: particle parser 0x4f1cf7 (type flags +0x130), update 0x4f1f61 (growth speed +0x140 and cloud scale +0x158; updates the basis at +0x88), native COG GetThingVel 0x503435 (move type +0x10; physics velocity +0x1d4; path vector +0x1e0 times speed +0x1f0), and SetParticleFlags 0x5051b4 (ORs the full 32-bit flags). No new game hooks or simulation writes are required. A mismatched layout disables the extensions but retains the earlier particle renderer.
+
+GPU submission handles these appearance features. Native fallback preserves aspect only when all CELs share the ratio and uses the previous square fallback otherwise. It does not apply variation or velocity stretch, e.g. during MAT warm-up. Native cloud-level visibility bounds remain unchanged, so enlarged particles or trailing tails can be culled near the original cloud boundary. These features do not add independently simulated particles, new lifetimes, or opacity curves. Renderer sidecars are not independently serialized into native saves.
 
 ## Projected SPR decals
 

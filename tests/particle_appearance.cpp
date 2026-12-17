@@ -2,6 +2,7 @@
 #include "../renderer/native_particle_texture.hpp"
 #include <cassert>
 #include <cmath>
+#include <cstring>
 #include <limits>
 using namespace jkgm;
 static bool near(float a,float b) {return std::fabs(a-b)<0.0001f;}
@@ -81,4 +82,151 @@ int main() {
     particle_clip_vertex clipped[3]={{0,5,0},{.5f,5,0},{.5f,5,1}};
     assert(particle_texture_clipped_uvs(bounds,clipped,3,32,128,uv));
     assert(near(uv[0].u,16.f) && near(uv[0].v,64.f));
+    // Flag values leave native 0..0x40 unchanged and range overrides are
+    // independently inherited, including an explicitly authored zero.
+    static_assert(particle_extension_mask==0x780U);
+    assert((particle_extension_mask&0x7fU)==0U);
+    particle_parameters params{};
+    auto vflags=particle_flag_variation(particle_random_size|particle_random_roll,params);
+    assert(near(vflags.min_size,.8f) && near(vflags.max_size,1.2f));
+    assert(vflags.min_roll==-180.f && vflags.max_roll==180.f);
+    vflags=particle_flag_variation(particle_random_roll|particle_velocity_axis,params);
+    assert(vflags.min_roll==0.f && vflags.max_roll==0.f);
+    assert(default_particle_variation(particle_flag_variation(0x40U,params)));
+    assert(parse_particle_parameter("0.4",particle_parameter::size,params));
+    assert(parse_particle_parameter("120 ",particle_parameter::roll,params));
+    assert(parse_particle_parameter("0.06",particle_parameter::stretch,params));
+    assert(parse_particle_parameter("5",particle_parameter::limit,params));
+    assert(!parse_particle_parameter("nan",particle_parameter::stretch,params));
+    assert(!parse_particle_parameter("0.2junk",particle_parameter::size,params));
+    assert(!parse_particle_parameter("-1",particle_parameter::roll,params));
+    assert(!parse_particle_parameter("0",particle_parameter::limit,params));
+    assert(!parse_particle_parameter("1.1",particle_parameter::size,params));
+    particle_parameters child{};
+    assert(child.set(particle_parameter::stretch,0.f));
+    child.inherit_missing(params);
+    assert(near(child.size_range,.4f) && child.roll_range==120.f &&
+           child.stretch==0.f && child.stretch_limit==5.f &&
+           child.authored==particle_parameters::all);
+    particle_parameter_registry parameter_registry;
+    parameter_registry.prepare_world(0x20000,true);
+    assert(parameter_registry.set(0x30000,0,params,true,true));
+    parameter_registry.prepare_world(0x40000);
+    assert(parameter_registry.set(0x50000,21,child));
+    particle_parameters loaded{};
+    assert(parameter_registry.get(0x50000,21,loaded) && loaded.stretch==0.f);
+    assert(!parameter_registry.get(0x50000,22,loaded));
+    parameter_registry.prepare_world(0x60000);
+    assert(!parameter_registry.get(0x50000,21,loaded));
+    assert(parameter_registry.get(0x30000,0,loaded) && near(loaded.stretch,.06f));
+    parameter_registry.prepare_world(0x70000,true);
+    assert(parameter_registry.empty());
+    // Exercise the same verified native field reader through an artificial
+    // Thing image, including physics, path, stationary and invalid reads.
+    std::array<unsigned char,0x200> native{};
+    constexpr uintptr_t fake_owner=0x10000;
+    auto put=[&](size_t offset,auto const &value) {
+        std::memcpy(native.data()+offset,&value,sizeof(value));
+    };
+    auto read=[&](uintptr_t address,void *out,size_t count) {
+        if(address<fake_owner || address-fake_owner>native.size() ||
+           count>native.size()-(address-fake_owner))return false;
+        std::memcpy(out,native.data()+(address-fake_owner),count);
+        return true;
+    };
+    particle_native_motion native_motion{};
+    put(0x10,uint32_t(1));put(0x1d4,std::array<float,3>{{2,3,4}});
+    put(0x140,2.f);put(0x158,4.f);
+    assert(read_particle_native_motion(read,fake_owner,1,native_motion));
+    assert(native_motion.velocity[0]==2.f && native_motion.velocity[2]==4.f);
+    assert(near(native_motion.expansion_per_scale,.5f));
+    native_motion={};put(0x10,uint32_t(2));
+    put(0x1e0,std::array<float,3>{{0,-1,0}});put(0x1f0,3.f);
+    assert(read_particle_native_motion(read,fake_owner,0,native_motion));
+    assert(native_motion.velocity[1]==-3.f && native_motion.expansion_per_scale==0.f);
+    native_motion={};put(0x10,uint32_t(0));
+    assert(read_particle_native_motion(read,fake_owner,1,native_motion));
+    assert(native_motion.velocity[0]==0.f && near(native_motion.expansion_per_scale,.5f));
+    native_motion={};put(0x158,std::numeric_limits<float>::quiet_NaN());
+    assert(!read_particle_native_motion(read,fake_owner,1,native_motion));
+    assert(!read_particle_native_motion(read,fake_owner+0x200,1,native_motion));
+    // Translation in world units plus expansion of a scaled cloud.
+    // View axes are rotated: world Y -> right, Z -> up.
+    std::array<float,12> view{{0,-1,0, 1,0,0, 0,0,1, 100,200,300}};
+    std::array<float,12> modelview{{0,-2,0, 2,0,0, 0,0,2, 100,200,300}};
+    auto const translation=particle_project_thing_velocity(view,{{4,5,6}});
+    auto vel=particle_projected_velocity(translation,modelview,{{1,2,3}},.5f);
+    assert(near(vel[0],7.f) && near(vel[1],9.f));
+    vel=particle_projected_velocity(translation,modelview,{{1,2,3}},0.f);
+    assert(near(vel[0],5.f) && near(vel[1],6.f));
+    // The shape is made from the real width/height before velocity is applied.
+    // Unit radius 0.5, base dimensions 1x1, travel +X at 3u/s.
+    particle_parameters motion{};
+    assert(motion.set(particle_parameter::stretch,1.f));
+    particle_shape shape{};
+    assert(apply_particle_velocity_shape(shape,.5f,true,particle_velocity_axis,motion,{{3,0}}));
+    assert(shape.velocity_aligned && shape.visible && near(shape.width_scale,3.f));
+    assert(near(shape.center_shift,-1.f) && shape.height_scale==1.f);
+    d.textured=true;d.radius=.5f;d.width=d.height=64;d.view_position={{0,5,0}};
+    d.shape=shape;
+    g=make_gpu_particle_cloud({d});
+    assert(g && near(g->groups[0].bounds_min[0],-2.5f));
+    assert(near(g->groups[0].bounds_max[0],.5f));
+    assert(near(g->groups[0].bounds_min[2],-.5f));
+    assert(near(g->groups[0].bounds_max[2],.5f));
+    // Right texture edge (U max) points at the particle head.
+    assert(near(g->vertices[1].x,.5f) && near(g->vertices[1].u,63.5f));
+    shape={};
+    assert(apply_particle_velocity_shape(shape,.5f,true,particle_velocity_axis,motion,{{0,3}}));
+    d.shape=shape;g=make_gpu_particle_cloud({d});
+    assert(g && near(g->groups[0].bounds_min[2],-2.5f));
+    assert(near(g->groups[0].bounds_max[2],.5f));
+    assert(near(g->vertices[1].z,.5f));
+    shape={};
+    assert(apply_particle_velocity_shape(shape,.5f,true,particle_velocity_axis,motion,{{-3,0}}));
+    d.shape=shape;g=make_gpu_particle_cloud({d});
+    assert(g && near(g->groups[0].bounds_min[0],-.5f));
+    assert(near(g->groups[0].bounds_max[0],2.5f));
+    shape={};
+    assert(apply_particle_velocity_shape(shape,.5f,true,particle_velocity_axis,motion,{{.25f,0}}));
+    assert(near(shape.width_scale,.25f) && shape.center_shift==0.f);
+    shape={};
+    assert(apply_particle_velocity_shape(shape,.5f,true,particle_velocity_axis,motion,{{0,0}}));
+    assert(!shape.visible);
+    shape={};
+    assert(apply_particle_velocity_shape(shape,.5f,true,
+        particle_velocity_axis|particle_minimum_length,motion,{{0,0}}));
+    assert(shape.visible && shape.width_scale==1.f && shape.center_shift==0.f);
+    shape={};
+    assert(apply_particle_velocity_shape(shape,.5f,true,
+        particle_velocity_axis|particle_minimum_length,motion,{{.25f,0}}));
+    assert(shape.width_scale==1.f);
+    shape={};
+    assert(apply_particle_velocity_shape(shape,.5f,true,particle_velocity_axis,motion,{{1e6f,0}}));
+    assert(near(shape.width_scale,8.f) && near(shape.center_shift,-3.5f));
+    // A naturally elongated CEL preserves its short-axis head size.
+    shape=sample_particle_shape(128,32,true,{},42,0);
+    assert(apply_particle_velocity_shape(shape,.5f,true,particle_velocity_axis,motion,{{3,0}}));
+    assert(near(shape.center_shift,-1.375f) && near(shape.height_scale,.25f));
+    // Stretch=0 means pure orientation, no shift or width change.
+    assert(motion.set(particle_parameter::stretch,0.f));
+    shape=sample_particle_shape(128,32,true,{},42,0);
+    shape.roll=50;
+    assert(apply_particle_velocity_shape(shape,.5f,true,particle_velocity_axis,motion,{{0,2}}));
+    assert(shape.width_scale==1.f && shape.center_shift==0.f && shape.roll==0.f);
+    assert(near(shape.axis_x,0.f) && near(shape.axis_z,1.f));
+    // Min-length alone has no effect.
+    shape={};
+    assert(apply_particle_velocity_shape(shape,.5f,true,particle_minimum_length,motion,{{0,2}}));
+    assert(!shape.velocity_aligned && shape.width_scale==1.f);
+    // Original solid-color diamond extent survives minimum-length clamping.
+    assert(motion.set(particle_parameter::stretch,1.f));
+    shape={};
+    assert(apply_particle_velocity_shape(shape,.5f,false,
+        particle_velocity_axis|particle_minimum_length,motion,{{0,0}}));
+    assert(near(shape.width_scale,1.f) && near(shape.center_shift,(1.f-std::sqrt(2.f))*.5f));
+    shape={};
+    assert(!apply_particle_velocity_shape(shape,.5f,true,particle_velocity_axis,motion,
+        {{std::numeric_limits<float>::infinity(),0}}));
+
 }
