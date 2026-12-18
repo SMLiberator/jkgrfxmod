@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "game_clock.hpp"
 #include "hud_dirty_regions.hpp"
 #include "frame_profile.hpp"
 #include "presentation_gpu_profile.hpp"
@@ -2100,9 +2101,7 @@ void main() {
 
         double menu_accumulator = 0.0;
 
-        // Independent renderer clock, unaffected by JK's simulation/pause state.
-        std::chrono::steady_clock::time_point animation_epoch =
-            std::chrono::steady_clock::now();
+        // Snapshot of the shared JK simulation clock for material animation.
         double animation_seconds = 0.0;
 
 
@@ -19613,8 +19612,7 @@ void main() {
                world<0x10000U)return;
             auto &registry=thing_light_rgb::get_registry();
             registry.prepare_world(world);
-            auto const now=std::chrono::duration<double>(
-                std::chrono::steady_clock::now().time_since_epoch()).count();
+            auto const now=game_clock_now();
             auto const entries=registry.things(now);
             if(entries.empty()) {
                 if(the_config && the_config->profile_renderer_verbose &&
@@ -20593,6 +20591,7 @@ void main() {
 #include "cube_reflection_capture.inc"
         void present_game() override
         {
+            animation_seconds = game_clock_now();
             native_simulation_profile::present();
             native_visibility_profile::present();
             native_visibility_profile::present_world_draw();
@@ -20696,8 +20695,6 @@ void main() {
             ++gpu_3do_present_serial;
             stage_world_cache();
             stage_sector_crossing();
-            animation_seconds = std::chrono::duration<double>(
-                std::chrono::steady_clock::now() - animation_epoch).count();
             {
                 profile_scope timer(profiling,
                     profile_frame.timings[profile_idx(profile_stage::mat_resolve)]);

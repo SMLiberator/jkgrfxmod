@@ -129,7 +129,7 @@ namespace jkgm {
             return make_point(0.0f,1.0f,0.0f,0.0f);
         }
 
-        double const now = effect_clock_now();
+        double const now = game_clock_now();
 
         // Film grain
         auto const grain = get_film_grain_settings().params.value(now);
@@ -138,9 +138,10 @@ namespace jkgm {
         float const rate = std::max(grain[2], 0.0f);
 
         // The shader picks new noise whenever the seed changes. The seed advances `rate` times
-        // per second and wraps so it stays exactly representable as a float.
+        // per second of presentation time, independently of the game-clock parameter fades.
+        // Wrap so it stays exactly representable as a float.
         float const seed =
-            rate > 0.0f ? static_cast<float>(std::fmod(std::floor(now * rate), 1024.0)) : 0.0f;
+            rate > 0.0f ? static_cast<float>(std::fmod(std::floor(renderer_clock_now() * rate), 1024.0)) : 0.0f;
 
         shader.set_film_grain(make_point(defer_grain?0.0f:amount, size, seed, 0.0f));
 

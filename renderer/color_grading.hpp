@@ -155,7 +155,7 @@ inline void bind_color_grading(opengl_state* ogs)
                        ogs->auto_exposure_scene&&world!=0;
     auto batch=get_color_lut_controls().consume(world,enabled);
     if(s.generation!=batch.generation){s={};s.generation=batch.generation;}
-    double now=effect_clock_now();
+    double now=game_clock_now();
     if(enabled){
         if(s.serial==0)s.to=lookup(s,"dflt.lut");
         for(auto const& c:batch.commands){

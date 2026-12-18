@@ -4,6 +4,7 @@
 #include "common/config.hpp"
 #include "common/error_reporter.hpp"
 #include "fog.hpp"
+#include "game_clock.hpp"
 #include "reflection_probe_range.hpp"
 #include "postfx.hpp"
 #include "renderer.hpp"
@@ -8864,7 +8865,7 @@ namespace {
         std::memcpy(&rd_type,p+0xc4U,4U);
         if(type==0U || rd_type!=1U)return {};
         std::memcpy(&signature,p+0x74U,4U);
-        return thing_opacity_instances.sample(thing,signature,GetTickCount());
+        return thing_opacity_instances.sample(thing,signature,jkgm::game_clock_ms());
     }
     std::unordered_set<uint64_t> sprite_decal_diagnostic_keys;
     native_sprite_newentry_fn RealNativeSpriteNewEntry=
@@ -9092,8 +9093,7 @@ namespace {
     };
     thread_local pending_template_color active_light_rgb_template{};
     double light_rgb_clock_now() {
-        return std::chrono::duration<double>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
+        return jkgm::game_clock_now();
     }
     uint32_t light_rgb_thing_signature(void const *ptr) {
         uint32_t signature=0U;
@@ -9563,7 +9563,7 @@ namespace {
         if(!thing || !gpu_span_readable(thing,0x78)) return {};
         uint32_t signature=0;
         std::memcpy(&signature,static_cast<uint8_t const *>(thing)+0x74,4);
-        return sprite_instances.sample(thing,signature,GetTickCount());
+        return sprite_instances.sample(thing,signature,jkgm::game_clock_ms());
     }
 
     int __cdecl HookedSpriteFrustum(void *frustum,void const *center,float radius)
@@ -9585,7 +9585,7 @@ namespace {
         if(!thing || !gpu_span_readable(thing,0x78)) return 0.0f;
         uint32_t signature=0;
         std::memcpy(&signature,static_cast<uint8_t const *>(thing)+0x74,4);
-        return sprite_instances.sample_roll(thing,signature,GetTickCount());
+        return sprite_instances.sample_roll(thing,signature,jkgm::game_clock_ms());
     }
 
     // Called from a naked, register/FPU-preserving mid-function Detours thunk.
@@ -15763,7 +15763,7 @@ namespace {
         void *thing=cog_pop_thing(ctx);
         uint32_t signature=0;
         if(!sprite_cog_thing_identity(thing,signature)) return;
-        if(!sprite_instances.set_roll(thing,signature,degrees,GetTickCount(),seconds))
+        if(!sprite_instances.set_roll(thing,signature,degrees,jkgm::game_clock_ms(),seconds))
             LOG_WARNING("SetSpriteRoll: invalid angle or transition");
     }
 
@@ -15773,7 +15773,7 @@ namespace {
         uint32_t signature=0;
         float roll=0.0f;
         if(sprite_cog_thing_identity(thing,signature))
-            roll=sprite_instances.sample_roll(thing,signature,GetTickCount());
+            roll=sprite_instances.sample_roll(thing,signature,jkgm::game_clock_ms());
         cog_push_float(ctx,roll);
     }
 
@@ -15819,7 +15819,7 @@ namespace {
         uint32_t signature=0;
         if(!sprite_cog_thing_identity(thing,signature)) return;
         jkgm::sprite_instance_info const info{xyz[0],xyz[1],xyz[2]};
-        if(!sprite_instances.set(thing,signature,info,GetTickCount(),seconds))
+        if(!sprite_instances.set(thing,signature,info,jkgm::game_clock_ms(),seconds))
             LOG_WARNING("SetSpriteInfo: invalid width, height, opacity or duration");
     }
 
@@ -15831,7 +15831,7 @@ namespace {
         uint32_t signature=0;
         jkgm::sprite_instance_info info{};
         if(sprite_cog_thing_identity(thing,signature))
-            info=sprite_instances.sample(thing,signature,GetTickCount());
+            info=sprite_instances.sample(thing,signature,jkgm::game_clock_ms());
         float const values[]={info.width,info.height,info.opacity};
         cog_push_vector(ctx,values);
     }
@@ -15854,7 +15854,7 @@ namespace {
         if(type==0U || rd_type!=1U)return;
         std::memcpy(&signature,p+0x74U,4U);
         if(!thing_opacity_instances.set(thing,signature,opacity,
-                                       dither>=1.0f,GetTickCount(),seconds))
+                                       dither>=1.0f,jkgm::game_clock_ms(),seconds))
             LOG_WARNING("SetThingOpacity: invalid opacity or duration");
     }
     // Returns the currently interpolated alpha, not the pending target.
@@ -16042,7 +16042,7 @@ namespace {
         }
 
         auto const unit = jkgm::normalized_sun_direction({dir[0],dir[1],dir[2]});
-        auto const now = jkgm::effect_clock_now();
+        auto const now = jkgm::game_clock_now();
         float const time = std::isfinite(duration) ? std::max(duration, 0.0f) : 0.0f;
         auto &sun = jkgm::get_sun_settings();
         sun.direction.fade_to(unit, time, now);
@@ -16746,7 +16746,7 @@ namespace {
             jkgm::get_spotlight_registry().prepare_world(world);
         if(!jkgm::get_spotlight_registry().set_intensities(
                 reinterpret_cast<uintptr_t>(thing),signature,
-                {light,add},fade,GetTickCount()))
+                {light,add},fade,jkgm::game_clock_ms()))
             LOG_WARNING("SetSpotlightIntensities: no matching active light "
                         "or invalid strengths/fade (0..16, 0..3600s)");
     }
@@ -17613,7 +17613,7 @@ std::vector<jkgm::spotlight_instance> jkgm::collect_spotlights_for_frame()
         // pointers remain readable. Resolve only currently resident images;
         // native MAT loading remains an explicit SetSpotlight-time attempt.
         spotlight_instance instance{};
-        if(spotlight_make_instance(request,pose,instance,GetTickCount())) {
+        if(spotlight_make_instance(request,pose,instance,jkgm::game_clock_ms())) {
             // Keep exactly the same verified attachment-root identity as
             // the native rdModel3 GPU caster snapshot.
             instance.shadow_owner=spotlight_shadow_family_key(
@@ -17759,6 +17759,46 @@ bool native_compressed_sound_hook_active=false;
             return false;
         }
         return true;
+    }
+
+    using native_game_tick_fn=void (__cdecl *)();
+    native_game_tick_fn RealNativeGameClockTick=
+        reinterpret_cast<native_game_tick_fn>(jkgm::native_game_clock::tick_address);
+    bool native_game_clock_hook_active=false;
+
+    void __cdecl HookedNativeGameClockTick()
+    {
+        RealNativeGameClockTick();
+        uint32_t delta=0U;
+        std::memcpy(&delta,reinterpret_cast<void const *>(
+            jkgm::native_game_clock::delta_address),sizeof(delta));
+        if(!jkgm::get_game_clock_timeline().advance_native_tick(delta)) {
+            static bool warned=false;
+            if(!warned) {
+                warned=true;
+                LOG_WARNING("GAME CLOCK: ignoring unexpected native tick: ",delta);
+            }
+        }
+    }
+
+    bool request_native_game_clock_hook()
+    {
+        auto const read=[](uintptr_t address,void *dst,size_t bytes) {
+            auto const *src=reinterpret_cast<void const *>(address);
+            if(!gpu_span_readable(src,bytes))return false;
+            std::memcpy(dst,src,bytes);
+            return true;
+        };
+        if(!jkgm::native_game_clock::verified(read,reinterpret_cast<uintptr_t>(
+                GetModuleHandleA(nullptr)))) {
+            LOG_WARNING("GAME CLOCK: unsupported native layout; using renderer time");
+            return false;
+        }
+        LONG const error=DetourAttach(
+            &(PVOID &)RealNativeGameClockTick,HookedNativeGameClockTick);
+        if(error!=NO_ERROR)
+            LOG_WARNING("GAME CLOCK: could not attach native tick; using renderer time: ",error);
+        return error==NO_ERROR;
     }
 
     bool request_native_thing_light_rgb_hooks()
@@ -17999,8 +18039,14 @@ bool attach_hooks()
     bool const earth_sound_hook_requested=request_native_earth_sound_hook();
     bool const sound_formats_hook_requested=jkgm::native_compressed_sound_hook::request();
     bool const cog_symbols_hook_requested=jkgm::native_cog_symbol_extensions::request();
+    bool const game_clock_hook_requested=request_native_game_clock_hook();
 
     LONG error = DetourTransactionCommit();
+    if(error==NO_ERROR && game_clock_hook_requested) {
+        jkgm::get_game_clock_timeline().enable_native();
+        native_game_clock_hook_active=true;
+        LOG_INFO("GAME CLOCK: synchronized to native JK simulation ticks");
+    }
     if(error!=NO_ERROR) {
         jkgm::native_cog_symbol_extensions::on_failed_commit();
         key_callback_hook_active=false;
@@ -18084,6 +18130,10 @@ bool detach_hooks()
     DetourTransactionBegin();
     DetourUpdateThread(GetCurrentThread());
     jkgm::native_cog_symbol_extensions::detach();
+    if(native_game_clock_hook_active) {
+        DetourDetach(&(PVOID &)RealNativeGameClockTick,HookedNativeGameClockTick);
+        native_game_clock_hook_active=false;
+    }
 
     if(native_save_template_hook_active) {
         DetourDetach(&(PVOID &)RealSaveTemplateGate,HookedSaveTemplateGate);

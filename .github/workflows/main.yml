@@ -207,6 +207,11 @@ jobs:
       run: |
         cl.exe /nologo /EHsc /std:c++17 /I. tests\cog_thing_offsets.cpp /Fe:cog_thing_offsets_test.exe
         cog_thing_offsets_test.exe
+    - name: Native game-clock and renderer time-domain regression tests
+      shell: cmd
+      run: |
+        cl.exe /nologo /EHsc /std:c++17 /I. tests\game_clock.cpp /Fe:game_clock_test.exe || exit /b 1
+        game_clock_test.exe || exit /b 1
     - name: Material transition regression tests
       shell: cmd
       run: |

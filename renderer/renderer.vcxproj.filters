@@ -221,6 +221,9 @@
     <ClInclude Include="animated.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="game_clock.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="audio_module_probe.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>

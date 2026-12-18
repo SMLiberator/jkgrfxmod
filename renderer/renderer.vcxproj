@@ -123,6 +123,7 @@
     <ClInclude Include="vidmem_texture.hpp" />
     <ClInclude Include="zbuffer_surface.hpp" />
     <ClInclude Include="animated.hpp" />
+    <ClInclude Include="game_clock.hpp" />
     <ClInclude Include="audio_module_probe.hpp" />
     <ClInclude Include="auto_exposure.hpp" />
     <ClInclude Include="camera_hud_thing.hpp" />

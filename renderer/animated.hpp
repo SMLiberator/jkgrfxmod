@@ -1,21 +1,10 @@
 #pragma once
 
 #include <array>
-#include <chrono>
+#include "game_clock.hpp"
 #include <cstddef>
 
 namespace jkgm {
-    // Seconds on a monotonic clock, counted from the first call.
-    //
-    // This is wall-clock time, so a fade keeps running while the game is paused or sitting in
-    // a menu. Fades are evaluated when the value is read (at draw time), so nothing has to
-    // tick them every frame.
-    inline double effect_clock_now()
-    {
-        static auto const start = std::chrono::steady_clock::now();
-        return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    }
-
     // A group of N floats that can be set instantly or faded linearly to a new value.
     template <size_t N>
     class animated_floats {
@@ -31,7 +20,7 @@ namespace jkgm {
         }
 
         // The value at time `now`: partway between the old and new value while fading.
-        values value(double now = effect_clock_now()) const
+        values value(double now = game_clock_now()) const
         {
             if(duration_ <= 0.0 || now >= start_time_ + duration_) {
                 return to_;
@@ -68,7 +57,7 @@ namespace jkgm {
         // Fade from whatever is showing right now to `target` over `seconds`. A fade that
         // starts in the middle of another one begins from the current blended value, so
         // there is no visible jump. Zero, negative or invalid durations set the value at once.
-        void fade_to(values const &target, float seconds, double now = effect_clock_now())
+        void fade_to(values const &target, float seconds, double now = game_clock_now())
         {
             if(!(seconds > 0.0f)) {
                 set(target);
@@ -81,7 +70,7 @@ namespace jkgm {
             duration_ = static_cast<double>(seconds);
         }
 
-        bool is_fading(double now = effect_clock_now()) const
+        bool is_fading(double now = game_clock_now()) const
         {
             return duration_ > 0.0 && now < start_time_ + duration_;
         }

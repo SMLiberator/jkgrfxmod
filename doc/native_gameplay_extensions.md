@@ -81,3 +81,26 @@ The flag uses the Icy friction coefficient while face-attached. It does not chan
 ## Earth impact sound
 
 On the supported executable, impacts on eligible Earth surfaces use the `hitearth` SoundClass response while retaining the normal priority of metal impacts and existing collision callbacks. This does not add a separate scraping sound system.
+
+## Scripted visual-effect timing
+
+On a verified JK executable, the renderer advances a shared elapsed game clock
+once per native outer simulation tick, using JK's clamped/scaled millisecond
+delta. It does not count temporary simulation substep time writes twice.
+If JK stops ticking, this clock stops; rendering extra frames cannot advance it.
+Loading a level or save does not jump the elapsed timeline to the absolute
+`GetGameTime()` value. As before, renderer-side visual-effect state is not
+independently serialized into native saves.
+
+- **Game time:** material UV scrolling and emissive pulses, COG material-image
+  crossfades, SPR scale/roll, Thing opacity and LightRGB fades, spotlight
+  intensity fades, sun/fog and post-processing parameter fades, and LUT fades.
+- **Renderer time:** film-grain noise variation (not its scripted parameter
+  fade), auto-exposure adaptation, reflection capture scheduling and
+  `CaptureEnvMap` capture crossfades, profiling, FPS limiting, impostor LOD
+  transitions and the animation update-rate limiter.
+
+This is automatic: no new configuration option. An unrecognized executable
+layout leaves visual effects on renderer time. The DLL logs the selected time
+source on initialization. Native particle lifetime, movement and cel animation
+are unchanged.

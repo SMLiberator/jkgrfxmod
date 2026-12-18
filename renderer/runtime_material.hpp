@@ -35,12 +35,12 @@ struct runtime_image_transition {
         // blends if interrupted transitions become a practical requirement.
         from = to;
         to = target;
-        start = effect_clock_now();
+        start = game_clock_now();
         duration = (std::isfinite(fade) && fade > 0.0f)
                        ? std::min(fade, 3600.0f) : 0.0f;
     }
 
-    float progress(double now = effect_clock_now()) const
+    float progress(double now = game_clock_now()) const
     {
         if(duration <= 0.0f) {
             return 1.0f;
@@ -138,7 +138,7 @@ public:
     runtime_material_snapshot snapshot()
     {
         std::lock_guard<std::mutex> guard(lock_);
-        double const now = effect_clock_now();
+        double const now = game_clock_now();
         // Apply completed resets to the authoritative state, not just a
         // temporary copy. Otherwise a later setter revives stale transitions.
         if(state_.global_env && !state_.global_env->to &&
