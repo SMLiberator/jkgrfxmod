@@ -616,6 +616,8 @@
                     diag.acquire_baked_memo_hits+=stats.baked_memo_hits;
                     diag.acquire_baked_source_checks+=stats.baked_source_checks;
                     diag.acquire_baked_reject_memo_hits+=stats.baked_reject_memo_hits;
+                    diag.acquire_baked_main_reuse_hits+=stats.baked_main_reuse_hits;
+                    diag.acquire_baked_main_transform_hits+=stats.baked_main_transform_hits;
                     diag.acquire_disconnected_mesh_nodes+=stats.disconnected_mesh_nodes_skipped;
                     diag.acquire_pose_ns+=stats.pose_ns;
                     diag.acquire_pose_accessor_calls+=stats.pose_accessor_calls;

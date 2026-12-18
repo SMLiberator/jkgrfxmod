@@ -117,6 +117,23 @@ namespace jkgm {
         return true;
     }
 
+    // Frame-local provenance for a complete, uncut baked main-view Thing.
+    // The renderer advances the serial when it consumes the main snapshot.
+    // No pointer from this registry may be used across a second frame.
+    struct reflection_baked_frame_stamp {
+        uint64_t frame=0,owner=0;
+        uint32_t model=0,geoset=0,node_count=0;
+        std::array<uint64_t,3> revisions{};
+        bool matches(uint64_t capture_frame,uint64_t live_owner,
+                     uint32_t live_model,direct_model_plan const &plan,
+                     std::array<uint64_t,3> const &live_revisions) const {
+            return frame && capture_frame && frame==capture_frame-1U &&
+                owner && owner==live_owner && model==live_model &&
+                geoset==plan.geoset && node_count==plan.node_count &&
+                revisions==live_revisions;
+        }
+    };
+
     // Both capture and baked sources now use native root-reachable DFS.
     // Keep the exact coverage/order proof to catch stale or incompatible
     // sources; disconnected dummy nodes are never part of the draw sequence.

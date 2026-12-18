@@ -2446,6 +2446,7 @@ void main() {
             uint64_t acquire_pose_ns=0,acquire_sector_ns=0,acquire_mesh_ns=0,acquire_native_ns=0;
             uint64_t acquire_baked_ns=0,acquire_baked_attempts=0,acquire_baked_hits=0,acquire_baked_memo_hits=0;
             uint64_t acquire_baked_source_checks=0,acquire_baked_reject_memo_hits=0;
+            uint64_t acquire_baked_main_reuse_hits=0,acquire_baked_main_transform_hits=0;
             uint64_t acquire_disconnected_mesh_nodes=0;
             uint64_t acquire_mesh_hits=0,acquire_mesh_entries=0,acquire_sector_hits=0;
             uint64_t acquire_pose_accessor_calls=0,acquire_pose_accessor_ns=0,
@@ -2913,6 +2914,8 @@ void main() {
                          " baked_memo_hits=",s.acquire_baked_memo_hits,
                          " baked_source_checks=",s.acquire_baked_source_checks,
                          " baked_reject_memo_hits=",s.acquire_baked_reject_memo_hits,
+                         " baked_main_reuse_hits=",s.acquire_baked_main_reuse_hits,
+                         " baked_main_transform_hits=",s.acquire_baked_main_transform_hits,
                          " disconnected_mesh_nodes_skipped=",s.acquire_disconnected_mesh_nodes,
                          " pose_us=",acquisition_us(s.acquire_pose_ns),
                          " pose_accessor_us=",acquisition_us(s.acquire_pose_accessor_ns),
@@ -20593,6 +20596,8 @@ void main() {
                          " baked_memo_hits=",offscreen.stats.baked_memo_hits,
                          " baked_source_checks=",offscreen.stats.baked_source_checks,
                          " baked_reject_memo_hits=",offscreen.stats.baked_reject_memo_hits,
+                         " baked_main_reuse_hits=",offscreen.stats.baked_main_reuse_hits,
+                         " baked_main_transform_hits=",offscreen.stats.baked_main_transform_hits,
                          " disconnected_mesh_nodes_skipped=",offscreen.stats.disconnected_mesh_nodes_skipped,
                          " baked_us=",offscreen.stats.baked_ns/1000U,
                          " source_hashes=",offscreen.stats.source_hashes,

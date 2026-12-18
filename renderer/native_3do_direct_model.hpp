@@ -210,10 +210,12 @@ public:
     }
     template<class Read>
     direct_model_plan const *get(Read const &read,uint32_t rd,bool &hit,
-                                 bool force_lod0=false,uint32_t known_model=0) {
+                                 bool force_lod0=false,uint32_t known_model=0,
+                                 direct_model_identity *live_identity=nullptr) {
         hit=false;
         direct_model_identity key{};
         if(!read_direct_model_identity(read,rd,key,force_lod0,known_model))return nullptr;
+        if(live_identity)*live_identity=key;
         uint32_t const id=key.model+0x24+key.geo*8;
         auto it=entries_.find(id);
         uint64_t const target=target_reader_?target_reader_(key.model,key.base):0U;

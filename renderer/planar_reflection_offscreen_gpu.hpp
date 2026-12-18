@@ -26,6 +26,7 @@ namespace jkgm {
         size_t pose_accessor_calls=0;
         size_t baked_attempts=0,baked_hits=0,baked_memo_hits=0;
         size_t baked_source_checks=0,baked_reject_memo_hits=0;
+        size_t baked_main_reuse_hits=0,baked_main_transform_hits=0;
         uint64_t baked_ns=0;
         uint64_t pose_ns=0,sector_ns=0,mesh_ns=0,acquire_ns=0;
         uint64_t pose_accessor_ns=0;

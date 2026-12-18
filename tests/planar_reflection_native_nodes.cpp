@@ -331,6 +331,23 @@ int main()
     memo.clear();
     assert(!memo.find(key,baked_plan));
 
+    // Only the immediately consumed main frame with the same owner,
+    // model, GeoSet, node count and revision stamp can reuse preparation.
+    reflection_baked_frame_stamp shared{40,123,uint32_t(model),
+        baked_plan.geoset,baked_plan.node_count,{1,2,3}};
+    assert(shared.matches(41,123,uint32_t(model),baked_plan,{1,2,3}));
+    assert(!shared.matches(40,123,uint32_t(model),baked_plan,{1,2,3}));
+    assert(!shared.matches(42,123,uint32_t(model),baked_plan,{1,2,3}));
+    assert(!shared.matches(41,124,uint32_t(model),baked_plan,{1,2,3}));
+    assert(!shared.matches(41,123,uint32_t(model)+4,baked_plan,{1,2,3}));
+    for(auto revisions:{std::array<uint64_t,3>{2,2,3},{1,3,3},{1,2,4}})
+        assert(!shared.matches(41,123,uint32_t(model),baked_plan,revisions));
+    changed=baked_plan;changed.geoset++;
+    assert(!shared.matches(41,123,uint32_t(model),changed,{1,2,3}));
+    changed=baked_plan;changed.node_count++;
+    assert(!shared.matches(41,123,uint32_t(model),changed,{1,2,3}));
+    assert(!reflection_baked_frame_stamp{}.matches(1,123,uint32_t(model),baked_plan,{1,2,3}));
+
     // Stale/disagreeing native matrix state must clear partial output.
     auto bad_refresh=refresh;
     put(pose,float(77)); // First component mismatch.
