@@ -1534,9 +1534,10 @@ void jkgm::shaders::gpu_3do_preview_shader::set_world_lighting_exempt(
     gl::set_uniform_integer(world_lighting_exempt,enabled?1:0);
 }
 
-void jkgm::shaders::gpu_3do_preview_shader::set_sprite_receiver(bool enabled)
+void jkgm::shaders::gpu_3do_preview_shader::set_sprite_receiver(
+    bool enabled,bool particle_scattering)
 {
-    gl::set_uniform_integer(sprite_receiver,enabled?1:0);
+    gl::set_uniform_integer(sprite_receiver,enabled?(particle_scattering?2:1):0);
 }
 
 void jkgm::shaders::gpu_3do_preview_shader::set_sprite_depth_bias(float depth)

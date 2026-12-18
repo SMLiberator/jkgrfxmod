@@ -9886,7 +9886,8 @@ void main() {
                     // GPU-cached 3DOs, not the authored JK vertex lighting.
                     // Native D3D triangles do not carry per-Thing flags here.
                     prog.set_world_lighting_exempt(articulated_render_base(inst).world_lighting_exempt);
-                    prog.set_sprite_receiver(articulated_render_base(inst).is_sprite_quad);
+                    prog.set_sprite_receiver(articulated_render_base(inst).is_sprite_quad,
+                        articulated_render_base(inst).particle_spotlight_receiver);
                     prog.set_sprite_depth_bias(articulated_render_base(inst).sprite_depth_bias);
                     // Cached flares keep their visual center but apply
                     // authored Y to the center-only depth comparison.

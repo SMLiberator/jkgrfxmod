@@ -419,6 +419,7 @@ namespace jkgm {
         bool is_sprite_flare=false; // type-4: center-only opaque-depth test
         float sprite_depth_bias=0.0f; // authored SPR Y, no geometric scaling
         bool transient_procedural=false; // particles/polylines: evict after this frame
+        bool particle_spotlight_receiver=false; // verified particle Thing; forward scattering only
         bool saber_trail_active=false; // diagnostics: procedural blade fan was appended
         float sprite_opacity=1.0f; // SetSpriteInfo opacity
         float thing_opacity=1.0f; // GetThingOpacity; per-Thing, not mesh state

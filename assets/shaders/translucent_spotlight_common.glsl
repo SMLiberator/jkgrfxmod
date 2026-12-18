@@ -23,7 +23,8 @@ uniform sampler2DShadow translucent_shadow_image;
 uniform vec2 translucent_shadow_near_range;
 uniform float translucent_shadow_angle_bias_scale; // opt-in; 0=legacy
 
-float translucent_shadow_visibility(vec2 uv,float distance,float facing)
+float translucent_shadow_visibility(vec2 uv,float distance,float facing,
+                                    bool particle_scattering)
 {
     float n=translucent_shadow_near_range.x;
     float f=translucent_shadow_near_range.y;
@@ -32,10 +33,15 @@ float translucent_shadow_visibility(vec2 uv,float distance,float facing)
     float derivative=f*n/((f-n)*distance*distance);
     // The same geometric angle-dependent receiver bias as opaque spotlights.
     // No additional shadow-map samples or caster offset.
-    float grazing=1.0-clamp(abs(facing),0.0,1.0);
+    // A particle is not a physical surface: use the fixed receiver bias.
+    float grazing=particle_scattering?0.0:1.0-clamp(abs(facing),0.0,1.0);
     float world_bias=0.015+0.035*translucent_shadow_angle_bias_scale*
                      grazing*grazing;
     float bias=max(0.000025,derivative*world_bias);
+    // One depth-comparison lookup (hardware filtering when enabled),
+    // rather than the four-tap surface filter, for overlapping particles.
+    if(particle_scattering)
+        return texture(translucent_shadow_image,vec3(uv,receiver-bias));
     vec2 texel=1.0/vec2(textureSize(translucent_shadow_image,0));
     float visible=0.0;
     // Match the opaque spotlight's filtered depth comparison.
@@ -83,7 +89,8 @@ vec3 translucent_spotlight_world_normal(vec3 normal)
 
 // Shared forward projector receiver for native and cached translucent geometry.
 vec3 light_translucent_spotlight(float depth, vec3 view_normal,
-                                vec3 unlit_pigment, float opacity)
+                                vec3 unlit_pigment, float opacity,
+                                bool particle_scattering)
 {
     if(translucent_spotlight_count == 0 || opacity <= 0.001 ||
        depth <= 0.0 || depth >= 65500.0)
@@ -103,7 +110,7 @@ vec3 light_translucent_spotlight(float depth, vec3 view_normal,
     if(!covered) return vec3(0.0);
 
     vec3 position = translucent_spotlight_world_pos(depth);
-    vec3 normal = vec3(0.0);
+    vec3 normal = vec3(0.0), to_camera = vec3(0.0);
     bool have_normal = false;
     vec3 diffuse = vec3(0.0), additive = vec3(0.0);
     for(int i = 0; i < 4; ++i) {
@@ -125,7 +132,10 @@ vec3 light_translucent_spotlight(float depth, vec3 view_normal,
         vec4 cookie = sample_translucent_spotlight(i, uv);
         if(cookie.a <= 0.001) continue;
         if(!have_normal) {
-            normal = translucent_spotlight_world_normal(view_normal);
+            if(particle_scattering)
+                to_camera=normalize(translucent_spotlight_camera_origin.xyz-position);
+            else
+                normal = translucent_spotlight_world_normal(view_normal);
             have_normal = true;
         }
         float border = min(min(uv.x, 1.0-uv.x), min(uv.y, 1.0-uv.y));
@@ -134,13 +144,36 @@ vec3 light_translucent_spotlight(float depth, vec3 view_normal,
                      (1.0-smoothstep(0.35, 1.0, t));
         // Thin glass/sprites may face either way. Do not flip mesh normals
         // globally: the double-sided incidence is local to this lighting.
-        float facing = abs(dot(normal, normalize(-relative)));
-        float incidence = 0.25 + 0.75 * facing;
+        vec3 light_to_receiver=normalize(relative);
+        float facing=1.0;
+        float incidence;
+        if(particle_scattering) {
+            // Cheap forward-scattering phase approximation. The direction
+            // of light propagation points away from the projector. A light
+            // behind a particle therefore brightens it toward the camera.
+            float forward=max(dot(light_to_receiver,to_camera),0.0);
+            incidence=0.5+1.5*forward*forward;
+        } else {
+            facing=abs(dot(normal,-light_to_receiver));
+            incidence=0.25+0.75*facing;
+        }
         float visibility=i==translucent_shadow_slot
-        ? translucent_shadow_visibility(uv,distance,facing) : 1.0;
-    vec3 radiance = cookie.rgb * cookie.a * (edge * fade * incidence * visibility);
+            ? translucent_shadow_visibility(uv,distance,facing,particle_scattering) : 1.0;
+        vec3 radiance = cookie.rgb * cookie.a * (edge * fade * incidence * visibility);
         diffuse += radiance * translucent_spotlight_intensities[i].x;
         additive += radiance * translucent_spotlight_intensities[i].y;
     }
+    // Additive particle textures can encode coverage in RGB with alpha=1.
+    // Tint BOTH projector channels by pigment so black texels never reveal
+    // the rectangular quad. Premultiply by opacity exactly once.
+    if(particle_scattering)
+        return unlit_pigment*(diffuse+additive)*opacity;
     return (unlit_pigment * diffuse + additive) * opacity;
+}
+
+// Native and ordinary cached surfaces retain their existing response.
+vec3 light_translucent_spotlight(float depth, vec3 view_normal,
+                                vec3 unlit_pigment, float opacity)
+{
+    return light_translucent_spotlight(depth,view_normal,unlit_pigment,opacity,false);
 }

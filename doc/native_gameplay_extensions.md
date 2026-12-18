@@ -14,6 +14,8 @@ Extended sprite types preserve selected orientation axes; compatible bits includ
 
 The generated native `type=particle` Thing renders textured billboards with the selected CEL's resident albedo image aspect ratio, including replacement textures, preserving its longest side at the native element size. The original MAT CEL dimensions still define the UV coordinate range. Missing/non-image albedos and live Camera-to-MAT images use the native dimensions; during an albedo transition the dominant image determines the aspect. This does not change .PAR geometry on other Thing types. No renderer configuration switch is needed.
 
+Generated particle Things with normal or additive blended materials also receive the existing COG spotlights when `enable_spotlights` is enabled. Particle illumination is forward scattering rather than surface diffuse/specular lighting: a broad directional response favors backlit particles, with the existing projector cookie, range attenuation, fog and shadow visibility. Both RGB and opacity mask the added radiance (black additive texels remain invisible). A single shadow-map comparison replaces the ordinary four-tap filter for particles. ThingFlag `0x20`, static PAR geometry, native fallback, opaque/masked coverage, multiply and emissive-only materials are unchanged. There is no new setting, pass, light, or shadow caster.
+
 ### Extended particle typeflags
 
 | Flag | Meaning | Parameter |

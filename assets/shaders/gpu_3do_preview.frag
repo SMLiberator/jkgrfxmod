@@ -73,7 +73,7 @@ uniform int camera_hud_thing; // 0=world, 1=overlay HUD, 2=world-depth HUD
 // Flag 0x20 on a GPU-cached Thing suppresses added sunlight/specular and
 // projected spotlights; a zero G-buffer normal also omits SSAO on this Thing.
 uniform int world_lighting_exempt;
-uniform int sprite_receiver; // 1=visible SPR; distinguish billboard receivers in G-buffer
+uniform int sprite_receiver; // 0=mesh, 1=ordinary SPR, 2=particle scattering
 #if defined(JKGM_SIMPLE_MATERIAL) && !defined(JKGM_SIMPLE_FLARE)
 const float sprite_depth_bias=0.0;
 #else
@@ -1293,14 +1293,16 @@ void main() {
     // Only forward-blended non-decal faces receive projected light.
     // Ordinary alpha-tested coverage already receives opaque-composite light.
     vec3 projected_light=vec3(0.0);
+    bool particle_scattering=sprite_receiver==2 &&
+        (blend_mode==0 || blend_mode==1);
     if(translucent_spotlight_count>0 && transparent_pass!=0 &&
-       post_exempt_pass==0 && world_lighting_exempt==0 &&
-       decal_receiver_lighting==0 && fullbright<0.999 &&
-       (alpha_mode==1 || alpha_mode==3) &&
-       blend_mode!=1 && blend_mode!=2 && emissive_only==0) {
+       post_exempt_pass==0 && decal_receiver_lighting==0 &&
+       (alpha_mode==1 || alpha_mode==3) && emissive_only==0 &&
+       (particle_scattering || (world_lighting_exempt==0 && fullbright<0.999 &&
+                                blend_mode!=1 && blend_mode!=2))) {
         projected_light=light_translucent_spotlight(
-            view_depth,diffuse_view_normal,albedo.rgb,clamp(albedo.a,0.0,1.0)) *
-            (1.0-fog);
+            view_depth,diffuse_view_normal,albedo.rgb,clamp(albedo.a,0.0,1.0),
+            particle_scattering) * (1.0-fog);
     }
 #ifndef JKGM_DIFFUSE_ONLY
     if(dynamic_light_specular_enabled!=0 && num_lights>0 &&
@@ -1324,7 +1326,9 @@ void main() {
     // and AO. It does not create physically emitted light or a GGX lobe.
     specular+=matcap_unlit*specular_visibility*base_diffuse_trans;
 #endif
-    projected_light*=1.0-fullbright;
+    // Particles can have fullbright CMP pigment, but scattering is independent
+    // of authored JK light mode. Ordinary fullbright surfaces remain exempt.
+    if(!particle_scattering)projected_light*=1.0-fullbright;
     // The opaque pass composites this separate emissive attachment after
     // SSAO. The translucent pass has only the color target: emission must
     // therefore be added directly to premultiplied RGB, never multiplied
