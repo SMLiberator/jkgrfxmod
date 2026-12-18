@@ -485,6 +485,32 @@ namespace jkgm {
             num_lights=count;
         }
     };
+    // Provenance for borrowing an already prepared world joint palette.
+    // Only set for a successful main-camera packet with known placement.
+    // The packet itself owns that palette; no second pose allocation.
+    struct articulated_capture_pose_stamp {
+        uint64_t frame=0,owner=0,pose_events=0,uncertainty=0,topology=0;
+        uint32_t thing_index=0,model=0,hierarchy=0,geoset=0,node_count=0;
+        uint32_t owner_puppet=0;
+        // Native rdThing puppet/freeze/matrix/rotation/cut allocations.
+        // The native pose-frame stamp is excluded: a renderer-owned
+        // limited sample remains valid after another native consumer.
+        std::array<uint32_t,6> rd_identity{};
+        std::array<float,12> root{};
+        unsigned cached_kind=0; // 0 live, 1 idle, 2 frozen, 3 FPS limited
+        bool matches(uint64_t capture_frame,uint64_t live_owner,
+                     uint32_t live_model,uint32_t live_hierarchy,
+                     uint32_t live_geoset,uint32_t live_count,
+                     uint64_t live_pose_events,uint64_t live_uncertainty,
+                     uint64_t live_topology,std::array<float,12> const &placement) const {
+            return frame && capture_frame && frame==capture_frame-1U &&
+                   owner && owner==live_owner && model==live_model &&
+                   hierarchy==live_hierarchy && geoset==live_geoset &&
+                   node_count==live_count && pose_events==live_pose_events &&
+                   uncertainty==live_uncertainty && topology==live_topology &&
+                   root==placement;
+        }
+    };
     // One common native submission plus the visible source joint slots.
     // The frame owns these packets until both main-camera passes finish.
     struct gpu_3do_articulated_packet {
@@ -503,6 +529,7 @@ namespace jkgm {
         std::vector<uint64_t> decal_mesh_revisions;
         uintptr_t decal_model=0;
         uint32_t geoset=0;
+        articulated_capture_pose_stamp capture_pose;
     };
     struct gpu_3do_native_stats {
         uint64_t attempted=0,culled=0,queued=0,snapshots=0,ready_checks=0;

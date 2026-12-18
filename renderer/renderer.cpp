@@ -2448,6 +2448,9 @@ void main() {
             uint64_t acquire_baked_source_checks=0,acquire_baked_reject_memo_hits=0;
             uint64_t acquire_baked_main_reuse_hits=0,acquire_baked_main_transform_hits=0;
             uint64_t acquire_disconnected_mesh_nodes=0;
+            uint64_t acquire_articulated_pose_attempts=0,acquire_articulated_pose_hits=0,
+                     acquire_articulated_pose_joints=0,acquire_articulated_cached_pose_hits=0,
+                     acquire_articulated_limited_pose_hits=0;
             uint64_t acquire_mesh_hits=0,acquire_mesh_entries=0,acquire_sector_hits=0;
             uint64_t acquire_pose_accessor_calls=0,acquire_pose_accessor_ns=0,
                      acquire_pose_accessor_failures=0;
@@ -2917,6 +2920,11 @@ void main() {
                          " baked_main_reuse_hits=",s.acquire_baked_main_reuse_hits,
                          " baked_main_transform_hits=",s.acquire_baked_main_transform_hits,
                          " disconnected_mesh_nodes_skipped=",s.acquire_disconnected_mesh_nodes,
+                         " articulated_pose_attempts=",s.acquire_articulated_pose_attempts,
+                         " articulated_pose_hits=",s.acquire_articulated_pose_hits,
+                         " articulated_pose_joints=",s.acquire_articulated_pose_joints,
+                         " articulated_cached_pose_hits=",s.acquire_articulated_cached_pose_hits,
+                         " articulated_limited_pose_hits=",s.acquire_articulated_limited_pose_hits,
                          " pose_us=",acquisition_us(s.acquire_pose_ns),
                          " pose_accessor_us=",acquisition_us(s.acquire_pose_accessor_ns),
                          " pose_accessor_calls=",s.acquire_pose_accessor_calls,
@@ -20036,7 +20044,7 @@ void main() {
                             radius_cull_available
                                 ?&reflected_frustum:nullptr,
                             radius_cull_available?&view:nullptr,
-                            &planar_acquisition_nodes,true);
+                            &planar_acquisition_nodes,true,&frame_articulated_packets);
                     }
                 }
             }
@@ -20599,6 +20607,12 @@ void main() {
                          " baked_main_reuse_hits=",offscreen.stats.baked_main_reuse_hits,
                          " baked_main_transform_hits=",offscreen.stats.baked_main_transform_hits,
                          " disconnected_mesh_nodes_skipped=",offscreen.stats.disconnected_mesh_nodes_skipped,
+                         " articulated_pose_attempts=",offscreen.stats.articulated_pose_attempts,
+                         " articulated_pose_hits=",offscreen.stats.articulated_pose_hits,
+                         " articulated_pose_joints=",offscreen.stats.articulated_pose_joints,
+                         " articulated_cached_pose_hits=",offscreen.stats.articulated_cached_pose_hits,
+                         " articulated_limited_pose_hits=",offscreen.stats.articulated_limited_pose_hits,
+                         " pose_accessor_calls=",offscreen.stats.pose_accessor_calls,
                          " baked_us=",offscreen.stats.baked_ns/1000U,
                          " source_hashes=",offscreen.stats.source_hashes,
                          " source_hash_skips=",offscreen.stats.source_hash_skips,

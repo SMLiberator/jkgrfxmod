@@ -24,6 +24,8 @@ namespace jkgm {
         size_t material_unready=0,incomplete_things=0,ready_nodes=0;
         size_t mesh_memo_hits=0,mesh_memo_entries=0,sector_memo_hits=0;
         size_t pose_accessor_calls=0;
+        size_t articulated_pose_attempts=0,articulated_pose_hits=0,articulated_pose_joints=0;
+        size_t articulated_cached_pose_hits=0,articulated_limited_pose_hits=0;
         size_t baked_attempts=0,baked_hits=0,baked_memo_hits=0;
         size_t baked_source_checks=0,baked_reject_memo_hits=0;
         size_t baked_main_reuse_hits=0,baked_main_transform_hits=0;
@@ -106,5 +108,6 @@ namespace jkgm {
         gpu_3do_native_frustum const *reflected_frustum=nullptr,
         gpu_3do_matrix34 const *reflected_view=nullptr,
         std::vector<gpu_3do_instance> *recycled_nodes=nullptr,
-        bool allow_baked=false);
+        bool allow_baked=false,
+        std::vector<gpu_3do_articulated_packet> const *main_packets=nullptr);
 }

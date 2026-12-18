@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <type_traits>
 #include <map>
 #include <unordered_map>
 #include <vector>
@@ -334,17 +335,61 @@ namespace jkgm {
         }
     };
 
+    // Merge the immutable source-slot order with the capture's live root
+    // traversal. Active *drawable* coverage must match, not merely the
+    // main camera's visible slot list. A genuinely empty native mesh has
+    // no draw and needs no sampled joint. Never partially reuse a pose.
+    template<class Joint,class Empty>
+    bool reflection_copy_articulated_pose(direct_model_plan const &plan,
+        uint32_t const *cuts,std::vector<uint32_t> const &native_nodes,
+        std::vector<uint8_t> const &active,Joint const &joint,Empty const &empty,
+        gpu_3do_matrix34 const &root,std::vector<gpu_3do_matrix34> &poses,
+        size_t &copied) {
+        copied=0;
+        if(!plan.node_count || native_nodes.empty() ||
+           native_nodes.size()!=active.size() ||
+           std::any_of(active.begin(),active.end(),[](uint8_t bit){return bit>1U;}))
+            return false;
+        poses.resize(plan.node_count);
+        size_t slot=0;
+        auto advance=[&] {
+            while(slot<active.size() && !active[slot])++slot;
+        };
+        advance();
+        size_t count=0;
+        bool const complete=visit_direct_model_meshes(plan,cuts,
+            [&](direct_model_node const &draw) {
+                if(draw.node>=poses.size())return false;
+                if(slot<native_nodes.size() && native_nodes[slot]==draw.node) {
+                    auto matrix=joint(slot);
+                    if(!gpu_3do_matrix_finite(matrix))return false;
+                    poses[draw.node]=matrix;
+                    ++count;++slot;advance();
+                    return true;
+                }
+                // The source omits empty meshes, but the ordinary capture
+                // still visits them before filtering. Supply an unused
+                // finite matrix only when their live header proves empty.
+                if(!empty(draw.mesh))return false;
+                poses[draw.node]=root;
+                return true;
+            });
+        if(!complete || slot!=native_nodes.size() || !count)return false;
+        copied=count;return true;
+    }
+
     // Source pointer and signature are rechecked after discovery: the game
     // can recycle a Thing or switch its model/GeoSet before capture.
     // Failed reads and invalid parent trees never emit partial geometry.
-    template<class Read,class Refresh>
+    template<class Read,class Refresh,class SharedPose=std::nullptr_t>
     bool collect_planar_reflection_native_nodes(
         Read const &read,planar_reflection_model_thing const &source,
         Refresh const &refresh,std::vector<planar_reflection_native_node> &out,
         bool source_geoset_zero=false,
         planar_reflection_model_topology_cache *topology_cache=nullptr,
         planar_reflection_native_node_scratch *scratch=nullptr,
-        size_t *disconnected_mesh_nodes=nullptr)
+        size_t *disconnected_mesh_nodes=nullptr,
+        SharedPose const &shared_pose=nullptr)
     {
         out.clear();
         if(disconnected_mesh_nodes)*disconnected_mesh_nodes=0;
@@ -417,10 +462,14 @@ namespace jkgm {
             }
         }
 
-        // Refresh once, then read the CURRENT complete joint pose array.
+        // Reuse a complete validated main-view drawable pose when
+        // available. Otherwise refresh/read the entire native array.
         std::vector<gpu_3do_matrix34> local_poses;
         auto &poses=scratch?scratch->poses:local_poses;
-        if(!precise_type3_read_pose_batch(
+        bool reused=false;
+        if constexpr(!std::is_same_v<SharedPose,std::nullptr_t>)
+            reused=shared_pose(current,*topology,amputations?cut.data():nullptr,poses);
+        if(!reused && !precise_type3_read_pose_batch(
                read,current.rd_thing,count,
                [&](gpu_3do_matrix34 &first)->bool {
                    return refresh(current.rd_thing,current.world_placement,

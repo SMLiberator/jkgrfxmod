@@ -97,6 +97,62 @@ int main()
     assert(collect_planar_reflection_native_nodes(
         read,source,refresh,nodes,false,nullptr,&scratch));
     assert(nodes.size()==2U && nodes.back().world_transform[9]==30.0f);
+    // Reuse the complete palette, irrespective of which joints were
+    // visible to the primary camera. The native pose accessor must not run
+    // for that Thing, and the sampled transform may differ from live data.
+    std::vector<uint32_t> slots{0,1,2,3};
+    std::vector<uint8_t> active{1,0,0,1};
+    auto sample_joint=[&](size_t slot) {
+        auto matrix=identity;
+        matrix[9]=float(100U+slot*10U);
+        return matrix;
+    };
+    auto never_empty=[](uint32_t){return false;};
+    size_t copied=0;
+    auto share_articulated=[&](thing_node_native_input const &current,
+                    planar_reflection_model_topology const &topology,
+                    uint32_t const *live_cuts,std::vector<gpu_3do_matrix34> &poses) {
+        return reflection_copy_articulated_pose(topology.draw_plan,live_cuts,
+            slots,active,sample_joint,never_empty,current.world_placement,poses,copied);
+    };
+    auto const before_reuse=refreshes;
+    assert(collect_planar_reflection_native_nodes(
+        read,source,refresh,nodes,false,nullptr,&scratch,nullptr,share_articulated));
+    assert(refreshes==before_reuse && copied==2U && nodes.size()==2U);
+    assert(nodes.back().world_transform[9]==130.0f);
+    // A newly active branch was not present in this palette. Use the
+    // normal capture route, with no stale or partially copied output.
+    put(cuts+4U,uint32_t(0));
+    assert(collect_planar_reflection_native_nodes(
+        read,source,refresh,nodes,false,nullptr,&scratch,nullptr,share_articulated));
+    assert(refreshes==before_reuse+1U && !copied && nodes.size()==4U &&
+           nodes.back().world_transform[9]==30.0f);
+    // A mismatching active source slot is rejected even if all live nodes
+    // that happened to be visited were covered.
+    put(cuts+4U,uint32_t(1));
+    active[2]=1U;
+    assert(collect_planar_reflection_native_nodes(
+        read,source,refresh,nodes,false,nullptr,&scratch,nullptr,share_articulated));
+    assert(refreshes==before_reuse+2U && !copied && nodes.size()==2U);
+    active[2]=0U;
+    // Empty native meshes may be absent, but nonempty missing joints must
+    // fall back. The helper never examines inactive native matrices.
+    direct_model_plan empty_plan{};
+    empty_plan.node_count=4;empty_plan.nodes={{uint32_t(meshes),0,0},
+        {uint32_t(meshes+0x70U),1,1},{uint32_t(meshes),3,1}};
+    auto empty_mesh=[&](uint32_t mesh){return mesh==meshes+0x70U;};
+    assert(reflection_copy_articulated_pose(empty_plan,nullptr,slots,active,
+        sample_joint,empty_mesh,identity,scratch.poses,copied));
+    assert(copied==2U && scratch.poses[1]==identity);
+    assert(!reflection_copy_articulated_pose(empty_plan,nullptr,slots,active,
+        sample_joint,never_empty,identity,scratch.poses,copied));
+    auto invalid_joint=[&](size_t slot) {
+        auto matrix=sample_joint(slot);matrix[9]=std::numeric_limits<float>::infinity();
+        return matrix;
+    };
+    assert(!reflection_copy_articulated_pose(empty_plan,nullptr,slots,active,
+        invalid_joint,empty_mesh,identity,scratch.poses,copied));
+
     put(cuts+4U,uint32_t(0));
     assert(collect_planar_reflection_native_nodes(
         read,source,refresh,nodes,false,nullptr,&scratch));

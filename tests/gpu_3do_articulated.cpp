@@ -29,6 +29,35 @@ static gpu_3do_geometry triangle(uintptr_t material) {
     return g;
 }
 int main() {
+    // Same-frame capture provenance: placement is exact, never borrow a
+    // prior frame's palette solely because the model and owner match.
+    {
+        articulated_capture_pose_stamp stamp{};
+        stamp.frame=40;stamp.owner=123;stamp.model=100;stamp.hierarchy=200;
+        stamp.geoset=1;stamp.node_count=4;stamp.pose_events=7;
+        stamp.uncertainty=8;stamp.topology=9;stamp.cached_kind=3;
+        stamp.root={{1,0,0,0,1,0,0,0,1,10,20,30}};
+        auto match=[&](uint64_t frame,uint64_t owner,uint32_t model,uint32_t hierarchy,
+                       uint32_t geo,uint32_t count,uint64_t pose,uint64_t uncertain,
+                       uint64_t topology,gpu_3do_matrix34 const &root) {
+            return stamp.matches(frame,owner,model,hierarchy,geo,count,
+                                 pose,uncertain,topology,root);
+        };
+        assert(match(41,123,100,200,1,4,7,8,9,stamp.root));
+        assert(!match(42,123,100,200,1,4,7,8,9,stamp.root));
+        assert(!match(41,124,100,200,1,4,7,8,9,stamp.root));
+        assert(!match(41,123,101,200,1,4,7,8,9,stamp.root));
+        assert(!match(41,123,100,201,1,4,7,8,9,stamp.root));
+        assert(!match(41,123,100,200,0,4,7,8,9,stamp.root));
+        assert(!match(41,123,100,200,1,5,7,8,9,stamp.root));
+        assert(!match(41,123,100,200,1,4,8,8,9,stamp.root));
+        assert(!match(41,123,100,200,1,4,7,9,9,stamp.root));
+        assert(!match(41,123,100,200,1,4,7,8,10,stamp.root));
+        auto moved=stamp.root;moved[9]+=1.0f;
+        assert(!match(41,123,100,200,1,4,7,8,9,moved));
+        moved=stamp.root;moved[0]=-1.0f;
+        assert(!match(41,123,100,200,1,4,7,8,9,moved));
+    }
     // A sampled local pose preserves world positions as well as rotations,
     // including nonuniform/scaled placement and nonzero joint translation.
     {

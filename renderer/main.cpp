@@ -5010,8 +5010,11 @@ namespace {
     // views; those are materialized at the frame boundary below.
     bool queue_articulated_model(
         std::shared_ptr<jkgm::articulated_3do_draw_state const> const &state,
-        articulated_prepared_queue const &prepared,uint32_t geoset) {
+        articulated_prepared_queue const &prepared,
+        jkgm::direct_model_plan const &plan,uint32_t model,uint32_t rd,
+        void const *placement,bool verified_placement,unsigned cached_kind) {
         using namespace jkgm;
+        uint32_t const geoset=plan.geoset;
         auto &p=articulated_profile;
         auto const started=direct_pose_clock(the_config->profile_renderer);
         // Preserve the aggregate and record the first failed predicate.
@@ -5152,6 +5155,35 @@ namespace {
             for(auto k:packet.visible)
                 prepared.find(source.native_nodes[k])->cache->last_used_frame=gpu_frame_serial;
             auto const count=packet.visible.size();
+            // Borrow the complete palette, not packet.visible, in realtime
+            // captures. Native-current arrays from an unrelated caller may
+            // have been evaluated with a different root; don't stamp those.
+            if(verified_placement && the_config->experimental_articulated_3do_direct &&
+               the_config->enable_reflections && the_config->enable_reflection_capture &&
+               !the_config->experimental_impostors && !the_config->experimental_auto_3do_lod &&
+               mesh_revision::active() && mesh_revision::pose_tracking_ready() &&
+               !active_native_model_ghost && !active_native_model_camera_hud) {
+                articulated_capture_pose_stamp stamp{};
+                auto const owner=uintptr_t(active_native_shadow_owner>>32U);
+                if(direct_model_read_value(owner+4U,stamp.thing_index) &&
+                   stamp.thing_index<65536U &&
+                   direct_model_read_value(owner+0x12cU,stamp.owner_puppet) &&
+                   direct_model_read_value(uintptr_t(model)+0x58U,stamp.hierarchy) &&
+                   direct_model_read(uintptr_t(rd)+0x14U,stamp.rd_identity.data(),
+                                     sizeof(stamp.rd_identity))) {
+                    stamp.rd_identity[2]=0U;
+                    std::memcpy(stamp.root.data(),placement,sizeof(stamp.root));
+                    if(gpu_3do_matrix_finite(stamp.root)) {
+                        stamp.frame=gpu_frame_serial;stamp.owner=active_native_shadow_owner;
+                        stamp.model=model;stamp.geoset=geoset;stamp.node_count=plan.node_count;
+                        stamp.pose_events=mesh_revision::pose_events();
+                        stamp.uncertainty=mesh_revision::pose_uncertainty_epoch();
+                        stamp.topology=mesh_revision::topology_target(model,stamp.hierarchy);
+                        stamp.cached_kind=cached_kind;
+                        packet.capture_pose=stamp;
+                    }
+                }
+            }
             pending_articulated_models.emplace_back(std::move(packet));
             pending_articulated_joint_count+=count;
             p.whole_joints+=count;
@@ -5838,7 +5870,8 @@ namespace {
                                         direct_scope.state.share_direct_lighting=
                                             plan.nodes.size()>1U;
                                         accepted=queue_articulated_model(
-                                            cache.world,prepared_queue,plan.geoset);
+                                            cache.world,prepared_queue,plan,model,state.rd,
+                                            placement,true,3U);
                                         if(!accepted)++lp.early_queue_rejects;
                                     }
                                 }
@@ -6085,7 +6118,9 @@ namespace {
             }
         }
         bool const submitted_whole=whole_articulated && articulated &&
-            queue_articulated_model(articulated,prepared_queue,plan.geoset);
+            queue_articulated_model(articulated,prepared_queue,plan,model,state.rd,
+                placement,bypass || refreshed_pose,
+                idle_bypass?1U:frozen_bypass?2U:limited_bypass?3U:0U);
         if(cached_scratch.deferred && !submitted_whole) {
             if(!cached_scratch.materialize())return false;
             matrices=uint32_t(reinterpret_cast<uintptr_t>(cached_draw_world.data()));
@@ -7848,7 +7883,8 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
     gpu_3do_native_frustum const *reflected_frustum,
     gpu_3do_matrix34 const *reflected_view,
     std::vector<gpu_3do_instance> *recycled_nodes,
-    bool allow_baked)
+    bool allow_baked,
+    std::vector<gpu_3do_articulated_packet> const *main_packets)
 {
     planar_reflection_offscreen_gpu out{recycled_nodes};
     out.stats.initial_node_capacity=out.nodes.capacity();
@@ -8085,6 +8121,24 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
         outcome=cached->single_mesh?baked_outcome::hit_single:baked_outcome::hit_merged;
         return cached;
     };
+    // Frame-owned palette references: index once per capture, without
+    // copying/refcounting matrices or retaining pointers beyond this call.
+    // A duplicate native Thing index is ambiguous and cannot be reused.
+    std::vector<uint32_t> shared_pose_slots;
+    if(allow_baked && main_packets && !main_packets->empty() &&
+       the_config->experimental_articulated_3do && mesh_revision::active() &&
+       mesh_revision::pose_tracking_ready() &&
+       !the_config->experimental_auto_3do_lod && !the_config->experimental_impostors) {
+        for(size_t k=0;k<main_packets->size();++k) {
+            auto const &stamp=(*main_packets)[k].capture_pose;
+            if(!stamp.frame || stamp.frame+1U!=gpu_frame_serial || stamp.thing_index>=65536U)
+                continue;
+            if(stamp.thing_index>=shared_pose_slots.size())
+                shared_pose_slots.resize(size_t(stamp.thing_index)+1U,0U);
+            auto &slot=shared_pose_slots[stamp.thing_index];
+            slot=slot?0xffffffffU:uint32_t(k+1U);
+        }
+    }
     for(size_t i=0;i<candidates.size() && i<max_things;++i) {
         auto const &thing=candidates[i];
         ++out.stats.considered;
@@ -8133,12 +8187,54 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
             if(!ok)++out.stats.pose_accessor_failures;
             return ok;
         };
+        gpu_3do_articulated_packet const *shared_packet=nullptr;
+        if(!baked && cur_geo==4 && thing.index<shared_pose_slots.size()) {
+            uint32_t const slot=shared_pose_slots[thing.index];
+            if(slot && slot!=0xffffffffU)shared_packet=&(*main_packets)[slot-1U];
+        }
+        auto const reuse_pose=[&](thing_node_native_input const &current,
+                                  planar_reflection_model_topology const &topology,
+                                  uint32_t const *cuts,
+                                  std::vector<gpu_3do_matrix34> &poses)->bool {
+            if(!shared_packet)return false;
+            ++out.stats.articulated_pose_attempts;
+            auto const &stamp=shared_packet->capture_pose;
+            uint64_t const owner=(uint64_t(uint32_t(thing.thing))<<32U)|thing.signature;
+            if(!stamp.matches(gpu_frame_serial,owner,thing.model,topology.hierarchy,
+                              topology.geo,topology.count,mesh_revision::pose_events(),
+                              mesh_revision::pose_uncertainty_epoch(),topology.target_revision,
+                              current.world_placement))return false;
+            uint32_t puppet=0;
+            std::array<uint32_t,6> identity{};
+            if(!read(thing.thing+0x12cU,&puppet,4U) ||
+               !read(current.rd_thing+0x14U,identity.data(),sizeof(identity)))return false;
+            identity[2]=0U;
+            if(puppet!=stamp.owner_puppet || identity!=stamp.rd_identity)return false;
+            auto const &state=shared_packet->common.articulated;
+            if(!state || !state->source || state->pose.joints.size()!=state->pose.active.size())
+                return false;
+            size_t copied=0;
+            if(!reflection_copy_articulated_pose(topology.draw_plan,cuts,
+                   state->source->native_nodes,state->pose.active,
+                   [&](size_t k){return unpack_articulated_3do_joint(state->pose.joints[k]);},
+                   [&](uint32_t mesh) {
+                       native_mesh header{};
+                       return read(mesh,&header,sizeof(header)) &&
+                              (header.num_faces==0 || header.num_vertices==0);
+                   },current.world_placement,poses,copied))
+                return false;
+            ++out.stats.articulated_pose_hits;
+            out.stats.articulated_pose_joints+=copied;
+            if(stamp.cached_kind)++out.stats.articulated_cached_pose_hits;
+            if(stamp.cached_kind==3U)++out.stats.articulated_limited_pose_hits;
+            return true;
+        };
         size_t disconnected_mesh_nodes=0;
         if(!baked && !collect_planar_reflection_native_nodes(
                read,thing,refresh,native_nodes,
                the_config->experimental_auto_3do_lod,
                &gpu_offscreen_model_topology,
-               &pose_scratch,&disconnected_mesh_nodes)) {
+               &pose_scratch,&disconnected_mesh_nodes,reuse_pose)) {
             ++out.stats.pose_failures;
             continue;
         }

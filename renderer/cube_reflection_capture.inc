@@ -593,7 +593,8 @@
                         });
                     return acquire_planar_reflection_offscreen_gpu(
                         things,things.size(),nullptr,nullptr,
-                        &probe_acquisition_nodes,!candidate.is_global);
+                        &probe_acquisition_nodes,!candidate.is_global,
+                        candidate.is_global?nullptr:&frame_articulated_packets);
                 };
                 auto const *capture_thing_mask=
                     all_directions_visibility.valid &&
@@ -619,6 +620,11 @@
                     diag.acquire_baked_main_reuse_hits+=stats.baked_main_reuse_hits;
                     diag.acquire_baked_main_transform_hits+=stats.baked_main_transform_hits;
                     diag.acquire_disconnected_mesh_nodes+=stats.disconnected_mesh_nodes_skipped;
+                    diag.acquire_articulated_pose_attempts+=stats.articulated_pose_attempts;
+                    diag.acquire_articulated_pose_hits+=stats.articulated_pose_hits;
+                    diag.acquire_articulated_pose_joints+=stats.articulated_pose_joints;
+                    diag.acquire_articulated_cached_pose_hits+=stats.articulated_cached_pose_hits;
+                    diag.acquire_articulated_limited_pose_hits+=stats.articulated_limited_pose_hits;
                     diag.acquire_pose_ns+=stats.pose_ns;
                     diag.acquire_pose_accessor_calls+=stats.pose_accessor_calls;
                     diag.acquire_pose_accessor_ns+=stats.pose_accessor_ns;
