@@ -119,7 +119,11 @@ namespace jkgm {
         std::unordered_map<void const *,animation> entries_;
         std::unordered_map<void const *,roll_animation> rolls_;
     };
-    // Independent 3DO Thing opacity, not an rdModel3/rdMesh mutation.
+    // Independent 3DO or generated particle Thing opacity, not a shared
+    // rdModel3/rdMesh/rdParticle mutation. Static PAR on other types is excluded.
+    inline bool thing_opacity_supported_type(uint32_t type,uint32_t rd_type) {
+        return type!=0U && (rd_type==1U || (type==11U && rd_type==5U));
+    }
     // Instance identity is (SithThing*, native signature), as for SPR fades.
     struct thing_opacity_state {
         float opacity=1.0f;

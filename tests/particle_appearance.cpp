@@ -1,5 +1,6 @@
 #include "../renderer/gpu_particle_cloud.hpp"
 #include "../renderer/native_particle_texture.hpp"
+#include "../renderer/sprite_instance_info.hpp"
 #include <cassert>
 #include <cmath>
 #include <cstring>
@@ -84,26 +85,38 @@ int main() {
     assert(near(uv[0].u,16.f) && near(uv[0].v,64.f));
     // Flag values leave native 0..0x40 unchanged and range overrides are
     // independently inherited, including an explicitly authored zero.
-    static_assert(particle_extension_mask==0x3e80U);
+    static_assert(particle_extension_mask==0x3f80U);
+    static_assert(particle_smooth_curve==0x100U);
     assert((particle_extension_mask&0x7fU)==0U);
     particle_parameters params{};
     assert(default_particle_variation(particle_flag_variation(0U,params)));
     assert(default_particle_variation(particle_flag_variation(particle_animated_roll,params)));
     assert(default_particle_variation(particle_flag_variation(0x40U,params)));
     assert(default_particle_variation(particle_flag_variation(0x100U,params)));
-    assert(params.fade.identity());
+    assert(params.opacity_curve.identity() && params.scale_curve.identity());
+    assert(!params.curves_vary() && params.curve_peak==.5f && params.curve_tension==0.f);
     assert(parse_particle_parameter("0.4",particle_parameter::size,params));
     assert(parse_particle_parameter("120 ",particle_parameter::roll,params));
     assert(parse_particle_parameter("0.06",particle_parameter::stretch,params));
     assert(parse_particle_parameter("5",particle_parameter::limit,params));
-    assert(parse_particle_parameter("(0.8/0.2/3)",particle_parameter::fade,params));
-    assert(!parse_particle_parameter("(1/0/9)",particle_parameter::fade,params));
-    assert(!parse_particle_parameter("(1/0)",particle_parameter::fade,params));
-    assert(!parse_particle_parameter("(1/nan/1)",particle_parameter::fade,params));
-    assert(!parse_particle_parameter("(1/0/1)junk",particle_parameter::fade,params));
-    assert(!parse_particle_parameter("1",particle_parameter::fade,params));
-    assert(near(params.fade.start_opacity,.8f) && near(params.fade.end_opacity,.2f) &&
-           params.fade.end_scale==3.f);
+    assert(parse_particle_parameter("(0.8/0.5/0.2)",particle_parameter::opacity_curve,params));
+    assert(parse_particle_parameter("(1/2/3)",particle_parameter::scale_curve,params));
+    assert(parse_particle_parameter("0.2",particle_parameter::curve_peak,params));
+    assert(parse_particle_parameter("0.3",particle_parameter::curve_tension,params));
+    assert(!parse_particle_parameter("(1/0/9)",particle_parameter::scale_curve,params));
+    assert(!parse_particle_parameter("(1/2/0)",particle_parameter::opacity_curve,params));
+    assert(!parse_particle_parameter("(1/0)",particle_parameter::opacity_curve,params));
+    assert(!parse_particle_parameter("(1/nan/1)",particle_parameter::scale_curve,params));
+    assert(!parse_particle_parameter("(1/0/1)junk",particle_parameter::scale_curve,params));
+    assert(!parse_particle_parameter("1",particle_parameter::opacity_curve,params));
+    assert(!parse_particle_parameter("0",particle_parameter::curve_peak,params));
+    assert(!parse_particle_parameter("1",particle_parameter::curve_peak,params));
+    assert(!parse_particle_parameter("nan",particle_parameter::curve_peak,params));
+    assert(!parse_particle_parameter("-0.1",particle_parameter::curve_tension,params));
+    assert(!parse_particle_parameter("1.1",particle_parameter::curve_tension,params));
+    assert(near(params.opacity_curve.start,.8f) && near(params.opacity_curve.middle,.5f) &&
+           near(params.opacity_curve.end,.2f) && params.scale_curve.end==3.f &&
+           near(params.curve_peak,.2f) && near(params.curve_tension,.3f));
     auto vflags=particle_flag_variation(0U,params);
     assert(near(vflags.min_size,.6f) && near(vflags.max_size,1.4f));
     assert(vflags.min_roll==-120.f && vflags.max_roll==120.f);
@@ -122,17 +135,93 @@ int main() {
     assert(particle_roll_delta(particle_animated_roll|particle_velocity_axis,params,1.f,42,3)==0.f);
     assert(particle_roll_delta(particle_animated_roll,{},1.f,42,3)==0.f);
     assert(std::isfinite(particle_roll_delta(particle_animated_roll,params,1e20f,42,3)));
-    assert(near(sample_particle_fade(params.fade,0.f).opacity,.8f));
-    auto middle=sample_particle_fade(params.fade,.5f);
-    assert(near(middle.opacity,.5f) && near(middle.scale,2.f));
-    auto end=sample_particle_fade(params.fade,1.f);
+    auto beginning=sample_particle_modifiers(params,0.f,0U);
+    assert(near(beginning.opacity,.8f) && near(beginning.scale,1.f));
+    auto mid=sample_particle_modifiers(params,.2f,0U);
+    assert(near(mid.opacity,.5f) && near(mid.scale,2.f));
+    auto early=sample_particle_modifiers(params,.1f,0U);
+    assert(near(early.opacity,.65f) && near(early.scale,1.5f));
+    auto late=sample_particle_modifiers(params,.6f,0U);
+    assert(near(late.opacity,.35f) && near(late.scale,2.5f));
+    auto end=sample_particle_modifiers(params,1.f,particle_smooth_curve);
     assert(near(end.opacity,.2f) && near(end.scale,3.f));
-    auto zero=sample_particle_fade({1,0,0},1.f);
-    assert(zero.opacity==0.f && zero.scale==0.f);
-    particle_parameters reset_fade{};
-    assert(parse_particle_parameter(" (1 / 1 / 1) ",particle_parameter::fade,reset_fade));
-    reset_fade.inherit_missing(params);
-    assert(reset_fade.fade.identity());
+    // Independent curve overrides and individual shape controls inherit.
+    particle_parameters reset_curves{};
+    assert(parse_particle_parameter(" (1 / 1 / 1) ",particle_parameter::opacity_curve,reset_curves));
+    assert(reset_curves.set(particle_parameter::curve_tension,0.f));
+    reset_curves.inherit_missing(params);
+    assert(reset_curves.opacity_curve.identity() && reset_curves.scale_curve.end==3.f &&
+           near(reset_curves.curve_peak,.2f) && reset_curves.curve_tension==0.f);
+    particle_parameters zero{};
+    assert(zero.set_curve(particle_parameter::opacity_curve,{0,1,0}));
+    assert(zero.set_curve(particle_parameter::scale_curve,{0,1,0}));
+    auto start_zero=sample_particle_modifiers(zero,0.f,0U);
+    auto end_zero=sample_particle_modifiers(zero,1.f,particle_smooth_curve);
+    assert(start_zero.opacity==0.f && start_zero.scale==0.f);
+    assert(end_zero.opacity==0.f && end_zero.scale==0.f);
+    // Unevenly spaced keys: a linear ramp stays linear at tension=0.
+    particle_curve line{0,2,8};
+    assert(near(sample_particle_curve(line,.125f,.25f,0.f,true),1.f));
+    assert(near(sample_particle_curve(line,.625f,.25f,0.f,true),5.f));
+    // Zero tangents at tension=1 give smoothstep, and tension is ignored
+    // for the linear flag mode.
+    particle_curve peak{0,1,0};
+    assert(near(sample_particle_curve(peak,.125f,.5f,1.f,true),.15625f));
+    assert(near(sample_particle_curve(peak,.125f,.5f,0.f,false),.25f));
+    assert(near(sample_particle_curve(peak,.125f,.5f,1.f,false),.25f));
+    // Monotonicity and no overshoot for rising/falling/turning/flat curves,
+    // including short segments and all representative tension settings.
+    for(particle_curve c: {particle_curve{0,1,8},{8,1,0},{0,8,0},
+                          {8,0,8},{1,1,8},{8,1,1},{2,2,2}})
+        for(float x: {.0001f,.05f,.5f,.9f,.9999f})
+            for(float k: {0.f,.2f,.5f,1.f}) {
+                assert(sample_particle_curve(c,0.f,x,k,true)==c.start);
+                assert(sample_particle_curve(c,x,x,k,true)==c.middle);
+                assert(sample_particle_curve(c,1.f,x,k,true)==c.end);
+                for(unsigned segment=0;segment<2;++segment) {
+                    float const t0=segment?x:0.f,t1=segment?1.f:x;
+                    float const a=segment?c.middle:c.start,b=segment?c.end:c.middle;
+                    float previous=a;
+                    for(unsigned i=1;i<=100;++i) {
+                        float const t=(i==100)?t1:t0+(t1-t0)*float(i)/100.f;
+                        float const v=sample_particle_curve(c,t,x,k,true);
+                        assert(std::isfinite(v) && v>=std::min(a,b)-1e-5f &&
+                               v<=std::max(a,b)+1e-5f);
+                        assert(a<=b?v>=previous-1e-5f:v<=previous+1e-5f);
+                        previous=v;
+                    }
+                }
+            }
+    // Shared nonzero midpoint derivative for monotonic curves; turning
+    // points have zero derivative. Check both sides with unequal spacing.
+    for(particle_curve c: {particle_curve{0,2,3},{3,2,0},{0,2,0}}) {
+        float const x=.2f,eps=.0001f;
+        float const l=(c.middle-sample_particle_curve(c,x-eps,x,0.f,true))/eps;
+        float const r=(sample_particle_curve(c,x+eps,x,0.f,true)-c.middle)/eps;
+        assert(std::abs(l-r)<.04f);
+        if(c.start==c.end)assert(std::abs(l)<.04f && std::abs(r)<.04f);
+        else assert(std::abs(l)>1.f);
+    }
+    // COG opacity remains independent of the curve and uses the existing
+    // signature-keyed timing registry. Multiplication never changes scale.
+    assert(thing_opacity_supported_type(11U,5U));
+    assert(thing_opacity_supported_type(2U,1U));
+    assert(!thing_opacity_supported_type(2U,5U));
+    assert(!thing_opacity_supported_type(11U,3U));
+    assert(!thing_opacity_supported_type(0U,1U));
+    thing_opacity_registry opacities;
+    int thing=0;
+    assert(opacities.set(&thing,42,0.f,false,1000,2.f));
+    float const cog=opacities.sample(&thing,42,2000).opacity;
+    assert(near(cog,.5f));
+    auto combined=sample_particle_modifiers(params,.2f,particle_smooth_curve,cog);
+    assert(near(combined.opacity,.25f) && near(combined.scale,2.f));
+    combined=sample_particle_modifiers(params,.2f,particle_smooth_curve,
+        opacities.sample(&thing,42,3000).opacity);
+    assert(combined.opacity==0.f && near(combined.scale,2.f));
+    combined=sample_particle_modifiers(params,.2f,particle_smooth_curve,
+        opacities.sample(&thing,43,3000).opacity);
+    assert(near(combined.opacity,.5f));
     // No secondary timer: a first view late in the lifetime still gets the
     // right value; permanent clouds keep the initial scale/opacity.
     auto life=resolve_particle_lifetime(1.f,3000U,64U,64U);
@@ -155,7 +244,9 @@ int main() {
     child.inherit_missing(params);
     assert(near(child.size_range,.4f) && child.roll_range==120.f &&
            child.stretch==0.f && child.stretch_limit==5.f &&
-           child.fade.end_scale==3.f && child.authored==particle_parameters::all);
+           child.scale_curve.end==3.f && near(child.opacity_curve.middle,.5f) &&
+           near(child.curve_peak,.2f) && near(child.curve_tension,.3f) &&
+           child.authored==particle_parameters::all);
     particle_parameter_registry parameter_registry;
     parameter_registry.prepare_world(0x20000,true);
     assert(parameter_registry.set(0x30000,0,params,true,true));

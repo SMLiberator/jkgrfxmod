@@ -1,6 +1,7 @@
-# Per-Thing 3DO opacity fades
+# Per-Thing 3DO and particle opacity fades
 
-Supported by GPU-cached `rdModel3` Things.
+Supported by GPU-cached `rdModel3` Things and generated `type=particle`
+Things (not static PAR geometry on other types).
 
 ```c
 SetThingOpacity(thing, opacity, dither, fadeTime);
@@ -12,10 +13,14 @@ float current = GetThingOpacity(thing);
   normal-blend materials; smaller values use sorted alpha blending.
   Special additive/multiply/fluid/emission materials retain their
   existing blend modes, with the additional Thing-opacity multiplier.
+  The dither argument is ignored for particles, which use their usual
+  alpha/material blending.
 - `fadeTime` is in seconds (0..3600); zero applies immediately.
-  Interpolation is linear in wall-clock milliseconds.
+  Interpolation is linear in native JK simulation milliseconds on verified
+  executables; the renderer-clock fallback applies on unsupported layouts.
 - `GetThingOpacity` returns the *current interpolated value*, not target.
-  Invalid or unconfigured model Things return 1.0.
+  Invalid or unconfigured Things return 1.0. For a particle cloud, this is
+  the independent COG multiplier, not the product with its opacity curve.
 - Retargeting an active fade begins at its present opacity. The dither
   selection changes immediately, not progressively.
 - The state belongs to the **SithThing pointer plus native signature**.
@@ -40,11 +45,21 @@ with no randomized temporal pattern. Shadow-cache signatures include live
 Thing opacity and material opacity; fading casters invalidate their own
 cached coverage, without invalidating their source geometry.
 
+### Generated particle clouds
+
+The current COG opacity multiplies the automatic `opacitycurve` and the
+material's own opacity, including emissive output in the existing sprite
+rendering route. It does not change the lifetime, curve progress, scale,
+per-element variation, or removal rate. Zero combined opacity skips cloud
+submission, and reversing a COG fade starts from the current independent
+multiplier. See [native particle appearance](native_gameplay_extensions.md#native-particle-appearance).
+
 ### Known restrictions
 
-- The system is a **GPU-cached 3DO rendering feature**; it cannot make the
-  unmodified native Direct3D fallback renderer display partial alpha fades.
-  Verify material residency/fallback diagnostics for test models.
+- 3DO opacity is a **GPU-cached rendering feature**; unmodified native
+  Direct3D 3DO fallback cannot display partial alpha fades. Verify material
+  residency/fallback diagnostics for test models. The particle fallback
+  supports partial opacity when the verified native SPR alpha hook is active.
 - Original translucent multi-mesh 3DOs can still exhibit painter-order
   artifacts when rendered with true alpha blending. The dither option
   avoids many of these issues.

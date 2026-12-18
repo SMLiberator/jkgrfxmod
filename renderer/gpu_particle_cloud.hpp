@@ -52,34 +52,45 @@ public:
 };
 // Preserve the entire stock low seven bits (including 0x40).
 constexpr uint32_t particle_animated_roll=0x80U;
-// 0x100 was the experimental static-roll enable bit. A nonzero rollrange
-// now enables static roll without that flag; keep 0x100 reserved.
+constexpr uint32_t particle_smooth_curve=0x100U;
 constexpr uint32_t particle_velocity_axis=0x200U;
 constexpr uint32_t particle_minimum_length=0x400U;
 constexpr uint32_t particle_vertical_axis=0x800U; // top instead of right
 constexpr uint32_t particle_invert_axis=0x1000U; // opposite authored edge
 constexpr uint32_t particle_uniform_volume=0x2000U;
-constexpr uint32_t particle_extension_mask=0x3e80U;
-enum class particle_parameter : unsigned { size,roll,stretch,limit,fade };
-struct particle_fade {
-    float start_opacity=1.f,end_opacity=1.f,end_scale=1.f;
-    bool valid() const {
-        return std::isfinite(start_opacity) && std::isfinite(end_opacity) &&
-               std::isfinite(end_scale) && start_opacity>=0.f && start_opacity<=1.f &&
-               end_opacity>=0.f && end_opacity<=1.f && end_scale>=0.f && end_scale<=8.f;
+constexpr uint32_t particle_extension_mask=0x3f80U;
+enum class particle_parameter : unsigned {
+    size,roll,stretch,limit,opacity_curve,scale_curve,curve_peak,curve_tension
+};
+struct particle_curve {
+    float start=1.f,middle=1.f,end=1.f;
+    bool valid(float max_value) const {
+        auto const valid_value=[max_value](float v) {
+            return std::isfinite(v) && v>=0.f && v<=max_value;
+        };
+        return valid_value(start) && valid_value(middle) && valid_value(end);
     }
-    bool identity() const {
-        return start_opacity==1.f && end_opacity==1.f && end_scale==1.f;
-    }
+    bool constant() const {return start==middle && middle==end;}
+    bool identity() const {return constant() && start==1.f;}
 };
 struct particle_parameters {
     float size_range=0.f,roll_range=0.f,stretch=0.f,stretch_limit=8.f;
-    particle_fade fade{};
+    particle_curve opacity_curve{},scale_curve{};
+    float curve_peak=.5f,curve_tension=0.f;
     unsigned authored=0U;
-    static constexpr unsigned all=31U;
-    bool set_fade(particle_fade const &value) {
-        if(!value.valid())return false;
-        fade=value;authored|=1U<<unsigned(particle_parameter::fade);
+    static constexpr unsigned all=255U;
+    bool curves_vary() const {
+        return !opacity_curve.constant() || !scale_curve.constant();
+    }
+    bool set_curve(particle_parameter key,particle_curve const &value) {
+        if(key==particle_parameter::opacity_curve) {
+            if(!value.valid(1.f))return false;
+            opacity_curve=value;
+        } else if(key==particle_parameter::scale_curve) {
+            if(!value.valid(8.f))return false;
+            scale_curve=value;
+        } else return false;
+        authored|=1U<<unsigned(key);
         return true;
     }
     bool set(particle_parameter key,float value) {
@@ -97,6 +108,13 @@ struct particle_parameters {
         case particle_parameter::limit:
             if(value<1.f || value>64.f)return false;
             stretch_limit=value;break;
+        case particle_parameter::curve_peak:
+            // The interior control point must not duplicate either endpoint.
+            if(value<=0.f || value>=1.f)return false;
+            curve_peak=value;break;
+        case particle_parameter::curve_tension:
+            if(value<0.f || value>1.f)return false;
+            curve_tension=value;break;
         default:return false;
         }
         authored|=1U<<unsigned(key);
@@ -107,7 +125,10 @@ struct particle_parameters {
         if(!(authored&2U) && (parent.authored&2U))roll_range=parent.roll_range;
         if(!(authored&4U) && (parent.authored&4U))stretch=parent.stretch;
         if(!(authored&8U) && (parent.authored&8U))stretch_limit=parent.stretch_limit;
-        if(!(authored&16U) && (parent.authored&16U))fade=parent.fade;
+        if(!(authored&16U) && (parent.authored&16U))opacity_curve=parent.opacity_curve;
+        if(!(authored&32U) && (parent.authored&32U))scale_curve=parent.scale_curve;
+        if(!(authored&64U) && (parent.authored&64U))curve_peak=parent.curve_peak;
+        if(!(authored&128U) && (parent.authored&128U))curve_tension=parent.curve_tension;
         authored|=parent.authored;
     }
 };
@@ -115,7 +136,7 @@ inline bool parse_particle_parameter(char const *value,particle_parameter key,
     particle_parameters &parameters)
 {
     if(!value)return false;
-    if(key==particle_parameter::fade) {
+    if(key==particle_parameter::opacity_curve || key==particle_parameter::scale_curve) {
         auto const space=[](char const *&p) {
             while(*p==' ' || *p=='\t' || *p=='\r' || *p=='\n')++p;
         };
@@ -135,7 +156,7 @@ inline bool parse_particle_parameter(char const *value,particle_parameter key,
             ++p;
         }
         space(p);
-        return !*p && parameters.set_fade({fields[0],fields[1],fields[2]});
+        return !*p && parameters.set_curve(key,{fields[0],fields[1],fields[2]});
     }
     char *end=nullptr;
     float const v=std::strtof(value,&end);
@@ -233,15 +254,63 @@ bool read_particle_native_lifetime(Read const &read,uintptr_t owner,
     out=resolve_particle_lifetime(age,remaining,original,current_count);
     return true;
 }
-struct particle_fade_sample {
+// Shape-preserving piecewise cubic Hermite (PCHIP) for three keys at
+// 0, peak, 1. The middle derivative is shared by both segments. Unequal
+// segment lengths matter: use a weighted harmonic mean of the secants, and
+// one-sided endpoint derivatives limited to preserve each interval's range.
+// Tension reduces every tangent toward zero; at 1 the segments are smoothstep.
+inline float sample_particle_curve(particle_curve const &c,float progress,
+    float peak,float tension,bool smooth)
+{
+    if(c.constant() || progress<=0.f || !std::isfinite(progress))return c.start;
+    if(progress>=1.f)return c.end;
+    if(progress==peak)return c.middle;
+    // Parameters are validated at parse time. Double precision keeps even
+    // very short valid intervals well behaved without dividing by zero.
+    double const x=peak;
+    if(!(x>0. && x<1.))return c.start;
+    double const h0=x,h1=1.-x;
+    bool const first=progress<peak;
+    double const h=first?h0:h1;
+    double const u=std::clamp((double(progress)-(first?0.:x))/h,0.,1.);
+    double const a=first?c.start:c.middle,b=first?c.middle:c.end;
+    if(a==b)return float(a);
+    if(!smooth)return float(a+(b-a)*u);
+    double const strength=1.-std::clamp(double(tension),0.,1.);
+    double const d0=(double(c.middle)-c.start)/h0;
+    double const d1=(double(c.end)-c.middle)/h1;
+    auto const endpoint=[](double h_this,double h_other,double d_this,double d_other) {
+        if(d_this==0.)return 0.;
+        double const m=((2.*h_this+h_other)*d_this-h_this*d_other)/(h_this+h_other);
+        // Ratio form preserves both increasing and decreasing segments.
+        return d_this*std::clamp(m/d_this,0.,3.);
+    };
+    double const m0=endpoint(h0,h1,d0,d1),m2=endpoint(h1,h0,d1,d0);
+    double m1=0.;
+    if((d0>0. && d1>0.) || (d0<0. && d1<0.)) {
+        double const w0=2.*h1+h0,w1=h1+2.*h0;
+        m1=(w0+w1)/(w0/d0+w1/d1);
+    }
+    double const ma=(first?m0:m1)*h*strength;
+    double const mb=(first?m1:m2)*h*strength;
+    double const u2=u*u,u3=u2*u;
+    // The clamp only guards numerical roundoff: the derivative construction
+    // already prevents overshoot, including with arbitrarily unequal spacing.
+    double const value=a+(b-a)*(3.*u2-2.*u3)+
+        ma*(u3-2.*u2+u)+mb*(u3-u2);
+    return float(std::clamp(value,std::min(a,b),std::max(a,b)));
+}
+struct particle_modifier_sample {
     float opacity=1.f,scale=1.f;
 };
-inline particle_fade_sample sample_particle_fade(particle_fade const &fade,float progress)
+inline particle_modifier_sample sample_particle_modifiers(particle_parameters const &p,
+    float progress,uint32_t flags,float thing_opacity=1.f)
 {
-    float const t=std::clamp(progress,0.f,1.f);
-    if(t>=1.f)return {fade.end_opacity,fade.end_scale};
-    return {fade.start_opacity+(fade.end_opacity-fade.start_opacity)*t,
-        1.f+(fade.end_scale-1.f)*t};
+    bool const smooth=(flags&particle_smooth_curve)!=0U;
+    return {thing_opacity*sample_particle_curve(
+                p.opacity_curve,progress,p.curve_peak,p.curve_tension,smooth),
+            sample_particle_curve(
+                p.scale_curve,progress,p.curve_peak,p.curve_tension,smooth)};
 }
 inline float particle_roll_delta(uint32_t flags,particle_parameters const &p,
     float age,uint32_t signature,uint32_t slot)

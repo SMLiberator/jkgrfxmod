@@ -201,7 +201,7 @@ namespace {
     thread_local uintptr_t active_native_rdthing_ptr=0U;
     thread_local jkgm::thing_opacity_state active_native_thing_opacity{};
     // Defined beside the native SPR registry; only samples Thing state.
-    jkgm::thing_opacity_state sample_3do_opacity(void const *thing);
+    jkgm::thing_opacity_state sample_thing_opacity(void const *thing);
     void clear_thing_opacity();
     jkgm::particle_variation_registry particle_variations;
     jkgm::particle_parameter_registry particle_parameters_registry;
@@ -6533,7 +6533,7 @@ namespace {
         auto const previous_thing_opacity=active_native_thing_opacity;
         active_native_thing_opacity=
             uintptr_t(hud_owner)+0xc4U==native_rd
-                ?sample_3do_opacity(reinterpret_cast<void const *>(
+                ?sample_thing_opacity(reinterpret_cast<void const *>(
                     uintptr_t(hud_owner))) : jkgm::thing_opacity_state{};
         active_native_model_ptr=native_model_ptr;
         active_native_model_filename_ready=false;
@@ -7852,7 +7852,7 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
         auto const sector_started=profiling?clock::now():clock::time_point{};
         ++out.stats.posed_things;
         out.stats.native_mesh_nodes+=native_nodes.size();
-        auto const thing_fade=sample_3do_opacity(
+        auto const thing_fade=sample_thing_opacity(
             reinterpret_cast<void const *>(thing.thing));
         // Ambient/extra/tint belong to the Thing's sector, not its mesh
         // nodes. Snapshot once for the complete hierarchy.
@@ -8183,7 +8183,7 @@ void jkgm::acquire_sun_baked_casters(
         if(animation_class || puppet || rd_puppet || freeze) {
             ++stats.motion_or_animation;continue;
         }
-        auto const fade=sample_3do_opacity(reinterpret_cast<void const *>(thing.thing));
+        auto const fade=sample_thing_opacity(reinterpret_cast<void const *>(thing.thing));
         if(!(fade.opacity>=0.999f)) {++stats.unverified;continue;}
         // Same root-motion history as the main camera. A changed offscreen
         // root is never silently treated as a stationary cached pose.
@@ -8857,14 +8857,14 @@ namespace {
     void clear_thing_opacity() {thing_opacity_instances.clear();}
     // Thing pointer + engine signature survives slot reuse without leaking
     // a fade onto the next owner of the same SithThing allocation.
-    jkgm::thing_opacity_state sample_3do_opacity(void const *thing)
+    jkgm::thing_opacity_state sample_thing_opacity(void const *thing)
     {
         if(!thing || !gpu_span_readable(thing,0xc8U))return {};
         auto const *p=static_cast<uint8_t const *>(thing);
         uint32_t type=0,rd_type=0,signature=0;
         std::memcpy(&type,p+0x0cU,4U);
         std::memcpy(&rd_type,p+0xc4U,4U);
-        if(type==0U || rd_type!=1U)return {};
+        if(!jkgm::thing_opacity_supported_type(type,rd_type))return {};
         std::memcpy(&signature,p+0x74U,4U);
         return thing_opacity_instances.sample(thing,signature,jkgm::game_clock_ms());
     }
@@ -9212,7 +9212,10 @@ namespace {
         else if(match("rollrange",10U))field=jkgm::particle_parameter::roll;
         else if(match("stretch",8U))field=jkgm::particle_parameter::stretch;
         else if(match("stretchlimit",13U))field=jkgm::particle_parameter::limit;
-        else if(match("fade",5U))field=jkgm::particle_parameter::fade;
+        else if(match("opacitycurve",13U))field=jkgm::particle_parameter::opacity_curve;
+        else if(match("scalecurve",11U))field=jkgm::particle_parameter::scale_curve;
+        else if(match("curvepeak",10U))field=jkgm::particle_parameter::curve_peak;
+        else if(match("curvetension",13U))field=jkgm::particle_parameter::curve_tension;
         else return false;
         return true;
     }
@@ -10358,6 +10361,37 @@ namespace {
             return 0U;
         return uintptr_t(owner);
     }
+    struct particle_cloud_appearance {
+        jkgm::particle_lifetime_sample lifetime{};
+        jkgm::particle_modifier_sample modifiers{};
+        bool animate_roll=false;
+    };
+    // Evaluate both modifier channels and the independent Thing opacity only
+    // once per cloud. Reuse the exact policy for native MAT warm-up/fallback.
+    template<class Read>
+    particle_cloud_appearance sample_particle_cloud_appearance(Read const &read,
+        uintptr_t owner,uint32_t signature,uint32_t count,uint32_t flags,
+        jkgm::particle_parameters const &parameters,bool allow_roll)
+    {
+        particle_cloud_appearance result{};
+        if(!owner)return result;
+        float const thing_opacity=thing_opacity_instances.size()!=0U?
+            thing_opacity_instances.sample(reinterpret_cast<void const *>(owner),
+                signature,jkgm::game_clock_ms()).opacity:1.f;
+        bool const wants_roll=allow_roll && (flags&jkgm::particle_animated_roll) &&
+            !(flags&jkgm::particle_velocity_axis) && parameters.roll_range>0.f;
+        bool const needs_progress=parameters.curves_vary();
+        bool const have_lifetime=native_particle_lifetime_verified &&
+            (wants_roll || needs_progress) && jkgm::read_particle_native_lifetime(
+                read,owner,count,needs_progress,result.lifetime);
+        result.animate_roll=wants_roll && have_lifetime;
+        if(!needs_progress || have_lifetime)
+            result.modifiers=jkgm::sample_particle_modifiers(parameters,
+                result.lifetime.progress,flags,thing_opacity);
+        else
+            result.modifiers={thing_opacity,1.f};
+        return result;
+    }
     unsigned gpu_particle_logs=0,gpu_particle_reject_logs=0;
     bool submit_gpu_particle_cloud(void *rdthing,void *orientation)
     {
@@ -10405,18 +10439,11 @@ namespace {
             read(owner+0x130U,&flags,4U);
         jkgm::particle_parameters const parameters=owner && native_particle_layout_verified?
             particle_parameters_for(owner,signature):jkgm::particle_parameters{};
-        // Read native age/remaining life once per cloud, never once per dot.
-        jkgm::particle_lifetime_sample lifetime{};
-        bool const animated=(flags&jkgm::particle_animated_roll) &&
-            !(flags&jkgm::particle_velocity_axis) && parameters.roll_range>0.f;
-        bool const fading=!parameters.fade.identity();
-        bool const have_lifetime=owner && native_particle_lifetime_verified &&
-            (animated || fading) && jkgm::read_particle_native_lifetime(
-                read,owner,count,fading,lifetime);
-        auto const fade=have_lifetime?
-            jkgm::sample_particle_fade(parameters.fade,lifetime.progress):
-            jkgm::particle_fade_sample{};
-        if(fade.opacity==0.f || fade.scale==0.f)return true;
+        auto const appearance=sample_particle_cloud_appearance(
+            read,owner,signature,count,flags,parameters,true);
+        auto const &lifetime=appearance.lifetime;
+        auto const &modifiers=appearance.modifiers;
+        if(modifiers.opacity==0.f || modifiers.scale==0.f)return true;
         auto variation=jkgm::particle_flag_variation(flags,parameters);
         auto const cog_variation=owner?particle_variations.get(owner,signature):
                                    jkgm::particle_variation{};
@@ -10484,7 +10511,7 @@ namespace {
             } else if(varied)
                 dot.shape=jkgm::sample_particle_shape(
                     dot.width,dot.height,false,variation,signature,i);
-            if(animated && have_lifetime)
+            if(appearance.animate_roll)
                 dot.shape.roll+=jkgm::particle_roll_delta(
                     flags,parameters,lifetime.age,signature,i);
             if(align) {
@@ -10497,7 +10524,8 @@ namespace {
                     dot.shape=shape;
                 if(!dot.shape.visible)continue;
             }
-            if(fade.scale!=1.f)jkgm::apply_particle_fade_scale(dot.shape,fade.scale);
+            if(modifiers.scale!=1.f)
+                jkgm::apply_particle_fade_scale(dot.shape,modifiers.scale);
             dots.push_back(dot);
         }
         // Entire velocity-stretched cloud collapsed; do not invoke the native
@@ -10535,7 +10563,7 @@ namespace {
                     ambient,the_config && the_config->enable_baked_overbright);
         }
         inst.is_sprite_quad=true;
-        inst.sprite_opacity=fade.opacity;
+        inst.sprite_opacity=modifiers.opacity;
         inst.casts_sun_shadows=false;
         inst.world_lighting_exempt=true;
         pending_gpu_instances.emplace_back(std::move(inst));
@@ -10546,8 +10574,8 @@ namespace {
                      " varied=",varied?1:0," flags=",flags,
                      " velocity_aligned=",align?1:0," stretch=",parameters.stretch,
                      " age=",lifetime.age," progress=",lifetime.progress,
-                     " opacity=",fade.opacity," fade_scale=",fade.scale,
-                     " animated_roll=",animated?1:0," visible=",dots.size());
+                     " opacity=",modifiers.opacity," curve_scale=",modifiers.scale,
+                     " animated_roll=",appearance.animate_roll?1:0," visible=",dots.size());
         return true;
     }
 
@@ -10580,31 +10608,28 @@ namespace {
                     particle_draw_active.material=mat;
                     uint32_t signature=0;
                     uintptr_t const owner=particle_thing_owner(rdthing,signature);
-                    if(owner && native_particle_lifetime_verified) {
-                        auto const parameters=particle_parameters_for(owner,signature);
-                        if(!parameters.fade.identity()) {
-                            auto const read=[](uintptr_t address,void *out,size_t n) {
-                                auto const *p=reinterpret_cast<void const *>(address);
-                                if(!gpu_span_readable(p,n))return false;
-                                std::memcpy(out,p,n);return true;
-                            };
-                            uint32_t count=0;
-                            jkgm::particle_lifetime_sample lifetime{};
-                            if(read(uintptr_t(cloud)+0x24U,&count,4U) &&
-                               jkgm::read_particle_native_lifetime(
-                                   read,owner,count,true,lifetime)) {
-                                auto const fade=jkgm::sample_particle_fade(
-                                    parameters.fade,lifetime.progress);
-                                if(fade.opacity==0.f || fade.scale==0.f) {
-                                    // Preserve native simulation, but do not
-                                    // draw invisible geometry on fallback.
-                                    particle_draw_active=previous;
-                                    return 1;
-                                }
-                                particle_draw_active.opacity=fade.opacity;
-                                particle_draw_active.fade_scale=fade.scale;
-                            }
+                    if(owner) {
+                        auto const read=[](uintptr_t address,void *out,size_t n) {
+                            auto const *p=reinterpret_cast<void const *>(address);
+                            if(!gpu_span_readable(p,n))return false;
+                            std::memcpy(out,p,n);return true;
+                        };
+                        uint32_t count=0,flags=0;
+                        std::memcpy(&count,reinterpret_cast<void const *>(
+                            uintptr_t(cloud)+0x24U),4U);
+                        if(native_particle_layout_verified)
+                            read(owner+0x130U,&flags,4U);
+                        auto const parameters=native_particle_layout_verified?
+                            particle_parameters_for(owner,signature):jkgm::particle_parameters{};
+                        auto const appearance=sample_particle_cloud_appearance(
+                            read,owner,signature,count,flags,parameters,false);
+                        auto const &modifiers=appearance.modifiers;
+                        if(modifiers.opacity==0.f || modifiers.scale==0.f) {
+                            particle_draw_active=previous;
+                            return 1;
                         }
+                        particle_draw_active.opacity=modifiers.opacity;
+                        particle_draw_active.fade_scale=modifiers.scale;
                     }
                     if((type&2U)!=0U && num_cels>0U && num_cels<=16U) {
                         particle_draw_active.textured=true;
@@ -15939,8 +15964,9 @@ namespace {
         cog_push_vector(ctx,values);
     }
 
-    // SetThingOpacity(thing, opacity, dither, fadeTime). Like SPR, this is
-    // per-Thing and never edits the shared rdModel3 or cached mesh source.
+    // SetThingOpacity(thing, opacity, dither, fadeTime). Per-Thing state;
+    // 3DOs retain their dither choice, generated particles use normal alpha
+    // multiplied by their authored lifetime opacity curve.
     void __cdecl cog_set_thing_opacity(void *ctx)
     {
         float const seconds=cog_pop_float(ctx);
@@ -15954,17 +15980,18 @@ namespace {
         uint32_t type=0,rd_type=0;
         std::memcpy(&type,p+0x0cU,4U);
         std::memcpy(&rd_type,p+0xc4U,4U);
-        if(type==0U || rd_type!=1U)return;
+        if(!jkgm::thing_opacity_supported_type(type,rd_type))return;
         std::memcpy(&signature,p+0x74U,4U);
         if(!thing_opacity_instances.set(thing,signature,opacity,
-                                       dither>=1.0f,jkgm::game_clock_ms(),seconds))
+                                       rd_type==1U && dither>=1.0f,
+                                       jkgm::game_clock_ms(),seconds))
             LOG_WARNING("SetThingOpacity: invalid opacity or duration");
     }
     // Returns the currently interpolated alpha, not the pending target.
     void __cdecl cog_get_thing_opacity(void *ctx)
     {
         void *thing=cog_pop_thing(ctx);
-        cog_push_float(ctx,sample_3do_opacity(thing).opacity);
+        cog_push_float(ctx,sample_thing_opacity(thing).opacity);
     }
 
     // Renderer-only Thing and process-wide LOD multipliers.
