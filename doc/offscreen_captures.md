@@ -20,6 +20,8 @@ Dedicated Cube probes can limit the distance of reflected Things using `reflecti
 
 Secondary cameras use independent portal/frustum visibility, native Thing pose acquisition and JK sky-aperture rendering. If a direction has no captured geometry, material shaders can retain the EnvMap fallback. Camera HUD elements and unrelated presentation/postprocessing passes do not appear in the captures.
 
+When `experimental_baked_3do` is enabled, realtime Shared, Cube and Planar captures can reuse an already verified, stable whole-model source from the main view. Each capture still discovers its own Things and reads their current world placements and sector lighting. Animated, amputated, faded, mismatched or unwarmed models use ordinary native pose acquisition. EnvMap and CameraToMat retain their existing acquisition route. Set `experimental_reflection_baked_3do` to `false` to compare against the previous acquisition path without disabling main-view baked models. This subordinate switch defaults to `true`. Shared profiling reports `baked_attempts`, `baked_hits`, `baked_memo_hits` and `baked_us`.
+
 See [planar reflections](planar_reflections.md) for surface selection and receiver details, and [configuration changes](config.md) for capture settings.
 
 ## `CaptureEnvMap(sourceThing, fadeTime)`

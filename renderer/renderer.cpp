@@ -2444,6 +2444,7 @@ void main() {
             uint64_t attempts=0,completed=0;
             uint64_t acquired_nodes=0,groups_checked=0,groups_selected=0;
             uint64_t acquire_pose_ns=0,acquire_sector_ns=0,acquire_mesh_ns=0,acquire_native_ns=0;
+            uint64_t acquire_baked_ns=0,acquire_baked_attempts=0,acquire_baked_hits=0,acquire_baked_memo_hits=0;
             uint64_t acquire_mesh_hits=0,acquire_mesh_entries=0,acquire_sector_hits=0;
             uint64_t acquire_pose_accessor_calls=0,acquire_pose_accessor_ns=0,
                      acquire_pose_accessor_failures=0;
@@ -2899,11 +2900,15 @@ void main() {
                 auto acquisition_us=[&](uint64_t ns) {
                     return s.attempts?ns/1000U/s.attempts:0U;
                 };
-                auto const accounted=s.acquire_pose_ns+s.acquire_sector_ns+s.acquire_mesh_ns;
+                auto const accounted=s.acquire_pose_ns+s.acquire_sector_ns+s.acquire_mesh_ns+s.acquire_baked_ns;
                 if(s.attempts || the_config->profile_renderer_verbose)
                     LOG_INFO("PERF shared_capture_acquisition",
                          " scan_filter_sort_us=",acquisition_us(
                              s.cpu_ns[1]>s.acquire_native_ns?s.cpu_ns[1]-s.acquire_native_ns:0U),
+                         " baked_us=",acquisition_us(s.acquire_baked_ns),
+                         " baked_attempts=",s.acquire_baked_attempts,
+                         " baked_hits=",s.acquire_baked_hits,
+                         " baked_memo_hits=",s.acquire_baked_memo_hits,
                          " pose_us=",acquisition_us(s.acquire_pose_ns),
                          " pose_accessor_us=",acquisition_us(s.acquire_pose_accessor_ns),
                          " pose_accessor_calls=",s.acquire_pose_accessor_calls,
@@ -20023,7 +20028,7 @@ void main() {
                             radius_cull_available
                                 ?&reflected_frustum:nullptr,
                             radius_cull_available?&view:nullptr,
-                            &planar_acquisition_nodes);
+                            &planar_acquisition_nodes,true);
                     }
                 }
             }
@@ -20578,6 +20583,10 @@ void main() {
                          " late_hidden_things=",
                          offscreen.stats.excluded_by_flags_or_geomode,
                          " acquired_3do_nodes=",offscreen.stats.ready_nodes,
+                         " baked_attempts=",offscreen.stats.baked_attempts,
+                         " baked_hits=",offscreen.stats.baked_hits,
+                         " baked_memo_hits=",offscreen.stats.baked_memo_hits,
+                         " baked_us=",offscreen.stats.baked_ns/1000U,
                          " source_hashes=",offscreen.stats.source_hashes,
                          " source_hash_skips=",offscreen.stats.source_hash_skips,
                          " source_untracked_changes=",

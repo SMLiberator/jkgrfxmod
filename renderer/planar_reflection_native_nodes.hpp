@@ -4,6 +4,7 @@
 // rdModel3_GetMeshMatrix refreshes a Thing's own animation cache, not rdCamera.
 // No rdModel3_Draw, no native render traversal, no OpenGL.
 #include "planar_reflection_things.hpp"
+#include "native_3do_direct_model.hpp"
 #include "precise_type3_pose_bulk.hpp"
 #include "sprite_decal_geoset.hpp"
 #include <array>
@@ -101,6 +102,30 @@ namespace jkgm {
                 node.whole_occurrence=++occurrence[node.mesh];
         result=std::move(fresh);
         return true;
+    }
+
+    // A baked source was built in the native draw's root-reachable DFS
+    // order. Independent captures historically enumerate mesh-bearing slots
+    // in index order. Reuse only when their complete drawable-node sequences
+    // agree; disconnected meshless dummy nodes are harmless.
+    inline bool reflection_baked_topology_matches(
+        direct_model_plan const &plan,
+        planar_reflection_model_topology const &topology)
+    {
+        if(plan.geoset!=topology.geo || plan.node_count!=topology.count ||
+           topology.nodes.size()!=topology.count)return false;
+        auto it=plan.nodes.begin();
+        for(uint32_t i=0;i<topology.count;++i) {
+            auto const mesh=topology.nodes[i].mesh;
+            if(mesh>=topology.meshes_count)continue;
+            while(it!=plan.nodes.end() && !it->mesh)++it;
+            if(it==plan.nodes.end() || it->node!=i ||
+               it->mesh!=uint64_t(topology.meshes)+uint64_t(mesh)*0x70U)
+                return false;
+            ++it;
+        }
+        while(it!=plan.nodes.end() && !it->mesh)++it;
+        return it==plan.nodes.end();
     }
 
     class planar_reflection_model_topology_cache {

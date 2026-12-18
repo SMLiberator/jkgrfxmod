@@ -202,6 +202,31 @@ int main()
     assert(cached_capture());
     assert(hierarchy_reads>=12U);
 
+    // Baked DFS mesh coverage/order must match the independent camera.
+    planar_reflection_model_topology bake_topology{};
+    bake_topology.geo=1; bake_topology.count=4;
+    bake_topology.meshes_count=3; bake_topology.meshes=uint32_t(meshes);
+    bake_topology.nodes.resize(4);
+    bake_topology.nodes[0].mesh=0;
+    bake_topology.nodes[1].mesh=1;
+    bake_topology.nodes[2].mesh=2;
+    // Disconnected dummy with no mesh is harmless.
+    direct_model_plan baked_plan{1,0,4,{
+        {uint32_t(meshes),0,0},{uint32_t(meshes+0x70U),1,1},
+        {uint32_t(meshes+0xe0U),2,2}}};
+    assert(reflection_baked_topology_matches(baked_plan,bake_topology));
+    bake_topology.nodes[3].mesh=0;
+    assert(!reflection_baked_topology_matches(baked_plan,bake_topology));
+    bake_topology.nodes[3].mesh=0xffffffffU;
+    std::swap(baked_plan.nodes[1],baked_plan.nodes[2]);
+    assert(!reflection_baked_topology_matches(baked_plan,bake_topology));
+    std::swap(baked_plan.nodes[1],baked_plan.nodes[2]);
+    baked_plan.nodes[2].mesh=uint32_t(meshes+0x70U);
+    assert(!reflection_baked_topology_matches(baked_plan,bake_topology));
+    baked_plan.nodes[2].mesh=uint32_t(meshes+0xe0U);
+    baked_plan.geoset=0;
+    assert(!reflection_baked_topology_matches(baked_plan,bake_topology));
+
     // Stale/disagreeing native matrix state must clear partial output.
     auto bad_refresh=refresh;
     put(pose,float(77)); // First component mismatch.
