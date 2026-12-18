@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <unordered_map>
 #include <vector>
 
@@ -108,25 +109,135 @@ namespace jkgm {
     // order. Independent captures historically enumerate mesh-bearing slots
     // in index order. Reuse only when their complete drawable-node sequences
     // agree; disconnected meshless dummy nodes are harmless.
-    inline bool reflection_baked_topology_matches(
+    enum class reflection_baked_outcome : uint8_t {
+        compatible, owner_flags, decal, owner_state, frozen, faded,
+        direct_topology, cuts_unreadable, amputated, puppet, model_unsettled,
+        native_identity, native_topology, topology_identity, mesh_coverage,
+        mesh_mapping, draw_order, mesh_source_unverified, whole_source_missing,
+        nonplanar_one_sided, material_unready, transform_invalid,
+        hit_single, hit_merged, count
+    };
+
+    inline char const *reflection_baked_outcome_name(reflection_baked_outcome reason) {
+        using r=reflection_baked_outcome;
+        switch(reason) {
+        case r::compatible:return "compatible";
+        case r::owner_flags:return "owner_flags";
+        case r::decal:return "decal";
+        case r::owner_state:return "owner_state";
+        case r::frozen:return "frozen";
+        case r::faded:return "faded";
+        case r::direct_topology:return "direct_topology";
+        case r::cuts_unreadable:return "cuts_unreadable";
+        case r::amputated:return "amputated";
+        case r::puppet:return "puppet";
+        case r::model_unsettled:return "model_unsettled";
+        case r::native_identity:return "native_identity";
+        case r::native_topology:return "native_topology";
+        case r::topology_identity:return "topology_identity";
+        case r::mesh_coverage:return "mesh_coverage";
+        case r::mesh_mapping:return "mesh_mapping";
+        case r::draw_order:return "draw_order";
+        case r::mesh_source_unverified:return "mesh_source_unverified";
+        case r::whole_source_missing:return "whole_source_missing";
+        case r::nonplanar_one_sided:return "nonplanar_one_sided";
+        case r::material_unready:return "material_unready";
+        case r::transform_invalid:return "transform_invalid";
+        case r::hit_single:return "hit_single";
+        case r::hit_merged:return "hit_merged";
+        default:return "unknown";
+        }
+    }
+
+    inline reflection_baked_outcome reflection_baked_topology_outcome(
         direct_model_plan const &plan,
         planar_reflection_model_topology const &topology)
     {
+        using r=reflection_baked_outcome;
         if(plan.geoset!=topology.geo || plan.node_count!=topology.count ||
-           topology.nodes.size()!=topology.count)return false;
+           topology.nodes.size()!=topology.count)return r::topology_identity;
         auto it=plan.nodes.begin();
+        bool matches=true;
         for(uint32_t i=0;i<topology.count;++i) {
             auto const mesh=topology.nodes[i].mesh;
             if(mesh>=topology.meshes_count)continue;
             while(it!=plan.nodes.end() && !it->mesh)++it;
             if(it==plan.nodes.end() || it->node!=i ||
-               it->mesh!=uint64_t(topology.meshes)+uint64_t(mesh)*0x70U)
-                return false;
+               it->mesh!=uint64_t(topology.meshes)+uint64_t(mesh)*0x70U) {
+                matches=false;break;
+            }
             ++it;
         }
         while(it!=plan.nodes.end() && !it->mesh)++it;
-        return it==plan.nodes.end();
+        if(matches && it==plan.nodes.end())return r::compatible;
+
+        // Only failed proofs need the extra classification. Distinguish a
+        // genuinely missing drawable slot from a different ordering of
+        // otherwise identical geometry. Neither is admitted by this patch.
+        std::vector<uint32_t> mesh_by_node(topology.count,0U);
+        for(auto const &node:plan.nodes) {
+            if(!node.mesh)continue;
+            if(node.node>=topology.count || mesh_by_node[node.node])return r::mesh_mapping;
+            mesh_by_node[node.node]=node.mesh;
+        }
+        for(uint32_t i=0;i<topology.count;++i) {
+            auto const mesh=topology.nodes[i].mesh;
+            bool const drawable=mesh<topology.meshes_count;
+            if(drawable!=bool(mesh_by_node[i]))return r::mesh_coverage;
+            if(drawable && mesh_by_node[i]!=uint64_t(topology.meshes)+uint64_t(mesh)*0x70U)
+                return r::mesh_mapping;
+        }
+        return r::draw_order;
     }
+
+    inline bool reflection_baked_topology_matches(
+        direct_model_plan const &plan,planar_reflection_model_topology const &topology) {
+        return reflection_baked_topology_outcome(plan,topology)==reflection_baked_outcome::compatible;
+    }
+
+    inline bool reflection_baked_deterministic_rejection(reflection_baked_outcome reason) {
+        using r=reflection_baked_outcome;
+        return reason==r::topology_identity || reason==r::mesh_coverage ||
+               reason==r::mesh_mapping || reason==r::draw_order ||
+               reason==r::nonplanar_one_sided;
+    }
+
+    // Capture-local exact proof memo. The caller clears this on source,
+    // material, topology or pose-revision events. Never remember transient
+    // reads, missing or unwarmed mesh/source caches, MAT residency, or any
+    // per-Thing failure: ordinary acquisition can change their availability.
+    template<class Source>
+    class reflection_baked_source_memo {
+    public:
+        struct proof {
+            Source *source=nullptr;
+            reflection_baked_outcome outcome=reflection_baked_outcome::compatible;
+            direct_model_plan plan;
+        };
+    private:
+        std::map<std::vector<uint64_t>,proof> entries_;
+        static bool same_plan(direct_model_plan const &a,direct_model_plan const &b) {
+            return a.geoset==b.geoset && a.geoset_address==b.geoset_address &&
+                   a.node_count==b.node_count && a.nodes.size()==b.nodes.size() &&
+                   std::equal(a.nodes.begin(),a.nodes.end(),b.nodes.begin(),
+                       [](direct_model_node const &x,direct_model_node const &y) {
+                           return x.mesh==y.mesh && x.node==y.node && x.depth==y.depth;
+                       });
+        }
+    public:
+        void clear() {entries_.clear();}
+        proof const *find(std::vector<uint64_t> const &key,direct_model_plan const &plan) const {
+            auto const it=entries_.find(key);
+            return it!=entries_.end() && same_plan(it->second.plan,plan)?&it->second:nullptr;
+        }
+        void remember(std::vector<uint64_t> const &key,direct_model_plan const &plan,
+                      Source *source,reflection_baked_outcome outcome) {
+            if(source?outcome!=reflection_baked_outcome::compatible:
+                      !reflection_baked_deterministic_rejection(outcome))return;
+            if(entries_.size()<512U || entries_.find(key)!=entries_.end())
+                entries_[key]={source,outcome,plan};
+        }
+    };
 
     class planar_reflection_model_topology_cache {
         struct model_key {

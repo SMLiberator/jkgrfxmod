@@ -7737,7 +7737,77 @@ bool jkgm::queue_gpu_3do_mesh(void const *mesh,void const *matrix,
 }
 // Read-only offscreen 3DO geometry acquisition, completely independent of
 // native rdModel3_Draw traversal and the main camera's portal visibility.
-// Invoked only by an opt-in planar diagnostic until capture is wired up.
+namespace {
+    // Bounded profile-only aggregation; no model filename participates in
+    // admission or proof identity. Print the highest rejection counts first.
+    struct reflection_baked_model_profile {
+        std::array<char,33> name{};
+        uint64_t attempts=0,reject_memo_hits=0;
+        std::array<uint64_t,size_t(jkgm::reflection_baked_outcome::count)> outcomes{};
+        uint64_t hits() const {
+            using r=jkgm::reflection_baked_outcome;
+            return outcomes[size_t(r::hit_single)]+outcomes[size_t(r::hit_merged)];
+        }
+    };
+    std::unordered_map<uint32_t,reflection_baked_model_profile> reflection_baked_model_profiles;
+    uint64_t reflection_baked_profile_overflow=0;
+
+    void record_reflection_baked_model(uint32_t model,jkgm::reflection_baked_outcome outcome,
+                                       bool reject_memo_hit) {
+        auto it=reflection_baked_model_profiles.find(model);
+        if(it==reflection_baked_model_profiles.end()) {
+            if(reflection_baked_model_profiles.size()>=512U) {
+                ++reflection_baked_profile_overflow;return;
+            }
+            it=reflection_baked_model_profiles.emplace(model,reflection_baked_model_profile{}).first;
+            auto &name=it->second.name;
+            if(!direct_model_read(model,name.data(),32U))name.fill(0);
+            for(size_t k=0;k<32U && name[k];++k) {
+                auto const ch=static_cast<unsigned char>(name[k]);
+                if(ch<32U || ch>126U) {name.fill(0);break;}
+            }
+        }
+        auto &entry=it->second;
+        ++entry.attempts;
+        ++entry.outcomes[size_t(outcome)];
+        if(reject_memo_hit)++entry.reject_memo_hits;
+    }
+
+    void report_reflection_baked_models() {
+        if(reflection_baked_model_profiles.empty() && !reflection_baked_profile_overflow)return;
+        using r=jkgm::reflection_baked_outcome;
+        using entry=std::pair<uint32_t,reflection_baked_model_profile const *>;
+        std::vector<entry> order;
+        order.reserve(reflection_baked_model_profiles.size());
+        for(auto const &p:reflection_baked_model_profiles)order.emplace_back(p.first,&p.second);
+        std::sort(order.begin(),order.end(),[](entry const &a,entry const &b) {
+            auto const ar=a.second->attempts-a.second->hits(),br=b.second->attempts-b.second->hits();
+            return ar!=br?ar>br:a.second->attempts>b.second->attempts;
+        });
+        size_t const reported=(std::min)(order.size(),size_t(12));
+        for(size_t i=0;i<reported;++i) {
+            auto const &p=*order[i].second;
+            std::ostringstream reasons;
+            for(size_t j=size_t(r::owner_flags);j<size_t(r::hit_single);++j)
+                if(p.outcomes[j])reasons<<" "<<jkgm::reflection_baked_outcome_name(r(j))<<"="<<p.outcomes[j];
+            LOG_INFO("PERF reflection_baked_model frame=",gpu_frame_serial,
+                " 3do=",p.name[0]?p.name.data():"<unknown>",
+                " model_ptr=",order[i].first," attempts=",p.attempts,
+                " hit_single=",p.outcomes[size_t(r::hit_single)],
+                " hit_merged=",p.outcomes[size_t(r::hit_merged)],
+                " rejects=",p.attempts-p.hits()," reject_memo_hits=",p.reject_memo_hits,
+                reasons.str());
+        }
+        if(order.size()>reported || reflection_baked_profile_overflow)
+            LOG_INFO("PERF reflection_baked_model_summary frame=",gpu_frame_serial,
+                " models=",order.size()," reported=",reported,
+                " overflow_attempts=",reflection_baked_profile_overflow,
+                " NOTE=top_rejection_counts;realtime_capture_window");
+        reflection_baked_model_profiles.clear();reflection_baked_profile_overflow=0;
+    }
+}
+
+// Independent realtime and on-demand capture acquisition.
 // Each matching hierarchy pose comes from the EXISTING native joint accessor.
 jkgm::planar_reflection_offscreen_gpu
 jkgm::acquire_planar_reflection_offscreen_gpu(
@@ -7818,13 +7888,9 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
     if(capture_baked)
         direct_model_topologies.prepare(mesh_revision::topology_current(),gpu_frame_serial,
                                          mesh_revision::active(),mesh_revision::topology_target);
-    // Successful source proofs may be shared by clones during this capture.
-    // Every Thing still checks its owner, GeoSet, cuts and puppet state.
-    struct baked_source_proof {
-        whole_impostor_source *source=nullptr;
-        direct_model_plan plan;
-    };
-    std::map<std::vector<uint64_t>,baked_source_proof> baked_sources;
+    // Successful and deterministic negative source proofs may be shared
+    // during this capture. Every Thing still checks its own live state.
+    reflection_baked_source_memo<whole_impostor_source> baked_sources;
     std::unordered_set<uint32_t> baked_models;
     if(capture_baked)
         for(auto const &entry:whole_impostor_sources)
@@ -7838,13 +7904,18 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
              proof_uncertainty=mesh_revision::pose_uncertainty_epoch();
     std::array<uint32_t,1024> baked_cuts{};
     auto const now=articulated_audit_ms();
+    using baked_outcome=reflection_baked_outcome;
     auto try_baked=[&](planar_reflection_model_thing const &thing,
-                       uint32_t flags,gpu_3do_matrix34 &transform)->whole_impostor_source * {
-        if(!thing.signature || (flags&0x20U))return nullptr;
+                       uint32_t flags,gpu_3do_matrix34 &transform,
+                       baked_outcome &outcome)->whole_impostor_source * {
+        auto reject=[&](baked_outcome reason)->whole_impostor_source * {
+            outcome=reason;return nullptr;
+        };
+        if(!thing.signature || (flags&0x20U))return reject(baked_outcome::owner_flags);
         uint64_t const owner=(uint64_t(uint32_t(thing.thing))<<32U)|thing.signature;
         if(the_config->enable_decals &&
            (gpu_frame_serial<=native_decal_capture_until ||
-            native_decal_active_things.count(owner)))return nullptr;
+            native_decal_active_things.count(owner)))return reject(baked_outcome::decal);
         thing_node_native_input current{};
         uint32_t signature=0,linked_model=0,linked_owner=0,puppet=0,rd_puppet=0,freeze=0;
         if(!resolve_native_thing_node(read,thing.thing,0,current) ||
@@ -7853,21 +7924,24 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
            !read(current.rd_thing+0x44U,&linked_owner,4U) || linked_owner!=thing.thing ||
            !read(thing.thing+0x12cU,&puppet,4U) ||
            !read(current.rd_thing+0x14U,&rd_puppet,4U) ||
-           !read(current.rd_thing+0x18U,&freeze,4U) || freeze ||
-           !(sample_thing_opacity(reinterpret_cast<void const *>(thing.thing)).opacity>=0.999f))
-            return nullptr;
+           !read(current.rd_thing+0x18U,&freeze,4U))return reject(baked_outcome::owner_state);
+        if(freeze)return reject(baked_outcome::frozen);
+        if(!(sample_thing_opacity(reinterpret_cast<void const *>(thing.thing)).opacity>=0.999f))
+            return reject(baked_outcome::faded);
         bool hit=false;
         auto const *plan=direct_model_topologies.get(
             direct_model_read,uint32_t(current.rd_thing),hit,false,thing.model);
-        if(!plan || !plan->node_count || plan->node_count>baked_cuts.size())return nullptr;
+        if(!plan || !plan->node_count || plan->node_count>baked_cuts.size())
+            return reject(baked_outcome::direct_topology);
         // Do not change root-cut semantics or reuse partially amputated
         // captures in this initial experiment. Null cut arrays mean no cuts.
         uint32_t cut_ptr=0;
-        if(!read(current.rd_thing+0x28U,&cut_ptr,4U))return nullptr;
+        if(!read(current.rd_thing+0x28U,&cut_ptr,4U))return reject(baked_outcome::cuts_unreadable);
         if(cut_ptr) {
-            if(!read(cut_ptr,baked_cuts.data(),size_t(plan->node_count)*4U) ||
-               std::any_of(baked_cuts.begin(),baked_cuts.begin()+plan->node_count,
-                           [](uint32_t cut){return cut!=0U;}))return nullptr;
+            if(!read(cut_ptr,baked_cuts.data(),size_t(plan->node_count)*4U))
+                return reject(baked_outcome::cuts_unreadable);
+            if(std::any_of(baked_cuts.begin(),baked_cuts.begin()+plan->node_count,
+                           [](uint32_t cut){return cut!=0U;}))return reject(baked_outcome::amputated);
         } else std::fill_n(baked_cuts.begin(),plan->node_count,0U);
         // Same verified idle-puppet exception as main-view baked admission:
         // no contributing KEY track and no per-Thing procedural rotation.
@@ -7877,10 +7951,11 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
             if(!rd_puppet || !idle_draw_abi_matches() ||
                read_idle_draw_inputs(direct_model_read,uint32_t(current.rd_thing),
                     puppet,plan->node_count,inputs,rotations)!=idle_draw_result::ok ||
-               !idle_draw_authored_rotations(*plan,rotations))return nullptr;
+               !idle_draw_authored_rotations(*plan,rotations))return reject(baked_outcome::puppet);
         }
         auto const *obs=observe_articulated_model(thing.model,now);
-        if(!obs || now<obs->last_change_ms || now-obs->last_change_ms<3000U)return nullptr;
+        if(!obs || now<obs->last_change_ms || now-obs->last_change_ms<3000U)
+            return reject(baked_outcome::model_unsettled);
         baked_model_pose_identity const identity{
             obs->pose_revision,obs->layout_revision,obs->targeted.revision,
             mesh_revision::pose_uncertainty_epoch()};
@@ -7896,36 +7971,41 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
         auto proof_key=whole_model_source_key(thing.model,plan->geoset,&identity);
         proof_key.push_back(obs->mesh_epoch);
         whole_impostor_source *cached=nullptr;
-        auto const memo=baked_sources.find(proof_key);
-        auto same_node=[](direct_model_node const &a,direct_model_node const &b) {
-            return a.mesh==b.mesh && a.node==b.node && a.depth==b.depth;
-        };
-        if(memo!=baked_sources.end() &&
-           memo->second.plan.node_count==plan->node_count &&
-           memo->second.plan.geoset_address==plan->geoset_address &&
-           memo->second.plan.nodes.size()==plan->nodes.size() &&
-           std::equal(plan->nodes.begin(),plan->nodes.end(),
-                      memo->second.plan.nodes.begin(),same_node)) {
-            cached=memo->second.source;
+        auto const *memo=baked_sources.find(proof_key,*plan);
+        if(memo) {
+            if(!memo->source) {
+                ++out.stats.baked_reject_memo_hits;
+                return reject(memo->outcome);
+            }
+            cached=memo->source;
             ++out.stats.baked_memo_hits;
         } else {
+            ++out.stats.baked_source_checks;
+            auto reject_source=[&](baked_outcome reason)->whole_impostor_source * {
+                baked_sources.remember(proof_key,*plan,nullptr,reason);
+                return reject(reason);
+            };
             // Match the capture's existing hierarchy coverage and ordering,
             // including unusual disconnected model nodes. Do not silently
             // change the capture's visibility rules with the new source.
             direct_model_identity native{};
             planar_reflection_model_topology const *topology=nullptr;
             if(!read_direct_model_identity(direct_model_read,uint32_t(current.rd_thing),
-                                           native,false,thing.model) ||
-               !gpu_offscreen_model_topology.get(read,thing.model,native.geo,native.count,
-                                  native.base,native.mesh_count,native.meshes,topology) ||
-               !reflection_baked_topology_matches(*plan,*topology))return nullptr;
+                                           native,false,thing.model))
+                return reject(baked_outcome::native_identity);
+            if(!gpu_offscreen_model_topology.get(read,thing.model,native.geo,native.count,
+                                  native.base,native.mesh_count,native.meshes,topology))
+                return reject(baked_outcome::native_topology);
+            auto const compatible=reflection_baked_topology_outcome(*plan,*topology);
+            if(compatible!=baked_outcome::compatible)return reject_source(compatible);
             std::vector<uint64_t> key;
             uint32_t final_mesh=0;uint64_t nodes=0;
             if(!verified_whole_shadow_source_key(*plan,baked_cuts.data(),thing.model,
-                                                &identity,key,final_mesh,nodes))return nullptr;
+                                                &identity,key,final_mesh,nodes))
+                return reject(baked_outcome::mesh_source_unverified);
             auto const source=whole_impostor_sources.find(key);
             if(source==whole_impostor_sources.end() || !source->second.id ||
-               !source->second.geometry)return nullptr;
+               !source->second.geometry)return reject(baked_outcome::whole_source_missing);
             cached=&source->second;
             // Combined geometry drops native face-plane metadata. Ordinary
             // one-sided planar faces retain raster culling, but a one-sided
@@ -7933,21 +8013,21 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
             if(!cached->single_mesh &&
                std::any_of(cached->geometry->groups.begin(),cached->geometry->groups.end(),
                    [](gpu_3do_group const &g){return g.nonplanar && !(g.face_type&1U);}))
-                return nullptr;
-            if(baked_sources.size()<512U || memo!=baked_sources.end())
-                baked_sources[proof_key]={cached,*plan};
+                return reject_source(baked_outcome::nonplanar_one_sided);
+            baked_sources.remember(proof_key,*plan,cached,baked_outcome::compatible);
         }
         auto const upload=native_mat_upload_generation.load(std::memory_order_relaxed);
         if(gpu_mat_mesh_needs_recheck(cached->ready_frame,cached->ready_upload,gpu_frame_serial,upload)) {
             cached->materials_ready=gpu_mesh_materials_ready(*cached->geometry);
             cached->ready_frame=gpu_frame_serial;cached->ready_upload=upload;
         }
-        if(!cached->materials_ready)return nullptr;
+        if(!cached->materials_ready)return reject(baked_outcome::material_unready);
         transform=current.world_placement;
         if(cached->single_mesh)
             transform=gpu_3do_native_modelview(transform,cached->single_mesh_local);
-        if(!gpu_3do_matrix_finite(transform))return nullptr;
+        if(!gpu_3do_matrix_finite(transform))return reject(baked_outcome::transform_invalid);
         cached->last_used=gpu_frame_serial;
+        outcome=cached->single_mesh?baked_outcome::hit_single:baked_outcome::hit_merged;
         return cached;
     };
     for(size_t i=0;i<candidates.size() && i<max_things;++i) {
@@ -7977,8 +8057,14 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
         if(capture_baked && cur_geo==4 && baked_models.count(uint32_t(thing.model))) {
             ++out.stats.baked_attempts;
             auto const began=profiling?clock::now():clock::time_point{};
-            baked=try_baked(thing,flags,baked_transform);
-            if(profiling)out.stats.baked_ns+=elapsed_native_ns(began);
+            auto outcome=baked_outcome::compatible;
+            auto const previous_reject_memo=out.stats.baked_reject_memo_hits;
+            baked=try_baked(thing,flags,baked_transform,outcome);
+            if(profiling) {
+                out.stats.baked_ns+=elapsed_native_ns(began);
+                record_reflection_baked_model(thing.model,outcome,
+                    out.stats.baked_reject_memo_hits!=previous_reject_memo);
+            }
         }
         auto const pose_started=profiling?clock::now():clock::time_point{};
         auto const refresh=[&](uintptr_t rdthing,
@@ -8542,6 +8628,8 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
     std::vector<gpu_3do_instance> out;
     out.swap(pending_impostor_models);
     if(gpu_frame_serial%120U==0U) {
+        if(the_config && the_config->profile_renderer)report_reflection_baked_models();
+        else {reflection_baked_model_profiles.clear();reflection_baked_profile_overflow=0;}
         if(the_config && the_config->experimental_articulated_3do)
             trim_articulated_profile_sources();
         trim_articulated_local_poses();
@@ -8617,6 +8705,7 @@ std::vector<jkgm::gpu_3do_instance> jkgm::consume_gpu_impostor_models()
 }
 void jkgm::reset_gpu_3do_instances()
 {
+    reflection_baked_model_profiles.clear();reflection_baked_profile_overflow=0;
     pending_impostor_models.clear();
     pending_early_impostor_owners.clear();
     early_impostor_attempts=early_impostor_hits=early_impostor_nodes=early_impostor_single_hits=0;

@@ -2445,6 +2445,7 @@ void main() {
             uint64_t acquired_nodes=0,groups_checked=0,groups_selected=0;
             uint64_t acquire_pose_ns=0,acquire_sector_ns=0,acquire_mesh_ns=0,acquire_native_ns=0;
             uint64_t acquire_baked_ns=0,acquire_baked_attempts=0,acquire_baked_hits=0,acquire_baked_memo_hits=0;
+            uint64_t acquire_baked_source_checks=0,acquire_baked_reject_memo_hits=0;
             uint64_t acquire_mesh_hits=0,acquire_mesh_entries=0,acquire_sector_hits=0;
             uint64_t acquire_pose_accessor_calls=0,acquire_pose_accessor_ns=0,
                      acquire_pose_accessor_failures=0;
@@ -2909,6 +2910,8 @@ void main() {
                          " baked_attempts=",s.acquire_baked_attempts,
                          " baked_hits=",s.acquire_baked_hits,
                          " baked_memo_hits=",s.acquire_baked_memo_hits,
+                         " baked_source_checks=",s.acquire_baked_source_checks,
+                         " baked_reject_memo_hits=",s.acquire_baked_reject_memo_hits,
                          " pose_us=",acquisition_us(s.acquire_pose_ns),
                          " pose_accessor_us=",acquisition_us(s.acquire_pose_accessor_ns),
                          " pose_accessor_calls=",s.acquire_pose_accessor_calls,
@@ -20586,6 +20589,8 @@ void main() {
                          " baked_attempts=",offscreen.stats.baked_attempts,
                          " baked_hits=",offscreen.stats.baked_hits,
                          " baked_memo_hits=",offscreen.stats.baked_memo_hits,
+                         " baked_source_checks=",offscreen.stats.baked_source_checks,
+                         " baked_reject_memo_hits=",offscreen.stats.baked_reject_memo_hits,
                          " baked_us=",offscreen.stats.baked_ns/1000U,
                          " source_hashes=",offscreen.stats.source_hashes,
                          " source_hash_skips=",offscreen.stats.source_hash_skips,

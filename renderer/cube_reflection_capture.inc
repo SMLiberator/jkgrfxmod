@@ -614,6 +614,8 @@
                     diag.acquire_baked_attempts+=stats.baked_attempts;
                     diag.acquire_baked_hits+=stats.baked_hits;
                     diag.acquire_baked_memo_hits+=stats.baked_memo_hits;
+                    diag.acquire_baked_source_checks+=stats.baked_source_checks;
+                    diag.acquire_baked_reject_memo_hits+=stats.baked_reject_memo_hits;
                     diag.acquire_pose_ns+=stats.pose_ns;
                     diag.acquire_pose_accessor_calls+=stats.pose_accessor_calls;
                     diag.acquire_pose_accessor_ns+=stats.pose_accessor_ns;

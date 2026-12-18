@@ -214,18 +214,65 @@ int main()
     direct_model_plan baked_plan{1,0,4,{
         {uint32_t(meshes),0,0},{uint32_t(meshes+0x70U),1,1},
         {uint32_t(meshes+0xe0U),2,2}}};
+    using outcome=reflection_baked_outcome;
     assert(reflection_baked_topology_matches(baked_plan,bake_topology));
+    assert(reflection_baked_topology_outcome(baked_plan,bake_topology)==outcome::compatible);
     bake_topology.nodes[3].mesh=0;
-    assert(!reflection_baked_topology_matches(baked_plan,bake_topology));
+    assert(reflection_baked_topology_outcome(baked_plan,bake_topology)==outcome::mesh_coverage);
     bake_topology.nodes[3].mesh=0xffffffffU;
     std::swap(baked_plan.nodes[1],baked_plan.nodes[2]);
-    assert(!reflection_baked_topology_matches(baked_plan,bake_topology));
+    assert(reflection_baked_topology_outcome(baked_plan,bake_topology)==outcome::draw_order);
     std::swap(baked_plan.nodes[1],baked_plan.nodes[2]);
     baked_plan.nodes[2].mesh=uint32_t(meshes+0x70U);
-    assert(!reflection_baked_topology_matches(baked_plan,bake_topology));
+    assert(reflection_baked_topology_outcome(baked_plan,bake_topology)==outcome::mesh_mapping);
     baked_plan.nodes[2].mesh=uint32_t(meshes+0xe0U);
     baked_plan.geoset=0;
-    assert(!reflection_baked_topology_matches(baked_plan,bake_topology));
+    assert(reflection_baked_topology_outcome(baked_plan,bake_topology)==outcome::topology_identity);
+    baked_plan.geoset=1;
+
+    // Repeated incompatible model instances share only exact, deterministic
+    // source proofs. Transient cache availability and live Thing failures
+    // must be retried even in the same capture.
+    reflection_baked_source_memo<int> memo;
+    baked_model_pose_identity pose_id{1,2,3,4};
+    auto const key=whole_model_source_key(uint32_t(model),1,&pose_id);
+    int source_id=123;
+    for(auto reason:{outcome::owner_state,outcome::puppet,outcome::amputated,
+            outcome::native_topology,outcome::mesh_source_unverified,
+            outcome::whole_source_missing,outcome::material_unready,outcome::transform_invalid}) {
+        memo.remember(key,baked_plan,nullptr,reason);
+        assert(!memo.find(key,baked_plan));
+    }
+    for(auto reason:{outcome::topology_identity,outcome::mesh_coverage,
+            outcome::mesh_mapping,outcome::draw_order,outcome::nonplanar_one_sided}) {
+        memo.remember(key,baked_plan,nullptr,reason);
+        auto const *failed=memo.find(key,baked_plan);
+        assert(failed && !failed->source && failed->outcome==reason);
+    }
+    auto changed=baked_plan;
+    changed.nodes[1].depth+=1;
+    assert(!memo.find(key,changed));
+    changed=baked_plan;
+    changed.nodes[1].mesh+=0x70;
+    assert(!memo.find(key,changed));
+    changed=baked_plan;
+    changed.geoset_address+=8;
+    assert(!memo.find(key,changed));
+    changed=baked_plan;
+    changed.node_count+=1;
+    assert(!memo.find(key,changed));
+    auto new_key=key;
+    ++new_key.back(); // Changed revision/uncertainty stamp.
+    assert(!memo.find(new_key,baked_plan));
+    memo.clear(); // Revision event or next capture.
+    assert(!memo.find(key,baked_plan));
+    memo.remember(key,baked_plan,&source_id,outcome::compatible);
+    auto const *accepted=memo.find(key,baked_plan);
+    assert(accepted && accepted->source==&source_id && accepted->outcome==outcome::compatible);
+    memo.remember(key,baked_plan,nullptr,outcome::material_unready);
+    assert(memo.find(key,baked_plan)->source==&source_id);
+    memo.clear();
+    assert(!memo.find(key,baked_plan));
 
     // Stale/disagreeing native matrix state must clear partial output.
     auto bad_refresh=refresh;
