@@ -128,7 +128,8 @@ bool read_direct_model_identity(Read const &read,uint32_t rd,
 template<class Read>
 bool build_direct_model_plan(Read const &read,direct_model_identity const &key,
                              uint32_t cuts,direct_model_plan &out,
-                             bool full_topology=false) {
+                             bool full_topology=false,
+                             bool skip_invalid_mesh_slots=false) {
     out={};
     auto const count=key.count,base=key.base,meshes=key.meshes,
         mesh_count=key.mesh_count;
@@ -157,10 +158,12 @@ bool build_direct_model_plan(Read const &read,direct_model_identity const &key,
            !u32(ptr+0x4c,mesh) || !u32(ptr+0x54,n) || n>count ||
            (n && !u32(ptr+0x58,child)))return false;
         seen[slot]=1;seen_indices[id]=1;
-        if(mesh!=0xffffffffU) {
-            if(mesh>=mesh_count)return false;
-            plan.nodes.push_back({meshes+mesh*0x70,id,depth});
-        } else if(full_topology)plan.nodes.push_back({0,id,depth});
+        // Native direct-draw admission remains strict. Independent
+        // captures historically skip out-of-range mesh slots (e.g. an
+        // authored GeoSet with fewer meshes), preserving their descendants.
+        if(mesh!=0xffffffffU && mesh>=mesh_count && !skip_invalid_mesh_slots)return false;
+        if(mesh<mesh_count)plan.nodes.push_back({meshes+mesh*0x70,id,depth});
+        else if(full_topology)plan.nodes.push_back({0,id,depth});
         // Native root is unconditional. Only child edges consult amputations.
         std::vector<uint32_t> children;
         for(uint32_t i=0;i<n;++i) {
@@ -235,7 +238,7 @@ bool visit_direct_model_nodes(direct_model_plan const &plan,
     for(auto const &node:plan.nodes) {
         if(cut_depth && node.depth>cut_depth)continue;
         cut_depth=0;
-        if(node.depth && cuts[node.node]) {cut_depth=node.depth;continue;}
+        if(node.depth && cuts && cuts[node.node]) {cut_depth=node.depth;continue;}
         if(!visit(node))return false;
     }
     return true;

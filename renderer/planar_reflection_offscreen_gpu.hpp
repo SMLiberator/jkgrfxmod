@@ -16,6 +16,7 @@ namespace jkgm {
         size_t considered=0,posed_things=0,pose_failures=0;
         size_t excluded_by_flags_or_geomode=0;
         size_t native_mesh_nodes=0,empty_or_invalid_meshes=0;
+        size_t disconnected_mesh_nodes_skipped=0;
         size_t reused_gpu_meshes=0,new_gpu_snapshots=0;
         size_t source_hashes=0,source_hash_skips=0;
         size_t mesh_radius_culled=0;

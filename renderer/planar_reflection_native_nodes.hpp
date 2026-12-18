@@ -25,7 +25,6 @@ namespace jkgm {
 
 
     struct planar_reflection_native_node_scratch {
-        std::vector<uint8_t> active;
         std::vector<uint32_t> cuts,occurrences;
         std::vector<gpu_3do_matrix34> poses;
     };
@@ -43,9 +42,11 @@ namespace jkgm {
         uint64_t target_revision=0;
         uint32_t geo=0,count=0,hierarchy=0,meshes_count=0,meshes=0;
         std::vector<node> nodes;
-        // Parent-before-child order, regardless of native array order.
-        // Cycles and bad parent pointers are rejected during construction.
-        std::vector<uint32_t> parent_first;
+        // Same verified child/sibling DFS as native rdModel3_Draw.
+        // This includes meshless ancestors for amputation semantics, but
+        // excludes disconnected dummy nodes even if they have a mesh slot.
+        direct_model_plan draw_plan;
+        size_t disconnected_mesh_nodes=0;
     };
 
     template<class Read>
@@ -74,12 +75,12 @@ namespace jkgm {
                 return false;
             fresh.nodes[i].mesh=mesh;
         }
-        // Validate every parent chain, including empty/amputated nodes.
-        // Build a topological order once instead of O(nodes * depth)
-        // ancestor walks for every animated Thing.
+        // Retain validation of every parent chain before calling the native
+        // pose accessor (it refreshes the complete joint matrix array).
+        // Draw coverage/order comes from the authoritative child links,
+        // not parent pointers or the order of the native node array.
         std::vector<uint8_t> state(count,0U);
         std::vector<uint32_t> chain;
-        fresh.parent_first.reserve(count);
         for(uint32_t i=0;i<count;++i) {
             if(state[i]==2U)continue;
             chain.clear();
@@ -90,25 +91,35 @@ namespace jkgm {
                 at=fresh.nodes[uint32_t(at)].parent;
             }
             if(at>=0 && state[uint32_t(at)]==1U)return false;
-            for(auto it=chain.rbegin();it!=chain.rend();++it) {
-                state[*it]=2U;
-                fresh.parent_first.push_back(*it);
+            for(auto it=chain.rbegin();it!=chain.rend();++it)state[*it]=2U;
+        }
+        direct_model_identity const key{uint32_t(model),count,hierarchy,geo,meshes,meshes_count};
+        if(!build_direct_model_plan(read,key,0U,fresh.draw_plan,
+                                    true,true))return false;
+        // No-amputation fast path: fixed ordinals in actual native DRAW
+        // order. Meshless reachable joints stay in the plan so cuts can
+        // prune entire branches without evaluating every parent chain.
+        std::vector<uint32_t> occurrence(meshes_count,0U);
+        for(auto const &node:fresh.nodes)
+            if(node.mesh<meshes_count)++fresh.disconnected_mesh_nodes;
+        for(auto const &draw:fresh.draw_plan.nodes) {
+            if(draw.node>=count)return false;
+            auto &node=fresh.nodes[draw.node];
+            uint64_t const expected=node.mesh<meshes_count
+                ?uint64_t(meshes)+uint64_t(node.mesh)*0x70U:0U;
+            if(draw.mesh!=expected)return false;
+            if(draw.mesh) {
+                node.whole_occurrence=++occurrence[node.mesh];
+                --fresh.disconnected_mesh_nodes;
             }
         }
-        // No-amputation fast path: repeated rdMesh occurrences have fixed
-        // ordinals. With amputations we recalculate only the live ordinals.
-        std::vector<uint32_t> occurrence(meshes_count,0U);
-        for(auto &node:fresh.nodes)
-            if(node.mesh<meshes_count)
-                node.whole_occurrence=++occurrence[node.mesh];
         result=std::move(fresh);
         return true;
     }
 
-    // A baked source was built in the native draw's root-reachable DFS
-    // order. Independent captures historically enumerate mesh-bearing slots
-    // in index order. Reuse only when their complete drawable-node sequences
-    // agree; disconnected meshless dummy nodes are harmless.
+    // Both capture and baked sources now use native root-reachable DFS.
+    // Keep the exact coverage/order proof to catch stale or incompatible
+    // sources; disconnected dummy nodes are never part of the draw sequence.
     enum class reflection_baked_outcome : uint8_t {
         compatible, owner_flags, decal, owner_state, frozen, faded,
         direct_topology, cuts_unreadable, amputated, puppet, model_unsettled,
@@ -154,16 +165,16 @@ namespace jkgm {
         planar_reflection_model_topology const &topology)
     {
         using r=reflection_baked_outcome;
+        auto const &capture=topology.draw_plan;
         if(plan.geoset!=topology.geo || plan.node_count!=topology.count ||
+           capture.geoset!=topology.geo || capture.node_count!=topology.count ||
            topology.nodes.size()!=topology.count)return r::topology_identity;
         auto it=plan.nodes.begin();
         bool matches=true;
-        for(uint32_t i=0;i<topology.count;++i) {
-            auto const mesh=topology.nodes[i].mesh;
-            if(mesh>=topology.meshes_count)continue;
+        for(auto const &draw:capture.nodes) {
+            if(!draw.mesh)continue;
             while(it!=plan.nodes.end() && !it->mesh)++it;
-            if(it==plan.nodes.end() || it->node!=i ||
-               it->mesh!=uint64_t(topology.meshes)+uint64_t(mesh)*0x70U) {
+            if(it==plan.nodes.end() || it->node!=draw.node || it->mesh!=draw.mesh) {
                 matches=false;break;
             }
             ++it;
@@ -171,21 +182,21 @@ namespace jkgm {
         while(it!=plan.nodes.end() && !it->mesh)++it;
         if(matches && it==plan.nodes.end())return r::compatible;
 
-        // Only failed proofs need the extra classification. Distinguish a
-        // genuinely missing drawable slot from a different ordering of
-        // otherwise identical geometry. Neither is admitted by this patch.
-        std::vector<uint32_t> mesh_by_node(topology.count,0U);
+        // Only failed source proofs need the extra classification.
+        std::vector<uint32_t> mesh_by_node(topology.count,0U),capture_by_node(topology.count,0U);
         for(auto const &node:plan.nodes) {
             if(!node.mesh)continue;
             if(node.node>=topology.count || mesh_by_node[node.node])return r::mesh_mapping;
             mesh_by_node[node.node]=node.mesh;
         }
+        for(auto const &node:capture.nodes) {
+            if(!node.mesh)continue;
+            if(node.node>=topology.count || capture_by_node[node.node])return r::mesh_mapping;
+            capture_by_node[node.node]=node.mesh;
+        }
         for(uint32_t i=0;i<topology.count;++i) {
-            auto const mesh=topology.nodes[i].mesh;
-            bool const drawable=mesh<topology.meshes_count;
-            if(drawable!=bool(mesh_by_node[i]))return r::mesh_coverage;
-            if(drawable && mesh_by_node[i]!=uint64_t(topology.meshes)+uint64_t(mesh)*0x70U)
-                return r::mesh_mapping;
+            if(bool(capture_by_node[i])!=bool(mesh_by_node[i]))return r::mesh_coverage;
+            if(capture_by_node[i]!=mesh_by_node[i])return r::mesh_mapping;
         }
         return r::draw_order;
     }
@@ -315,9 +326,11 @@ namespace jkgm {
         Refresh const &refresh,std::vector<planar_reflection_native_node> &out,
         bool source_geoset_zero=false,
         planar_reflection_model_topology_cache *topology_cache=nullptr,
-        planar_reflection_native_node_scratch *scratch=nullptr)
+        planar_reflection_native_node_scratch *scratch=nullptr,
+        size_t *disconnected_mesh_nodes=nullptr)
     {
         out.clear();
+        if(disconnected_mesh_nodes)*disconnected_mesh_nodes=0;
         using namespace mots_native_layout;
         if(!thing_node_valid_address(source.thing,0x10cU) ||
            !thing_node_valid_address(source.model,0x5cU) ||
@@ -369,17 +382,13 @@ namespace jkgm {
             topology=&fresh;
         }
 
-        // Amputation flags are live per-Thing state. Evaluate visibility in
-        // cached parent-first order in O(nodes), including hidden branches.
-        std::vector<uint8_t> local_active;
-        auto &active=scratch?scratch->active:local_active;
+        // Amputations are live per-Thing state. Reuse the native DFS cut
+        // visitor: root is unconditional and a cut prunes its descendants.
+        // No separate per-Thing active-node array or full parent walk.
+        std::vector<uint32_t> local_cuts;
+        auto &cut=scratch?scratch->cuts:local_cuts;
         if(amputations) {
-            active.assign(count,1U);
-            std::vector<uint32_t> local_cuts;
-            auto &cut=scratch?scratch->cuts:local_cuts;
             cut.resize(count);
-            // The native cuts array is contiguous; use one validated
-            // read in the opt-in path rather than one per hierarchy node.
             if(scratch) {
                 size_t const bytes=size_t(count)*sizeof(uint32_t);
                 if(!thing_node_valid_address(amputations,bytes) ||
@@ -388,11 +397,6 @@ namespace jkgm {
                 uintptr_t const at=uintptr_t(amputations)+uintptr_t(i)*4U;
                 if(!thing_node_valid_address(at,4U) ||
                    !read(at,&cut[i],4U))return false;
-            }
-            for(uint32_t const i:topology->parent_first) {
-                int32_t const parent=topology->nodes[i].parent;
-                active[i]=(!cut[i] &&
-                           (parent<0 || active[uint32_t(parent)]))?1U:0U;
             }
         }
 
@@ -411,30 +415,30 @@ namespace jkgm {
         if(amputations)occurrences.assign(meshes_count,0U);
         std::vector<planar_reflection_native_node> local_found;
         auto &found=scratch?out:local_found;
-        found.reserve(count);
-        for(uint32_t i=0;i<count;++i) {
-            auto const &node=topology->nodes[i];
-            if((amputations && !active[i]) ||
-               node.mesh==0xffffffffU || node.mesh>=meshes_count)
-                continue;
-            if(!gpu_3do_matrix_finite(poses[i])) { out.clear();return false; }
-            uintptr_t const mesh=uintptr_t(meshes)+
-                                  uintptr_t(node.mesh)*mesh_stride;
-            if(!thing_node_valid_address(mesh,sizeof(uint32_t))) { out.clear();return false; }
-            planar_reflection_native_node entry{};
-            entry.thing=source.thing;
-            entry.model=source.model;
-            entry.mesh=mesh;
-            entry.geoset=geo;
-            entry.hierarchy_index=i;
-            entry.occurrence=amputations
-                ?++occurrences[node.mesh]:node.whole_occurrence;
-            entry.owner=(uint64_t(uint32_t(source.thing))<<32)|
-                         source.signature;
-            entry.world_transform=poses[i];
-            found.push_back(entry);
-        }
+        found.reserve(topology->draw_plan.nodes.size());
+        bool const complete=visit_direct_model_meshes(topology->draw_plan,
+            amputations?cut.data():nullptr,[&](direct_model_node const &draw) {
+                uint32_t const i=draw.node;
+                auto const &node=topology->nodes[i];
+                if(!gpu_3do_matrix_finite(poses[i]) ||
+                   !thing_node_valid_address(draw.mesh,sizeof(uint32_t)))return false;
+                planar_reflection_native_node entry{};
+                entry.thing=source.thing;
+                entry.model=source.model;
+                entry.mesh=draw.mesh;
+                entry.geoset=geo;
+                entry.hierarchy_index=i;
+                entry.occurrence=amputations
+                    ?++occurrences[node.mesh]:node.whole_occurrence;
+                entry.owner=(uint64_t(uint32_t(source.thing))<<32)|
+                             source.signature;
+                entry.world_transform=poses[i];
+                found.push_back(entry);
+                return true;
+            });
+        if(!complete) {out.clear();return false;}
         if(!scratch)out=std::move(found);
+        if(disconnected_mesh_nodes)*disconnected_mesh_nodes=topology->disconnected_mesh_nodes;
         return true;
     }
 

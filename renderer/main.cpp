@@ -7985,9 +7985,8 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
                 baked_sources.remember(proof_key,*plan,nullptr,reason);
                 return reject(reason);
             };
-            // Match the capture's existing hierarchy coverage and ordering,
-            // including unusual disconnected model nodes. Do not silently
-            // change the capture's visibility rules with the new source.
+            // Both paths now follow native root DFS. Retain the coverage
+            // and order proof against stale or incompatible cached sources.
             direct_model_identity native{};
             planar_reflection_model_topology const *topology=nullptr;
             if(!read_direct_model_identity(direct_model_read,uint32_t(current.rd_thing),
@@ -8078,11 +8077,12 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
             if(!ok)++out.stats.pose_accessor_failures;
             return ok;
         };
+        size_t disconnected_mesh_nodes=0;
         if(!baked && !collect_planar_reflection_native_nodes(
                read,thing,refresh,native_nodes,
                the_config->experimental_auto_3do_lod,
                &gpu_offscreen_model_topology,
-               &pose_scratch)) {
+               &pose_scratch,&disconnected_mesh_nodes)) {
             ++out.stats.pose_failures;
             continue;
         }
@@ -8090,6 +8090,7 @@ jkgm::acquire_planar_reflection_offscreen_gpu(
             if(profiling)out.stats.pose_ns+=elapsed_native_ns(pose_started);
             ++out.stats.posed_things;
             out.stats.native_mesh_nodes+=native_nodes.size();
+            out.stats.disconnected_mesh_nodes_skipped+=disconnected_mesh_nodes;
         }
         auto const sector_started=profiling?clock::now():clock::time_point{};
         auto const thing_fade=sample_thing_opacity(

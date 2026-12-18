@@ -60,6 +60,11 @@ int main()
         if(i==2U)parent=uint32_t(hierarchy+0xb4U);
         if(i==3U)parent=uint32_t(hierarchy);
         put(node+0x50U,parent);
+        // Native draw walks explicit child/sibling links, not parent
+        // pointers or the node array: root->(1,3), 1->2.
+        put(node+0x54U,uint32_t(i==0U?2U:i==1U?1U:0U));
+        put(node+0x58U,uint32_t(i==0U?hierarchy+0xb4U:i==1U?hierarchy+2U*0xb4U:0U));
+        put(node+0x5cU,uint32_t(i==1U?hierarchy+3U*0xb4U:0U));
         put(cuts+uintptr_t(i)*4U,uint32_t(i==1U?1U:0U));
         gpu_3do_matrix34 m=identity;
         m[9]=float(i*10U);
@@ -106,6 +111,49 @@ int main()
         read,source,refresh,nodes,false,nullptr,&scratch));
     assert(nodes.size()==2U);
 
+    // A mesh-bearing dummy may even claim the root as its parent while
+    // being absent from its actual child list. It must never enter capture
+    // coverage, regardless of its matrix, and the root cut is ignored.
+    put(hierarchy+0x54U,uint32_t(1U));
+    put(cuts,uint32_t(1U));
+    put(pose+3U*sizeof(gpu_3do_matrix34),std::numeric_limits<float>::infinity());
+    size_t disconnected=0;
+    assert(collect_planar_reflection_native_nodes(
+        read,source,refresh,nodes,false,nullptr,&scratch,&disconnected));
+    assert(nodes.size()==1U && nodes.front().hierarchy_index==0U && disconnected==1U);
+    put(cuts+4U,uint32_t(0));
+    assert(collect_planar_reflection_native_nodes(
+        read,source,refresh,nodes,false,nullptr,&scratch,&disconnected));
+    assert(nodes.size()==3U && nodes.back().hierarchy_index==2U && disconnected==1U);
+    put(pose+3U*sizeof(gpu_3do_matrix34),identity[0]);
+    put(cuts,uint32_t(0U));
+    put(hierarchy+0x54U,uint32_t(2U));
+
+    // Reverse the root's child order: capture must match the native DFS,
+    // not the numeric hierarchy-slot order. Null cuts are valid too.
+    put(hierarchy+0x58U,uint32_t(hierarchy+3U*0xb4U));
+    put(hierarchy+3U*0xb4U+0x5cU,uint32_t(hierarchy+0xb4U));
+    put(hierarchy+0xb4U+0x5cU,uint32_t(0U));
+    put(rd+0x28U,uint32_t(0U));
+    assert(collect_planar_reflection_native_nodes(read,source,refresh,nodes));
+    assert(nodes.size()==4U && nodes[0].hierarchy_index==0U &&
+           nodes[1].hierarchy_index==3U && nodes[2].hierarchy_index==1U &&
+           nodes[3].hierarchy_index==2U && nodes[1].occurrence==2U);
+    put(rd+0x28U,uint32_t(cuts));
+    put(hierarchy+0x58U,uint32_t(hierarchy+0xb4U));
+    put(hierarchy+3U*0xb4U+0x5cU,uint32_t(0U));
+    put(hierarchy+0xb4U+0x5cU,uint32_t(hierarchy+3U*0xb4U));
+
+    // A reachable meshless ancestor is not a drawable mesh but still
+    // affects its child coverage and must prune its whole branch if cut.
+    put(hierarchy+0xb4U+0x4cU,uint32_t(0xffffffffU));
+    assert(collect_planar_reflection_native_nodes(read,source,refresh,nodes));
+    assert(nodes.size()==3U && nodes[1].hierarchy_index==2U);
+    put(cuts+4U,uint32_t(1U));
+    assert(collect_planar_reflection_native_nodes(read,source,refresh,nodes));
+    assert(nodes.size()==2U && nodes.back().hierarchy_index==3U);
+    put(hierarchy+0xb4U+0x4cU,uint32_t(1U));
+
     // Auto LOD must ALWAYS acquire authored GeoSet 0, even when JK's
     // per-Thing override still points to another GeoSet. Reflections do
     // not call rdModel3_Draw, so the main hook cannot enforce this for us.
@@ -116,6 +164,15 @@ int main()
     assert(nodes[0].mesh==0x51000U && nodes[1].mesh==0x51000U);
     assert(nodes[0].hierarchy_index==0U &&
            nodes[1].hierarchy_index==3U);
+    // Direct draw remains strict on invalid mesh slots; only independent
+    // capture preserves the previous safe skip policy for those slots.
+    direct_model_identity const lod0{uint32_t(model),4,uint32_t(hierarchy),
+                                     0,0x51000U,1};
+    direct_model_plan lod_plan{};
+    assert(!build_direct_model_plan(read,lod0,0U,lod_plan,true));
+    assert(build_direct_model_plan(read,lod0,0U,lod_plan,true,true));
+    assert(lod_plan.nodes.size()==4U && !lod_plan.nodes[1].mesh &&
+           !lod_plan.nodes[2].mesh);
 
     // Shared model topology must be read only once per revision, while
     // per-Thing amputations and joint poses remain live on every capture.
@@ -202,24 +259,23 @@ int main()
     assert(cached_capture());
     assert(hierarchy_reads>=12U);
 
-    // Baked DFS mesh coverage/order must match the independent camera.
+    // A real disconnected mesh-bearing dummy is ignored by both capture
+    // acquisition and native direct DFS, so the baked coverage proof succeeds.
+    put(hierarchy+0x54U,uint32_t(1U));
     planar_reflection_model_topology bake_topology{};
-    bake_topology.geo=1; bake_topology.count=4;
-    bake_topology.meshes_count=3; bake_topology.meshes=uint32_t(meshes);
-    bake_topology.nodes.resize(4);
-    bake_topology.nodes[0].mesh=0;
-    bake_topology.nodes[1].mesh=1;
-    bake_topology.nodes[2].mesh=2;
-    // Disconnected dummy with no mesh is harmless.
-    direct_model_plan baked_plan{1,0,4,{
-        {uint32_t(meshes),0,0},{uint32_t(meshes+0x70U),1,1},
-        {uint32_t(meshes+0xe0U),2,2}}};
+    assert(load_planar_reflection_model_topology(
+        read,model,1U,4U,uint32_t(hierarchy),3U,uint32_t(meshes),bake_topology));
+    assert(bake_topology.disconnected_mesh_nodes==1U);
+    direct_model_identity const lod1{uint32_t(model),4,uint32_t(hierarchy),
+                                     1,uint32_t(meshes),3};
+    direct_model_plan baked_plan{};
+    assert(build_direct_model_plan(read,lod1,0U,baked_plan,true));
     using outcome=reflection_baked_outcome;
     assert(reflection_baked_topology_matches(baked_plan,bake_topology));
     assert(reflection_baked_topology_outcome(baked_plan,bake_topology)==outcome::compatible);
-    bake_topology.nodes[3].mesh=0;
+    baked_plan.nodes.push_back({uint32_t(meshes),3,1});
     assert(reflection_baked_topology_outcome(baked_plan,bake_topology)==outcome::mesh_coverage);
-    bake_topology.nodes[3].mesh=0xffffffffU;
+    baked_plan.nodes.pop_back();
     std::swap(baked_plan.nodes[1],baked_plan.nodes[2]);
     assert(reflection_baked_topology_outcome(baked_plan,bake_topology)==outcome::draw_order);
     std::swap(baked_plan.nodes[1],baked_plan.nodes[2]);
@@ -229,6 +285,7 @@ int main()
     baked_plan.geoset=0;
     assert(reflection_baked_topology_outcome(baked_plan,bake_topology)==outcome::topology_identity);
     baked_plan.geoset=1;
+    put(hierarchy+0x54U,uint32_t(2U));
 
     // Repeated incompatible model instances share only exact, deterministic
     // source proofs. Transient cache availability and live Thing failures
@@ -281,6 +338,14 @@ int main()
         read,source,bad_refresh,nodes));
     assert(nodes.empty());
     put(pose,identity[0]);
+
+    // A cyclic or duplicate child list is rejected before refreshing the
+    // pose, even when the affected branch is amputated.
+    auto const before_bad_child=refreshes;
+    put(hierarchy+0xb4U+0x5cU,uint32_t(hierarchy+0xb4U));
+    assert(!collect_planar_reflection_native_nodes(read,source,refresh,nodes));
+    assert(nodes.empty() && refreshes==before_bad_child);
+    put(hierarchy+0xb4U+0x5cU,uint32_t(hierarchy+3U*0xb4U));
 
     // Invalid parent cycle is rejected even within an amputated branch.
     put(hierarchy+0xb4U+0x50U,uint32_t(hierarchy+2U*0xb4U));
