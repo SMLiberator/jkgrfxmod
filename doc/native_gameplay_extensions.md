@@ -16,6 +16,8 @@ The generated native `type=particle` Thing renders textured billboards with the 
 
 Generated particle Things with normal or additive blended materials also receive the existing COG spotlights when `enable_spotlights` is enabled. Particle illumination is forward scattering rather than surface diffuse/specular lighting: a broad directional response favors backlit particles, with the existing projector cookie, range attenuation, fog and shadow visibility. Both RGB and opacity mask the added radiance (black additive texels remain invisible). A single shadow-map comparison replaces the ordinary four-tap filter for particles. ThingFlag `0x20`, static PAR geometry, native fallback, opaque/masked coverage, multiply and emissive-only materials are unchanged. There is no new setting, pass, light, or shadow caster.
 
+With `enable_sector_crossing_lighting`, generated particle clouds also inherit their owning Thing's sector RGB tint, using the same camera-sector replacement policy as ordinary sprites. The tint is sampled once per cloud submission; elements do not independently cross sectors. ThingFlag `0x20`, static PAR geometry and unknown owners retain their previous behavior. Global camera color effects, CMP color handling and material emission are unchanged.
+
 ### Extended particle typeflags
 
 | Flag | Meaning | Parameter |

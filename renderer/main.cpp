@@ -10566,11 +10566,19 @@ namespace {
         inst.sprite_opacity=modifiers.opacity;
         inst.casts_sun_shadows=false;
         inst.world_lighting_exempt=true;
-        // Only actual generated particle Things receive forward scattering.
-        // Keep static PAR geometry, unknown owners and ThingFlag 0x20 exempt.
+        // Only actual generated particle Things receive forward scattering
+        // and local sector tint. Keep static PAR, unknown owners and 0x20 exempt.
         uint32_t owner_flags=0;
-        inst.particle_spotlight_receiver=owner &&
+        bool const local_sector_effects=owner &&
             read(owner,&owner_flags,sizeof(owner_flags)) && !(owner_flags&0x20U);
+        inst.particle_spotlight_receiver=local_sector_effects;
+        // As with ordinary SPRs, use the owning Thing's sector for the whole
+        // cloud. Reuse the renderer's native camera-sector replacement policy;
+        // global camera effects and the existing world-lighting exemption stay
+        // unchanged. No sector-crossing calculation per particle.
+        if(local_sector_effects && the_config->enable_sector_crossing_lighting)
+            inst.sector_tint_valid=jkgm::read_jk_thing_sector_tint(
+                read,owner,inst.sector_tint);
         pending_gpu_instances.emplace_back(std::move(inst));
         if(the_config->profile_renderer && gpu_particle_logs++<8U)
             LOG_INFO("GPU PARTICLE cloud submitted count=",count,
