@@ -32,6 +32,23 @@ inline bool particle_find_quad_bounds(particle_clip_vertex const* vertices,
            (out.max_z-out.min_z)>1.e-7f;
 }
 
+// The cloud-wide fade scale is also usable for untextured native diamonds,
+// without changing the vertex order, depth or geometry mode.
+inline bool particle_scale_native_quad(particle_clip_vertex *vertices,size_t count,
+                                       float scale)
+{
+    particle_clip_bounds bounds{};
+    if(!std::isfinite(scale) || scale<=0.f || scale>8.f ||
+       !particle_find_quad_bounds(vertices,count,bounds))return false;
+    float const cx=.5f*(bounds.min_x+bounds.max_x);
+    float const cz=.5f*(bounds.min_z+bounds.max_z);
+    for(size_t i=0;i<count;++i) {
+        vertices[i].x=cx+(vertices[i].x-cx)*scale;
+        vertices[i].z=cz+(vertices[i].z-cz)*scale;
+    }
+    return true;
+}
+
 // Patched JKGM builds particles as diamonds (left, bottom, right, top).
 // For textured MATs only, turn the same camera-space extents into an ordinary
 // four-corner square BEFORE native Face3S clipping. Keep winding unchanged.
@@ -44,7 +61,7 @@ inline bool particle_make_textured_square(particle_clip_vertex *vertices,
 {
     if(!std::isfinite(width_scale) || !std::isfinite(height_scale) ||
        width_scale<=0.f || height_scale<=0.f ||
-       width_scale>1.f || height_scale>1.f ||
+       width_scale>8.f || height_scale>8.f ||
        !particle_find_quad_bounds(vertices,count,out))return false;
     float const depth=vertices[0].y;
     // The native camera-facing particle has constant depth. Reject unexpected

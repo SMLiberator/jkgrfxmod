@@ -206,6 +206,7 @@ namespace {
     jkgm::particle_variation_registry particle_variations;
     jkgm::particle_parameter_registry particle_parameters_registry;
     bool native_particle_layout_verified=false;
+    bool native_particle_lifetime_verified=false;
     thread_local uint64_t active_native_shadow_owner=0;
     thread_local float active_native_lod_bias=1.0f;
     thread_local uint64_t active_native_spotlight_family=0;
@@ -9211,6 +9212,7 @@ namespace {
         else if(match("rollrange",10U))field=jkgm::particle_parameter::roll;
         else if(match("stretch",8U))field=jkgm::particle_parameter::stretch;
         else if(match("stretchlimit",13U))field=jkgm::particle_parameter::limit;
+        else if(match("fade",5U))field=jkgm::particle_parameter::fade;
         else return false;
         return true;
     }
@@ -10324,6 +10326,7 @@ namespace {
         unsigned clipped_count=0;
         jkgm::particle_clip_bounds quad{};
         float width_scale=1.f,height_scale=1.f;
+        float fade_scale=1.f,opacity=1.f;
     };
     thread_local particle_draw_context particle_draw_active{};
 
@@ -10400,9 +10403,20 @@ namespace {
         uint32_t flags=0U;
         if(owner && native_particle_layout_verified)
             read(owner+0x130U,&flags,4U);
-        jkgm::particle_parameters const parameters=
-            (flags&(jkgm::particle_extension_mask&~jkgm::particle_uniform_volume))?
-                particle_parameters_for(owner,signature):jkgm::particle_parameters{};
+        jkgm::particle_parameters const parameters=owner && native_particle_layout_verified?
+            particle_parameters_for(owner,signature):jkgm::particle_parameters{};
+        // Read native age/remaining life once per cloud, never once per dot.
+        jkgm::particle_lifetime_sample lifetime{};
+        bool const animated=(flags&jkgm::particle_animated_roll) &&
+            !(flags&jkgm::particle_velocity_axis) && parameters.roll_range>0.f;
+        bool const fading=!parameters.fade.identity();
+        bool const have_lifetime=owner && native_particle_lifetime_verified &&
+            (animated || fading) && jkgm::read_particle_native_lifetime(
+                read,owner,count,fading,lifetime);
+        auto const fade=have_lifetime?
+            jkgm::sample_particle_fade(parameters.fade,lifetime.progress):
+            jkgm::particle_fade_sample{};
+        if(fade.opacity==0.f || fade.scale==0.f)return true;
         auto variation=jkgm::particle_flag_variation(flags,parameters);
         auto const cog_variation=owner?particle_variations.get(owner,signature):
                                    jkgm::particle_variation{};
@@ -10470,6 +10484,9 @@ namespace {
             } else if(varied)
                 dot.shape=jkgm::sample_particle_shape(
                     dot.width,dot.height,false,variation,signature,i);
+            if(animated && have_lifetime)
+                dot.shape.roll+=jkgm::particle_roll_delta(
+                    flags,parameters,lifetime.age,signature,i);
             if(align) {
                 auto const direction=motion.expansion_per_scale==0.f?cloud_direction:
                     jkgm::particle_resolve_velocity(jkgm::particle_projected_velocity(
@@ -10480,6 +10497,7 @@ namespace {
                     dot.shape=shape;
                 if(!dot.shape.visible)continue;
             }
+            if(fade.scale!=1.f)jkgm::apply_particle_fade_scale(dot.shape,fade.scale);
             dots.push_back(dot);
         }
         // Entire velocity-stretched cloud collapsed; do not invoke the native
@@ -10517,6 +10535,7 @@ namespace {
                     ambient,the_config && the_config->enable_baked_overbright);
         }
         inst.is_sprite_quad=true;
+        inst.sprite_opacity=fade.opacity;
         inst.casts_sun_shadows=false;
         inst.world_lighting_exempt=true;
         pending_gpu_instances.emplace_back(std::move(inst));
@@ -10526,7 +10545,9 @@ namespace {
                      " generated_thing=",owner?1:0," aspect=",aspect?1:0,
                      " varied=",varied?1:0," flags=",flags,
                      " velocity_aligned=",align?1:0," stretch=",parameters.stretch,
-                     " visible=",dots.size());
+                     " age=",lifetime.age," progress=",lifetime.progress,
+                     " opacity=",fade.opacity," fade_scale=",fade.scale,
+                     " animated_roll=",animated?1:0," visible=",dots.size());
         return true;
     }
 
@@ -10556,10 +10577,38 @@ namespace {
                         uintptr_t(mat)),4);
                     std::memcpy(&num_cels,reinterpret_cast<void const *>(
                         uintptr_t(mat)+0x64U),4);
+                    particle_draw_active.material=mat;
+                    uint32_t signature=0;
+                    uintptr_t const owner=particle_thing_owner(rdthing,signature);
+                    if(owner && native_particle_lifetime_verified) {
+                        auto const parameters=particle_parameters_for(owner,signature);
+                        if(!parameters.fade.identity()) {
+                            auto const read=[](uintptr_t address,void *out,size_t n) {
+                                auto const *p=reinterpret_cast<void const *>(address);
+                                if(!gpu_span_readable(p,n))return false;
+                                std::memcpy(out,p,n);return true;
+                            };
+                            uint32_t count=0;
+                            jkgm::particle_lifetime_sample lifetime{};
+                            if(read(uintptr_t(cloud)+0x24U,&count,4U) &&
+                               jkgm::read_particle_native_lifetime(
+                                   read,owner,count,true,lifetime)) {
+                                auto const fade=jkgm::sample_particle_fade(
+                                    parameters.fade,lifetime.progress);
+                                if(fade.opacity==0.f || fade.scale==0.f) {
+                                    // Preserve native simulation, but do not
+                                    // draw invisible geometry on fallback.
+                                    particle_draw_active=previous;
+                                    return 1;
+                                }
+                                particle_draw_active.opacity=fade.opacity;
+                                particle_draw_active.fade_scale=fade.scale;
+                            }
+                        }
+                    }
                     if((type&2U)!=0U && num_cels>0U && num_cels<=16U) {
-                        particle_draw_active={mat,true,false,nullptr,0U,{}};
-                        uint32_t signature=0;
-                        if(particle_thing_owner(rdthing,signature)) {
+                        particle_draw_active.textured=true;
+                        if(owner) {
                             // Native clip has no reliable dot/CEL identity.
                             // Only change its shape if every CEL agrees in aspect.
                             unsigned w=0,h=0;
@@ -10602,7 +10651,13 @@ namespace {
         // clipper runs. Solid-color particles remain completely untouched.
         bool const valid=candidate && jkgm::particle_make_textured_square(
             static_cast<jkgm::particle_clip_vertex *>(vertices),4,bounds,
-            state.width_scale,state.height_scale);
+            state.width_scale*state.fade_scale,state.height_scale*state.fade_scale);
+        if(!state.textured && state.material && state.fade_scale!=1.f &&
+           vertices && count==4 &&
+           gpu_span_readable(vertices,sizeof(jkgm::particle_clip_vertex)*4U)) {
+            jkgm::particle_scale_native_quad(
+                static_cast<jkgm::particle_clip_vertex *>(vertices),4,state.fade_scale);
+        }
         state.has_clipped_face=false;
         int const result=RealNativeParticleClip(frustum,vertices,count);
         if(valid && result>=3 && result<=16 &&
@@ -10718,7 +10773,33 @@ namespace {
         if(result!=0 && is_sprite && extra==0 &&
            the_config && the_config->profile_renderer)
             ++native_sprite_totals.native_proc_faces;
-        if(result==0 || !is_sprite || extra!=0) return result;
+        if(result==0 || extra!=0) return result;
+        // Particle faders reuse the audited native SPR alpha converter.
+        // Only tag the actual appended particle polygon, not other faces.
+        if(!is_sprite && sprite_alpha_hook_active &&
+           particle_draw_active.material && particle_draw_active.opacity<1.f) {
+            uint32_t const after=*reinterpret_cast<uint32_t const *>(
+                sprite_proc_count_addr);
+            if(after==before+1U) {
+                auto *entry=const_cast<uint8_t *>(static_cast<uint8_t const *>(
+                    sprite_proc_entry(before)));
+                if(entry && gpu_span_readable(entry,sprite_proc_stride)) {
+                    uint32_t mat=0,geometry=0,face_type=0,tag=0;
+                    std::memcpy(&mat,entry+0x2cU,4);
+                    std::memcpy(&geometry,entry+8U,4);
+                    std::memcpy(&face_type,entry+4U,4);
+                    if(mat==particle_draw_active.material && geometry>=2U &&
+                       jkgm::sprite_alpha_encode(particle_draw_active.opacity,
+                                                 (face_type&2U)!=0U,tag)) {
+                        std::memcpy(entry,&tag,4);
+                        face_type|=2U;
+                        std::memcpy(entry+4U,&face_type,4);
+                    }
+                }
+            }
+            return result;
+        }
+        if(!is_sprite)return result;
         void const *sprite=nullptr;
         std::memcpy(&sprite,static_cast<uint8_t const *>(
             sprite_draw_active.thing)+4,sizeof(sprite));
@@ -13036,6 +13117,28 @@ namespace {
             matches(0x4f1fe5U,expansion_basis) && matches(0x503435U,move_type) &&
             matches(0x50343eU,path_velocity) && matches(0x503470U,phys_velocity) &&
             matches(0x5051b4U,set_flags);
+        // Age, countdown and tail-removal semantics verified separately
+        // from the existing motion/appearance hooks. No native writes.
+        constexpr uint8_t age_update[]={
+            0xd8,0x83,0x5c,0x01,0x00,0x00,0x8a,0x83,0x30,0x01,0x00,0x00,
+            0x57,0xa8,0x20,0xd9,0x93,0x5c,0x01,0x00,0x00};
+        constexpr uint8_t timer_check[]={
+            0x8b,0x4e,0x18,0x8b,0x7c,0x24,0x1c,0x3b,0xcb,0x74,0x6b,
+            0x3b,0xcf,0x77,0x62};
+        constexpr uint8_t timer_decrement[]={0x2b,0xcf,0x89,0x4e,0x18};
+        constexpr uint8_t original_count[]={
+            0x8b,0x8e,0x34,0x01,0x00,0x00,0x50,
+            0x8b,0x86,0x3c,0x01,0x00,0x00};
+        constexpr uint8_t tail_removal[]={
+            0x8b,0x96,0xc8,0x00,0x00,0x00,0x8b,0x4a,0x24,
+            0x3b,0xc1,0x73,0x29,0x2b,0xc8,0x89,0x4a,0x24};
+        native_particle_lifetime_verified=native_particle_layout_verified &&
+            matches(0x4f1eaeU,age_update) && matches(0x4cc605U,timer_check) &&
+            matches(0x4cc676U,timer_decrement) && matches(0x4f2089U,original_count) &&
+            matches(0x4f22a9U,tail_removal);
+        if(native_particle_lifetime_verified)
+            LOG_INFO("PARTICLE FADERS: native simulation age and lifetime verified");
+        else LOG_WARNING("PARTICLE FADERS: native lifetime layout mismatch; animated roll and fade disabled");
         if(!native_particle_layout_verified)
             LOG_WARNING("Extended particle flags disabled: native motion layout mismatch");
         else {
@@ -18061,6 +18164,7 @@ bool attach_hooks()
         particle_owns_addproc_hook=false;
         native_particle_init_hook_active=false;
         native_particle_layout_verified=false;
+        native_particle_lifetime_verified=false;
         pending_sprite_flare_spans.clear();
         flare_draw_trace_count=flare_face_trace_count=flare_alpha_trace_count=
             flare_flush_trace_count=flare_bad_face_trace_count=0U;
@@ -18153,6 +18257,7 @@ bool detach_hooks()
     jkgm::get_thing_lod_bias_registry().clear();
     particle_parameters_registry.clear();
     native_particle_layout_verified=false;
+    native_particle_lifetime_verified=false;
     if(native_screenshot_hook_active) {
         DetourDetach(&(PVOID &)RealJkGameScreenshot,
                      HookedJkGameScreenshot);

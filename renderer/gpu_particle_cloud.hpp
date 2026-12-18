@@ -51,19 +51,37 @@ public:
     void clear() {entries.clear();}
 };
 // Preserve the entire stock low seven bits (including 0x40).
-constexpr uint32_t particle_random_size=0x80U;
-constexpr uint32_t particle_random_roll=0x100U;
+constexpr uint32_t particle_animated_roll=0x80U;
+// 0x100 was the experimental static-roll enable bit. A nonzero rollrange
+// now enables static roll without that flag; keep 0x100 reserved.
 constexpr uint32_t particle_velocity_axis=0x200U;
 constexpr uint32_t particle_minimum_length=0x400U;
 constexpr uint32_t particle_vertical_axis=0x800U; // top instead of right
 constexpr uint32_t particle_invert_axis=0x1000U; // opposite authored edge
 constexpr uint32_t particle_uniform_volume=0x2000U;
-constexpr uint32_t particle_extension_mask=0x3f80U;
-enum class particle_parameter : unsigned { size,roll,stretch,limit };
+constexpr uint32_t particle_extension_mask=0x3e80U;
+enum class particle_parameter : unsigned { size,roll,stretch,limit,fade };
+struct particle_fade {
+    float start_opacity=1.f,end_opacity=1.f,end_scale=1.f;
+    bool valid() const {
+        return std::isfinite(start_opacity) && std::isfinite(end_opacity) &&
+               std::isfinite(end_scale) && start_opacity>=0.f && start_opacity<=1.f &&
+               end_opacity>=0.f && end_opacity<=1.f && end_scale>=0.f && end_scale<=8.f;
+    }
+    bool identity() const {
+        return start_opacity==1.f && end_opacity==1.f && end_scale==1.f;
+    }
+};
 struct particle_parameters {
-    float size_range=.2f,roll_range=360.f,stretch=0.f,stretch_limit=8.f;
+    float size_range=0.f,roll_range=0.f,stretch=0.f,stretch_limit=8.f;
+    particle_fade fade{};
     unsigned authored=0U;
-    static constexpr unsigned all=15U;
+    static constexpr unsigned all=31U;
+    bool set_fade(particle_fade const &value) {
+        if(!value.valid())return false;
+        fade=value;authored|=1U<<unsigned(particle_parameter::fade);
+        return true;
+    }
     bool set(particle_parameter key,float value) {
         if(!std::isfinite(value))return false;
         switch(key) {
@@ -89,6 +107,7 @@ struct particle_parameters {
         if(!(authored&2U) && (parent.authored&2U))roll_range=parent.roll_range;
         if(!(authored&4U) && (parent.authored&4U))stretch=parent.stretch;
         if(!(authored&8U) && (parent.authored&8U))stretch_limit=parent.stretch_limit;
+        if(!(authored&16U) && (parent.authored&16U))fade=parent.fade;
         authored|=parent.authored;
     }
 };
@@ -96,6 +115,28 @@ inline bool parse_particle_parameter(char const *value,particle_parameter key,
     particle_parameters &parameters)
 {
     if(!value)return false;
+    if(key==particle_parameter::fade) {
+        auto const space=[](char const *&p) {
+            while(*p==' ' || *p=='\t' || *p=='\r' || *p=='\n')++p;
+        };
+        char const *p=value;
+        space(p);
+        if(*p!='(')return false;
+        ++p;
+        float fields[3]{};
+        for(unsigned i=0;i<3;++i) {
+            space(p);
+            char *end=nullptr;
+            fields[i]=std::strtof(p,&end);
+            if(end==p)return false;
+            p=end;
+            space(p);
+            if(*p!=(i<2U?'/':')'))return false;
+            ++p;
+        }
+        space(p);
+        return !*p && parameters.set_fade({fields[0],fields[1],fields[2]});
+    }
     char *end=nullptr;
     float const v=std::strtof(value,&end);
     if(end==value)return false;
@@ -148,11 +189,10 @@ inline particle_variation particle_flag_variation(uint32_t flags,
     particle_parameters const &p)
 {
     particle_variation v{};
-    if(flags&particle_random_size) {
-        v.min_size=1.f-p.size_range;v.max_size=1.f+p.size_range;
-    }
-    if((flags&particle_random_roll) && !(flags&particle_velocity_axis)) {
-        v.min_roll=-.5f*p.roll_range;v.max_roll=.5f*p.roll_range;
+    v.min_size=1.f-p.size_range;v.max_size=1.f+p.size_range;
+    if(p.roll_range>0.f && !(flags&particle_velocity_axis)) {
+        float const range=(flags&particle_animated_roll)?180.f:p.roll_range;
+        v.min_roll=-range;v.max_roll=range;
     }
     return v;
 }
@@ -161,6 +201,58 @@ inline float particle_random_fraction(uint32_t signature,uint32_t slot,uint32_t 
     uint32_t x=signature ^ ((slot+1U)*0x9e3779b9U) ^ salt;
     x^=x>>16U;x*=0x7feb352dU;x^=x>>15U;x*=0x846ca68bU;x^=x>>16U;
     return float(x>>8U)*(1.0f/16777216.0f);
+}
+// The engine already accumulates the simulation age in seconds at +0x15c.
+// Its lifetime countdown at +0x18 is in milliseconds; +0x134 retains the
+// original generated count, while rdParticle +0x24 is reduced on 0x8 expiry.
+// Derive normalized progress from native state, not a second renderer timer.
+// A timer rearm during native tail-removal must never restart a fade.
+struct particle_lifetime_sample {
+    float age=0.f,progress=0.f;
+};
+inline particle_lifetime_sample resolve_particle_lifetime(float age,uint32_t remaining_ms,
+    uint32_t original_count,uint32_t current_count)
+{
+    if(!std::isfinite(age) || age<0.f)return {};
+    if(original_count>0U && current_count<original_count)return {age,1.f};
+    // Zero timer is an unlimited lifetime (native update skips countdown).
+    if(remaining_ms==0U)return {age,0.f};
+    double const elapsed=double(age);
+    return {age,float(elapsed/(elapsed+double(remaining_ms)*.001))};
+}
+template<class Read>
+bool read_particle_native_lifetime(Read const &read,uintptr_t owner,
+    uint32_t current_count,bool need_progress,particle_lifetime_sample &out)
+{
+    float age=0.f;
+    if(!read(owner+0x15cU,&age,4U) || !std::isfinite(age) || age<0.f)return false;
+    if(!need_progress) {out={age,0.f};return true;}
+    uint32_t remaining=0U,original=0U;
+    if(!read(owner+0x18U,&remaining,4U) || !read(owner+0x134U,&original,4U))
+        return false;
+    out=resolve_particle_lifetime(age,remaining,original,current_count);
+    return true;
+}
+struct particle_fade_sample {
+    float opacity=1.f,scale=1.f;
+};
+inline particle_fade_sample sample_particle_fade(particle_fade const &fade,float progress)
+{
+    float const t=std::clamp(progress,0.f,1.f);
+    if(t>=1.f)return {fade.end_opacity,fade.end_scale};
+    return {fade.start_opacity+(fade.end_opacity-fade.start_opacity)*t,
+        1.f+(fade.end_scale-1.f)*t};
+}
+inline float particle_roll_delta(uint32_t flags,particle_parameters const &p,
+    float age,uint32_t signature,uint32_t slot)
+{
+    if(!(flags&particle_animated_roll) || (flags&particle_velocity_axis) ||
+       p.roll_range==0.f || age==0.f)return 0.f;
+    // Independent hash for signed angular speed, so size and initial roll
+    // are not correlated. Reduce in double precision before converting back.
+    double const speed=(2.0*particle_random_fraction(signature,slot,0xfbc58a31U)-1.0)
+        *double(p.roll_range);
+    return float(std::fmod(speed*double(age),360.0));
 }
 // Convert native uniform-radius samples to uniform-volume samples, without
 // changing the native RNG stream, CEL choices, or restricted angular ranges.
@@ -212,6 +304,13 @@ inline particle_shape sample_particle_shape(unsigned width,unsigned height,
     r.roll=v.min_roll==v.max_roll?v.min_roll:
         v.min_roll+(v.max_roll-v.min_roll)*particle_random_fraction(signature,slot,0xc8013ea4U);
     return r;
+}
+inline void apply_particle_fade_scale(particle_shape &shape,float scale)
+{
+    if(scale==0.f) {shape.visible=false;return;}
+    shape.width_scale*=scale;
+    shape.height_scale*=scale;
+    shape.center_shift*=scale;
 }
 // Native offsets verified directly against the owner's jkgm(5).exe:
 // parser writes flags at +130; update uses +140 growth/+158 scale.
@@ -360,8 +459,8 @@ inline std::shared_ptr<gpu_3do_geometry const> make_gpu_particle_cloud(
            !std::isfinite(shape.roll) || !std::isfinite(shape.center_shift) ||
            !std::isfinite(shape.axis_x) || !std::isfinite(shape.axis_y) || !std::isfinite(shape.axis_z) ||
            !shape.visible || shape.width_scale<=0.f || shape.height_scale<=0.f ||
-           shape.width_scale>((shape.velocity_aligned && !shape.vertical_axis)?512.f:8.f) ||
-           shape.height_scale>((shape.velocity_aligned && shape.vertical_axis)?512.f:8.f))
+           shape.width_scale>((shape.velocity_aligned && !shape.vertical_axis)?4096.f:64.f) ||
+           shape.height_scale>((shape.velocity_aligned && shape.vertical_axis)?4096.f:64.f))
             return {};
         float const hw=dot.radius*shape.width_scale,hh=dot.radius*shape.height_scale;
         float const wide=hw*1.4142135623730951f;

@@ -18,8 +18,8 @@ The generated native `type=particle` Thing renders textured billboards with the 
 
 | Flag | Meaning | Parameter |
 | --- | --- | --- |
-| 0x80 | Stable random element size | `sizerange` (default 0.2; allowed 0..0.99) |
-| 0x100 | Stable random element roll | `rollrange` (default 360; allowed 0..36000 degrees, total symmetric span) |
+| 0x80 | Animated element roll, using the native particle age | `rollrange` (degrees/second in either direction) |
+| 0x100 | Reserved (the former experimental static-roll enable bit is no longer required) | — |
 | 0x200 | Align the selected texture axis to 3D velocity (axial billboard); stretch its longitudinal dimension if stretch is positive | `stretch` (default 0; allowed 0..3600 seconds), `stretchlimit` (default 8; allowed 1..64, maximum length / original length) |
 | 0x400 | Prevent velocity-based stretch from shortening the original element (only with 0x200) | — |
 | 0x800 | Use the top/bottom texture axis instead of right/left (only with 0x200) | — |
@@ -31,21 +31,61 @@ Native flags 0x1 through 0x40 are preserved. New bits are read directly from the
 Examples (additional fields for ordinary `type=particle` templates):
 
 ```ini
-# Randomized smoke
-typeflags=0x180 sizerange=0.3 rollrange=360
+# Smoke with random size, spinning and lifetime growth
+typeflags=0x80 timer=2 sizerange=0.3 rollrange=120 fade=(1/0/3)
+# Static randomized roll (no extra flag needed)
+typeflags=0x0 sizerange=0.2 rollrange=180
 # Ember trails, disappear when stationary
-typeflags=0x280 sizerange=0.2 stretch=0.05 stretchlimit=8
+typeflags=0x200 sizerange=0.2 stretch=0.05 stretchlimit=8
 # Circular sparks with original length as minimum
-typeflags=0x680 sizerange=0.2 stretch=0.05
+typeflags=0x600 sizerange=0.2 stretch=0.05
 # Rain, head at texture bottom, uniform cloud
 typeflags=0x3A00 stretch=0.05
 ```
 
-With size randomization the multiplier is uniform over [1-sizerange, 1+sizerange]. Roll samples are uniform over [-rollrange/2, rollrange/2]; native slot index and Thing signature provide deterministic independent samples across frames and camera passes. Velocity alignment overrides roll. Native tail-removal leaves surviving slots unchanged.
+### Size, roll and lifetime fade
+
+All three parameters default to vanilla appearance and do not require new
+renderer switches. They apply to the generated `type=particle` Things.
+
+- `sizerange=0` (allowed 0..0.99): stable per-element multiplier, uniformly
+  sampled over [1-sizerange, 1+sizerange], independent of flags.
+- `rollrange=0` (allowed 0..36000): without 0x80, the initial roll is
+  uniformly sampled over [-rollrange, +rollrange] degrees and stays fixed.
+  With 0x80 and a positive range, the initial roll is uniform over [-180,180]
+  degrees and a separate signed angular speed is sampled over
+  [-rollrange,+rollrange] degrees/second. Zero range is stationary upright
+  (unless an explicit runtime COG variation sets a different initial roll).
+  Slot index and Thing signature keep the random values stable across
+  frames and camera passes. Velocity-axis alignment takes precedence.
+- `fade=(1/1/1)`: start opacity, end opacity, final relative scale.
+  Opacity channels are 0..1; final scale is 0..8. The starting scale is 1.
+  Both are linearly interpolated by native lifetime progress, multiplying the
+  entire rendered shape (including stretch and its trailing pivot); opacity
+  multiplies the material's own opacity. Elements at zero opacity or zero
+  scale produce no GPU draw. All elements of a generated cloud share the
+  native age and lifetime; their original size and angular speed are still
+  independently sampled.
+
+During a finite lifetime, normalized progress is native particle age in
+seconds divided by (age + native remaining timer in seconds). Changing the
+native countdown consequently changes the normalized duration. Unlimited
+(timer=0) clouds retain the initial opacity and scale, but can animate roll.
+With 0x8, JK decreases the active element count and rearms its timer after
+the initial expiry. The surviving slots retain their stable random samples;
+the fade remains at its endpoint throughout this removal phase (no pulsing
+when the timer resets). Native age continues to drive roll and native CEL
+animation. The renderer does not change CEL choices, native lifetime,
+removal rate, or game simulation. Native age follows pause and slow motion.
+
+Compatibility note: this replaces the earlier experimental 0x80=size and
+0x100=roll semantics. Author size and static roll ranges explicitly and use
+0x80 only for spinning. A previous total-width rollrange of 360 means
+rollrange=180 with the new static symmetric half-range semantics.
 
 The element's velocity is the native `GetThingVel` equivalent plus the native outward expansion derivative: (growthSpeed/currentScale) times its current offset from the cloud center when 0x1 is set. The renderer transforms the full 3D velocity into camera space and builds a billboard whose longitudinal axis is parallel to it. Only its transverse axis rotates toward the eye; when looking along the velocity, the streak foreshortens naturally. Path motion is direction times move speed; physics motion uses the native velocity vector. Camera motion and independent angular motion are not included. `stretch=0` aligns without changing size or pivot. For positive stretch, longitudinal length is full 3D speed times stretch, limited to stretchlimit times the randomized original length. Flag 0x400 also clamps the length at or above that original length. Zero-length elements are not submitted. The transverse dimension remains unchanged; the selected front edge is min(length, transverse size)/2 ahead of the physical point, with the remaining length trailing behind it. Head edge combinations: 0x200 = right (stretch width); 0xA00 = top (stretch height); 0x1200 = left (stretch width); 0x1A00 = bottom (stretch height). Author the ember head toward the selected edge. Inversion rotates the texture by 180 degrees but does not change the trailing pivot or physical direction. At zero velocity a visible aligned element uses camera-right as its deterministic axis.
 
-`SetParticleVariation(thing, minSizeScale, maxSizeScale, minRollDegrees, maxRollDegrees)` remains available for runtime explicit variation. Non-default ranges override the template's size/roll ranges, including on Things without the variation flags, but velocity alignment takes precedence over roll. Bounds must be finite, ordered and within 0.01..8 for size and -36000..36000 for roll. Pass (1, 1, 0, 0) to remove the COG override and restore authored behaviour.
+`SetParticleVariation(thing, minSizeScale, maxSizeScale, minRollDegrees, maxRollDegrees)` remains available for runtime explicit variation. Non-default ranges override the template's size and initial-roll ranges; 0x80 still uses the authored rollrange for angular speed, and velocity alignment takes precedence over roll. Bounds must be finite, ordered and within 0.01..8 for size and -36000..36000 for roll. Pass (1, 1, 0, 0) to remove the COG override and restore authored behaviour.
 
 With 0x2000, native radii originally sampled uniformly from minsize to range are remapped to a uniform-volume distribution (cubic radial CDF). Full-sphere clouds also use uniform solid angles; authored restricted pitch/yaw ranges retain their original directions. Cells and native random-number consumption are unchanged. This is a random distribution, not a guaranteed minimum spacing. The correction is performed just once after native generation (up to 256 elements); authored PAR duplication is untouched.
 
@@ -53,7 +93,21 @@ With 0x2000, native radii originally sampled uniformly from minsize to range are
 
 The additional native reads are guarded by byte signatures directly audited in the supplied patched JKGM executable: particle parser 0x4f1cf7 (type flags +0x130), update 0x4f1f61 (growth speed +0x140 and cloud scale +0x158; updates the basis at +0x88), native COG GetThingVel 0x503435 (move type +0x10; physics velocity +0x1d4; path vector +0x1e0 times speed +0x1f0), and SetParticleFlags 0x5051b4 (ORs the full 32-bit flags). 0x2000 separately verifies the initializer at 0x4f2010, including its radius and position layout, then adjusts the newly generated point array once. A mismatched layout disables the extensions but retains the earlier particle renderer.
 
-GPU submission handles these appearance features. Native fallback preserves aspect only when all CELs share the ratio and uses the previous square fallback otherwise. It does not apply variation or velocity alignment/stretch, e.g. during MAT warm-up. The native initialization correction applies regardless of the rendering route. Native cloud-level visibility bounds remain unchanged, so enlarged particles or trailing tails can be culled near the original cloud boundary. These features do not add independently simulated particles, new lifetimes, or opacity curves. Renderer sidecars are not independently serialized into native saves.
+Age and lifetime fields have additional signature guards at 0x4f1eae
+(age +0x15c), 0x4cc605/0x4cc676 (timer +0x18), 0x4f2089 (original
+element count +0x134) and 0x4f22a9 (native tail-removal). Mismatches disable
+animated roll and lifetime faders; ordinary particle simulation remains native.
+
+GPU submission handles the full appearance. Native fallback preserves aspect
+only when all CELs share the ratio and uses the previous square fallback
+otherwise. It also supports the common lifetime scale and (when the existing
+native SPR alpha hook is active) opacity, but does not apply per-element
+variation, roll or velocity alignment/stretch, e.g. during MAT warm-up.
+The native initialization correction applies regardless of rendering route.
+Native cloud-level visibility bounds remain unchanged, so enlarged particles or
+trailing tails can be culled near the original cloud boundary. Renderer
+sidecars are not independently serialized into native saves; no
+independently simulated particles or new lifetimes are introduced.
 
 ## Projected SPR decals
 

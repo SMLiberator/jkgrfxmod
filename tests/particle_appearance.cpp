@@ -84,19 +84,67 @@ int main() {
     assert(near(uv[0].u,16.f) && near(uv[0].v,64.f));
     // Flag values leave native 0..0x40 unchanged and range overrides are
     // independently inherited, including an explicitly authored zero.
-    static_assert(particle_extension_mask==0x3f80U);
+    static_assert(particle_extension_mask==0x3e80U);
     assert((particle_extension_mask&0x7fU)==0U);
     particle_parameters params{};
-    auto vflags=particle_flag_variation(particle_random_size|particle_random_roll,params);
-    assert(near(vflags.min_size,.8f) && near(vflags.max_size,1.2f));
-    assert(vflags.min_roll==-180.f && vflags.max_roll==180.f);
-    vflags=particle_flag_variation(particle_random_roll|particle_velocity_axis,params);
-    assert(vflags.min_roll==0.f && vflags.max_roll==0.f);
+    assert(default_particle_variation(particle_flag_variation(0U,params)));
+    assert(default_particle_variation(particle_flag_variation(particle_animated_roll,params)));
     assert(default_particle_variation(particle_flag_variation(0x40U,params)));
+    assert(default_particle_variation(particle_flag_variation(0x100U,params)));
+    assert(params.fade.identity());
     assert(parse_particle_parameter("0.4",particle_parameter::size,params));
     assert(parse_particle_parameter("120 ",particle_parameter::roll,params));
     assert(parse_particle_parameter("0.06",particle_parameter::stretch,params));
     assert(parse_particle_parameter("5",particle_parameter::limit,params));
+    assert(parse_particle_parameter("(0.8/0.2/3)",particle_parameter::fade,params));
+    assert(!parse_particle_parameter("(1/0/9)",particle_parameter::fade,params));
+    assert(!parse_particle_parameter("(1/0)",particle_parameter::fade,params));
+    assert(!parse_particle_parameter("(1/nan/1)",particle_parameter::fade,params));
+    assert(!parse_particle_parameter("(1/0/1)junk",particle_parameter::fade,params));
+    assert(!parse_particle_parameter("1",particle_parameter::fade,params));
+    assert(near(params.fade.start_opacity,.8f) && near(params.fade.end_opacity,.2f) &&
+           params.fade.end_scale==3.f);
+    auto vflags=particle_flag_variation(0U,params);
+    assert(near(vflags.min_size,.6f) && near(vflags.max_size,1.4f));
+    assert(vflags.min_roll==-120.f && vflags.max_roll==120.f);
+    vflags=particle_flag_variation(particle_animated_roll,params);
+    assert(vflags.min_roll==-180.f && vflags.max_roll==180.f);
+    vflags=particle_flag_variation(particle_animated_roll|particle_velocity_axis,params);
+    assert(vflags.min_roll==0.f && vflags.max_roll==0.f);
+    // Individual angular speeds are reproducible and independent of angle.
+    auto speed=particle_roll_delta(particle_animated_roll,params,1.f,42,3);
+    assert(std::abs(speed)<=120.f);
+    assert(near(particle_roll_delta(particle_animated_roll,params,2.f,42,3),speed*2.f));
+    assert(speed!=particle_roll_delta(particle_animated_roll,params,1.f,42,4));
+    assert(speed!=particle_roll_delta(particle_animated_roll,params,1.f,43,3));
+    assert(particle_roll_delta(particle_animated_roll,params,0.f,42,3)==0.f);
+    assert(particle_roll_delta(0U,params,1.f,42,3)==0.f);
+    assert(particle_roll_delta(particle_animated_roll|particle_velocity_axis,params,1.f,42,3)==0.f);
+    assert(particle_roll_delta(particle_animated_roll,{},1.f,42,3)==0.f);
+    assert(std::isfinite(particle_roll_delta(particle_animated_roll,params,1e20f,42,3)));
+    assert(near(sample_particle_fade(params.fade,0.f).opacity,.8f));
+    auto middle=sample_particle_fade(params.fade,.5f);
+    assert(near(middle.opacity,.5f) && near(middle.scale,2.f));
+    auto end=sample_particle_fade(params.fade,1.f);
+    assert(near(end.opacity,.2f) && near(end.scale,3.f));
+    auto zero=sample_particle_fade({1,0,0},1.f);
+    assert(zero.opacity==0.f && zero.scale==0.f);
+    particle_parameters reset_fade{};
+    assert(parse_particle_parameter(" (1 / 1 / 1) ",particle_parameter::fade,reset_fade));
+    reset_fade.inherit_missing(params);
+    assert(reset_fade.fade.identity());
+    // No secondary timer: a first view late in the lifetime still gets the
+    // right value; permanent clouds keep the initial scale/opacity.
+    auto life=resolve_particle_lifetime(1.f,3000U,64U,64U);
+    assert(life.age==1.f && near(life.progress,.25f));
+    life=resolve_particle_lifetime(2.f,0U,64U,64U);
+    assert(life.age==2.f && life.progress==0.f);
+    life=resolve_particle_lifetime(4.f,200U,64U,60U);
+    assert(life.progress==1.f);
+    life=resolve_particle_lifetime(4.5f,175U,64U,48U);
+    assert(life.progress==1.f);
+    life=resolve_particle_lifetime(std::numeric_limits<float>::quiet_NaN(),1500,64,64);
+    assert(life.age==0.f && life.progress==0.f);
     assert(!parse_particle_parameter("nan",particle_parameter::stretch,params));
     assert(!parse_particle_parameter("0.2junk",particle_parameter::size,params));
     assert(!parse_particle_parameter("-1",particle_parameter::roll,params));
@@ -107,7 +155,7 @@ int main() {
     child.inherit_missing(params);
     assert(near(child.size_range,.4f) && child.roll_range==120.f &&
            child.stretch==0.f && child.stretch_limit==5.f &&
-           child.authored==particle_parameters::all);
+           child.fade.end_scale==3.f && child.authored==particle_parameters::all);
     particle_parameter_registry parameter_registry;
     parameter_registry.prepare_world(0x20000,true);
     assert(parameter_registry.set(0x30000,0,params,true,true));
@@ -134,6 +182,18 @@ int main() {
         std::memcpy(out,native.data()+(address-fake_owner),count);
         return true;
     };
+    particle_lifetime_sample native_life{};
+    put(0x15c,2.f);put(0x18,uint32_t(2000));put(0x134,uint32_t(64));
+    assert(read_particle_native_lifetime(read,fake_owner,64,true,native_life));
+    assert(native_life.age==2.f && near(native_life.progress,.5f));
+    put(0x18,uint32_t(250));
+    assert(read_particle_native_lifetime(read,fake_owner,60,true,native_life));
+    assert(native_life.progress==1.f);
+    assert(read_particle_native_lifetime(read,fake_owner,60,false,native_life));
+    assert(native_life.age==2.f && native_life.progress==0.f);
+    put(0x15c,std::numeric_limits<float>::infinity());
+    assert(!read_particle_native_lifetime(read,fake_owner,64,true,native_life));
+    assert(!read_particle_native_lifetime(read,fake_owner+0x200U,64,true,native_life));
     particle_native_motion native_motion{};
     put(0x10,uint32_t(1));put(0x1d4,std::array<float,3>{{2,3,4}});
     put(0x140,2.f);put(0x158,4.f);
@@ -349,4 +409,27 @@ int main() {
     assert(g && near(g->groups[0].bounds_max[0]-g->groups[0].bounds_min[0],1.f));
     assert(near(g->groups[0].bounds_max[2]-g->groups[0].bounds_min[2],.25f));
     assert(near(g->vertices[1].u,31.5f) && near(g->vertices[1].v,31.5f));
+    // Lifetime scale multiplies the complete visual, including a trailing
+    // pivot, but leaves native points, UVs and ages untouched.
+    d.shape={};
+    assert(apply_particle_velocity_shape(d.shape,.5f,true,
+        particle_velocity_axis,motion,{{3,0}}));
+    auto const before=d.shape;
+    apply_particle_fade_scale(d.shape,2.f);
+    assert(near(d.shape.width_scale,before.width_scale*2.f) &&
+           near(d.shape.height_scale,before.height_scale*2.f) &&
+           near(d.shape.center_shift,before.center_shift*2.f));
+    g=make_gpu_particle_cloud({d});
+    assert(g);
+    apply_particle_fade_scale(d.shape,0.f);
+    assert(!d.shape.visible);
+    // Largest legal COG size and fade scale must not reject the cloud.
+    d.shape=sample_particle_shape(32,32,true,{8,8,0,0},42,0);
+    apply_particle_fade_scale(d.shape,8.f);
+    assert(make_gpu_particle_cloud({d}));
+    particle_clip_vertex q[4]={{-2,5,0},{0,5,-1},{2,5,0},{0,5,1}};
+    assert(particle_scale_native_quad(q,4,3.f));
+    assert(near(q[0].x,-6.f) && near(q[1].z,-3.f) && q[0].y==5.f);
+    assert(particle_make_textured_square(q,4,bounds,2.f,3.f));
+    assert(near(bounds.max_x,6.f) && near(bounds.max_z,9.f));
 }
