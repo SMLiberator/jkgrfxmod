@@ -2444,6 +2444,7 @@ void main() {
             uint64_t attempts=0,completed=0;
             uint64_t acquired_nodes=0,groups_checked=0,groups_selected=0;
             uint64_t acquire_pose_ns=0,acquire_sector_ns=0,acquire_mesh_ns=0,acquire_native_ns=0;
+            uint64_t acquire_distance_sort_ns=0,acquire_distance_sort_things=0;
             uint64_t acquire_baked_ns=0,acquire_baked_attempts=0,acquire_baked_hits=0,acquire_baked_memo_hits=0;
             uint64_t acquire_baked_source_checks=0,acquire_baked_reject_memo_hits=0;
             uint64_t acquire_baked_main_reuse_hits=0,acquire_baked_main_transform_hits=0;
@@ -2911,6 +2912,8 @@ void main() {
                     LOG_INFO("PERF shared_capture_acquisition",
                          " scan_filter_sort_us=",acquisition_us(
                              s.cpu_ns[1]>s.acquire_native_ns?s.cpu_ns[1]-s.acquire_native_ns:0U),
+                         " distance_sort_us=",acquisition_us(s.acquire_distance_sort_ns),
+                         " distance_sort_things=",s.attempts?s.acquire_distance_sort_things/s.attempts:0U,
                          " baked_us=",acquisition_us(s.acquire_baked_ns),
                          " baked_attempts=",s.acquire_baked_attempts,
                          " baked_hits=",s.acquire_baked_hits,
@@ -20024,19 +20027,7 @@ void main() {
                         // Order eligible Things for stable cache reuse,
                         // but never discard them based on distance/order.
                         // Only independent portal/frustum visibility may cull.
-                        std::sort(things.begin(),things.end(),
-                            [&](auto const &a,auto const &b) {
-                                auto dist2=[&](auto const &p) {
-                                    float result=0;
-                                    for(unsigned axis=0;axis<3;++axis) {
-                                        float const d=p.position[axis]-
-                                                      reflected.position[axis];
-                                        result+=d*d;
-                                    }
-                                    return result;
-                                };
-                                return dist2(a)<dist2(b);
-                            });
+                        sort_reflection_things_by_distance(things,reflected.position);
                         // No nearest-N truncation: distant architecture and
                         // horizon Things must remain visible in reflections.
                         offscreen=acquire_planar_reflection_offscreen_gpu(

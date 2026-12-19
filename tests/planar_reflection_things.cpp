@@ -8,6 +8,55 @@
 int main()
 {
     using namespace jkgm;
+    // Compare against the old per-comparison distance calculation. Re-sort
+    // the same records after changing the focus and moving a Thing.
+    {
+        std::vector<planar_reflection_model_thing> things(6);
+        std::array<std::array<float,3>,6> const positions{{
+            {{2,3,-4}},{{0,0,0}},{{-1,2,4}},
+            {{-2,-3,4}},{{10,-5,8}},{{2,3,4}}
+        }};
+        for(size_t i=0;i<things.size();++i) {
+            things[i].index=uint32_t(i);
+            things[i].position=positions[i];
+            things[i].capture_distance2=-1.0f;
+        }
+        auto check=[&](std::array<float,3> const &focus) {
+            auto distance2=[&](auto const &t) {
+                float sum=0.0f;
+                for(unsigned axis=0;axis<3;++axis) {
+                    float const d=t.position[axis]-focus[axis];
+                    sum+=d*d;
+                }
+                return sum;
+            };
+            auto expected=things;
+            std::sort(expected.begin(),expected.end(),
+                [&](auto const &a,auto const &b) {
+                    return distance2(a)<distance2(b);
+                });
+            sort_reflection_things_by_distance(things,focus);
+            assert(things.size()==expected.size());
+            for(size_t i=0;i<things.size();++i) {
+                assert(things[i].capture_distance2==distance2(things[i]));
+                assert(things[i].capture_distance2==distance2(expected[i]));
+            }
+            // Equal-distance order is intentionally unspecified, but every
+            // original Thing (including its placement) must still be present.
+            assert(std::is_permutation(things.begin(),things.end(),
+                expected.begin(),expected.end(),[](auto const &a,auto const &b) {
+                    return a.index==b.index && a.position==b.position;
+                }));
+        };
+        check({{0,0,0}}); // includes equal-distance Things
+        check({{9,-3,5}});
+        things.front().position={{100,0,0}};
+        check({{9,-3,5}});
+        things.resize(1);
+        check({{0,0,0}});
+        things.clear();
+        check({{0,0,0}});
+    }
     std::unordered_map<uintptr_t,uint8_t> bytes;
     auto put=[&](uintptr_t address,auto const &v) {
         uint8_t src[sizeof(v)];

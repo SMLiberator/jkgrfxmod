@@ -23,7 +23,30 @@ namespace jkgm {
         // In JK's hardware renderer modes 0..2 do not emit filled meshes.
         uint32_t current_geometry_mode=4;
         std::array<float,3> position{};
+        // Capture-local sort key; recomputed for each capture focus.
+        float capture_distance2=0.0f;
     };
+    // Preserve nearest-first acquisition and its existing equal-distance
+    // comparator, without recalculating world-space distances for every
+    // comparison. Keep the key in the CPU discovery record so sorting needs
+    // neither a second allocation nor a lookup table.
+    inline void sort_reflection_things_by_distance(
+        std::vector<planar_reflection_model_thing> &things,
+        std::array<float,3> const &focus)
+    {
+        for(auto &thing:things) {
+            float sum=0.0f;
+            for(unsigned axis=0;axis<3;++axis) {
+                float const d=thing.position[axis]-focus[axis];
+                sum+=d*d;
+            }
+            thing.capture_distance2=sum;
+        }
+        std::sort(things.begin(),things.end(),
+            [](auto const &a,auto const &b) {
+                return a.capture_distance2<b.capture_distance2;
+            });
+    }
     enum class planar_reflection_thing_error {
         none,invalid_world,invalid_sector,invalid_thing,invalid_link
     };

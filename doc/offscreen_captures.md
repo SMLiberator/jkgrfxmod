@@ -84,6 +84,8 @@ Perspective captures include world sky apertures. They are scene captures, not a
 
 ## World preparation and profiling
 
+Reflection Thing acquisition retains nearest-first ordering for every eligible model. After capture-local filtering, Shared/Cube (including the global EnvMap request in the cubemap path) and Planar calculate one squared distance per Thing, then sort the existing records by those keys. No additional distance-based truncation or persistent ordering state is introduced. `PERF shared_capture_acquisition` reports `distance_sort_us` (key generation plus sorting) and `distance_sort_things` (number of eligible Things sorted), both averaged per Shared refresh. These timings remain included in `scan_filter_sort_us`.
+
 The renderer samples main-camera world surfaces before the first capture. A refreshing camera adds its own visible surfaces, including those outside the gameplay view. Surfaces already prepared in this frame reuse their lighting, sector tint and UV scroll. Each draw uses the current camera's visibility list. The upload queue drains before a capture reads it and before the main opaque pass. Multiple refreshes can therefore require more than one upload in a frame.
 
 Shared and Cube captures use the union of the six portal masks to limit surface preparation, then cull separately for each face. An incomplete set of masks allows the whole world through the initial filter. This case can cost more CPU time on large levels. Planar portal traversal and offscreen Thing acquisition run only for an admitted refresh.

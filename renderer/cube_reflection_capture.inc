@@ -579,18 +579,15 @@
                             }
                             return false;
                         }),things.end());
-                    std::sort(things.begin(),things.end(),
-                        [&](auto const &a,auto const &b) {
-                            auto distance2=[&](auto const &t) {
-                                float sum=0.0f;
-                                for(unsigned j=0;j<3;++j) {
-                                    float const d=t.position[j]-focus[j];
-                                    sum+=d*d;
-                                }
-                                return sum;
-                            };
-                            return distance2(a)<distance2(b);
-                        });
+                    auto const sort_started=profile_shared
+                        ?profile_clock::now():profile_clock::time_point{};
+                    sort_reflection_things_by_distance(things,focus);
+                    if(profile_shared) {
+                        auto &diag=shared_capture_profile_window;
+                        diag.acquire_distance_sort_ns+=elapsed_profile_ns(
+                            sort_started,profile_clock::now());
+                        diag.acquire_distance_sort_things+=things.size();
+                    }
                     return acquire_planar_reflection_offscreen_gpu(
                         things,things.size(),nullptr,nullptr,
                         &probe_acquisition_nodes,!candidate.is_global,
