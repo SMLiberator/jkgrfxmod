@@ -203,6 +203,7 @@ namespace jkgm {
         unsigned int fluid_sprite_layer_budget = 0U; // 0=unlimited; 1..255 surviving layers per half-size pixel
         bool enable_saber_trails = true; // GPU-cached saber fan during marker 4/5 collision windows
         float saber_trail_delay = 0.06f; // seconds of delayed blade direction (0.005..0.25)
+        bool experimental_particle_instancing = false; // procedural cloud quads, A/B test
         float camera_near_fade_distance = 0.03f; // cached 3DOs; JK units, zero disables
         float camera_near_fade_sprite_distance = 0.30f; // SPRs and generated particle Things
         bool enable_gpu_camera_hud = true; // Camera-type 3DOs: false forces native diagnostic (HUD then receives postFX)

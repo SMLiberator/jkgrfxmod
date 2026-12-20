@@ -245,7 +245,7 @@ void main() {
         model_forward=vec4(r0.y,r1.y,r2.y,0.0);
         model_up=vec4(r0.z,r1.z,r2.z,0.0);
         model_origin=vec4(r0.w,r1.w,r2.w,1.0);
-    } else if(sprite_instance_count>0) {
+    } else if(sprite_instance_count>0 && procedural_sprite!=2) {
         int base=gl_InstanceID*4;
         model_right=sprite_instance_matrix[base];
         model_forward=sprite_instance_matrix[base+1];
@@ -271,6 +271,17 @@ void main() {
         sprite_vertex_extra=procedural_sprite_light.x;
         sprite_vertex_static=0.0;
         local_normal=vec3(0.0,-1.0,0.0);
+        if(procedural_sprite==2) {
+            // Unlike ordinary SPR instancing, these are cloud-local quad
+            // records; retain the original cloud model/view transform.
+            int base=gl_InstanceID*4;
+            vec3 half_right=sprite_instance_matrix[base].xyz;
+            vec3 half_up=sprite_instance_matrix[base+2].xyz;
+            sprite_vertex_position=sprite_instance_matrix[base+3].xyz+
+                half_right*sprite_vertex_position.x+half_up*sprite_vertex_position.z;
+            sprite_vertex_anchor=sprite_instance_matrix[base+1].xyz;
+            local_normal=normalize(cross(half_right,half_up));
+        }
         local_light_normal=local_normal;
         decoded_light_mode=procedural_sprite_light.y;
     }

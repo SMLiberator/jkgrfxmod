@@ -10948,7 +10948,10 @@ namespace {
                 LOG_INFO("GPU PARTICLE collapsed count=",count," flags=",flags);
             return true;
         }
-        auto geometry=jkgm::make_gpu_particle_cloud(dots);
+        auto geometry=(owner && the_config->experimental_particle_instancing &&
+                       the_config->enable_gpu_instancing)
+            ?jkgm::make_gpu_particle_cloud(dots,true):nullptr;
+        if(!geometry)geometry=jkgm::make_gpu_particle_cloud(dots);
         if(!geometry)return false;
         std::string failure;
         if(!gpu_mesh_materials_ready(*geometry,false,
@@ -11001,7 +11004,8 @@ namespace {
                      " velocity_aligned=",align?1:0," stretch=",parameters.stretch,
                      " age=",lifetime.age," progress=",lifetime.progress,
                      " opacity=",modifiers.opacity," curve_scale=",modifiers.scale,
-                     " animated_roll=",appearance.animate_roll?1:0," visible=",dots.size());
+                     " animated_roll=",appearance.animate_roll?1:0," visible=",dots.size(),
+                     " procedural_instanced=",pending_gpu_instances.back().geometry->procedural_sprite?1:0);
         return true;
     }
 

@@ -467,7 +467,7 @@ namespace jkgm {
             void set_rigid_normal_transform(bool enabled);
             void set_projection(point<4,float> projection_params);
             void set_packed_vertex_format(int format);
-            void set_procedural_sprite(bool enabled,point<4,float> uv,
+            void set_procedural_sprite(int mode,point<4,float> uv,
                                        float extra_light,float light_mode);
             void set_surface(int albedo_source,float width,float height,bool transparent,
                              int blend,int alpha_policy,float cutoff,float face_opacity,

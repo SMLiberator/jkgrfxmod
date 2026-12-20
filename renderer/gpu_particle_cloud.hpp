@@ -508,12 +508,16 @@ struct gpu_particle_dot {
     particle_shape shape{};
 };
 inline std::shared_ptr<gpu_3do_geometry const> make_gpu_particle_cloud(
-    std::vector<gpu_particle_dot> const &dots)
+    std::vector<gpu_particle_dot> const &dots,bool procedural=false)
 {
     if(dots.empty() || dots.size()>256U)return {};
     auto geometry=std::make_shared<gpu_3do_geometry>();
-    geometry->vertices.reserve(dots.size()*4U);
-    geometry->indices.reserve(dots.size()*6U);
+    geometry->procedural_sprite=procedural;
+    if(procedural)geometry->particle_quads.reserve(dots.size());
+    else {
+        geometry->vertices.reserve(dots.size()*4U);
+        geometry->indices.reserve(dots.size()*6U);
+    }
     geometry->groups.reserve(dots.size());
     for(auto const &dot:dots) {
         if(!dot.material || !std::isfinite(dot.radius) ||
@@ -603,12 +607,46 @@ inline std::shared_ptr<gpu_3do_geometry const> make_gpu_particle_cloud(
         group.material=dot.material;
         group.cel=dot.cel;
         group.solid_color=!dot.textured;
+        group.centroid=dot.view_position;
+        if(shape.velocity_aligned) {
+            group.centroid[0]+=shape.center_shift*shape.axis_x;
+            group.centroid[1]+=shape.center_shift*shape.axis_y;
+            group.centroid[2]+=shape.center_shift*shape.axis_z;
+        }
+        if(procedural) {
+            gpu_3do_geometry::particle_quad quad{};
+            for(unsigned j=0;j<3;++j) {
+                quad.axes[j]=(offsets[1][j]-offsets[0][j])*.5f;
+                quad.axes[3+j]=dot.view_position[j];
+                quad.axes[6+j]=(offsets[3][j]-offsets[0][j])*.5f;
+                quad.axes[9+j]=group.centroid[j];
+            }
+            quad.uv={{u0,u1,v0,v1}};
+            quad.light_mode=dot.light_mode==0U?0.f:1.f;
+            // Degenerate or nonfinite bases cannot reconstruct a normal.
+            // Let the caller retry the original expanded geometry route.
+            auto const &a=quad.axes;
+            float const nx=a[1]*a[8]-a[2]*a[7];
+            float const ny=a[2]*a[6]-a[0]*a[8];
+            float const nz=a[0]*a[7]-a[1]*a[6];
+            float const area2=nx*nx+ny*ny+nz*nz;
+            if(!(area2>1.e-30f) || !std::isfinite(area2))return {};
+            geometry->particle_quads.push_back(quad);
+        }
         uint32_t const first=static_cast<uint32_t>(geometry->vertices.size());
         for(int k=0;k<4;++k) {
+            std::array<float,3> pos{};
+            for(unsigned j=0;j<3;++j) {
+                pos[j]=dot.view_position[j]+offsets[k][j];
+                if(k==0)group.bounds_min[j]=group.bounds_max[j]=pos[j];
+                else {
+                    group.bounds_min[j]=std::min(group.bounds_min[j],pos[j]);
+                    group.bounds_max[j]=std::max(group.bounds_max[j],pos[j]);
+                }
+            }
+            if(procedural)continue;
             gpu_3do_vertex v{};
-            v.x=dot.view_position[0]+offsets[k][0];
-            v.y=dot.view_position[1]+offsets[k][1];
-            v.z=dot.view_position[2]+offsets[k][2];
+            v.x=pos[0];v.y=pos[1];v.z=pos[2];
             v.u=uv[k][0];v.v=uv[k][1];
             v.nx=v.lnx=normal[0];v.ny=v.lny=normal[1];v.nz=v.lnz=normal[2];
             v.fax=dot.view_position[0];
@@ -618,24 +656,7 @@ inline std::shared_ptr<gpu_3do_geometry const> make_gpu_particle_cloud(
             v.light_mode=dot.light_mode==0U?0.0f:1.0f;
             geometry->vertices.push_back(v);
         }
-        auto const &v0p=geometry->vertices[first];
-        group.bounds_min=group.bounds_max={{v0p.x,v0p.y,v0p.z}};
-        for(uint32_t k=1;k<4;++k) {
-            auto const &v=geometry->vertices[first+k];
-            group.bounds_min[0]=std::min(group.bounds_min[0],v.x);
-            group.bounds_min[1]=std::min(group.bounds_min[1],v.y);
-            group.bounds_min[2]=std::min(group.bounds_min[2],v.z);
-            group.bounds_max[0]=std::max(group.bounds_max[0],v.x);
-            group.bounds_max[1]=std::max(group.bounds_max[1],v.y);
-            group.bounds_max[2]=std::max(group.bounds_max[2],v.z);
-        }
-        group.centroid=dot.view_position;
-        if(shape.velocity_aligned) {
-            group.centroid[0]+=shape.center_shift*shape.axis_x;
-            group.centroid[1]+=shape.center_shift*shape.axis_y;
-            group.centroid[2]+=shape.center_shift*shape.axis_z;
-        }
-        geometry->indices.insert(geometry->indices.end(),
+        if(!procedural)geometry->indices.insert(geometry->indices.end(),
                                   {first,first+1,first+2,
                                    first,first+2,first+3});
         geometry->groups.push_back(group);

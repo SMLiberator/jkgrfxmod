@@ -9542,6 +9542,10 @@ void main() {
                     gpu_specular_parameters(material,false).first<=0.0f;
                 size_t sprite_batch_count=0;
                 size_t model_batch_count=0;
+                auto const &particle_quads=articulated_render_geometry(inst)->particle_quads;
+                bool const particle_batch=!particle_quads.empty();
+                size_t const particle_index=particle_batch
+                    ?size_t(draw.group-articulated_render_geometry(inst)->groups.data()):0U;
                 if(compact_members) {
                     model_batch_count=buffered_model_batches
                         ?compact_members->size()-compact_offset
@@ -9592,7 +9596,27 @@ void main() {
                         }
                     }
                 }
-                if(draw.sprite_batch_group!=0U) {
+                if(particle_batch) {
+                    // Preserve the established draw order, including normal
+                    // alpha and mixed policies. Only batch a contiguous run
+                    // from the same cloud with identical MAT/cel and UVs.
+                    auto const &lead=particle_quads[particle_index];
+                    size_t end=draw_start+1U;
+                    while(end<draws.size() && end-draw_start<
+                          shaders::gpu_3do_preview_shader::max_sprite_instances) {
+                        auto const &next=draws[end];
+                        if(next.instance!=draw.instance || next.texture!=draw.texture ||
+                           next.policy!=draw.policy || next.group->material!=group.material ||
+                           next.group->cel!=group.cel || next.group->solid_color!=group.solid_color ||
+                           next.group->face_type!=group.face_type)break;
+                        auto const &other=particle_quads[size_t(next.group-
+                            articulated_render_geometry(inst)->groups.data())];
+                        if(other.uv!=lead.uv || other.light_mode!=lead.light_mode)break;
+                        ++end;
+                    }
+                    draw_end=end;
+                    sprite_batch_count=end-draw_start;
+                } else if(draw.sprite_batch_group!=0U) {
                     size_t end=draw_start+1;
                     while(end<draws.size() &&
                           end-draw_start<
@@ -10437,6 +10461,22 @@ void main() {
                     prog.set_buffered_instances(-1);
                     active_instance=nullptr;
                     if(gpu_profiling)++profile_frame.gpu_instance_buffer_draws;
+                } else if(particle_batch) {
+                    std::array<std::array<float,12>,
+                        shaders::gpu_3do_preview_shader::max_sprite_instances> quads{};
+                    auto const &lead=particle_quads[particle_index];
+                    for(size_t n=draw_start;n<draw_end;++n) {
+                        auto const idx=size_t(draws[n].group-
+                            articulated_render_geometry(inst)->groups.data());
+                        quads[n-draw_start]=particle_quads[idx].axes;
+                    }
+                    prog.set_procedural_sprite(2,make_point(lead.uv[0],lead.uv[1],
+                        lead.uv[2],lead.uv[3]),0.f,lead.light_mode);
+                    prog.set_sprite_instances(quads,sprite_batch_count);
+                    glDrawElementsInstanced(GL_TRIANGLES,6,gpu_mesh.raw_index_type(),
+                        reinterpret_cast<void const *>(gpu_mesh.index_offset(0)),
+                        static_cast<GLsizei>(sprite_batch_count));
+                    prog.set_sprite_instances(quads,0);
                 } else if(sprite_batch_count>1 || model_batch_count>1) {
                     // Existing SPR array supports the same rigid 3DO matrices.
                     std::array<std::array<float,12>,
@@ -10583,7 +10623,7 @@ void main() {
                         ++profile_frame.gpu_opaque_draw_calls;
                         profile_frame.gpu_opaque_draw_ranges+=source_count;
                     }
-                    if(draw.sprite_batch_group!=0U || sprite_batch_eligible)
+                    if(particle_batch || draw.sprite_batch_group!=0U || sprite_batch_eligible)
                         profile_frame.gpu_sprite_instancing_eligible+=
                             sprite_batch_count>1 ? sprite_batch_count : 1U;
                     if(mdi_source_count) {

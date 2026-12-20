@@ -133,6 +133,7 @@
     "fluid_sprite_layer_budget": 0,
     "enable_saber_trails": true,
     "saber_trail_delay": 0.06,
+    "experimental_particle_instancing": false,
     "camera_near_fade_distance": 0.03,
     "camera_near_fade_sprite_distance": 0.30,
     "enable_gpu_camera_hud": true,

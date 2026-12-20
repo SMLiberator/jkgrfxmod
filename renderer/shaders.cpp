@@ -1266,10 +1266,10 @@ void jkgm::shaders::gpu_3do_preview_shader::set_packed_vertex_format(int format)
     gl::set_uniform_integer(packed_vertex_format,format);
 }
 void jkgm::shaders::gpu_3do_preview_shader::set_procedural_sprite(
-    bool enabled,point<4,float> uv,float extra_light,float light_mode)
+    int mode,point<4,float> uv,float extra_light,float light_mode)
 {
-    gl::set_uniform_integer(procedural_sprite,enabled?1:0);
-    if(!enabled)return;
+    gl::set_uniform_integer(procedural_sprite,mode);
+    if(!mode)return;
     gl::set_uniform_vector(procedural_sprite_uv,uv);
     gl::set_uniform_vector(procedural_sprite_light,
                            make_point(extra_light,light_mode));

@@ -845,6 +845,9 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                 throw std::runtime_error("saber_trail_delay must be between 0.005 and 0.25 seconds");
             rv->saber_trail_delay=static_cast<float>(seconds);
         }
+        if(j.contains("experimental_particle_instancing")) {
+            j.at("experimental_particle_instancing").get_to(rv->experimental_particle_instancing);
+        }
         if(j.contains("camera_near_fade_distance")) {
             auto const &value=j.at("camera_near_fade_distance");
             if(!value.is_number())

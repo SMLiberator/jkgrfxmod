@@ -120,6 +120,14 @@ namespace jkgm {
     struct gpu_3do_geometry {
         // A procedural SPR carries only face/MAT metadata, not 3DO vertices.
         bool procedural_sprite=false;
+        // Particle clouds reuse the procedural SPR VAO but preserve their
+        // original cloud-local positions, lighting anchors and sort groups.
+        struct particle_quad {
+            std::array<float,12> axes{}; // half-right, original anchor, half-up, center
+            std::array<float,4> uv{};
+            float light_mode=0.0f;
+        };
+        std::vector<particle_quad> particle_quads;
         std::array<float,4> procedural_sprite_uv{{0,1,0,1}}; // left,right,top,bottom (MAT pixels)
         float procedural_sprite_extra_light=0.0f;
         float procedural_sprite_light_mode=0.0f;

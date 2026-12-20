@@ -518,6 +518,47 @@ int main() {
     d.shape=sample_particle_shape(32,32,true,{8,8,0,0},42,0);
     apply_particle_fade_scale(d.shape,8.f);
     assert(make_gpu_particle_cloud({d}));
+    // Reconstruct the shared procedural quad in cloud-local coordinates,
+    // checking both native diamonds and textured rolled/stretched particles.
+    for(bool textured:{false,true})for(unsigned flags:{0U,particle_velocity_axis,
+        particle_velocity_axis|particle_vertical_axis|particle_invert_axis}) {
+        d.textured=textured;d.radius=.5f;d.width=64;d.height=32;
+        d.view_position={{.3f,4.f,-.7f}};
+        d.shape=sample_particle_shape(d.width,d.height,textured,{},42,0);
+        d.shape.roll=37.f;
+        assert(apply_particle_velocity_direction(d.shape,d.radius,textured,flags,
+            motion,particle_resolve_velocity({{1,2,3}})));
+        auto expanded=make_gpu_particle_cloud({d});
+        auto compact=make_gpu_particle_cloud({d},true);
+        assert(expanded && compact && compact->procedural_sprite);
+        assert(compact->vertices.empty() && compact->indices.empty());
+        assert(compact->groups.size()==1 && compact->particle_quads.size()==1);
+        assert(compact->groups[0].bounds_min==expanded->groups[0].bounds_min);
+        assert(compact->groups[0].bounds_max==expanded->groups[0].bounds_max);
+        assert(compact->groups[0].centroid==expanded->groups[0].centroid);
+        auto const &packet=compact->particle_quads[0];
+        auto const &a=packet.axes;
+        float nx=a[1]*a[8]-a[2]*a[7],ny=a[2]*a[6]-a[0]*a[8],
+              nz=a[0]*a[7]-a[1]*a[6];
+        float const norm=std::sqrt(nx*nx+ny*ny+nz*nz);
+        auto const &v0=expanded->vertices[0];
+        assert(near(nx/norm,v0.nx) && near(ny/norm,v0.ny) && near(nz/norm,v0.nz));
+        auto other=d;other.cel=2;other.view_position[1]+=1.f;
+        auto multiple=make_gpu_particle_cloud({d,other},true);
+        assert(multiple && multiple->groups.size()==2 &&
+               multiple->particle_quads.size()==2);
+        assert(multiple->groups[1].cel==2 && multiple->groups[1].offset==0U);
+        for(unsigned k=0;k<4;++k) {
+            float const x=(k==1||k==2)?1.f:-1.f,z=k>=2?1.f:-1.f;
+            auto const &v=expanded->vertices[k];
+            std::array<float,3> pos{};
+            for(unsigned j=0;j<3;++j)
+                pos[j]=packet.axes[9+j]+packet.axes[j]*x+packet.axes[6+j]*z;
+            assert(near(pos[0],v.x) && near(pos[1],v.y) && near(pos[2],v.z));
+            assert(near(packet.uv[x>0?1:0],v.u) && near(packet.uv[z>0?2:3],v.v));
+            assert(packet.axes[3]==v.fax && packet.axes[4]==v.fay && packet.axes[5]==v.faz);
+        }
+    }
     particle_clip_vertex q[4]={{-2,5,0},{0,5,-1},{2,5,0},{0,5,1}};
     assert(particle_scale_native_quad(q,4,3.f));
     assert(near(q[0].x,-6.f) && near(q[1].z,-3.f) && q[0].y==5.f);
