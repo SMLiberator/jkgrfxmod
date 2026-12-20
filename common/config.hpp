@@ -203,6 +203,7 @@ namespace jkgm {
         unsigned int fluid_sprite_layer_budget = 0U; // 0=unlimited; 1..255 surviving layers per half-size pixel
         bool enable_saber_trails = true; // GPU-cached saber fan during marker 4/5 collision windows
         float saber_trail_delay = 0.06f; // seconds of delayed blade direction (0.005..0.25)
+        float camera_near_fade_distance = 0.10f; // JK units; zero disables proximity fading
         bool enable_gpu_camera_hud = true; // Camera-type 3DOs: false forces native diagnostic (HUD then receives postFX)
         bool experimental_hud_sparse_rows = true; // DirectDraw RGB565 overlay: skip keyed rows and sparse clear
         bool camera_hud_depth_sort = true; // diagnostic: false preserves authored draw order for translucent Camera HUDs

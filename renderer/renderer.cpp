@@ -6914,6 +6914,18 @@ void main() {
             set_translucent_sun(prog,!post_exempt && !decals_only);
             prog.set_scene_depth(8);
             prog.set_post_exempt(post_exempt);
+            // The GPU preview's near plane is 1/far_plane. Never fade
+            // below native clipping or use a stale/invalid frustum.
+            float const native_near=native_frustum.near_plane;
+            float const fade_near=std::max(native_near,1.0f/far_plane);
+            float const fade_far=the_config->camera_near_fade_distance;
+            bool const fade_enabled=!post_exempt && !decals_only &&
+                have_perspective_frustum && std::isfinite(native_near) &&
+                native_near>0.0f && std::isfinite(far_plane) && far_plane>0.1f &&
+                fade_far>fade_near;
+            prog.set_camera_near_fade(fade_enabled
+                ?make_point(32.0f*fade_near,32.0f*fade_far)
+                :make_point(0.0f,0.0f));
             prog.set_decal_receiver_lighting(decals_only,
                 texture_units::forward_decal_light,
                 texture_units::forward_decal_occlusion);

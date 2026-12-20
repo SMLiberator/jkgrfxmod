@@ -405,6 +405,7 @@ namespace jkgm {
             gl::uniform_location_id post_exempt_pass;
             gl::uniform_location_id camera_hud_thing;
             gl::uniform_location_id world_lighting_exempt;
+            gl::uniform_location_id camera_near_fade;
             gl::uniform_location_id sprite_receiver;
             gl::uniform_location_id sprite_depth_bias,sprite_flare_center;
             gl::uniform_location_id decal_light_texture,decal_occlusion;
@@ -528,6 +529,7 @@ namespace jkgm {
             void set_post_exempt(bool enabled);
             void set_camera_hud_thing(bool enabled,bool world_depth);
             void set_world_lighting_exempt(bool enabled);
+            void set_camera_near_fade(point<2,float> depths);
             void set_sprite_receiver(bool enabled,bool particle_scattering=false);
             void set_sprite_depth_bias(float depth);
             void set_sprite_flare(point<4,float> center);

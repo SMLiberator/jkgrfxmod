@@ -1098,6 +1098,7 @@ jkgm::shaders::gpu_3do_preview_shader::gpu_3do_preview_shader(
     , camera_hud_thing(gl::get_uniform_location(the_program,"camera_hud_thing"))
     , world_lighting_exempt(gl::get_uniform_location(
         the_program,"world_lighting_exempt"))
+    , camera_near_fade(gl::get_uniform_location(the_program,"camera_near_fade"))
     , sprite_receiver(gl::get_uniform_location(the_program,"sprite_receiver"))
     , sprite_depth_bias(gl::get_uniform_location(the_program,"sprite_depth_bias"))
     , sprite_flare_center(gl::get_uniform_location(the_program,"sprite_flare_center"))
@@ -1526,6 +1527,12 @@ void jkgm::shaders::gpu_3do_preview_shader::set_scene_depth(int sampler)
 void jkgm::shaders::gpu_3do_preview_shader::set_smoke_half_resolution(bool enabled)
 {
     gl::set_uniform_integer(smoke_half_resolution,enabled?1:0);
+}
+
+void jkgm::shaders::gpu_3do_preview_shader::set_camera_near_fade(
+    point<2,float> depths)
+{
+    gl::set_uniform_vector(camera_near_fade,depths);
 }
 
 void jkgm::shaders::gpu_3do_preview_shader::set_world_lighting_exempt(

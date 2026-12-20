@@ -73,6 +73,7 @@ uniform int camera_hud_thing; // 0=world, 1=overlay HUD, 2=world-depth HUD
 // Flag 0x20 on a GPU-cached Thing suppresses added sunlight/specular and
 // projected spotlights; a zero G-buffer normal also omits SSAO on this Thing.
 uniform int world_lighting_exempt;
+uniform vec2 camera_near_fade; // fully invisible/visible, native depth units; zero disables
 uniform int sprite_receiver; // 0=mesh, 1=ordinary SPR, 2=particle scattering
 #if defined(JKGM_SIMPLE_MATERIAL) && !defined(JKGM_SIMPLE_FLARE)
 const float sprite_depth_bias=0.0;
@@ -1016,6 +1017,17 @@ void main() {
     // Lighting and fog retain the geometric depth. G-buffer and depth
     // clipping use the authored rendering-only bias for classic sprites.
     float effective_depth=view_depth+32.0*sprite_depth_bias;
+    // Use geometric depth, not the SPR rendering-only bias. The main
+    // preview initializes the range once per pass (zero for HUD/decals).
+    float proximity=1.0;
+    // Generated particles also use the lighting exemption, but receiver
+    // kind 2 proves an ordinary particle owner without ThingFlag 0x20.
+    if(view_depth<camera_near_fade.y &&
+       (world_lighting_exempt==0 || sprite_receiver==2) &&
+       camera_hud_thing==0 && post_exempt_pass==0 && decal_receiver_lighting==0) {
+        proximity=smoothstep(camera_near_fade.x,camera_near_fade.y,view_depth);
+        if(proximity<=0.0)discard;
+    }
     if(sprite_flare_center.w>0.5) {
         // Type 4 uses exactly one opaque-depth sample at its center.
         // Its edges must never undergo ordinary per-pixel occlusion.
@@ -1099,9 +1111,16 @@ void main() {
     if(decal_receiver_lighting==0 && native_face_opacity>0.001)
         preserve_emission=gpu_material_emission_coverage(
             emissive_only,blend_mode,emission);
-    if(gpu_material_discard(albedo.a,alpha_mode,alpha_cutoff,
+    // Keep the original coverage for opaque/mixed and forward partitioning.
+    // Only authored dither coverage is combined before its single test.
+    float test_alpha=albedo.a;
+    if(transparent_pass==0 && alpha_mode==4)
+        test_alpha*=proximity;
+    if(gpu_material_discard(test_alpha,alpha_mode,alpha_cutoff,
                             preserve_emission,transparent_pass!=0,
                             post_exempt_pass!=0)) discard;
+    if(transparent_pass==0 && alpha_mode!=4 && proximity<1.0 &&
+       proximity<=dither_threshold())discard;
     // Use the actual material coverage and existing lighting/depth pipeline.
     // Preserve texture luminance and alpha, with a strong diagnostic hue.
     if(preparation_debug_route!=0) {
@@ -1143,7 +1162,7 @@ void main() {
     }
 #ifdef JKGM_EMISSION_ONLY
     // Existing normal/additive forward composition at exactly alpha=0.
-    out_color=vec4(emission,0.0);
+    out_color=vec4(emission*proximity,0.0);
     out_emissive=vec4(0.0);
     out_normal=vec4(0.0);
     out_depth=vec4(0.0);
@@ -1380,6 +1399,19 @@ void main() {
         out_color=vec4(transparent_pass!=0
                            ? rgb*a+emission+specular*a+projected_light : lit_rgb,
                        (transparent_pass!=0 && blend_mode==1) ? 0.0 : a);
+    }
+    // Fade the entire already-composed forward contribution exactly once:
+    // emission, specular, Fluid absorption, fog and alpha together.
+    // Multiply instead interpolates its blend factor toward identity.
+    if(transparent_pass!=0 && proximity<1.0) {
+        if(multiply_pass) {
+#ifdef JKGM_DUAL_MULTIPLY
+            out_color*=proximity;
+            out_multiplier.rgb=mix(vec3(1.0),out_multiplier.rgb,proximity);
+#else
+            out_color.rgb=mix(vec3(1.0),out_color.rgb,proximity);
+#endif
+        } else out_color*=proximity;
     }
     // For the opaque G-buffer, emissive alpha is unused by composition.
     // Store JK's already-interpolated light scalar for projected decals;
