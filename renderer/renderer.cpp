@@ -6918,14 +6918,16 @@ void main() {
             // below native clipping or use a stale/invalid frustum.
             float const native_near=native_frustum.near_plane;
             float const fade_near=std::max(native_near,1.0f/far_plane);
-            float const fade_far=the_config->camera_near_fade_distance;
             bool const fade_enabled=!post_exempt && !decals_only &&
                 have_perspective_frustum && std::isfinite(native_near) &&
-                native_near>0.0f && std::isfinite(far_plane) && far_plane>0.1f &&
-                fade_far>fade_near;
-            prog.set_camera_near_fade(fade_enabled
-                ?make_point(32.0f*fade_near,32.0f*fade_far)
-                :make_point(0.0f,0.0f));
+                native_near>0.0f && std::isfinite(far_plane) && far_plane>0.1f;
+            auto const fade_endpoint=[&](float distance) {
+                return fade_enabled && distance>fade_near?32.0f*distance:0.0f;
+            };
+            prog.set_camera_near_fade(make_point(
+                fade_enabled?32.0f*fade_near:0.0f,
+                fade_endpoint(the_config->camera_near_fade_distance),
+                fade_endpoint(the_config->camera_near_fade_sprite_distance)));
             prog.set_decal_receiver_lighting(decals_only,
                 texture_units::forward_decal_light,
                 texture_units::forward_decal_occlusion);

@@ -854,6 +854,15 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
                 throw std::runtime_error("camera_near_fade_distance must be between 0 and 64 JK units");
             rv->camera_near_fade_distance=static_cast<float>(distance);
         }
+        if(j.contains("camera_near_fade_sprite_distance")) {
+            auto const &value=j.at("camera_near_fade_sprite_distance");
+            if(!value.is_number())
+                throw std::runtime_error("camera_near_fade_sprite_distance must be a number");
+            double const distance=value.get<double>();
+            if(!std::isfinite(distance) || distance<0.0 || distance>64.0)
+                throw std::runtime_error("camera_near_fade_sprite_distance must be between 0 and 64 JK units");
+            rv->camera_near_fade_sprite_distance=static_cast<float>(distance);
+        }
         if(j.contains("enable_gpu_camera_hud")) {
             j.at("enable_gpu_camera_hud").get_to(rv->enable_gpu_camera_hud);
         }

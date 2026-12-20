@@ -73,7 +73,7 @@ uniform int camera_hud_thing; // 0=world, 1=overlay HUD, 2=world-depth HUD
 // Flag 0x20 on a GPU-cached Thing suppresses added sunlight/specular and
 // projected spotlights; a zero G-buffer normal also omits SSAO on this Thing.
 uniform int world_lighting_exempt;
-uniform vec2 camera_near_fade; // fully invisible/visible, native depth units; zero disables
+uniform vec3 camera_near_fade; // near / 3DO far / billboard far, native depth units; zero far disables
 uniform int sprite_receiver; // 0=mesh, 1=ordinary SPR, 2=particle scattering
 #if defined(JKGM_SIMPLE_MATERIAL) && !defined(JKGM_SIMPLE_FLARE)
 const float sprite_depth_bias=0.0;
@@ -1022,10 +1022,11 @@ void main() {
     float proximity=1.0;
     // Generated particles also use the lighting exemption, but receiver
     // kind 2 proves an ordinary particle owner without ThingFlag 0x20.
-    if(view_depth<camera_near_fade.y &&
+    float fade_far=sprite_receiver!=0?camera_near_fade.z:camera_near_fade.y;
+    if(view_depth<fade_far &&
        (world_lighting_exempt==0 || sprite_receiver==2) &&
        camera_hud_thing==0 && post_exempt_pass==0 && decal_receiver_lighting==0) {
-        proximity=smoothstep(camera_near_fade.x,camera_near_fade.y,view_depth);
+        proximity=smoothstep(camera_near_fade.x,fade_far,view_depth);
         if(proximity<=0.0)discard;
     }
     if(sprite_flare_center.w>0.5) {

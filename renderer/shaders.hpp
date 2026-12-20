@@ -529,7 +529,7 @@ namespace jkgm {
             void set_post_exempt(bool enabled);
             void set_camera_hud_thing(bool enabled,bool world_depth);
             void set_world_lighting_exempt(bool enabled);
-            void set_camera_near_fade(point<2,float> depths);
+            void set_camera_near_fade(point<3,float> depths);
             void set_sprite_receiver(bool enabled,bool particle_scattering=false);
             void set_sprite_depth_bias(float depth);
             void set_sprite_flare(point<4,float> center);

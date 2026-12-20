@@ -1530,7 +1530,7 @@ void jkgm::shaders::gpu_3do_preview_shader::set_smoke_half_resolution(bool enabl
 }
 
 void jkgm::shaders::gpu_3do_preview_shader::set_camera_near_fade(
-    point<2,float> depths)
+    point<3,float> depths)
 {
     gl::set_uniform_vector(camera_near_fade,depths);
 }
