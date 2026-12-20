@@ -1314,7 +1314,7 @@ void main() {
     // Ordinary alpha-tested coverage already receives opaque-composite light.
     vec3 projected_light=vec3(0.0);
     bool particle_scattering=sprite_receiver==2 &&
-        (blend_mode==0 || blend_mode==1);
+        (blend_mode==0 || blend_mode==1 || blend_mode==3);
     if(translucent_spotlight_count>0 && transparent_pass!=0 &&
        post_exempt_pass==0 && decal_receiver_lighting==0 &&
        (alpha_mode==1 || alpha_mode==3) && emissive_only==0 &&
@@ -1363,6 +1363,9 @@ void main() {
         // gamma-1.8, unlike MAT alpha. Match that distinction here.
         float absorption=fluid_absorption(effective_depth);
         float opacity=albedo.a*absorption;
+        // Scattering already includes texture/Thing opacity. Apply only the
+        // depth-intersection fade here, not albedo alpha a second time.
+        if(particle_scattering)projected_light*=absorption;
         float vertex_rgb_alpha=pow(clamp(native_face_opacity,0.0,1.0),1.8);
         vec3 diffuse=(lit_rgb*(1.0-fog)*vertex_rgb_alpha+
                       fog_color*(fog*albedo.a))*absorption;
