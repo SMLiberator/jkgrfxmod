@@ -2945,6 +2945,7 @@ void main() {
                 if(s.attempts || the_config->profile_renderer_verbose)
                     LOG_INFO("PERF shared_capture_visibility enabled=",
                          (the_config->render_multithreading_mode>=1)?1:0,
+                         " submission_mode=",the_config->experimental_reflection_submission_mode,
                          " active_workers=",cpu_visibility_workers &&
                              cpu_visibility_workers->available()
                              ?cpu_visibility_workers->lane_count()-1U:0U,
@@ -20117,13 +20118,15 @@ void main() {
             planar_models.reserve(offscreen.nodes.size()+
                                   secondary_3do_instances().size());
             for(auto const &inst:offscreen.nodes)
-                planar_models.push_back(&inst);
+                if(reflection_capture_model_preeligible(inst,true))
+                    planar_models.push_back(&inst);
             reflection_thing_exclusion_cache excluded_thing_types;
             auto read_thing_type=[](uintptr_t at,void *dst,size_t n) {
                 return engine_material_debug::read_bytes(at,dst,n);
             };
             for(auto const &inst:secondary_3do_instances())
-                if(!inst.impostor_early_proxy &&
+                if(reflection_capture_model_preeligible(inst,true) &&
+                   !inst.impostor_early_proxy &&
                    !frame_early_impostor_owners.count(inst.shadow_owner) &&
                    (!inst.shadow_owner || !acquired_owners.count(inst.shadow_owner)) &&
                    !inst.ghost_thing &&
@@ -20345,12 +20348,7 @@ void main() {
             std::vector<planar_emissive_model_group> emissive_models;
             std::vector<planar_emissive_model_group> faded_models;
             auto draw_model=[&](gpu_3do_instance const &inst,size_t model_index) {
-                if(inst.shadow_only || inst.camera_hud ||
-                   inst.is_projected_decal || inst.is_sprite_quad ||
-                   inst.thing_opacity<=0.0f ||
-                   inst.effective_geometry_mode<3U ||
-                   !inst.geometry || inst.geometry->groups.empty() ||
-                   !gpu_3do_matrix_finite(inst.transform))return;
+                if(!reflection_capture_model_preeligible(inst,true))return;
                 // The main-view GPU fallback can contain models invisible
                 // from the mirrored eye. Apply its independently constructed
                 // sector mask too, not just to offscreen pose acquisition.

@@ -48,6 +48,7 @@
     "experimental_gpu_indirect_draw": false,
     "experimental_compute_ssbo_probe": false,
     "fps_limit": 0,
+    "experimental_reflection_submission_mode": -1,
     "render_multithreading_mode": 1,
     "render_worker_threads": 5,
     "profile_renderer": false,

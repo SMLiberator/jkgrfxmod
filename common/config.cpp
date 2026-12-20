@@ -793,6 +793,15 @@ std::unique_ptr<jkgm::config> jkgm::load_config_file()
         if(j.contains("enable_gpu_instancing")) {
             j.at("enable_gpu_instancing").get_to(rv->enable_gpu_instancing);
         }
+        if(j.contains("experimental_reflection_submission_mode")) {
+            auto const &value=j.at("experimental_reflection_submission_mode");
+            if(!value.is_number_integer())
+                throw std::runtime_error("experimental_reflection_submission_mode must be an integer from -1 to 2");
+            int const mode=value.get<int>();
+            if(mode<-1 || mode>2)
+                throw std::runtime_error("experimental_reflection_submission_mode must be an integer from -1 to 2");
+            rv->experimental_reflection_submission_mode=mode;
+        }
         // The integer mode takes precedence over the old pair of booleans.
         if(j.contains("render_multithreading_mode")) {
             auto const &value=j.at("render_multithreading_mode");

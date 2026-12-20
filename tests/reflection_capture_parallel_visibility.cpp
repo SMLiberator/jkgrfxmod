@@ -106,6 +106,37 @@ static void check_live_capture_world() {
 }
 
 int main() {
+    for(int threads=0;threads<=2;++threads)for(int mode=-1;mode<=2;++mode) {
+        auto const policy=reflection_capture_policy(threads,mode);
+        bool const workers=threads!=0;
+        bool const batches=mode<0?workers:mode>=1;
+        assert(policy.workers==workers);
+        assert(policy.precompute==(workers||batches));
+        assert(policy.prepare_batches==batches);
+        assert(policy.allow_instancing==(batches && (mode<0||mode==2)));
+    }
+    // Eligibility is identical before worker dispatch and at draw admission;
+    // planar captures alone retain partially faded opaque Things.
+    {
+        gpu_3do_instance item{};
+        item.transform=identity();
+        auto mesh=std::make_shared<gpu_3do_geometry>();
+        mesh->groups.emplace_back();
+        item.geometry=mesh;
+        assert(reflection_capture_model_preeligible(item,false));
+        assert(reflection_capture_model_preeligible(item,true));
+        item.is_sprite_quad=true;
+        assert(!reflection_capture_model_preeligible(item,false));
+        assert(!reflection_capture_model_preeligible(item,true));
+        item.is_sprite_quad=false;item.camera_hud=true;
+        assert(!reflection_capture_model_preeligible(item,false));
+        assert(!reflection_capture_model_preeligible(item,true));
+        item.camera_hud=false;item.thing_opacity=.5f;
+        assert(!reflection_capture_model_preeligible(item,false));
+        assert(reflection_capture_model_preeligible(item,true));
+        item.thing_opacity=0.f;
+        assert(!reflection_capture_model_preeligible(item,true));
+    }
     check_live_capture_world();
     gpu_3do_native_frustum f{};
     f.near_plane=0.1f;
@@ -499,6 +530,32 @@ int main() {
                     assert(parallel[i].ready==baseline[i].ready);
                     assert(parallel[i].mesh==baseline[i].mesh);
                     check_compact(baseline[i],parallel[i]);
+                }
+                // Modes 1/2 must produce identical prepared packets whether
+                // work is partitioned among lanes or executed serially.
+                for(size_t i=0;i<jobs;++i)
+                    prepare_reflection_capture_parallel_visibility(
+                        *models[i%models.size()],view,f,12.0f,baseline[i],true,true,true,true);
+                assert(pool.execute([&](unsigned lane) {
+                    pool.for_each_lane_job(lane,jobs,[&](size_t i) {
+                        prepare_reflection_capture_parallel_visibility(
+                            *models[i%models.size()],view,f,12.0f,parallel[i],true,true,true,true);
+                    });
+                }));
+                for(size_t i=0;i<jobs;++i) {
+                    auto const &a=baseline[i],&b=parallel[i];
+                    assert(a.ready==b.ready && a.mesh==b.mesh);
+                    assert(a.modelview==b.modelview && a.visible_groups==b.visible_groups);
+                    assert(a.batches.ready==b.batches.ready);
+                    assert(a.batches.counts==b.batches.counts);
+                    assert(a.batches.offsets16==b.batches.offsets16 &&
+                           a.batches.offsets32==b.batches.offsets32);
+                    assert(a.batches.runs.size()==b.batches.runs.size());
+                    for(size_t k=0;k<a.batches.runs.size();++k) {
+                        auto const &x=a.batches.runs[k],&y=b.batches.runs[k];
+                        assert(x.key==y.key && x.first==y.first && x.count==y.count &&
+                               x.native_translucent==y.native_translucent);
+                    }
                 }
             }
         }

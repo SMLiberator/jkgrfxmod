@@ -17,6 +17,30 @@
 #include <vector>
 
 namespace jkgm {
+// Independently select the CPU execution strategy and GPU submission route.
+// Auto preserves the historical dependency on worker preparation; explicit
+// modes support a controlled serial-vs-parallel comparison of the same path.
+struct reflection_capture_execution_policy {
+    bool workers=false,precompute=false,prepare_batches=false,allow_instancing=false;
+};
+inline reflection_capture_execution_policy reflection_capture_policy(
+    int multithreading_mode,int submission_mode) {
+    bool const workers=multithreading_mode>=1;
+    bool const batches=submission_mode<0?workers:submission_mode>=1;
+    return {workers,workers || batches,batches,
+            batches && (submission_mode<0 || submission_mode>=2)};
+}
+// Shared eligibility guards for the capture collector and its CPU prepass.
+// Ownership, portal visibility and static EnvMap rules are separate.
+inline bool reflection_capture_model_preeligible(gpu_3do_instance const &inst,
+                                                  bool planar) {
+    return !inst.shadow_only && !inst.camera_hud &&
+           !inst.is_sprite_quad && !inst.is_projected_decal &&
+           !(planar?inst.thing_opacity<=0.f:inst.thing_opacity<0.999f) &&
+           inst.effective_geometry_mode>=3U && inst.geometry &&
+           (!planar || !inst.geometry->groups.empty()) &&
+           gpu_3do_matrix_finite(inst.transform);
+}
 enum class reflection_capture_cull : uint8_t {
     visible=0U,range=2U,frustum=3U,portal=4U,
     backface=5U

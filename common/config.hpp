@@ -197,6 +197,8 @@ namespace jkgm {
         unsigned int reflection_probe_max_owners = 4U; // max independently cached cube owners
         float reflection_probe_max_distance = 64.0f; // JK units; dedicated cube only, 0=unlimited
         bool enable_gpu_instancing = true; // Compatible cached 3DO and SPR batches.
+        // Temporary cube capture A/B: -1 legacy auto, 0 conventional, 1 prepared, 2 instanced.
+        int experimental_reflection_submission_mode = -1;
         int render_multithreading_mode = 1; // 0=serial, 1=reflection only, 2=reflection and main camera
         int render_worker_threads = 5; // background workers, 1..5; render thread participates
         bool experimental_half_res_fluid_sprites = false; // opt-in half-size fluid SPR layer
