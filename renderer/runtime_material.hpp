@@ -283,6 +283,16 @@ public:
         }
     }
 
+    // Read the current relative RGB multiplier without creating an override.
+    std::array<float, 3> get_mat_color(uint32_t mat) const
+    {
+        std::lock_guard<std::mutex> guard(lock_);
+        auto const it = state_.per_mat.find(mat);
+        if(it != state_.per_mat.end() && it->second.color)
+            return it->second.color->value();
+        return {{1.0f, 1.0f, 1.0f}};
+    }
+
     void set_mat_color(uint32_t mat, std::array<float, 3> rgb, float fade)
     {
         std::lock_guard<std::mutex> guard(lock_);

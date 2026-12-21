@@ -53,4 +53,14 @@ ResetMatClearcoat(material, fadeTime);
 
 `SetMatClearcoat` animates **absolute** strength, roughness and transmission; interruptions continue from the current interpolated values. `ResetMatClearcoat` returns to the authored defaults, and `GetMatClearcoat` reads the current values. Overrides follow MAT identity and are cleared on world changes.
 
+For relative material color modulation:
+
+```c
+SetMaterialColor(material, VectorSet(r, g, b), fadeTime);
+current = GetMaterialColor(material);
+ResetMaterialColor(material, fadeTime);
+```
+
+`GetMaterialColor` returns the current interpolated RGB multiplier (not the fade target or the authored texture color). The default and invalid-material fallback are `(1/1/1)`; setting a color supports coefficients from 0 to 4. The getter does not create an override or change its fade.
+
 See [material-pack compiler additions](compile.md) and [reflection captures](offscreen_captures.md).
