@@ -93,5 +93,47 @@ int main() {
     assert(classify_radial_world_bounds({{0,0,100012}},{{1,1,100013}},{{0,0,100000}},10)==radial_range::intersecting);
     assert(jkgm::reflection_probe_sphere_outside_range({{0,12,0}},1,origin,10));
     assert(!jkgm::reflection_probe_sphere_outside_range({{0,11,0}},1,origin,10));
+    // Stage 3: the depth interval is conservative for every visible ray,
+    // including both frustum corners on wide and portrait viewports.
+    auto depth=jkgm::make_radial_depth_limits(10.0f,1.0f,2.0f);
+    assert(depth.enabled() && depth.accept<10.0f/1.5f && depth.reject>10.0f);
+    bool depth_decided=false;
+    // A box may extend outside the sphere offscreen, yet every visible
+    // fragment of its shallow portion is still inside.
+    assert(classify_radial_bounds(id,{{-20,3,-20}},{{20,5,20}},10,
+        &depth,&depth_decided)==radial_range::inside && depth_decided);
+    assert(classify_radial_bounds(id,{{-2,11,-2}},{{2,12,2}},10,
+        &depth,&depth_decided)==radial_range::outside && depth_decided);
+    assert(classify_radial_bounds(id,{{8,8,-1}},{{9,9,1}},10,
+        &depth,&depth_decided)==radial_range::outside && !depth_decided);
+    assert(classify_radial_bounds(id,{{0,10,0}},{{0,10,0}},10,
+        &depth,&depth_decided)==radial_range::intersecting && !depth_decided);
+    assert(classify_radial_bounds(bad,{{0,12,0}},{{0,13,0}},10,
+        &depth,&depth_decided)==radial_range::intersecting && !depth_decided);
+    for(float h:{0.2f,0.7f,1.0f,2.0f})
+        for(float aspect:{0.5f,1.0f,1.7778f,3.0f}) {
+            auto const limits=jkgm::make_radial_depth_limits(10,h,aspect);
+            auto const params=limits.shader_parameters(10);
+            assert(limits.enabled() && params[0]==100.0f && params[1]>params[2]);
+            for(int z=1;z<=1500;++z) {
+                float const y=float(z)*0.01f;
+                for(float x_ratio:{0.0f,0.5f,1.0f})
+                    for(float z_ratio:{0.0f,0.5f,1.0f}) {
+                        float const x=y*h*x_ratio,v=y*h/aspect*z_ratio;
+                        bool const radial=x*x+y*y+v*v>params[0];
+                        float const inv=1.0f/y;
+                        bool const fast=inv<params[2] ||
+                            (inv<params[1] && radial);
+                        assert(fast==radial);
+                    }
+            }
+        }
+    auto const world_depth=jkgm::make_radial_world_depth_limits(10,1,2,id,origin);
+    assert(world_depth.enabled() && world_depth.accept<=depth.accept);
+    assert(!jkgm::make_radial_world_depth_limits(10,1,2,stretched,origin).enabled());
+    assert(!jkgm::make_radial_depth_limits(10,1,0).enabled());
+    assert(!jkgm::make_radial_depth_limits(0,1,2).enabled());
+    assert((jkgm::radial_depth_limits{}.shader_parameters(10)==
+        std::array<float,3>{{100,0,0}}));
     return 0;
 }

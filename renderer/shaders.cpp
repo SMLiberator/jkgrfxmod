@@ -531,7 +531,7 @@ jkgm::shaders::world_cache_preview_shader::world_cache_preview_shader(
                     root/"shaders/world_cache.vert",
                     root/"shaders/world_cache.frag",fs::path(),variant,
                     false,0,{},try_dual_multiply)
-    , radial_clip_squared(gl::get_uniform_location(the_program,"radial_clip_squared"))
+    , radial_clip(gl::get_uniform_location(the_program,"radial_clip"))
     , view_right(gl::get_uniform_location(the_program,"view_right"))
     , view_forward(gl::get_uniform_location(the_program,"view_forward"))
     , view_up(gl::get_uniform_location(the_program,"view_up"))
@@ -1029,7 +1029,7 @@ jkgm::shaders::gpu_3do_preview_shader::gpu_3do_preview_shader(
     : opengl_shader("gpu_3do_preview",root/"shaders/gpu_3do_preview.vert",
                    root/"shaders/gpu_3do_preview.frag",fs::path(),variant,
                     false,0,{},try_dual_multiply)
-    , radial_clip_squared(gl::get_uniform_location(the_program,"radial_clip_squared"))
+    , radial_clip(gl::get_uniform_location(the_program,"radial_clip"))
     , view_right(gl::get_uniform_location(the_program,"view_right"))
     , view_forward(gl::get_uniform_location(the_program,"view_forward"))
     , view_up(gl::get_uniform_location(the_program,"view_up"))
@@ -2865,16 +2865,16 @@ void jkgm::shaders::post_to_srgb_shader::set_color_filter(float brightness_value
 }
 
 
-void jkgm::shaders::world_cache_preview_shader::set_radial_clip_squared(float radius_squared)
+void jkgm::shaders::world_cache_preview_shader::set_radial_clip(std::array<float,3> const &params)
 {
-    if(radial_clip_squared_cached==radius_squared)return;
-    gl::set_uniform_float(radial_clip_squared,radius_squared);
-    radial_clip_squared_cached=radius_squared;
+    if(radial_clip_cached==params)return;
+    gl::set_uniform_vector(radial_clip,make_point(params[0],params[1],params[2]));
+    radial_clip_cached=params;
 }
 
-void jkgm::shaders::gpu_3do_preview_shader::set_radial_clip_squared(float radius_squared)
+void jkgm::shaders::gpu_3do_preview_shader::set_radial_clip(std::array<float,3> const &params)
 {
-    if(radial_clip_squared_cached==radius_squared)return;
-    gl::set_uniform_float(radial_clip_squared,radius_squared);
-    radial_clip_squared_cached=radius_squared;
+    if(radial_clip_cached==params)return;
+    gl::set_uniform_vector(radial_clip,make_point(params[0],params[1],params[2]));
+    radial_clip_cached=params;
 }

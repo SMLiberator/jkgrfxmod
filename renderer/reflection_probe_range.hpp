@@ -8,6 +8,65 @@
 namespace jkgm {
 // Invalid/unknown bounds remain intersecting (fail open).
 enum class radial_range : uint8_t { inside, intersecting, outside };
+
+// For a perspective viewport, x/y<=h and z/y<=v at every visible
+// fragment. Thus y<=R/sqrt(1+h*h+v*v) implies radial distance<=R.
+// Keep a conservative dead band so boundary precision remains radial.
+struct radial_depth_limits {
+    float accept=0.0f,reject=0.0f;
+    bool enabled() const {return accept>0.0f && reject>accept;}
+    std::array<float,3> shader_parameters(float radius) const {
+        if(!std::isfinite(radius)||radius<=0.0f)return {};
+        // Inverse W is already available in GLSL; no division per fragment.
+        return {{radius*radius,enabled()?1.0f/accept:0.0f,
+                 enabled()?1.0f/reject:0.0f}};
+    }
+};
+inline radial_depth_limits make_radial_depth_limits(
+    float radius,float half_fov,float aspect,double extra_margin=0.0)
+{
+    if(!std::isfinite(radius)||radius<=0.0f ||
+       !std::isfinite(half_fov)||half_fov<=0.0f ||
+       !std::isfinite(aspect)||aspect<=0.0f ||
+       !std::isfinite(extra_margin)||extra_margin<0.0)return {};
+    double const h=(std::max)(double(half_fov),0.0001);
+    double const v=h/(std::max)(double(aspect),0.0001);
+    double const margin=0.02+1.e-4*radius+extra_margin;
+    double const a=(radius-margin)/std::sqrt(1.0+h*h+v*v);
+    double const b=radius+margin;
+    if(!(a>0.0) || !std::isfinite(b) || b>3.4e38)return {};
+    radial_depth_limits const result{float(a),float(b)};
+    if(!std::isfinite(1.0f/result.accept)||!std::isfinite(1.0f/result.reject))
+        return {};
+    return result;
+}
+// Validate the world-space camera relation before using projected depth
+// in place of the world-position radial calculation. Large coordinate
+// cancellation is covered by a camera-dependent conservative margin.
+inline radial_depth_limits make_radial_world_depth_limits(
+    float radius,float half_fov,float aspect,
+    gpu_3do_matrix34 const &view,std::array<float,3> const &origin)
+{
+    if(!gpu_3do_matrix_finite(view))return {};
+    double magnitude=0.0;
+    for(unsigned i=0;i<3;++i) {
+        if(!std::isfinite(origin[i]))return {};
+        magnitude+=std::fabs(double(origin[i]))+std::fabs(double(view[9+i]));
+        for(unsigned j=0;j<3;++j) {
+            double dot=0.0;
+            for(unsigned k=0;k<3;++k)dot+=double(view[3*k+i])*view[3*k+j];
+            if(std::fabs(dot-(i==j?1.0:0.0))>1.e-4)return {};
+        }
+    }
+    auto const center=gpu_3do_native_transform_point(view,origin);
+    double error=0.0;
+    for(float c:center) {
+        if(!std::isfinite(c))return {};
+        error+=std::fabs(double(c));
+    }
+    return make_radial_depth_limits(radius,half_fov,aspect,
+        error+1.e-4*(1.0+magnitude+radius));
+}
 // Fast, conservative radial rejection for cube-face world/model batches.
 // The AABB is supplied in its normal source coordinates; 'to_capture' is
 // exactly the affine camera/model matrix used for rendering. Radius = 0
@@ -15,9 +74,11 @@ enum class radial_range : uint8_t { inside, intersecting, outside };
 inline bool reflection_probe_bounds_outside_range(
     gpu_3do_matrix34 const &to_capture,
     std::array<float,3> const &lo,std::array<float,3> const &hi,
-    float radius,bool *fully_inside=nullptr)
+    float radius,bool *fully_inside=nullptr,
+    radial_depth_limits const *depth=nullptr,bool *depth_decided=nullptr)
 {
     if(fully_inside)*fully_inside=false;
+    if(depth_decided)*depth_decided=false;
     if(!std::isfinite(radius)||radius<=0.0f ||
        !gpu_3do_matrix_finite(to_capture))return false;
     std::array<float,3> midpoint{},half{};
@@ -27,11 +88,39 @@ inline bool reflection_probe_bounds_outside_range(
         midpoint[i]=lo[i]*0.5f+hi[i]*0.5f;
         half[i]=(hi[i]-lo[i])*0.5f;
     }
-    auto const p=gpu_3do_native_transform_point(to_capture,midpoint);
     auto const &m=to_capture;
+    // Reuse the forward-axis work in the radial fallback, rather than
+    // transforming Y again when the depth interval is inconclusive.
+    float const y=(m[4]*midpoint[1]+m[7]*midpoint[2]+m[1]*midpoint[0])+m[10];
+    double const extent_y=double(std::fabs(m[1]))*half[0]+
+        double(std::fabs(m[4]))*half[1]+double(std::fabs(m[7]))*half[2];
+    if(depth && depth->enabled() && std::isfinite(y) && std::isfinite(extent_y)) {
+        // Only project the forward axis first. If every visible fragment
+        // lies in front of accept, even offscreen corners cannot matter.
+        double const lo_y=double(y)-extent_y,hi_y=double(y)+extent_y;
+        if(lo_y>depth->reject || (fully_inside && hi_y<depth->accept)) {
+            double magnitude=std::fabs(double(m[10]));
+            for(unsigned k=0;k<3;++k)magnitude+=std::fabs(double(m[3*k+1]))*
+                (std::max)(std::fabs(double(lo[k])),std::fabs(double(hi[k])));
+            double const margin=1.e-5*(1.0+magnitude+radius);
+            if(lo_y-margin>depth->reject) {
+                if(depth_decided)*depth_decided=true;
+                return true;
+            }
+            if(fully_inside && hi_y+margin<depth->accept) {
+                *fully_inside=true;
+                if(depth_decided)*depth_decided=true;
+                return false;
+            }
+        }
+    }
+    std::array<float,3> const p{{
+        (m[3]*midpoint[1]+m[6]*midpoint[2]+m[0]*midpoint[0])+m[9],
+        y,
+        (m[8]*midpoint[2]+m[5]*midpoint[1]+m[2]*midpoint[0])+m[11]}};
     std::array<double,3> extent{{
         double(std::fabs(m[0]))*half[0]+double(std::fabs(m[3]))*half[1]+double(std::fabs(m[6]))*half[2],
-        double(std::fabs(m[1]))*half[0]+double(std::fabs(m[4]))*half[1]+double(std::fabs(m[7]))*half[2],
+        extent_y,
         double(std::fabs(m[2]))*half[0]+double(std::fabs(m[5]))*half[1]+double(std::fabs(m[8]))*half[2]}};
     double nearest2=0.0;
     for(unsigned i=0;i<3U;++i) {
@@ -86,10 +175,11 @@ inline bool reflection_probe_sphere_outside_range(
 // Main-view three-state classifiers. Keep the existing boolean capture API.
 inline radial_range classify_radial_bounds(
     gpu_3do_matrix34 const &to_camera,
-    std::array<float,3> const &lo,std::array<float,3> const &hi,float distance)
+    std::array<float,3> const &lo,std::array<float,3> const &hi,float distance,
+    radial_depth_limits const *depth=nullptr,bool *depth_decided=nullptr)
 {
     bool inside=false;
-    if(reflection_probe_bounds_outside_range(to_camera,lo,hi,distance,&inside))
+    if(reflection_probe_bounds_outside_range(to_camera,lo,hi,distance,&inside,depth,depth_decided))
         return radial_range::outside;
     return inside?radial_range::inside:radial_range::intersecting;
 }

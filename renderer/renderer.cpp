@@ -7260,6 +7260,12 @@ void main() {
             // Only reject from the main camera's ordinary/decal collectors
             // and ordinary worker prepass. Verify owner flags once per owner.
             float const render_distance=!post_exempt?get_render_distance():0.0f;
+            auto const depth_limits=have_perspective_frustum
+                ?make_radial_depth_limits(render_distance,tan_half_fov,aspect)
+                :radial_depth_limits{};
+            auto const radial_params=depth_limits.shader_parameters(render_distance);
+            std::array<float,3> const no_radial_clip{};
+            size_t distance_depth_accepted=0U,distance_depth_rejected=0U;
             // Main-camera decisions only; unknown/exempt owner policy is
             // unchanged and auxiliary cameras retain their source geometry.
             std::vector<radial_range> distance_classes;
@@ -7327,9 +7333,12 @@ void main() {
                         std::array<float,3> lo{},hi{};
                         if(articulated_render_geometry(inst)->cached_group_bounds(lo,hi)) {
                             ++distance_mesh_tests;
+                            bool depth_decided=false;
                             classification=classify_radial_bounds(
                                 gpu_3do_native_modelview(native_view,articulated_render_transform(inst)),
-                                lo,hi,render_distance);
+                                lo,hi,render_distance,&depth_limits,&depth_decided);
+                            if(depth_decided && classification==radial_range::inside)++distance_depth_accepted;
+                            if(depth_decided && classification==radial_range::outside)++distance_depth_rejected;
                         }
                     }
                     distance_classes[i]=classification;
@@ -7603,8 +7612,12 @@ void main() {
                     if(!radial_group_tests)return false;
                     auto const &g=groups[group_index];
                     ++distance_group_tests;
+                    bool depth_decided=false;
                     auto const classification=classify_radial_bounds(
-                        context.modelview,g.bounds_min,g.bounds_max,render_distance);
+                        context.modelview,g.bounds_min,g.bounds_max,render_distance,
+                        &depth_limits,&depth_decided);
+                    if(depth_decided && classification==radial_range::inside)++distance_depth_accepted;
+                    if(depth_decided && classification==radial_range::outside)++distance_depth_rejected;
                     if(classification==radial_range::outside) {
                         ++distance_group_rejected;return true;
                     }
@@ -8108,7 +8121,9 @@ void main() {
                     " accepted_nodes=",distance_accepted," crossing_nodes=",distance_crossing,
                     " sphere_tests=",distance_sphere_tests," mesh_tests=",distance_mesh_tests,
                     " group_tests=",distance_group_tests," group_rejected=",distance_group_rejected,
-                    " group_accepted=",distance_group_accepted," group_crossing=",distance_group_crossing);
+                    " group_accepted=",distance_group_accepted," group_crossing=",distance_group_crossing,
+                    " depth_accepted=",distance_depth_accepted," depth_rejected=",distance_depth_rejected,
+                    " depth_accept_limit=",depth_limits.accept," depth_reject_limit=",depth_limits.reject);
             // This is consumed once during the ordinary transparent pass.
             // Both MAT element addresses and ordinary per-Thing contexts
             // remain stable until then, including across decal rendering.
@@ -9578,7 +9593,7 @@ void main() {
                     if(gpu_profiling)++shader_switches;
                 }
                 auto &prog=*selected_program;
-                prog.set_radial_clip_squared(draw.radial_clip?render_distance*render_distance:0.0f);
+                prog.set_radial_clip(draw.radial_clip?radial_params:no_radial_clip);
                 if(draw.radial_clip && std::find(radial_programs.begin(),radial_programs.end(),selected_program)==radial_programs.end())
                     radial_programs.push_back(selected_program);
                 if(gpu_profiling) {
@@ -10748,7 +10763,7 @@ void main() {
             }
             for(auto *program:radial_programs) {
                 program->use_program();
-                program->set_radial_clip_squared(0.0f);
+                program->set_radial_clip({});
             }
             if(!radial_programs.empty())active_preview_program->use_program();
             };
@@ -18537,6 +18552,10 @@ void main() {
                                   gpu_3do_present_serial%120U==0U;
             std::set<std::pair<uintptr_t,int32_t>> mat_failures_logged;
             float const radial_distance=get_render_distance();
+            auto const radial_params=(cam.perspective?make_radial_world_depth_limits(
+                radial_distance,half_fov,aspect,cam.native_view,cam.camera.position)
+                :radial_depth_limits{}).shader_parameters(radial_distance);
+            std::array<float,3> const no_radial_clip{};
             for(size_t i=0;i<ordered.size();) {
                 size_t end=i+1;
                 auto const *first=ordered[i];
@@ -18586,8 +18605,8 @@ void main() {
                         ++world_shader_switches;
                     }
                     if(selected==simple_world)++simple_world_draws;
-                    selected->set_radial_clip_squared(first->main_range==radial_range::intersecting
-                        ?radial_distance*radial_distance:0.0f);
+                    selected->set_radial_clip(first->main_range==radial_range::intersecting
+                        ?radial_params:no_radial_clip);
                     bind_world_cache_material(*selected,material,
                                               first->geometry_mode);
                     selected->set_alpha_policy(false,world_cache_alpha_mode(policy),
@@ -18636,11 +18655,11 @@ void main() {
             }
             if(simple_world && simple_world->radial_clip_active()) {
                 simple_world->use_program();
-                simple_world->set_radial_clip_squared(0.0f);
+                simple_world->set_radial_clip({});
                 active_world=simple_world;
             }
             if(active_world!=&shader)shader.use_program();
-            shader.set_radial_clip_squared(0.0f);
+            shader.set_radial_clip({});
             if(simple_world && mat_probe)
                 LOG_INFO("PERF world_simple_opaque groups=",simple_world_draws,
                          " total_groups=",groups," switches=",world_shader_switches);
@@ -18933,6 +18952,12 @@ void main() {
             bool const material_probe=the_config->profile_renderer &&
                                       gpu_3do_present_serial%120U==0U;
             float const radial_distance=get_render_distance();
+            auto const radial_params=(frame_world_cache_camera.perspective?make_radial_world_depth_limits(
+                radial_distance,std::tan(cam.fov*0.008726646259971648f),
+                get<x>(internal_scr_res_f)/get<y>(internal_scr_res_f),
+                frame_world_cache_camera.native_view,cam.position)
+                :radial_depth_limits{}).shader_parameters(radial_distance);
+            std::array<float,3> const no_radial_clip{};
             for(auto const &draw:draws) {
                 auto const *face=draw.face;
                 auto const &material=draw.material->texture;
@@ -18953,8 +18978,8 @@ void main() {
                     ++world_shader_switches;
                 }
                 if(selected==simple_world)++simple_world_draws;
-                selected->set_radial_clip_squared(face->main_range==radial_range::intersecting
-                    ?radial_distance*radial_distance:0.0f);
+                selected->set_radial_clip(face->main_range==radial_range::intersecting
+                    ?radial_params:no_radial_clip);
                 selected->set_alpha_policy(true,world_cache_alpha_mode(policy),
                         material.alpha_cutoff,
                         (face->face_type&0x2U)?90.0f/255.0f:1.0f,
@@ -19008,16 +19033,16 @@ void main() {
             gl::bind_vertex_array(gl::vertex_array_view(0U));
             if(multiply_world_initialized && multiply_world->radial_clip_active()) {
                 multiply_world->use_program();
-                multiply_world->set_radial_clip_squared(0.0f);
+                multiply_world->set_radial_clip({});
                 active_world=multiply_world;
             }
             if(simple_world && simple_world->radial_clip_active()) {
                 simple_world->use_program();
-                simple_world->set_radial_clip_squared(0.0f);
+                simple_world->set_radial_clip({});
                 active_world=simple_world;
             }
             if(active_world!=&shader)shader.use_program();
-            shader.set_radial_clip_squared(0.0f);
+            shader.set_radial_clip({});
             shader.set_alpha_policy(false,0,0.5f,1.0f);
             if(simple_world && material_probe)
                 LOG_INFO("PERF world_simple_alpha ranges=",simple_world_draws,
