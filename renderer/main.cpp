@@ -17424,6 +17424,17 @@ namespace {
                   " rgb=", std::to_string(rgb[0]), ",", std::to_string(rgb[1]), ",", std::to_string(rgb[2]), " fade=", std::to_string(fade));
     }
 
+    // GetMaterialColor(mat): current interpolated relative RGB factor.
+    void __cdecl cog_get_material_color(void *ctx)
+    {
+        int const mat = cog_pop_int(ctx);
+        std::array<float, 3> current{{1.0f, 1.0f, 1.0f}};
+        if(valid_mat_index(mat))
+            current = cog_material_controls().get_mat_color(
+                static_cast<uint32_t>(mat));
+        cog_push_vector(ctx, current.data());
+    }
+
     void __cdecl cog_reset_material_color(void *ctx)
     {
         float fade = cog_pop_float(ctx);
@@ -17914,6 +17925,7 @@ namespace {
         cog_verb_entry{"setmaterialalbedo", cog_set_material_albedo},
         cog_verb_entry{"resetmaterialalbedo", cog_reset_material_albedo},
         cog_verb_entry{"setmaterialcolor", cog_set_material_color},
+        cog_verb_entry{"getmaterialcolor", cog_get_material_color},
         cog_verb_entry{"setmodelradius", cog_set_model_radius},
         cog_verb_entry{"setmodelmeshradius", cog_set_model_mesh_radius},
         cog_verb_entry{"resetmaterialcolor", cog_reset_material_color},

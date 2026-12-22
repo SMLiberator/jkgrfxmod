@@ -40,6 +40,34 @@ int main()
     controls.reset_mat_color(76, 0.0f);
     assert(controls.snapshot().empty());
 
+    // Color factor is a relative multiplier; getters never create overrides
+    // or advance the revision, and reset returns to identity.
+    std::array<float,3> const identity{{1.0f,1.0f,1.0f}};
+    std::array<float,3> const tint{{0.2f,0.5f,2.0f}};
+    auto const before_color = controls.snapshot();
+    assert(controls.get_mat_color(76) == identity);
+    assert(controls.snapshot().empty());
+    assert(controls.snapshot().revision == before_color.revision);
+    controls.set_mat_color(76, tint, 0.0f);
+    auto const color_revision = controls.snapshot().revision;
+    assert(controls.get_mat_color(76) == tint);
+    assert(controls.get_mat_color(77) == identity);
+    assert(controls.snapshot().revision == color_revision);
+
+    // A read during a fade returns the current value, not the target.
+    get_game_clock_timeline().enable_native();
+    controls.set_mat_color(76, {{1.0f,2.0f,0.0f}}, 2.0f);
+    assert(get_game_clock_timeline().advance_native_tick(500));
+    auto const color_fading = controls.get_mat_color(76);
+    assert(std::fabs(color_fading[0]-0.4f)<1.e-6f);
+    assert(std::fabs(color_fading[1]-0.875f)<1.e-6f);
+    assert(std::fabs(color_fading[2]-1.5f)<1.e-6f);
+    controls.reset_mat_color(76, 120.0f);
+    assert(controls.get_mat_color(76)[0] < 1.0f);
+    controls.reset_mat_color(76, 0.0f);
+    assert(controls.get_mat_color(76) == identity);
+    assert(controls.snapshot().empty());
+
     // Clearcoat is an absolute 0..1 triple. It can activate an authored
     // strength of zero, fades from current interpolated values, and Reset
     // returns to the actual authored triple (not [0,0.1,1]).
@@ -127,6 +155,7 @@ int main()
     controls.prepare_world(0x123456);
     assert(!controls.snapshot().empty());
     controls.prepare_world(0x234567);
+    assert(controls.get_mat_color(76) == identity);
     assert(controls.snapshot().empty());
     return 0;
 }
