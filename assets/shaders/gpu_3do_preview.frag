@@ -1009,7 +1009,11 @@ void prepare_fragment_surface(vec2 uv,vec2 base_uv)
     }
 }
 
+uniform float radial_clip_squared; // native view units squared; zero disables
 void main() {
+    if(radial_clip_squared>0.0 &&
+       dot(fragment_native_view_position,fragment_native_view_position)>radial_clip_squared)
+        discard;
     // gl_FragCoord.w is 1/clip.w, and clip.w is camera-forward Y.
     // This is the exact native 1/rhw linear depth (32*Y) even on large
     // triangles crossing the camera near plane; no vertex-depth clamping.

@@ -460,7 +460,12 @@ layout(location=2) out vec4 out_normal;
 layout(location=3) out vec4 out_depth;
 layout(location=4) out vec4 out_pigment; // only attached for packed deferred lighting
 #endif
+uniform float radial_clip_squared; // native world units squared; zero disables
 void main() {
+    if(radial_clip_squared>0.0 && sky_mode==0) {
+        vec3 delta=cached_world_position-camera_world_origin;
+        if(dot(delta,delta)>radial_clip_squared)discard;
+    }
     // World alpha coverage is split with the same rules as cached 3DOs.
     // Sample the MAT once and discard *before* writing any attachment.
     vec2 uv=material_uv;

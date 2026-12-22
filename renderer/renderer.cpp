@@ -7026,11 +7026,12 @@ void main() {
                 size_t gpu_class=0,gpu_job=0; // job is one-based, zero = CPU draw
                 size_t alpha_buffer_count=0,alpha_buffer_offset=0;
                 size_t alpha_partition=0; // one-based private deferred list; not an opaque class
+                bool radial_clip=false;
             };
             // Opaque SPR draw state, excluding each Thing's transform.
             using sprite_batch_key=std::tuple<
                 uint64_t,uintptr_t,int,float,float,float,float,uint32_t,
-                bool,bool,bool,std::array<float,3>,std::array<float,3>,bool>;
+                bool,bool,bool,std::array<float,3>,std::array<float,3>,bool,bool>;
             struct sprite_batch_bucket {
                 std::vector<pending_draw> draws;
                 size_t first_order=0; // source-order key, not traversal order
@@ -7153,7 +7154,7 @@ void main() {
                    m.blend!=material_blend_mode::multiply)return 0;
                 auto const &inst=*d.instance;
                 auto const &b=articulated_render_base(inst);
-                if(d.policy!=gpu_3do_alpha_mode::blend_only ||
+                if(d.radial_clip || d.policy!=gpu_3do_alpha_mode::blend_only ||
                    articulated_render_crossing(inst) ||
                    !gpu_3do_instancing_base_candidate(b,articulated_render_id(inst),
                        !!articulated_render_geometry(inst)) || b.is_sprite_flare ||
@@ -7596,7 +7597,9 @@ void main() {
                 auto const &groups=articulated_render_geometry(inst)->groups;
                 bool const radial_group_tests=!distance_classes.empty() &&
                     distance_classes[instance_index]==radial_range::intersecting;
+                bool group_radial_clip=false;
                 auto group_outside_distance=[&](size_t group_index) {
+                    group_radial_clip=false;
                     if(!radial_group_tests)return false;
                     auto const &g=groups[group_index];
                     ++distance_group_tests;
@@ -7606,7 +7609,7 @@ void main() {
                         ++distance_group_rejected;return true;
                     }
                     if(classification==radial_range::inside)++distance_group_accepted;
-                    else ++distance_group_crossing;
+                    else {++distance_group_crossing;group_radial_clip=true;}
                     return false;
                 };
                 auto const &submission=articulated_render_geometry(inst)->cached_group_submissions();
@@ -7617,7 +7620,9 @@ void main() {
                 // The strict candidate predicate is still checked for each
                 // visible range before it may enter a slot.
                 std::array<uint32_t,11> model_state{};
-                bool const indexed_state_valid=collect_model_batches &&
+                // Boundary meshes use explicit range records: compact GPU layouts
+                // do not yet carry per-range radial clip state.
+                bool const indexed_state_valid=collect_model_batches && !radial_group_tests &&
                     articulated_render_id(inst)!=0U && !articulated_render_base(inst).is_sprite_quad &&
                     !articulated_render_base(inst).camera_hud && !articulated_render_base(inst).is_projected_decal &&
                     capture_model_state(inst,context.reversed_winding,model_state);
@@ -7855,9 +7860,8 @@ void main() {
                             continue;
                         }
                     }
-                    // Crossing groups still draw normally for now; only
-                    // a conservative Outside proof can remove a draw range.
-                    if(radial_group_tests && group_outside_distance(group_index))continue;
+                    // Only intersecting ranges require the fragment cutoff.
+                    if(group_outside_distance(group_index))continue;
                     // During a 3DO->impostor screen-door fade the material
                     // policy becomes per-instance. Never reuse or overwrite
                     // a source-wide opaque layout with this transient policy.
@@ -7987,6 +7991,7 @@ void main() {
                         ?instance_order_base+group_index:next_draw_order++;
                     pending_draw candidate{&inst,&group,&tex,policy,
                                            &context,depth,source_order};
+                    candidate.radial_clip=group_radial_clip;
                     if(alpha_eligible) {
                         // Alpha-only commutative ranges can establish the
                         // same immutable layout slots as opaque ranges.
@@ -8044,7 +8049,7 @@ void main() {
                             articulated_render_base(inst).skybox_vertex_lighting,
                             articulated_render_base(inst).sector_tint_valid,articulated_render_base(inst).sector_tint,
                             articulated_render_base(inst).colormap_tint,
-                            context.reversed_winding};
+                            context.reversed_winding,candidate.radial_clip};
                         auto found=sprite_lookup.find(key);
                         size_t index;
                         if(found==sprite_lookup.end()) {
@@ -9387,7 +9392,8 @@ void main() {
                     x.nonplanar==y.nonplanar && x.solid_color==y.solid_color &&
                     x.saber_trail_join==y.saber_trail_join &&
                     x.saber_trail_tip_bridge==y.saber_trail_tip_bridge &&
-                    a.context->reversed_winding==b.context->reversed_winding;
+                    a.context->reversed_winding==b.context->reversed_winding &&
+                    a.radial_clip==b.radial_clip;
             };
             uint64_t joint_alpha_pairs=0,joint_alpha_source_breaks=0,
                 joint_alpha_state_breaks=0,joint_alpha_guard_breaks=0,
@@ -9421,6 +9427,8 @@ void main() {
                 }
             }
             auto submit_draws=[&] {
+            // Restore shared shader state before any auxiliary camera or HUD draw.
+            std::vector<shaders::gpu_3do_preview_shader*> radial_programs;
             size_t compact_offset=0U;
             for(size_t draw_start=0;draw_start<draws.size();) {
                 // An indexed anchor represents one complete range bucket.
@@ -9570,6 +9578,9 @@ void main() {
                     if(gpu_profiling)++shader_switches;
                 }
                 auto &prog=*selected_program;
+                prog.set_radial_clip_squared(draw.radial_clip?render_distance*render_distance:0.0f);
+                if(draw.radial_clip && std::find(radial_programs.begin(),radial_programs.end(),selected_program)==radial_programs.end())
+                    radial_programs.push_back(selected_program);
                 if(gpu_profiling) {
                     if(unlit_hud)++hud_draws;
                     else if(unlit_emission)++emission_draws;
@@ -9645,7 +9656,7 @@ void main() {
                                 (buffered_model_batches && next.alpha_buffer_count>1U) ||
                                 articulated_render_id(other)!=articulated_render_id(inst) || articulated_render_geometry(other).get()!=articulated_render_geometry(inst).get() ||
                                 next.group!=draw.group || next.texture!=draw.texture ||
-                               next.policy!=draw.policy || next.instance==draw.instance ||
+                               next.policy!=draw.policy || next.radial_clip!=draw.radial_clip || next.instance==draw.instance ||
                                !instance_candidate(other) ||
                                articulated_render_base(other).sprite_depth_bias!=0.0f ||
                                !capture_model_state(other,next.context->reversed_winding,other_state) ||
@@ -9668,7 +9679,7 @@ void main() {
                           shaders::gpu_3do_preview_shader::max_sprite_instances) {
                         auto const &next=draws[end];
                         if(next.instance!=draw.instance || next.texture!=draw.texture ||
-                           next.policy!=draw.policy || next.group->material!=group.material ||
+                           next.policy!=draw.policy || next.radial_clip!=draw.radial_clip || next.group->material!=group.material ||
                            next.group->cel!=group.cel || next.group->solid_color!=group.solid_color ||
                            next.group->face_type!=group.face_type)break;
                         auto const &other=particle_quads[size_t(next.group-
@@ -9702,7 +9713,7 @@ void main() {
                            articulated_render_base(other).sprite_depth_bias!=0.0f ||
                            articulated_render_base(other).num_lights!=0U || articulated_render_crossing(other) ||
                            articulated_render_id(other)!=articulated_render_id(inst) || next.group!=draw.group ||
-                           next.policy!=draw.policy ||
+                           next.policy!=draw.policy || next.radial_clip!=draw.radial_clip ||
                            articulated_render_base(other).ambient!=articulated_render_base(inst).ambient ||
                            articulated_render_base(other).sprite_opacity!=articulated_render_base(inst).sprite_opacity ||
                            articulated_render_base(other).effective_light_mode!=articulated_render_base(inst).effective_light_mode ||
@@ -9740,7 +9751,7 @@ void main() {
                        other.group->saber_trail_join!=group.saber_trail_join ||
                        other.group->saber_trail_tip_bridge!=
                            group.saber_trail_tip_bridge ||
-                       other.policy!=draw.policy)
+                       other.policy!=draw.policy || other.radial_clip!=draw.radial_clip)
                         break;
                     ++draw_end;
                 }
@@ -10735,6 +10746,11 @@ void main() {
                 }
                 draw_start=draw_end;
             }
+            for(auto *program:radial_programs) {
+                program->use_program();
+                program->set_radial_clip_squared(0.0f);
+            }
+            if(!radial_programs.empty())active_preview_program->use_program();
             };
             if(gpu_groups_active)gpu_group_lease.bind_commands();
             submit_draws();
@@ -18335,6 +18351,7 @@ void main() {
                         return a->passable_adjoin<b->passable_adjoin;
                     if((a->face_type&0x2U)!=(b->face_type&0x2U))
                         return (a->face_type&0x2U)<(b->face_type&0x2U);
+                    if(a->main_range!=b->main_range)return a->main_range<b->main_range;
                     return a->surface_index<b->surface_index;
                 });
             auto &shader=*ogs->world_cache_preview_program;
@@ -18519,6 +18536,7 @@ void main() {
             bool const mat_probe=the_config->profile_renderer &&
                                   gpu_3do_present_serial%120U==0U;
             std::set<std::pair<uintptr_t,int32_t>> mat_failures_logged;
+            float const radial_distance=get_render_distance();
             for(size_t i=0;i<ordered.size();) {
                 size_t end=i+1;
                 auto const *first=ordered[i];
@@ -18528,6 +18546,7 @@ void main() {
                       ordered[end]->geometry_mode==first->geometry_mode &&
                       ordered[end]->solid_adjoin==first->solid_adjoin &&
                       ordered[end]->passable_adjoin==first->passable_adjoin &&
+                       ordered[end]->main_range==first->main_range &&
                       ((ordered[end]->face_type^first->face_type)&0x2U)==0U)++end;
                 bool const solid=first->geometry_mode==3U;
                 auto const &entry=resolve_world_frame_material(
@@ -18567,6 +18586,8 @@ void main() {
                         ++world_shader_switches;
                     }
                     if(selected==simple_world)++simple_world_draws;
+                    selected->set_radial_clip_squared(first->main_range==radial_range::intersecting
+                        ?radial_distance*radial_distance:0.0f);
                     bind_world_cache_material(*selected,material,
                                               first->geometry_mode);
                     selected->set_alpha_policy(false,world_cache_alpha_mode(policy),
@@ -18613,7 +18634,13 @@ void main() {
                         cache.world.surface_count);
                 else native_visibility_profile::invalidate_world_draw_cache();
             }
+            if(simple_world && simple_world->radial_clip_active()) {
+                simple_world->use_program();
+                simple_world->set_radial_clip_squared(0.0f);
+                active_world=simple_world;
+            }
             if(active_world!=&shader)shader.use_program();
+            shader.set_radial_clip_squared(0.0f);
             if(simple_world && mat_probe)
                 LOG_INFO("PERF world_simple_opaque groups=",simple_world_draws,
                          " total_groups=",groups," switches=",world_shader_switches);
@@ -18905,6 +18932,7 @@ void main() {
             float fluid_thickness_max=0.0f;
             bool const material_probe=the_config->profile_renderer &&
                                       gpu_3do_present_serial%120U==0U;
+            float const radial_distance=get_render_distance();
             for(auto const &draw:draws) {
                 auto const *face=draw.face;
                 auto const &material=draw.material->texture;
@@ -18925,6 +18953,8 @@ void main() {
                     ++world_shader_switches;
                 }
                 if(selected==simple_world)++simple_world_draws;
+                selected->set_radial_clip_squared(face->main_range==radial_range::intersecting
+                    ?radial_distance*radial_distance:0.0f);
                 selected->set_alpha_policy(true,world_cache_alpha_mode(policy),
                         material.alpha_cutoff,
                         (face->face_type&0x2U)?90.0f/255.0f:1.0f,
@@ -18976,7 +19006,18 @@ void main() {
                 }
             }
             gl::bind_vertex_array(gl::vertex_array_view(0U));
+            if(multiply_world_initialized && multiply_world->radial_clip_active()) {
+                multiply_world->use_program();
+                multiply_world->set_radial_clip_squared(0.0f);
+                active_world=multiply_world;
+            }
+            if(simple_world && simple_world->radial_clip_active()) {
+                simple_world->use_program();
+                simple_world->set_radial_clip_squared(0.0f);
+                active_world=simple_world;
+            }
             if(active_world!=&shader)shader.use_program();
+            shader.set_radial_clip_squared(0.0f);
             shader.set_alpha_policy(false,0,0.5f,1.0f);
             if(simple_world && material_probe)
                 LOG_INFO("PERF world_simple_alpha ranges=",simple_world_draws,

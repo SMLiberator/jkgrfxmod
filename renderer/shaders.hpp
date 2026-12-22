@@ -105,6 +105,8 @@ namespace jkgm {
         // retains 'wireframe' for compatibility; no wireframe fragment
         // debug shader is loaded.
         class world_cache_preview_shader : public opengl_shader {
+            gl::uniform_location_id radial_clip_squared;
+            float radial_clip_squared_cached=0.0f;
             gl::uniform_location_id view_right,view_forward,view_up,view_origin;
             gl::uniform_location_id projection;
             gl::uniform_location_id world_surface_descriptor_mode,world_surface_descriptor_sampler;
@@ -155,6 +157,8 @@ namespace jkgm {
             explicit world_cache_preview_shader(fs::path const &data_root,
                 material_shader_variant variant=material_shader_variant::full,
                 bool try_dual_multiply=false);
+            void set_radial_clip_squared(float radius_squared);
+            bool radial_clip_active() const {return radial_clip_squared_cached>0.0f;}
             void set_surface_descriptors(int mode);
             void set_view_matrix(point<4,float> right,point<4,float> forward,
                                  point<4,float> up,point<4,float> origin);
@@ -364,6 +368,8 @@ namespace jkgm {
 
         // Isolated first GPU 3DO mesh test: independent of old D3D vertex format.
         class gpu_3do_preview_shader : public opengl_shader {
+            gl::uniform_location_id radial_clip_squared;
+            float radial_clip_squared_cached=0.0f;
             gl::uniform_location_id view_right,view_forward,view_up,view_origin;
             gl::uniform_location_id sprite_instance_count,sprite_instance_matrix;
             gl::uniform_location_id buffered_instance_offset,articulated_pose_base,rigid_normal_transform;
@@ -529,6 +535,8 @@ namespace jkgm {
             void set_post_exempt(bool enabled);
             void set_camera_hud_thing(bool enabled,bool world_depth);
             void set_world_lighting_exempt(bool enabled);
+            void set_radial_clip_squared(float radius_squared);
+            bool radial_clip_active() const {return radial_clip_squared_cached>0.0f;}
             void set_camera_near_fade(point<3,float> depths);
             void set_sprite_receiver(bool enabled,bool particle_scattering=false);
             void set_sprite_depth_bias(float depth);
