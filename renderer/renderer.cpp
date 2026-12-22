@@ -58,6 +58,7 @@
 #include "jk_cmp_gpu.hpp"
 #include "jk_cmp_fullbright_mask.hpp"
 #include "gpu_3do_frustum.hpp"
+#include "reflection_probe_range.hpp"
 #include "fast_vertex_colors.hpp"
 #include "runtime_material.hpp"
 #include "global_env_capture.hpp"
@@ -7258,11 +7259,22 @@ void main() {
             // Only reject from the main camera's ordinary/decal collectors
             // and ordinary worker prepass. Verify owner flags once per owner.
             float const render_distance=!post_exempt?get_render_distance():0.0f;
-            std::vector<uint8_t> distance_hidden;
-            size_t distance_rejected=0U;
+            // Main-camera decisions only; unknown/exempt owner policy is
+            // unchanged and auxiliary cameras retain their source geometry.
+            std::vector<radial_range> distance_classes;
+            size_t distance_rejected=0U,distance_accepted=0U,distance_crossing=0U;
+            size_t distance_sphere_tests=0U,distance_mesh_tests=0U;
+            size_t distance_group_tests=0U,distance_group_rejected=0U;
+            size_t distance_group_accepted=0U,distance_group_crossing=0U;
             if(!reuse_alpha && render_distance>0.0f) {
-                distance_hidden.resize(instances.size(),0U);
-                std::unordered_map<uint64_t,bool> owner_eligible;
+                distance_classes.resize(instances.size(),radial_range::inside);
+                struct radial_owner_state {
+                    bool eligible=false,sphere_cached=false;
+                    std::array<float,3> center{};
+                    float radius=0.0f;
+                    radial_range sphere=radial_range::intersecting;
+                };
+                std::unordered_map<uint64_t,radial_owner_state> owner_ranges;
                 auto const read=[](uintptr_t at,void* dst,size_t bytes) {
                     return engine_material_debug::read_bytes(at,dst,bytes);
                 };
@@ -7276,37 +7288,54 @@ void main() {
                     uint64_t const owner_key=articulated_render_base(inst).is_projected_decal
                         ?articulated_render_base(inst).decal_source_owner:articulated_render_base(inst).shadow_owner;
                     if(!owner_key)continue;
-                    auto it=owner_eligible.find(owner_key);
-                    if(it==owner_eligible.end()) {
+                    auto it=owner_ranges.find(owner_key);
+                    if(it==owner_ranges.end()) {
                         uintptr_t const owner=uintptr_t(uint32_t(owner_key>>32U));
                         uint32_t flags=0,signature=0;
                         bool const known=engine_material_debug::matches_tested_executable() &&
                             planar_reflection_valid_native_pointer(owner) &&
                             read(owner,&flags,4U) && read(owner+0x74U,&signature,4U) &&
                             signature==uint32_t(owner_key);
-                        it=owner_eligible.emplace(owner_key,
-                            render_distance_for_thing(render_distance,known,flags)>0.0f).first;
+                        it=owner_ranges.emplace(owner_key,radial_owner_state{
+                            render_distance_for_thing(render_distance,known,flags)>0.0f}).first;
                     }
-                    if(!it->second)continue;
-                    bool hidden=false;
-                    if(!articulated_render_base(inst).is_projected_decal && !articulated_render_base(inst).is_sprite_quad &&
-                       !articulated_render_base(inst).transient_procedural && articulated_render_base(inst).owning_thing_world_position_valid &&
-                       articulated_render_base(inst).owning_thing_lod_radius_valid)
-                        hidden=reflection_probe_sphere_outside_range(
-                            articulated_render_base(inst).owning_thing_world_position,articulated_render_base(inst).owning_thing_lod_radius,
-                            cam.position,render_distance);
-                    else {
+                    auto &owner=it->second;
+                    if(!owner.eligible)continue;
+                    auto const &base=articulated_render_base(inst);
+                    radial_range classification=radial_range::intersecting;
+                    if(!base.is_projected_decal && !base.is_sprite_quad &&
+                       !base.transient_procedural && base.owning_thing_world_position_valid &&
+                       base.owning_thing_lod_radius_valid) {
+                        // Reuse the same verified Thing bound across joints.
+                        // Compare its values as well as owner identity.
+                        auto const &center=base.owning_thing_world_position;
+                        float const radius=base.owning_thing_lod_radius;
+                        if(!owner.sphere_cached || owner.center!=center ||
+                           owner.radius!=radius) {
+                            owner.center=center;owner.radius=radius;
+                            owner.sphere=classify_radial_sphere(
+                                center,radius,cam.position,render_distance);
+                            owner.sphere_cached=true;
+                            ++distance_sphere_tests;
+                        }
+                        classification=owner.sphere;
+                    }
+                    // Refine crossing Things instead of retaining every
+                    // mesh just because its owner's sphere intersects.
+                    if(classification==radial_range::intersecting) {
                         std::array<float,3> lo{},hi{};
-                        if(articulated_render_geometry(inst)->cached_group_bounds(lo,hi))
-                            hidden=reflection_probe_bounds_outside_range(
+                        if(articulated_render_geometry(inst)->cached_group_bounds(lo,hi)) {
+                            ++distance_mesh_tests;
+                            classification=classify_radial_bounds(
                                 gpu_3do_native_modelview(native_view,articulated_render_transform(inst)),
                                 lo,hi,render_distance);
+                        }
                     }
-                    if(hidden){distance_hidden[i]=1U;++distance_rejected;}
+                    distance_classes[i]=classification;
+                    if(classification==radial_range::outside)++distance_rejected;
+                    else if(classification==radial_range::inside)++distance_accepted;
+                    else ++distance_crossing;
                 }
-                if(gpu_profiling && gpu_3do_present_serial%120U==0U)
-                    LOG_INFO("PERF render_distance limit=",render_distance,
-                        decals_only?" rejected_decals=":" rejected_nodes=",distance_rejected);
             }
             bool prepared_parallel=false;
             if(prepare_both && (the_config->render_multithreading_mode==2)) {
@@ -7314,7 +7343,8 @@ void main() {
                 size_t group_work=0U;
                 for(size_t i=0;i<instances.size();++i) {
                     auto const &candidate=instances[i];
-                    if((!distance_hidden.empty() && distance_hidden[i]) ||
+                    if((!distance_classes.empty() &&
+                        distance_classes[i]==radial_range::outside) ||
                        !articulated_render_geometry(candidate) || articulated_render_base(candidate).shadow_only ||
                        articulated_render_base(candidate).camera_hud || articulated_render_base(candidate).is_sprite_quad ||
                        articulated_render_base(candidate).is_projected_decal ||
@@ -7390,7 +7420,8 @@ void main() {
             uint64_t previous_visibility_owner=0;
             owner_visibility const *previous_visibility=nullptr;
             if(!reuse_alpha) for(auto const &inst:instances) {
-                if((!distance_hidden.empty() && distance_hidden[size_t(&inst-instances.data())]) ||
+                if((!distance_classes.empty() &&
+                    distance_classes[size_t(&inst-instances.data())]==radial_range::outside) ||
                    !articulated_render_geometry(inst) || articulated_render_base(inst).shadow_only ||
                    (!articulated_render_base(inst).is_sprite_quad && !articulated_render_base(inst).is_projected_decal &&
                     articulated_render_base(inst).thing_opacity<=0.0f) ||
@@ -7563,6 +7594,21 @@ void main() {
                 // instead of sorting pending ranges for every Thing.
                 // The original group index remains the alpha tie key.
                 auto const &groups=articulated_render_geometry(inst)->groups;
+                bool const radial_group_tests=!distance_classes.empty() &&
+                    distance_classes[instance_index]==radial_range::intersecting;
+                auto group_outside_distance=[&](size_t group_index) {
+                    if(!radial_group_tests)return false;
+                    auto const &g=groups[group_index];
+                    ++distance_group_tests;
+                    auto const classification=classify_radial_bounds(
+                        context.modelview,g.bounds_min,g.bounds_max,render_distance);
+                    if(classification==radial_range::outside) {
+                        ++distance_group_rejected;return true;
+                    }
+                    if(classification==radial_range::inside)++distance_group_accepted;
+                    else ++distance_group_crossing;
+                    return false;
+                };
                 auto const &submission=articulated_render_geometry(inst)->cached_group_submissions();
                 auto const *opaque_order=transparent ? nullptr
                     : &articulated_render_geometry(inst)->cached_opaque_group_order();
@@ -7610,7 +7656,8 @@ void main() {
                     constexpr bool use_simd=false;
                     auto const &fast=model_collector.fast_layout(
                         model_class,*articulated_render_geometry(inst),*opaque_order,use_simd);
-                    if(gpu_group_draws && !parallel && !fast.anchored.empty()) {
+                    if(gpu_group_draws && !parallel && !radial_group_tests &&
+                       !fast.anchored.empty()) {
                         // Once a slot has an anchor, a later fully contained
                         // member needs only one class-list entry, not N appends.
                         if(gpu_deferred.size()<=model_class)gpu_deferred.resize(model_class+1U);
@@ -7618,9 +7665,12 @@ void main() {
                         remaining=&fast.remaining;
                     } else if(!fast.anchored.empty()) {
                         fast_failed.clear();
-                        size_t rejected=0U,frustum_rejected=0U,inserted=0U;
+                        size_t rejected=0U,frustum_rejected=0U,radial_rejected=0U,inserted=0U;
                         auto const &planes=articulated_render_geometry(inst)->face_planes;
                         auto insert_range=[&](auto const &range) {
+                            if(radial_group_tests && group_outside_distance(range.group_index)) {
+                                ++radial_rejected;return;
+                            }
                             if(model_collector.append(range.slot,
                                 {instance_index,&context}))++inserted;
                             else fast_failed.push_back(range.group_index);
@@ -7709,7 +7759,7 @@ void main() {
                             }
                         }
                         if(gpu_profiling) {
-                            auto const processed=rejected+frustum_rejected+inserted;
+                            auto const processed=rejected+frustum_rejected+radial_rejected+inserted;
                             profile_frame.gpu_groups_considered+=processed;
                             // The prepared mesh already accounted for its
                             // avoided per-group frustum tests above.
@@ -7805,6 +7855,9 @@ void main() {
                             continue;
                         }
                     }
+                    // Crossing groups still draw normally for now; only
+                    // a conservative Outside proof can remove a draw range.
+                    if(radial_group_tests && group_outside_distance(group_index))continue;
                     // During a 3DO->impostor screen-door fade the material
                     // policy becomes per-instance. Never reuse or overwrite
                     // a source-wide opaque layout with this transient policy.
@@ -8043,6 +8096,14 @@ void main() {
                     } else draws.push_back(std::move(candidate));
                 }
             }
+            if(!reuse_alpha && render_distance>0.0f && gpu_profiling &&
+               gpu_3do_present_serial%120U==0U)
+                LOG_INFO("PERF render_distance limit=",render_distance,
+                    decals_only?" rejected_decals=":" rejected_nodes=",distance_rejected,
+                    " accepted_nodes=",distance_accepted," crossing_nodes=",distance_crossing,
+                    " sphere_tests=",distance_sphere_tests," mesh_tests=",distance_mesh_tests,
+                    " group_tests=",distance_group_tests," group_rejected=",distance_group_rejected,
+                    " group_accepted=",distance_group_accepted," group_crossing=",distance_group_crossing);
             // This is consumed once during the ordinary transparent pass.
             // Both MAT element addresses and ordinary per-Thing contexts
             // remain stable until then, including across decal rendering.
@@ -17687,8 +17748,28 @@ void main() {
             prep.ready=true;
             prep.main_view=stage_main_view;
             if(!stage_main_view)return;
+            float const distance=get_render_distance();
+            size_t range_inside=0U,range_crossing=0U,range_outside=0U;
             auto stage_main=[&](world_cache_draw_candidate const &face) {
-                if(stage_world_face(face))cache.frame_render_candidates.push_back(face);
+                if(!stage_world_face(face))return;
+                // Reflection consumers need every successfully staged
+                // face, even one rejected from the main-camera draw.
+                cache.frame_render_candidates.push_back(face);
+                auto &main_face=cache.frame_render_candidates.back();
+                if(distance>0.0f && !face.sky_flags) {
+                    main_face.main_range=radial_range::intersecting;
+                    if(face.surface_index<cache.cached_surface_lookup.size()) {
+                        auto const index=cache.cached_surface_lookup[face.surface_index];
+                        if(index<cache.mesh.surfaces.size()) {
+                            auto const &range=cache.mesh.surfaces[index];
+                            main_face.main_range=classify_radial_world_bounds(
+                                range.bounds_min,range.bounds_max,cam.camera.position,distance);
+                        }
+                    }
+                    if(main_face.main_range==radial_range::inside)++range_inside;
+                    else if(main_face.main_range==radial_range::outside)++range_outside;
+                    else ++range_crossing;
+                }
             };
             for(auto const &candidate:cache.sector_candidates)
                 stage_main(candidate);
@@ -17697,8 +17778,13 @@ void main() {
             // They are submitted only in the later forward-alpha pass.
             for(auto const &candidate:cache.sector_special_candidates)
                 stage_main(candidate);
-            if(the_config->profile_renderer)
+            if(the_config->profile_renderer) {
                 world_stage_window.main_faces+=cache.frame_render_candidates.size();
+                if(distance>0.0f && gpu_3do_present_serial%120U==0U)
+                    LOG_INFO("PERF render_distance world limit=",distance,
+                        " accepted_faces=",range_inside," crossing_faces=",range_crossing,
+                        " rejected_faces=",range_outside);
+            }
         }
 
         bool stage_world_face(world_cache_draw_candidate const &candidate)
@@ -18217,7 +18303,8 @@ void main() {
             counts.clear();
             offsets.clear();
             ordered.reserve(cache.frame_render_candidates.size());
-            for(auto const &face:cache.frame_render_candidates)ordered.push_back(&face);
+            for(auto const &face:cache.frame_render_candidates)
+                if(face.main_range!=radial_range::outside)ordered.push_back(&face);
             if(ordered.empty() && cache.sector_sky_candidates.empty()) {
                 // Still report diagnostic totals if every candidate failed
                 // before the GPU pass had anything to draw.
@@ -18669,6 +18756,7 @@ void main() {
             // Resolve once per MAT/cel, classify each face once, then keep
             // material pointers and alpha policies through depth sorting.
             for(auto const &face:cache.frame_render_candidates) {
+                if(face.main_range==radial_range::outside)continue;
                 auto const &entry=resolve_world_frame_material(
                     face.material,face.cel,face.geometry_mode==3U);
                 auto const policy=choose_world_cache_draw_policy(

@@ -4,6 +4,7 @@
 // GPU-first opaque draw and native-batch isolation live in renderer.cpp.
 #include "world_cache.hpp"
 #include "gpu_3do_frustum.hpp"
+#include "reflection_probe_range.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -24,6 +25,8 @@ struct world_cache_draw_candidate {
     uint32_t geometry_mode=4; // live 3=palette-indexed solid, 4=textured
     bool passable_adjoin=false; // movement-through flag 0x2, not alpha
     uint32_t sky_flags=0; // live 0x200 / 0x400, horizon takes priority
+    // Main-view submission only. Auxiliary captures must ignore this.
+    radial_range main_range=radial_range::inside;
 };
 
 struct world_cache_frame_stats {

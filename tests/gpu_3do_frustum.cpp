@@ -1,4 +1,6 @@
 #include "renderer/gpu_3do_frustum.hpp"
+#include "renderer/reflection_probe_range.hpp"
+#include <limits>
 #include <cassert>
 int main() {
     jkgm::gpu_3do_native_frustum f{};
@@ -47,5 +49,49 @@ int main() {
     f.clip_far=0;
     assert(!jkgm::gpu_3do_batch_outside_frustum(f,id,{{-1,120,-1}},{{1,125,1}},&inside) && inside);
     assert(!jkgm::gpu_3do_batch_outside_frustum(f,id,{{2,8,-1}},{{1,12,1}},&inside) && !inside);
+    using jkgm::radial_range;
+    using jkgm::classify_radial_bounds;
+    using jkgm::classify_radial_sphere;
+    std::array<float,3> const origin{{0,0,0}};
+    assert(classify_radial_sphere({{0,5,0}},1,origin,10)==radial_range::inside);
+    assert(classify_radial_sphere({{0,10,0}},1,origin,10)==radial_range::intersecting);
+    assert(classify_radial_sphere({{0,12,0}},1,origin,10)==radial_range::outside);
+    assert(classify_radial_sphere({{0,9,0}},1,origin,10)==radial_range::intersecting);
+    assert(classify_radial_sphere({{0,11,0}},1,origin,10)==radial_range::intersecting);
+    assert(classify_radial_sphere(origin,20,origin,10)==radial_range::intersecting);
+    assert(classify_radial_sphere({{0,12,0}},0,origin,10)==radial_range::intersecting);
+    assert(classify_radial_sphere({{0,12,0}},1,origin,0)==radial_range::intersecting);
+    // Translated camera and an object beyond radial distance but inside
+    // the planar depth threshold.
+    assert(classify_radial_sphere({{100,105,0}},1,{{100,100,0}},10)==radial_range::inside);
+    assert(classify_radial_sphere({{8,8,0}},1,origin,10)==radial_range::outside);
+    assert(classify_radial_bounds(id,{{-1,3,-1}},{{1,5,1}},10)==radial_range::inside);
+    assert(classify_radial_bounds(id,{{-1,9,-1}},{{1,12,1}},10)==radial_range::intersecting);
+    assert(classify_radial_bounds(id,{{-1,12,-1}},{{1,13,1}},10)==radial_range::outside);
+    assert(classify_radial_bounds(id,{{8,8,-1}},{{9,9,1}},10)==radial_range::outside);
+    assert(classify_radial_bounds(id,{{-20,-20,-20}},{{20,20,20}},10)==radial_range::intersecting);
+    assert(classify_radial_bounds(id,{{0,10,0}},{{0,10,0}},10)==radial_range::intersecting);
+    assert(classify_radial_bounds(id,{{2,0,0}},{{1,0,0}},10)==radial_range::intersecting);
+    assert(classify_radial_bounds(id,{{-1,12,-1}},{{1,13,1}},0)==radial_range::intersecting);
+    auto translated=id;translated[10]=8;
+    assert(classify_radial_bounds(translated,{{-1,3,-1}},{{1,5,1}},10)==radial_range::outside);
+    auto rotated=id;rotated[0]=0;rotated[1]=1;rotated[3]=-1;rotated[4]=0;
+    assert(classify_radial_bounds(rotated,{{-1,3,-1}},{{1,5,1}},10)==radial_range::inside);
+    assert(classify_radial_bounds(rotated,{{-1,12,-1}},{{1,13,1}},10)==radial_range::outside);
+    auto bad=id;bad[9]=std::numeric_limits<float>::quiet_NaN();
+    assert(classify_radial_bounds(bad,{{-1,12,-1}},{{1,13,1}},10)==radial_range::intersecting);
+    assert(classify_radial_sphere({{bad[9],0,0}},1,origin,10)==radial_range::intersecting);
+    using jkgm::classify_radial_world_bounds;
+    assert(classify_radial_world_bounds({{99,103,-1}},{{101,105,1}},{{100,100,0}},10)==radial_range::inside);
+    assert(classify_radial_world_bounds({{99,109,-1}},{{101,112,1}},{{100,100,0}},10)==radial_range::intersecting);
+    assert(classify_radial_world_bounds({{108,108,-1}},{{109,109,1}},{{100,100,0}},10)==radial_range::outside);
+    assert(classify_radial_world_bounds({{-20,-20,-20}},{{20,20,20}},origin,10)==radial_range::intersecting);
+    assert(classify_radial_world_bounds({{0,10,0}},{{0,10,0}},origin,10)==radial_range::intersecting);
+    assert(classify_radial_world_bounds({{0,12,0}},{{0,13,0}},origin,0)==radial_range::intersecting);
+    assert(classify_radial_world_bounds({{0,12,0}},{{0,13,0}},{{bad[9],0,0}},10)==radial_range::intersecting);
+    // A large source coordinate gets an outward roundoff margin.
+    assert(classify_radial_world_bounds({{0,0,100012}},{{1,1,100013}},{{0,0,100000}},10)==radial_range::intersecting);
+    assert(jkgm::reflection_probe_sphere_outside_range({{0,12,0}},1,origin,10));
+    assert(!jkgm::reflection_probe_sphere_outside_range({{0,11,0}},1,origin,10));
     return 0;
 }

@@ -3,8 +3,11 @@
 #include "gpu_3do_modelview.hpp"
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <algorithm>
 namespace jkgm {
+// Invalid/unknown bounds remain intersecting (fail open).
+enum class radial_range : uint8_t { inside, intersecting, outside };
 // Fast, conservative radial rejection for cube-face world/model batches.
 // The AABB is supplied in its normal source coordinates; 'to_capture' is
 // exactly the affine camera/model matrix used for rendering. Radius = 0
@@ -59,8 +62,9 @@ inline bool reflection_probe_bounds_outside_range(
 }
 inline bool reflection_probe_sphere_outside_range(
     std::array<float,3> const &center,float radius,
-    std::array<float,3> const &origin,float far_distance)
+    std::array<float,3> const &origin,float far_distance,bool *fully_inside=nullptr)
 {
+    if(fully_inside)*fully_inside=false;
     if(!std::isfinite(radius)||radius<=0.0f ||
        !std::isfinite(far_distance)||far_distance<=0.0f)return false;
     double distance2=0.0;
@@ -71,6 +75,59 @@ inline bool reflection_probe_sphere_outside_range(
         distance2+=d*d;
     }
     double const limit=double(far_distance)+double(radius)+0.02;
-    return std::isfinite(distance2) && distance2>limit*limit;
+    bool const outside=std::isfinite(distance2) && distance2>limit*limit;
+    if(!outside && fully_inside && std::isfinite(distance2)) {
+        double const inner=double(far_distance)-double(radius)-0.02;
+        *fully_inside=inner>0.0 && distance2<inner*inner;
+    }
+    return outside;
+}
+
+// Main-view three-state classifiers. Keep the existing boolean capture API.
+inline radial_range classify_radial_bounds(
+    gpu_3do_matrix34 const &to_camera,
+    std::array<float,3> const &lo,std::array<float,3> const &hi,float distance)
+{
+    bool inside=false;
+    if(reflection_probe_bounds_outside_range(to_camera,lo,hi,distance,&inside))
+        return radial_range::outside;
+    return inside?radial_range::inside:radial_range::intersecting;
+}
+
+// World-surface boxes already use world coordinates. Avoid constructing
+// and rotating a view-space enclosure: this gives a tighter,
+// rotation-independent bound with only three pairs of axis distances.
+inline radial_range classify_radial_world_bounds(
+    std::array<float,3> const &lo,std::array<float,3> const &hi,
+    std::array<float,3> const &origin,float distance)
+{
+    if(!std::isfinite(distance) || distance<=0.0f)
+        return radial_range::intersecting;
+    double nearest2=0.0,farthest2=0.0;
+    for(unsigned i=0;i<3U;++i) {
+        if(!std::isfinite(lo[i]) || !std::isfinite(hi[i]) ||
+           !std::isfinite(origin[i]) || lo[i]>hi[i])
+            return radial_range::intersecting;
+        double const a=double(lo[i])-origin[i],b=double(hi[i])-origin[i];
+        double const margin=1.e-5*(1.0+std::abs(double(origin[i]))+
+            (std::max)(std::abs(double(lo[i])),std::abs(double(hi[i])))+distance);
+        double const nearest=(std::max)(0.0,(std::max)(a,-b)-margin);
+        double const farthest=(std::max)(std::abs(a),std::abs(b))+margin;
+        nearest2+=nearest*nearest;farthest2+=farthest*farthest;
+    }
+    double const outer=double(distance)+0.02,inner=double(distance)-0.02;
+    if(nearest2>outer*outer)return radial_range::outside;
+    if(inner>0.0 && farthest2<inner*inner)return radial_range::inside;
+    return radial_range::intersecting;
+}
+
+inline radial_range classify_radial_sphere(
+    std::array<float,3> const &center,float radius,
+    std::array<float,3> const &origin,float distance)
+{
+    bool inside=false;
+    if(reflection_probe_sphere_outside_range(center,radius,origin,distance,&inside))
+        return radial_range::outside;
+    return inside?radial_range::inside:radial_range::intersecting;
 }
 } // namespace jkgm

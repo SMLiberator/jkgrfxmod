@@ -18,6 +18,14 @@ Compatible adjacent index-buffer ranges are coalesced into fewer indexed draws w
 
 Camera and reflection frustum/portal tests reject offscreen geometry before submitting it. A conservative Thing-level frustum check can avoid expensive pose work on rejected models.
 
+## Main-camera render distance (radial bounds)
+
+`SetRenderDistance(distance)` uses JKU; zero disables the limit. For eligible cached Things, the existing authored Thing sphere is tested once per shared owner bound. An intersecting sphere is refined using the immutable mesh AABB, then the draw-group AABBs. Inside ranges require no finer radial test; only entirely outside ranges are dropped. Invalid bounds fail open. Existing owner flag exemptions and auxiliary capture policies remain in effect.
+
+Cached world surfaces independently use their world-space AABBs; the main opaque and transparent draws omit outside faces while shared staging retains them for reflection consumers. Sky apertures are exempt. Intersecting ranges are **not** fragment-clipped in this initial CPU-only stage. Impostor/legacy fallback draw paths retain their existing behavior. No new settings are required.
+
+With `profile_renderer`, the sampled `PERF render_distance` counters report accepted, crossing and rejected nodes/faces, sphere and mesh tests, and group-level tests and classifications. Compare the same scene with the old build, especially large models crossing the cutoff.
+
 ## Cache invalidation and memory
 
 Reflection captures retain empty CPU scratch buffer capacity between refreshes, rebuilding live instances and visibility each time. Shared cubemap captures use prepared draw ranges and compatible instanced batches when worker preparation succeeds. Material discovery reuses matching geometry classifications within one capture-discovery invocation.
