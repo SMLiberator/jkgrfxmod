@@ -33,8 +33,8 @@ int main() {
         ==std::array<float,3>{{0.5f,0.25f,0.125f}}));
     assert((jkgm::fog_void_color({{1.0f,0.5f,0.25f}},{{0,100,0.5f}},false)
         ==std::array<float,3>{{0,0,0}}));
-    // Shared ranges only non-LEVELGEO Things. Dedicated Cube
-    // still range all Things; Planar and one-shot EnvMap remain unlimited.
+    // Shared local budget exempts LEVELGEO; the COG cap does not.
+    // Dedicated Cube uses its local radius, and one-shot EnvMap is unrestricted.
     assert(jkgm::reflection_probe_capture_distance_limit(
         6,false,false,64.0f)==64.0f);
     assert(jkgm::reflection_probe_capture_distance_limit(
@@ -55,6 +55,12 @@ int main() {
         4,false,false,64.0f)==0.0f);
     assert(jkgm::reflection_probe_capture_distance_limit(
         6,false,false,0.0f)==0.0f);
+    assert(jkgm::reflection_capture_world_distance_limit(64,20,true,false)==20);
+    assert(jkgm::reflection_capture_world_distance_limit(64,0,true,false)==0);
+    assert(jkgm::reflection_capture_world_distance_limit(64,20,false,false)==64);
+    assert(jkgm::reflection_capture_world_distance_limit(64,20,false,true)==0);
+    assert(jkgm::reflection_probe_thing_distance_limit(64,false,true,0x20U)==0);
+    assert(jkgm::shared_render_distance_limit(64,0,true,0x20U)==0);
     // Range culling uses radial bounds and is disabled only for global
     // captures, exempt Shared owners and explicit unlimited modes.
     assert(jkgm::reflection_probe_bounds_outside_range(
@@ -102,5 +108,28 @@ int main() {
         {{0.0f,0.0f,0.0f}},{{0.0f,0.0f,0.0f}}).covered);
     assert(!jkgm::make_cube_reflection_camera(
         {{0.0f,0.0f,0.0f}},6U).valid);
+    // Every cube face uses the same native 90-degree cutoff interval.
+    auto const limits=jkgm::make_radial_depth_limits(10,1,1);
+    auto const params=limits.shader_parameters(10);
+    assert(limits.enabled());
+    for(unsigned face=0;face<6;++face) {
+        auto const cube=jkgm::make_cube_reflection_camera(origin,face);
+        auto const view=jkgm::planar_camera_native_view(cube);
+        for(int i=1;i<=1500;++i) {
+            float const y=i*0.01f;
+            for(float h:{0.0f,0.5f,1.0f})
+                for(float v:{0.0f,0.5f,1.0f}) {
+                    std::array<float,3> point{};
+                    for(unsigned axis=0;axis<3;++axis)
+                        point[axis]=y*(cube.forward[axis]+h*cube.right[axis]+v*cube.up[axis]);
+                    auto const q=jkgm::gpu_3do_native_transform_point(view,point);
+                    float const d2=q[0]*q[0]+q[1]*q[1]+q[2]*q[2];
+                    float const inv=1.0f/q[1];
+                    bool const discard=inv<params[2] ||
+                        (inv<params[1] && d2>params[0]);
+                    assert(discard==(d2>params[0]));
+                }
+        }
+    }
     return 0;
 }

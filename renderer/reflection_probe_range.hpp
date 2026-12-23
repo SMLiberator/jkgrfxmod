@@ -98,7 +98,7 @@ inline bool reflection_probe_bounds_outside_range(
         // Only project the forward axis first. If every visible fragment
         // lies in front of accept, even offscreen corners cannot matter.
         double const lo_y=double(y)-extent_y,hi_y=double(y)+extent_y;
-        if(lo_y>depth->reject || (fully_inside && hi_y<depth->accept)) {
+        if(lo_y>depth->reject || hi_y<depth->accept) {
             double magnitude=std::fabs(double(m[10]));
             for(unsigned k=0;k<3;++k)magnitude+=std::fabs(double(m[3*k+1]))*
                 (std::max)(std::fabs(double(lo[k])),std::fabs(double(hi[k])));
@@ -107,8 +107,8 @@ inline bool reflection_probe_bounds_outside_range(
                 if(depth_decided)*depth_decided=true;
                 return true;
             }
-            if(fully_inside && hi_y+margin<depth->accept) {
-                *fully_inside=true;
+            if(hi_y+margin<depth->accept) {
+                if(fully_inside)*fully_inside=true;
                 if(depth_decided)*depth_decided=true;
                 return false;
             }

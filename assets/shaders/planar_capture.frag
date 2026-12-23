@@ -10,6 +10,7 @@ in float capture_static_light;
 in float capture_extra_light;
 in vec3 capture_vertex_rgb;
 flat in float capture_authored_mode;
+flat in vec3 capture_radial_clip;
 uniform sampler2D albedo_map;
 uniform sampler2D emissive_map;
 uniform sampler2D impostor_metal_surface;
@@ -43,6 +44,14 @@ float capture_fog_fraction(float depth) {
 }
 
 void main() {
+    // Same conservative reciprocal-depth interval as the main camera.
+    // Sky apertures and unrestricted captures never enter the radial test.
+    if(capture_sky_mode==0 && capture_radial_clip.x>0.0) {
+        float inv_depth=gl_FragCoord.w;
+        if(inv_depth<capture_radial_clip.z)discard;
+        if((capture_radial_clip.y<=0.0 || inv_depth<capture_radial_clip.y) &&
+           dot(capture_view_position,capture_view_position)>capture_radial_clip.x)discard;
+    }
     out_impostor_surface=vec4(0.0);
     out_impostor_emission=vec4(0.0);
     // R8 code 255 is reserved for uncovered texels. The normal capture

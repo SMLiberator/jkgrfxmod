@@ -2081,9 +2081,11 @@ void main() {
         engine_camera planar_capture_camera{};
         std::optional<planar_reflection_plane> planar_last_completed_plane;
         uint64_t planar_last_capture_revision=0U;
+        float planar_last_render_distance=0.0f;
         std::chrono::steady_clock::time_point planar_last_refresh{};
         // Independent reflected-camera draw list, never added to main visibility.
         std::vector<world_cache_draw_candidate> planar_frame_candidates;
+        std::vector<radial_range> planar_world_ranges;
         std::vector<world_cache_draw_candidate> reflection_sky_candidates;
         // Immutable material organization shared by probe owners and faces.
         reflection_capture_world_buckets reflection_world_buckets;
@@ -3442,6 +3444,7 @@ void main() {
                 planar_capture_ready=false;
                 planar_last_completed_plane.reset();
                 planar_last_capture_revision=0U;
+                planar_last_render_distance=0.0f;
                 planar_last_refresh={};
                 // New scenes may reuse native owner IDs; never sample old probes.
                 reflection_probes.clear();
@@ -17089,6 +17092,7 @@ void main() {
         {
             frame_world_cache_camera.valid=false;
             planar_frame_candidates.clear();
+            planar_world_ranges.clear();
             planar_thing_sector_visibility.clear();
             planar_reflection_sky_visibility.clear();
             planar_thing_visibility_frame=~uint64_t(0);
@@ -17941,7 +17945,8 @@ void main() {
         // Called only after the planar receiver, interval, projection and
         // framebuffer checks have admitted an actual refresh.
         void prepare_planar_world(engine_camera const &reflected,
-                                  gpu_3do_matrix34 const &reflection_view)
+                                  gpu_3do_matrix34 const &reflection_view,
+                                  float distance,size_t &range_rejected)
         {
             auto &cache=*world_cache_target;
             auto const &cam=frame_world_cache_camera;
@@ -18131,11 +18136,25 @@ void main() {
                 special_candidates.begin(),special_candidates.end());
             for(auto const &candidate:reflected_candidates) {
                 if(candidate.passable_adjoin || (candidate.face_type&0x2U))continue;
+                auto radial=radial_range::inside;
+                if(distance>0.0f && !candidate.sky_flags) {
+                    radial=radial_range::intersecting;
+                    if(candidate.surface_index<cache.cached_surface_lookup.size()) {
+                        auto const index=cache.cached_surface_lookup[candidate.surface_index];
+                        if(index<cache.mesh.surfaces.size()) {
+                            auto const &range=cache.mesh.surfaces[index];
+                            radial=classify_radial_world_bounds(range.bounds_min,range.bounds_max,
+                                reflected.position,distance);
+                        }
+                    }
+                    if(radial==radial_range::outside){++range_rejected;continue;}
+                }
                 if(!reflection_world_buckets.contains(candidate.surface_index)) {
                     if(!stage_world_face(candidate))continue;
                     reflection_world_buckets.remember(candidate);
                 }
                 planar_frame_candidates.push_back(candidate);
+                planar_world_ranges.push_back(radial);
             }
             if(the_config->profile_renderer)
                 world_stage_window.secondary_faces+=pending_world_uploads.size()-prior;
@@ -20100,8 +20119,10 @@ void main() {
             setup.height=std::clamp(
                 int(std::lround(double(display_h)*capture_scale)),32,16384);
             float const interval=the_config->reflection_capture_update_interval;
+            float const planar_distance=get_render_distance();
             bool same_plane=planar_last_completed_plane.has_value() &&
-                planar_last_capture_revision==world_cache_target->revision;
+                planar_last_capture_revision==world_cache_target->revision &&
+                planar_last_render_distance==planar_distance;
             if(same_plane) {
                 for(int j=0;j<3;++j) {
                     if(std::fabs(planar_capture_plane->normal[j]-
@@ -20136,6 +20157,15 @@ void main() {
             auto const projection=make_offscreen_capture_projection(
                 setup.width,setup.height,camera.fov,0.0f,far_plane);
             if(!projection.valid || projection.orthographic)return;
+            auto const planar_depth=make_radial_depth_limits(planar_distance,
+                projection.half_horizontal,projection.aspect);
+            auto const planar_radial=planar_depth.shader_parameters(planar_distance);
+            std::array<float,3> const no_radial_clip{};
+            // Use the capture target's actual aspect, not the rounded display frustum.
+            reflected_frustum.far_left=-projection.half_horizontal;
+            reflected_frustum.right=projection.half_horizontal;
+            reflected_frustum.far_top=projection.half_horizontal/projection.aspect;
+            reflected_frustum.bottom=-reflected_frustum.far_top;
             if(!planar_capture_target)
                 planar_capture_target=
                     std::make_unique<offscreen_capture_target>();
@@ -20157,7 +20187,8 @@ void main() {
             auto const begun=std::chrono::steady_clock::now();
             reflection_world_buckets.seed(world_cache_target->cached_surface_lookup.size(),
                                           world_cache_target->frame_render_candidates);
-            prepare_planar_world(reflected,view);
+            size_t world_range_rejected=0U;
+            prepare_planar_world(reflected,view,planar_distance,world_range_rejected);
             upload_world_attributes();
             size_t world_drawn=0,model_drawn=0,model_candidates=0;
             size_t world_culled=0,model_culled=0,thing_radius_culled=0;
@@ -20233,12 +20264,20 @@ void main() {
                                 });
                             things.erase(first_rejected,things.end());
                         }
-                        // Order eligible Things for stable cache reuse,
-                        // but never discard them based on distance/order.
-                        // Only independent portal/frustum visibility may cull.
+                        // Cull verified owner spheres before expensive pose acquisition.
+                        if(planar_distance>0.0f)things.erase(std::remove_if(
+                            things.begin(),things.end(),[&](auto const &thing) {
+                                float const limit=render_distance_for_thing(
+                                    planar_distance,true,thing.thing_flags);
+                                bool const outside=limit>0.0f &&
+                                    planar_reflection_thing_outside_probe_range(
+                                        read,thing,reflected.position,limit);
+                                if(outside)++thing_radius_culled;
+                                return outside;
+                            }),things.end());
                         sort_reflection_things_by_distance(things,reflected.position);
-                        // No nearest-N truncation: distant architecture and
-                        // horizon Things must remain visible in reflections.
+                        // No nearest-N truncation; the explicit radius is the only
+                        // additional bound beyond independent camera visibility.
                         offscreen=acquire_planar_reflection_offscreen_gpu(
                             things,things.size(),
                             radius_cull_available
@@ -20286,6 +20325,26 @@ void main() {
                    !inst.ghost_thing &&
                    !excluded_thing_types.excluded(read_thing_type,inst.shadow_owner))
                     planar_models.push_back(&inst);
+            // Resolve verified owner flags before workers; unknown and sky owners fail open.
+            std::vector<float> planar_model_limits(planar_models.size(),0.0f);
+            if(planar_distance>0.0f && engine_material_debug::matches_tested_executable()) {
+                std::unordered_map<uint64_t,float> owner_limits;
+                for(size_t i=0;i<planar_models.size();++i) {
+                    auto const &inst=*planar_models[i];
+                    if(!inst.shadow_owner || inst.skybox_vertex_lighting)continue;
+                    auto found=owner_limits.find(inst.shadow_owner);
+                    if(found==owner_limits.end()) {
+                        uintptr_t const at=uintptr_t(uint32_t(inst.shadow_owner>>32U));
+                        uint32_t flags=0U,signature=0U;
+                        bool const known=planar_reflection_valid_native_pointer(at) &&
+                            read_thing_type(at,&flags,4U) && read_thing_type(at+0x74U,&signature,4U) &&
+                            signature==uint32_t(inst.shadow_owner);
+                        found=owner_limits.emplace(inst.shadow_owner,
+                            render_distance_for_thing(planar_distance,known,flags)).first;
+                    }
+                    planar_model_limits[i]=found->second;
+                }
+            }
             auto &planar_model_visibility=planar_visibility_scratch;
             auto &planar_world_rejected=planar_world_visibility_scratch;
             constexpr bool accept_whole_mesh=true,compact_visibility=true;
@@ -20315,8 +20374,8 @@ void main() {
                             workers.for_each_lane_job(lane,planar_models.size(),[&](size_t i) {
                                     prepare_reflection_capture_parallel_visibility(
                                         *planar_models[i],view,reflected_frustum,
-                                        0.0f,planar_model_visibility[i],
-                                        accept_whole_mesh,false,compact_visibility); // planar serial path uses GL face culling
+                                        planar_model_limits[i],planar_model_visibility[i],
+                                        accept_whole_mesh,false,compact_visibility,false,false,false,false,&planar_depth); // planar serial path uses GL face culling
                                 });
                             for(size_t i=lane;i<planar_frame_candidates.size();
                                 i+=active_lanes) {
@@ -20424,7 +20483,7 @@ void main() {
             cache.bind_surface_descriptors();
             gl::bind_vertex_array(cache.vao);
             gl::set_front_face_raw(GL_CW); // reflected camera reverses handedness
-            std::map<std::tuple<uintptr_t,int32_t,uint32_t>,
+            std::map<std::tuple<uintptr_t,int32_t,uint32_t,bool>,
                 std::vector<world_cache_draw_candidate const *>> world_groups;
             size_t planar_world_index=0U;
             for(auto const &face:planar_frame_candidates) {
@@ -20445,13 +20504,14 @@ void main() {
                     ++world_culled;continue;
                 }
                 world_groups[std::make_tuple(face.material,face.cel,
-                    face.geometry_mode)].push_back(&face);
+                    face.geometry_mode,planar_world_ranges[face_index]==radial_range::intersecting)].push_back(&face);
             }
             std::vector<GLsizei> world_counts;
             std::vector<void const *> world_offsets;
             struct planar_emissive_world_batch {
                 gpu_3do_texture material;
                 bool solid=false;
+                bool radial=false;
                 std::vector<GLsizei> counts;
                 std::vector<void const *> offsets;
             };
@@ -20477,10 +20537,11 @@ void main() {
                 // populated the mirrored depth buffer.
                 if(mat.emissive_only) {
                     emissive_world.push_back(
-                        {mat,solid,world_counts,world_offsets});
+                        {mat,solid,std::get<3>(entry.first),world_counts,world_offsets});
                     continue;
                 }
                 if(!submit_material(mat,solid))continue;
+                shader.set_radial_clip(std::get<3>(entry.first)?planar_radial:no_radial_clip);
                 glMultiDrawElements(GL_TRIANGLES,world_counts.data(),
                     GL_UNSIGNED_INT,world_offsets.data(),
                     static_cast<GLsizei>(world_counts.size()));
@@ -20498,6 +20559,7 @@ void main() {
                 gpu_3do_texture material;
                 bool solid=false,reversed=false,two_sided=false;
                 float depth=0.0f;
+                std::array<float,3> radial_clip{};
             };
             std::vector<planar_emissive_model_group> emissive_models;
             std::vector<planar_emissive_model_group> faded_models;
@@ -20528,14 +20590,16 @@ void main() {
                     gpu_3do_native_modelview(view,inst.transform);
                 if(!gpu_3do_matrix_finite(modelview))return;
                 std::array<float,3> mesh_min{},mesh_max{};
-                bool mesh_inside=false;
+                bool mesh_inside=parallel && parallel->mesh_inside;
+                bool mesh_range_inside=parallel && parallel->mesh_range_inside;
+                float const model_distance=planar_model_limits[model_index];
                 if((parallel &&
                     parallel->mesh!=reflection_capture_cull::visible) ||
                    (!parallel &&
                     inst.geometry->cached_group_bounds(mesh_min,mesh_max) &&
-                    gpu_3do_batch_outside_frustum(
-                        reflected_frustum,modelview,mesh_min,mesh_max,
-                        accept_whole_mesh?&mesh_inside:nullptr))) {
+                    reflection_capture_bounds_reason(modelview,reflected_frustum,model_distance,
+                        mesh_min,mesh_max,&mesh_inside,&mesh_range_inside,false,false,&planar_depth)
+                        !=reflection_capture_cull::visible)) {
                     model_culled+=inst.geometry->groups.size();
                     return; // avoid GL cache lookup and every group test
                 }
@@ -20551,6 +20615,8 @@ void main() {
                 }
                 shader.set_modelview(modelview,true,
                     glmesh->second->vertex_format);
+                auto const radial=model_distance>0.0f && !mesh_range_inside?planar_radial:no_radial_clip;
+                shader.set_radial_clip(radial);
                 shader.set_thing_fade(inst.thing_opacity,
                     inst.thing_dither && inst.thing_opacity<0.999f?2:0);
                 shader.set_model_lighting(inst.ambient,inst.effective_light_mode,
@@ -20578,10 +20644,12 @@ void main() {
                     auto const &group=inst.geometry->groups[group_index];
                     if((parallel && !compact &&
                         parallel->groups[group_index]!=reflection_capture_cull::visible) ||
-                       (!parallel && !(mesh_inside && group.count!=0U) &&
-                        gpu_3do_batch_outside_frustum(
-                           reflected_frustum,modelview,
-                           group.bounds_min,group.bounds_max))) {
+                       (!parallel && reflection_capture_bounds_reason(
+                           modelview,reflected_frustum,model_distance,
+                           group.bounds_min,group.bounds_max,nullptr,nullptr,
+                           mesh_inside && group.count!=0U,
+                           mesh_range_inside && group.count!=0U,&planar_depth)
+                           !=reflection_capture_cull::visible)) {
                         ++model_culled;continue;
                     }
                     bool const solid=group.solid_color ||
@@ -20593,7 +20661,7 @@ void main() {
                         emissive_models.push_back({
                             &inst,&group,modelview,mat,solid,
                             gpu_3do_reversed_winding(inst.transform),
-                            group.nonplanar || (group.face_type&1U)!=0U});
+                            group.nonplanar || (group.face_type&1U)!=0U,0.0f,radial});
                         continue;
                     }
                     if(inst.thing_opacity<0.999f && !inst.thing_dither) {
@@ -20603,7 +20671,7 @@ void main() {
                         faded_models.push_back({
                             &inst,&group,modelview,mat,solid,
                             gpu_3do_reversed_winding(inst.transform),
-                            group.nonplanar || (group.face_type&1U)!=0U,depth});
+                            group.nonplanar || (group.face_type&1U)!=0U,depth,radial});
                         continue;
                     }
                     if(!submit_material(mat,solid))continue;
@@ -20643,6 +20711,7 @@ void main() {
                     if(it==gpu_3do_gl_cache.end())continue;
                     shader.set_modelview(draw.modelview,true,
                         it->second->vertex_format);
+                    shader.set_radial_clip(draw.radial_clip);
                     shader.set_thing_fade(inst.thing_opacity,1);
                     shader.set_model_lighting(inst.ambient,inst.effective_light_mode,
                         make_point(inst.colormap_tint[0],inst.colormap_tint[1],
@@ -20680,6 +20749,7 @@ void main() {
                 shader.set_modelview(view,false);
                 shader.set_thing_fade(1.0f,0);
                 for(auto const &batch:emissive_world) {
+                    shader.set_radial_clip(batch.radial?planar_radial:no_radial_clip);
                     if(!submit_material(batch.material,batch.solid))continue;
                     glMultiDrawElements(GL_TRIANGLES,batch.counts.data(),
                         GL_UNSIGNED_INT,batch.offsets.data(),
@@ -20691,6 +20761,7 @@ void main() {
                     if(it==gpu_3do_gl_cache.end())continue;
                     shader.set_modelview(batch.modelview,true,
                         it->second->vertex_format);
+                    shader.set_radial_clip(batch.radial_clip);
                     auto const &inst=*batch.instance;
                     shader.set_thing_fade(inst.thing_opacity,0);
                     shader.set_model_lighting(
@@ -20751,6 +20822,7 @@ void main() {
             planar_capture_ready=true;
             planar_last_completed_plane=*planar_capture_plane;
             planar_last_capture_revision=world_cache_target->revision;
+            planar_last_render_distance=planar_distance;
             planar_last_refresh=std::chrono::steady_clock::now();
             if((gpu_3do_present_serial%120U)==0U) {
                 auto const us=std::chrono::duration_cast<
@@ -20762,6 +20834,10 @@ void main() {
                          " plane_source=material",
                          " world_faces=",world_drawn,
                          " world_culled=",world_culled,
+                         " render_distance=",planar_distance,
+                         " world_range_rejected=",world_range_rejected,
+                         " depth_accept_limit=",planar_depth.accept,
+                         " depth_reject_limit=",planar_depth.reject,
                          " parallel=",planar_parallel?1:0,
                          " parallel_work=",planar_parallel_work,
                          " parallel_us=",planar_parallel_wall_us,

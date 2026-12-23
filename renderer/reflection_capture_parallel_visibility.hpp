@@ -47,19 +47,20 @@ enum class reflection_capture_cull : uint8_t {
 };
 
 // Use the exact tests and ordering of the serial Cube/Planar paths.
-// Radius is ONLY an explicit Cube Thing limit; world and Planar use 0.
+// Radius is supplied by the capture policy (zero disables clipping).
 inline reflection_capture_cull reflection_capture_bounds_reason(
     gpu_3do_matrix34 const &modelview,
     gpu_3do_native_frustum const &frustum,
     float radius,
     std::array<float,3> const &lo,std::array<float,3> const &hi,
     bool *fully_inside=nullptr,bool *range_inside=nullptr,
-    bool skip_frustum=false,bool skip_range=false)
+    bool skip_frustum=false,bool skip_range=false,
+    radial_depth_limits const *depth=nullptr)
 {
     if(fully_inside)*fully_inside=false;
     if(range_inside)*range_inside=false;
     if(radius>0.0f && !skip_range &&
-       reflection_probe_bounds_outside_range(modelview,lo,hi,radius,range_inside))
+       reflection_probe_bounds_outside_range(modelview,lo,hi,radius,range_inside,depth))
         return reflection_capture_cull::range;
     // Frustum and radial containment are independent.
     if(!skip_frustum &&
@@ -299,7 +300,8 @@ inline void prepare_reflection_capture_parallel_visibility(
     reflection_capture_parallel_visibility &out,
     bool accept_whole_mesh=false,bool test_backfaces=true,
     bool compact=false,bool prepare_batches=false,bool defer_gpu_groups=false,
-    bool defer_partial_frustum=false,bool defer_partial_radial=false)
+    bool defer_partial_frustum=false,bool defer_partial_radial=false,
+    radial_depth_limits const *depth=nullptr)
 {
     out.ready=false;
     out.compact_ready=false;
@@ -326,7 +328,7 @@ inline void prepare_reflection_capture_parallel_visibility(
         out.mesh=reflection_capture_bounds_reason(
             out.modelview,frustum,thing_radius,lo,hi,
             accept_whole_mesh?&out.mesh_inside:nullptr,
-            accept_whole_mesh?&out.mesh_range_inside:nullptr);
+            accept_whole_mesh?&out.mesh_range_inside:nullptr,false,false,depth);
         if(out.mesh!=reflection_capture_cull::visible) {
             out.groups.clear();
             out.ready=true;
@@ -351,7 +353,7 @@ inline void prepare_reflection_capture_parallel_visibility(
         auto reason=reflection_capture_bounds_reason(
             out.modelview,frustum,thing_radius,
             group.bounds_min,group.bounds_max,nullptr,nullptr,
-            accepted_frustum,accepted_range);
+            accepted_frustum,accepted_range,depth);
         if(accepted_range)++out.group_range_tests_avoided;
         if(accepted_frustum && reason!=reflection_capture_cull::range)
             ++out.group_frustum_tests_avoided;

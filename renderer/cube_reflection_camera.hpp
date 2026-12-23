@@ -7,8 +7,8 @@
 #include <cstdint>
 
 namespace jkgm {
-// Dedicated Cube range all native Things. Shared ranges only ordinary
-// Things; LEVELGEO (0x8), world surfaces and sky stay unrestricted.
+// Dedicated Cube uses its configured probe radius. Shared keeps the
+// ordinary-Thing limit separately from the COG world distance.
 inline float reflection_probe_capture_distance_limit(
     int mode,bool global_capture,bool shared_capture,float configured)
 {
@@ -24,8 +24,18 @@ inline float reflection_probe_thing_distance_limit(
     float configured_limit,bool shared_capture,
     bool flags_known,uint32_t flags)
 {
-    return shared_capture &&
-        (!flags_known || (flags&0x8U)!=0U) ?0.0f:configured_limit;
+    return (flags_known && (flags&0x20U)!=0U) ||
+        (shared_capture && (!flags_known || (flags&0x8U)!=0U))
+        ?0.0f:configured_limit;
+}
+// World bounds use the COG radius for Shared, the local radius for Cube.
+// The Shared ordinary-Thing budget must not truncate distant architecture
+// unless SetRenderDistance actually requests a world cutoff.
+inline float reflection_capture_world_distance_limit(float probe_limit,float cog_limit,
+    bool shared_capture,bool global_capture)
+{
+    float const radius=global_capture?0.0f:(shared_capture?cog_limit:probe_limit);
+    return std::isfinite(radius) && radius>0.0f?radius:0.0f;
 }
 // The independent Shared probe range stays intact. The COG limit
 // adds a cap, including to LEVELGEO models (not actual world surfaces).

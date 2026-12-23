@@ -178,6 +178,40 @@ int main() {
                     modelview,f,radius,geo->groups[i]));
         }
     };
+    // Identical depth-first classification in worker/serial collectors.
+    // A shallow box can extend outside the sphere offscreen, yet all
+    // visible fragments are inside; a deep box is rejected immediately.
+    {
+        auto const d=make_radial_depth_limits(10,1,1);
+        bool accepted=false,decided=false;
+        assert(!reflection_probe_bounds_outside_range(view,{{-20,2,-20}},
+            {{20,4,20}},10,&accepted,&d,&decided) && accepted && decided);
+        assert(!reflection_probe_bounds_outside_range(view,{{-20,2,-20}},
+            {{20,4,20}},10,nullptr,&d,&decided) && decided);
+        assert(reflection_capture_bounds_reason(view,f,10,{{-1,11,-1}},
+            {{1,12,1}},nullptr,nullptr,false,false,&d)==reflection_capture_cull::range);
+        auto sample=inst;
+        auto mesh=std::make_shared<gpu_3do_geometry>();
+        mesh->groups.resize(3);
+        mesh->groups[0].bounds_min={{-6,2,-2}};
+        mesh->groups[0].bounds_max={{6,4,2}};
+        mesh->groups[1].bounds_min={{-1,9,-1}};
+        mesh->groups[1].bounds_max={{1,11,1}};
+        mesh->groups[2].bounds_min={{-1,12,-1}};
+        mesh->groups[2].bounds_max={{1,13,1}};
+        for(auto &g:mesh->groups)g.count=3;
+        sample.geometry=mesh;
+        sample.transform=identity();
+        reflection_capture_parallel_visibility serial{},compact{};
+        prepare_reflection_capture_parallel_visibility(sample,view,f,10,serial,
+            true,false,false,false,false,false,false,&d);
+        prepare_reflection_capture_parallel_visibility(sample,view,f,10,compact,
+            true,false,true,true,false,false,false,&d);
+        check_compact(serial,compact);
+        assert(serial.groups[0]==reflection_capture_cull::visible);
+        assert(serial.groups[1]==reflection_capture_cull::visible);
+        assert(serial.groups[2]==reflection_capture_cull::range);
+    }
     // Check boundary/intersection cases with whole acceptance enabled and
     // reuse the output across capture modes (no stale acceptance/flags).
     {

@@ -24,6 +24,7 @@ uniform vec4 jk_color_filter,jk_color_tint,jk_color_add_fade;
 uniform float jk_light_limit;
 uniform float model_ambient,model_effective_light_mode;
 uniform vec3 model_cmp_tint,model_sector_tint;
+uniform vec3 radial_clip;
 // 24 instances * six vec4s, below the GL 3.3 minimum vertex uniform limit.
 // First four vectors contain the original affine columns; the first two W
 // components carry ambient and effective light mode. Last two carry tints.
@@ -54,6 +55,7 @@ out float capture_static_light;
 out float capture_extra_light;
 out vec3 capture_vertex_rgb;
 flat out float capture_authored_mode;
+flat out vec3 capture_radial_clip;
 vec3 jk_capture_color(vec3 raw,vec3 cmp,vec3 sector_tint) {
     vec3 initial=raw*cmp;
     vec3 capped=jk_light_limit<=1.0
@@ -77,6 +79,7 @@ void main() {
     vec4 basis_r=view_right,basis_f=view_forward,basis_u=view_up,basis_o=view_origin;
     float ambient=model_ambient,effective_mode=model_effective_light_mode;
     vec3 cmp=model_cmp_tint,sector_tint=model_sector_tint;
+    capture_radial_clip=radial_clip;
     if(is_model!=0 && capture_instance_count>0) {
         int i=6*gl_InstanceID;
 #if defined(JKGM_INSTANCE_SSBO) && defined(JKGM_OPAQUE_GROUP_MDI)
@@ -91,8 +94,11 @@ void main() {
         basis_o=capture_instance_fetch(i+3);
         ambient=basis_r.w;
         effective_mode=basis_f.w;
-        cmp=capture_instance_fetch(i+4).xyz;
+        vec4 cmp_data=capture_instance_fetch(i+4);
+        cmp=cmp_data.xyz;
         sector_tint=capture_instance_fetch(i+5).xyz;
+        // Three previously unused W components, identical for uniform and SSBO instances.
+        capture_radial_clip=vec3(basis_u.w,basis_o.w,cmp_data.w);
     }
     vec3 p=local_position.x*basis_r.xyz+
            local_position.y*basis_f.xyz+

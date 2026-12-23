@@ -414,6 +414,11 @@
                         selected_mode,candidate.is_global,candidate.is_shared,
                         the_config->reflection_probe_max_distance);
                 float const cog_render_distance=candidate.is_shared?get_render_distance():0.0f;
+                float const world_distance_limit=reflection_capture_world_distance_limit(
+                    probe_distance_limit,cog_render_distance,candidate.is_shared,candidate.is_global);
+                auto const world_depth=make_radial_depth_limits(world_distance_limit,1.0f,1.0f);
+                auto const world_radial_params=world_depth.shader_parameters(world_distance_limit);
+                std::array<float,3> const no_radial_clip{};
                 float const far_plane=reflection_capture_scene_far(focus);
                 if(!(std::isfinite(far_plane)&&far_plane>0.1f))continue;
                 int const side=candidate.is_global
@@ -431,7 +436,7 @@
                 float const interval=candidate.is_global?0.0f:
                     the_config->reflection_capture_update_interval;
                 if(entry.ready && !needs_reconfigure &&
-                   entry.render_distance==cog_render_distance && interval>0.0f &&
+                   entry.render_distance==world_distance_limit && interval>0.0f &&
                    std::chrono::duration<float>(
                        now-entry.last_refresh).count()<interval) {
                     // A held probe is normal: display that same completed
@@ -566,11 +571,11 @@
                                (candidate.is_global &&
                                 !capture_static_owner(owner)))return true;
                             // Apply the same policy before native poses.
-                            // Shared exempts LEVELGEO from the range limit.
+                            // Shared's local Thing budget exempts LEVELGEO; its COG limit does not.
                             float const thing_limit=candidate.is_shared
                                 ?shared_render_distance_limit(probe_distance_limit,
                                     cog_render_distance,true,thing.thing_flags)
-                                :probe_distance_limit;
+                                :reflection_probe_thing_distance_limit(probe_distance_limit,false,true,thing.thing_flags);
                             if(thing_limit>0.0f &&
                                planar_reflection_thing_outside_probe_range(
                                    read,thing,focus,thing_limit)) {
@@ -637,10 +642,27 @@
                 for(auto const &inst:capture_offscreen.nodes)
                     if(inst.shadow_owner)acquired.insert(inst.shadow_owner);
                 auto &cache=*world_cache_target;
+                // Radial world bounds are orientation independent: classify once
+                // for all six views, before staging/uploading new faces.
+                std::vector<radial_range> capture_world_ranges;
+                size_t world_range_rejected=0U,world_range_crossing=0U,world_range_accepted=0U;
+                if(world_distance_limit>0.0f)
+                    capture_world_ranges.resize(cache.cached_surface_lookup.size(),radial_range::inside);
                 prepare_capture_world([&](world_cache_surface_range const &surface) {
                     auto const &all=all_directions_visibility;
-                    return !all.valid || (surface.surface_index<all.surfaces.size() &&
-                                          all.surfaces[surface.surface_index]);
+                    if(all.valid && (surface.surface_index>=all.surfaces.size() ||
+                                      !all.surfaces[surface.surface_index]))return false;
+                    if(!capture_world_ranges.empty() &&
+                       surface.surface_index<capture_world_ranges.size() &&
+                       !(surface.surface_flags&0x600U)) {
+                        auto const range=classify_radial_world_bounds(surface.bounds_min,
+                            surface.bounds_max,focus,world_distance_limit);
+                        capture_world_ranges[surface.surface_index]=range;
+                        if(range==radial_range::outside){++world_range_rejected;return false;}
+                        if(range==radial_range::inside)++world_range_accepted;
+                        else ++world_range_crossing;
+                    }
+                    return true;
                 });
                 upload_world_attributes();
 
@@ -674,6 +696,9 @@
                 reflection_capture_buffer_scope<float> limits_lease(
                     capture_model_distance_limits,&probe_model_limits);
                 capture_model_distance_limits.reserve(capture_models.size());
+                std::vector<radial_depth_limits> capture_model_depth_limits;
+                capture_model_depth_limits.reserve(capture_models.size());
+                std::map<float,radial_depth_limits> depth_memo;
                 size_t shared_range_exempt_nodes=0U;
                 for(auto const *inst:capture_models) {
                     float limit=probe_distance_limit;
@@ -697,7 +722,11 @@
                         limit=found->second;
                         if(limit==0.0f)++shared_range_exempt_nodes;
                     }
+                    if(inst->skybox_vertex_lighting)limit=0.0f;
                     capture_model_distance_limits.push_back(limit);
+                    auto const inserted=depth_memo.try_emplace(limit);
+                    if(inserted.second)inserted.first->second=make_radial_depth_limits(limit,1.0f,1.0f);
+                    capture_model_depth_limits.push_back(inserted.first->second);
                 }
                 // Resolve live MAT/cel once per distinct key per refresh,
                 // never persist the result into another game frame.
@@ -836,7 +865,8 @@
                                             capture_model_visibility[job],accept_whole_mesh,true,compact_visibility,prepare_batches,
                                             gpu_capture_groups && gpu_geometry_eligible[job%count]!=0U,
                                             the_config->experimental_gpu_reflection_frustum,
-                                            the_config->experimental_gpu_reflection_radial);
+                                            the_config->experimental_gpu_reflection_radial,
+                                            &capture_model_depth_limits[job%count]);
                                     }
                                     for(size_t job=lane;job<size_t(face_count)*world_count;job+=lanes) {
                                         size_t const f=job/world_count;
@@ -986,8 +1016,7 @@
                         ?&portal_visibility.surfaces:nullptr;
                     gpu_3do_native_frustum frustum=
                         frame_world_cache_camera.frustum;
-                    // World geometry has no dedicated probe distance
-                    // limit. Thing radius checks remain independent.
+                    // Projection far remains independent of the radial world/Thing cutoff.
                     frustum.clip_far=0;
                     frustum.near_plane=0.01f;
                     frustum.far_plane=far_plane;
@@ -1106,8 +1135,10 @@
             auto const world_started=profile_shared
                 ?profile_clock::now():profile_clock::time_point{};
             size_t visibility_slot=size_t(face)*reflection_world_buckets.size();
+            std::vector<GLsizei> radial_counts;
+            std::vector<void const *> radial_offsets;
             for(auto const &bucket:reflection_world_buckets.buckets()) {
-                counts.clear();offsets.clear();
+                counts.clear();offsets.clear();radial_counts.clear();radial_offsets.clear();
                 for(size_t const index:bucket.surfaces) {
                     auto const &surface=cache.mesh.surfaces[index];
                     if(capture_visibility_ready) {
@@ -1126,27 +1157,39 @@
                         ++total_world_bounds_culled;continue;
                     }
                     }
-                    counts.push_back(GLsizei(surface.count));
-                    offsets.push_back(reinterpret_cast<void const *>(
+                    bool const crossing=!capture_world_ranges.empty() &&
+                        surface.surface_index<capture_world_ranges.size() &&
+                        capture_world_ranges[surface.surface_index]==radial_range::intersecting;
+                    auto &selected_counts=crossing?radial_counts:counts;
+                    auto &selected_offsets=crossing?radial_offsets:offsets;
+                    selected_counts.push_back(GLsizei(surface.count));
+                    selected_offsets.push_back(reinterpret_cast<void const *>(
                         uintptr_t(surface.first_index)*sizeof(uint32_t)));
                 }
-                if(counts.empty())continue;
+                if(counts.empty() && radial_counts.empty())continue;
                 auto const &mat=resolve_capture_material(bucket.key);
                 bool const solid=std::get<2>(bucket.key);
                 if(!submit_material(mat,solid,bucket.key,false))continue;
-                glMultiDrawElements(GL_TRIANGLES,counts.data(),
-                    GL_UNSIGNED_INT,offsets.data(),GLsizei(counts.size()));
-                if(profile_shared) {
-                    ++shared_capture_profile_window.world_batches;
-                    shared_capture_profile_window.world_ranges+=counts.size();
-                }
-                world_drawn+=counts.size();
+                auto submit_ranges=[&](auto const &ns,auto const &os,auto const &params) {
+                    if(ns.empty())return;
+                    shader.set_radial_clip(params);
+                    glMultiDrawElements(GL_TRIANGLES,ns.data(),
+                        GL_UNSIGNED_INT,os.data(),GLsizei(ns.size()));
+                    if(profile_shared) {
+                        ++shared_capture_profile_window.world_batches;
+                        shared_capture_profile_window.world_ranges+=ns.size();
+                    }
+                    world_drawn+=ns.size();
+                };
+                submit_ranges(counts,offsets,no_radial_clip);
+                submit_ranges(radial_counts,radial_offsets,world_radial_params);
             }
             if(profile_shared)shared_capture_profile_window.cpu_ns[3]+=
                 elapsed_profile_ns(world_started,profile_clock::now());
             struct capture_instance_member {
                 gpu_3do_instance const *instance;
                 reflection_capture_parallel_visibility const *visibility;
+                std::array<float,3> radial_clip{};
             };
             struct capture_instance_bucket {
                 std::vector<capture_instance_member> members;
@@ -1165,6 +1208,7 @@
                     for(size_t k=0;k<3U;++k)d[4U*axis+k]=m[3U*axis+k];
                 d[3]=source.ambient;
                 d[7]=float(source.effective_light_mode);
+                d[11]=member.radial_clip[0];d[15]=member.radial_clip[1];d[19]=member.radial_clip[2];
                 for(size_t k=0;k<3U;++k) {
                     d[16U+k]=source.colormap_tint[k];
                     d[20U+k]=source.sector_tint[k];
@@ -1175,7 +1219,8 @@
                 reflection_capture_prepared_batches const *prepared,
                 std::vector<gpu_3do_group_submission const *> const &model_group_scratch,
                 std::vector<capture_instance_member> const *members,
-                size_t first_member,size_t instance_count,int ssbo_offset=-1) {
+                size_t first_member,size_t instance_count,
+                std::array<float,3> const &radial,int ssbo_offset=-1) {
                 bool const force_solid=inst.effective_geometry_mode==3U;
                 auto group_key=[force_solid](gpu_3do_group_submission const *entry)
                     ->gpu_3do_group_submission::capture_key const & {
@@ -1200,6 +1245,7 @@
                 gpu_3do_last_drawn[inst.id]=gpu_3do_present_serial;
                 shader.set_modelview(modelview,true,
                                      it->second->vertex_format);
+                shader.set_radial_clip(radial);
                 shader.set_model_lighting(inst.ambient,inst.effective_light_mode,
                     make_point(inst.colormap_tint[0],inst.colormap_tint[1],
                                inst.colormap_tint[2]),
@@ -1414,7 +1460,7 @@
                     if(!bucket.worthwhile) {
                         auto const &member=bucket.members[pos.second];
                         submit_model(*member.instance,member.visibility->modelview,
-                            &member.visibility->batches,unused_groups,nullptr,0U,1U);
+                            &member.visibility->batches,unused_groups,nullptr,0U,1U,member.radial_clip);
                         continue;
                     }
                     if(bucket.submitted)continue;
@@ -1429,7 +1475,7 @@
                         if(profile_shared && n>1U)
                             shared_capture_profile_window.instance_batched_meshes+=n;
                         submit_model(*member.instance,member.visibility->modelview,
-                            &member.visibility->batches,unused_groups,&bucket.members,i,n,
+                            &member.visibility->batches,unused_groups,&bucket.members,i,n,member.radial_clip,
                             capture_buffered?bucket.ssbo_offset+int(i*6U):-1);
                         i+=n;
                     }
@@ -1472,7 +1518,8 @@
                         ++gpu_reflection_fallback_meshes;
                         prepare_reflection_capture_parallel_visibility(inst,view,frustum,
                             capture_model_distance_limits[model_index],prepared_visibility,
-                            accept_whole_mesh,true,compact_visibility,prepare_batches,false);
+                            accept_whole_mesh,true,compact_visibility,prepare_batches,false,false,false,
+                             &capture_model_depth_limits[model_index]);
                     }
                 }
                 auto const *parallel=capture_visibility_ready &&
@@ -1486,6 +1533,7 @@
                 if(!gpu_3do_matrix_finite(modelview))return;
                 float const model_distance_limit=
                     capture_model_distance_limits[model_index];
+                auto const &model_depth=capture_model_depth_limits[model_index];
                 if(parallel && parallel->mesh!=reflection_capture_cull::visible) {
                     total_model_groups_culled+=inst.geometry->groups.size();
                     if(profile_shared) {
@@ -1502,7 +1550,7 @@
                     bool const outside=reflection_capture_bounds_reason(
                         modelview,frustum,model_distance_limit,
                         mesh_min,mesh_max,accept_whole_mesh?&mesh_inside:nullptr,
-                        accept_whole_mesh?&mesh_range_inside:nullptr)
+                        accept_whole_mesh?&mesh_range_inside:nullptr,false,false,&model_depth)
                         !=reflection_capture_cull::visible;
                     if(outside) {
                         total_model_groups_culled+=inst.geometry->groups.size();
@@ -1599,7 +1647,7 @@
                     if(model_distance_limit>0.0f && !accepted_range &&
                        reflection_probe_bounds_outside_range(
                            modelview,group.bounds_min,group.bounds_max,
-                           model_distance_limit)) {
+                           model_distance_limit,nullptr,&model_depth)) {
                         ++total_model_groups_culled;continue;
                     }
                     if(!(mesh_inside && group.count!=0U) &&
@@ -1650,6 +1698,8 @@
                             return a->group_index<b->group_index;
                         });
                 }
+                auto const radial=mesh_range_inside?no_radial_clip:
+                    model_depth.shader_parameters(model_distance_limit);
                 // Cross-Thing reordering is experimental: capture has
                 // depth writes and no blending, but equal-depth ties can
                 // differ across distinct Things. Preserve order within each
@@ -1677,13 +1727,13 @@
                     }
                     auto &bucket=instance_buckets[bucket_index];
                     instance_source_order.emplace_back(bucket_index,bucket.members.size());
-                    bucket.members.push_back({&inst,parallel});
+                    bucket.members.push_back({&inst,parallel,radial});
                     return;
                 }
                 // Do not reorder past a model using the original collector
                 // or one which was deliberately excluded from instancing.
                 flush_instance_buckets();
-                submit_model(inst,modelview,prepared,model_group_scratch,nullptr,0U,1U);
+                submit_model(inst,modelview,prepared,model_group_scratch,nullptr,0U,1U,radial);
             };
             trace_phase("world_submitted",face);
             auto const models_started=profile_shared
@@ -1892,7 +1942,9 @@
                             record.meta={uint32_t(gpu_candidates.size()),has_eye?1U:0U,0U,0U};
                             gpu_candidates.push_back(record);
                             std::array<float,24> packed{};
-                            pack_capture_member(packed.data(),{&source,&vis});
+                            auto const radial=vis.mesh_range_inside?no_radial_clip:
+                                capture_model_depth_limits[index].shader_parameters(capture_model_distance_limits[index]);
+                            pack_capture_member(packed.data(),{&source,&vis,radial});
                             for(size_t row=0;row<6U;++row)
                                 texels.push_back({packed[row*4U],packed[row*4U+1U],packed[row*4U+2U],packed[row*4U+3U]});
                         }
@@ -1988,6 +2040,7 @@
                     auto const& inst=*capture_models[i];
                     auto const& vis=capture_model_visibility[size_t(face)*capture_models.size()+i];
                     shader.set_modelview(vis.modelview,true,batch.mesh->vertex_format);
+                    shader.set_radial_clip({});
                     gpu_3do_last_drawn[inst.id]=gpu_3do_present_serial;
                     shader.set_model_lighting(inst.ambient,inst.effective_light_mode,
                         make_point(inst.colormap_tint[0],inst.colormap_tint[1],inst.colormap_tint[2]),
@@ -2077,7 +2130,7 @@
             }
             if(!all_faces_ready)continue;
             entry.camera=first_camera;
-            entry.render_distance=cog_render_distance;
+            entry.render_distance=world_distance_limit;
             entry.mode=selected_mode;
             entry.ready=true;
             entry.last_refresh=now;
@@ -2099,7 +2152,9 @@
                         " thing_distance_limit=",probe_distance_limit,
                         " thing_range_rejected=",total_thing_range_culled,
                         " model_groups_bounds_rejected=",total_model_groups_culled,
-                        " NOTE=world_geometry_no_distance_limit");
+                        " world_distance_limit=",world_distance_limit,
+                        " world_range_rejected=",world_range_rejected,
+                        " world_range_crossing=",world_range_crossing);
             }
             if(the_config->profile_renderer && !candidate.is_global)
                 ++reflection_refreshes_window[
@@ -2203,6 +2258,10 @@
                          selected_owner,
                          " capture_side=",capture_side,
                          " distance_limit=",probe_distance_limit,
+                         " world_distance_limit=",world_distance_limit,
+                         " world_range_accepted=",world_range_accepted,
+                         " world_range_crossing=",world_range_crossing,
+                         " world_range_rejected=",world_range_rejected,
                          " projection_far=",far_plane,
                          " source_faces=",face_count,
                          " portal_views=",portal_views_used,

@@ -20,7 +20,7 @@ Normal maps can perturb the sampled reflection, with the material's roughness af
 - Captures have independent camera visibility and include sky and eligible animated 3DOs.
 - The capture omits unnecessary secondary postprocessing, shadow-map rendering and nested reflection capture.
 - Multiple independently updating mirror planes are not part of the current capture path.
-- Planar captures do not use the dedicated Cube Thing-distance limit.
+- Planar captures use the gameplay `SetRenderDistance` radius around the mirrored camera, not the dedicated Cube probe limit. World and model bounds outside the radius are rejected and partial bounds receive fragment clipping; sky is exempt. Model visibility and fragment clipping use the same depth reject/accept and squared radial fallback as the main camera. A changed render distance invalidates the previous capture even when a refresh interval is configured.
 
 Example material definition:
 

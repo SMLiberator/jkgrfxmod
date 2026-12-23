@@ -14,7 +14,8 @@
 namespace jkgm {
 class planar_reflection_capture_shader : public opengl_shader {
     gl::uniform_location_id vr_,vf_,vu_,origin_,projection_,clip_,impostor_depth_encoding_,impostor_packing_;
-    gl::uniform_location_id clip_enabled_,ortho_mode_,capture_unlit_;
+    gl::uniform_location_id clip_enabled_,ortho_mode_,capture_unlit_,radial_clip_;
+    std::array<float,3> radial_clip_cache_{};
     gl::uniform_location_id model_,sampler_,uv_scale_,uv_scroll_;
     gl::uniform_location_id tint_,has_albedo_,alpha_;
     gl::uniform_location_id fog_params_,fog_color_,jk_filter_,jk_tint_,jk_fade_,jk_limit_;
@@ -48,6 +49,7 @@ public:
          clip_enabled_(gl::get_uniform_location(the_program,"clip_enabled")),
          ortho_mode_(gl::get_uniform_location(the_program,"orthographic_mode")),
          capture_unlit_(gl::get_uniform_location(the_program,"capture_unlit")),
+         radial_clip_(gl::get_uniform_location(the_program,"radial_clip")),
          model_(gl::get_uniform_location(the_program,"is_model")),
          sampler_(gl::get_uniform_location(the_program,"albedo_map")),
          uv_scale_(gl::get_uniform_location(the_program,"uv_scale")),
@@ -140,7 +142,14 @@ public:
         gl::set_uniform_vector(impostor_metal_params_,
             make_point(metal,strength,mapped?1.0f:0.0f));
     }
+    void set_radial_clip(std::array<float,3> const &params) {
+        if(params==radial_clip_cache_)return;
+        gl::set_uniform_vector(radial_clip_,make_point(params[0],params[1],params[2]));
+        radial_clip_cache_=params;
+    }
     void set_projection(offscreen_capture_projection const &p) {
+        // CameraToMat and impostor captures use this shader too, but have no radial cutoff.
+        set_radial_clip({});
         set_impostor_metal(0.0f,0.0f,false);
         set_impostor_packing(false,false);
         set_impostor_depth_encoding(0.0f,0.0f);

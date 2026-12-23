@@ -62,12 +62,21 @@ bool outside_frustum(Candidate c,Job j) {
         float radius=c.eye.w;
         if(!isnan(radius)&&!isinf(radius)&&radius>0.0) {
             vec3 slack=1e-5*(vec3(1.0)+mag+vec3(radius));
-            vec3 nearest=max(vec3(0.0),abs(p)-e-slack);
-            float d2=dot(nearest,nearest);
-            float limit=radius+0.02+1e-5*max(1.0,radius);
-            float limit2=limit*limit;
-            if(finite3(slack)&&!isnan(d2)&&!isinf(d2)&&
-               !isnan(limit2)&&!isinf(limit2)&&d2>limit2)return true;
+            // The graphics instance record already carries the exact
+            // conservative reciprocal accept/reject thresholds.
+            float accept_inv=data[k+15u],reject_inv=data[k+19u];
+            bool const_depth=finite3(slack) && accept_inv>0.0 && reject_inv>0.0 &&
+                !isinf(accept_inv) && !isinf(reject_inv);
+            if(const_depth && (p.y-e.y-slack.y)*reject_inv>1.0)return true;
+            bool accepted=const_depth && (p.y+e.y+slack.y)*accept_inv<1.0;
+            if(!accepted) {
+                vec3 nearest=max(vec3(0.0),abs(p)-e-slack);
+                float d2=dot(nearest,nearest);
+                float limit=radius+0.02+1e-5*max(1.0,radius);
+                float limit2=limit*limit;
+                if(finite3(slack)&&!isnan(d2)&&!isinf(d2)&&
+                   !isnan(limit2)&&!isinf(limit2)&&d2>limit2)return true;
+            }
         }
         if((j.merge_data.w&2u)!=0u)return false;
     }
